@@ -96,8 +96,10 @@ _LEASE_S = 120.0  # not a setting: what an erasure waits for a run's last insert
 # count, so a first index cut into any number of passes is not.
 _ATTEMPTS = 3  # not a setting: a bound on the runs of one shipment
 # A run hands its job back this long before the pass's deadline would cancel it, which
-# would leave the job to its lease and count the run.
-_PASS_END_S = 30.0  # not a setting: the hand-back and a cut round's last insert fit in it
+# would leave the job to its lease and count the run; a pass starts no backlog read or
+# entry's bound past that point either.
+# not a setting: the hand-back, a cut round's last insert or one entry's bound fit in it
+_PASS_END_S = 30.0
 # How long a job that waits is left before a claim takes it again: the pass interval.
 _WAIT_S = 60.0  # not a setting: the pass a ClickHouse-only batch waits
 _STOPPED = (
@@ -147,7 +149,8 @@ async def _run(result: CodePathsApplyResult) -> None:
 
     stop_after = time.monotonic() + _START_SHARE * MAX_PASS_SECONDS
     # on the loop's clock, which the supervisor's deadline runs on
-    cut_at = asyncio.get_running_loop().time() + MAX_PASS_SECONDS - _PASS_END_S
+    loop = asyncio.get_running_loop()
+    cut_at = loop.time() + MAX_PASS_SECONDS - _PASS_END_S
     await refresh_db_repos()  # an entry added a moment ago is known
     repo = CodeRepo()
     seen: set[tuple[str, str]] = set()
@@ -165,8 +168,10 @@ async def _run(result: CodePathsApplyResult) -> None:
                 if pair not in seen:  # a later page can name a namespace again (`_listed`)
                     seen.add(pair)
                     await _visit(repo, *pair, refused, result, stop_after)
+    if loop.time() >= cut_at:
+        return  # the gauges and the bounds wait for the next pass
     await _read_backlog(repo, refused)
-    await _publish_bounds(repo, refused)
+    await _publish_bounds(repo, refused, cut_at)
 
 
 async def _read_backlog(repo: CodeRepo, refused: list[str] | None) -> None:
@@ -541,16 +546,20 @@ def _shipped_chain(state: IndexState) -> list[tuple[str, int]]:
     return chain_of(str(row.get("detail") or "")) if head and row.get("value") == head else []
 
 
-async def _publish_bounds(repo: CodeRepo, refused: list[str] | None) -> None:
+async def _publish_bounds(repo: CodeRepo, refused: list[str] | None, cut_at: float) -> None:
     """Resolve again where each externally indexed entry's head sits in the merged-PR
     ledger, from the chain of the shipment it last applied: the ledger can gain the
     head's own change after the shipment, and the built-in pass resolves the bound
     every pass for the same reason. Only for the orgs that take work, and on a workers
     pod only for the entries it owns (`shards.owned`), so each entry is resolved once a
     pass across the pods: one state read, and for an entry that has a chain an erasure
-    check and a ledger read."""
+    check and a ledger read. No entry is started at or past `cut_at` (the loop's clock),
+    shortly before the pass's deadline: the rest wait for the next pass."""
+    loop = asyncio.get_running_loop()
     external = [c for c in configured_repos() if externally_indexed(c)]
     for cfg in org_registry.taken(await shards.owned(external), refused, lambda c: c.org):
+        if loop.time() >= cut_at:
+            return
         try:
             # another pod's apply may have moved the head a moment ago
             with sequential_reads():

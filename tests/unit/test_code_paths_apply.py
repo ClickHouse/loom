@@ -3076,10 +3076,11 @@ async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
 ) -> None:
     """A worker of a build that runs one language family and one stage fewer applies a
     complete snapshot of an indexer that runs them. The header's stamps are recorded
-    whole, so on a worker of the indexer's build the entry's status names no stage or
-    family that differs, its stages count as converged, a delta at those stamps applies,
-    and one whose stamp of that family moved is refused: the stages and families a build
-    knows decide nothing."""
+    whole, and a row of each, those two included: on a worker of the indexer's build the
+    entry's status names no stage or family that differs, its stages count as converged, a
+    delta at those stamps applies, one whose stamp of that family moved is refused, and a
+    pass of that build reads the family's row at the header's stamp if the entry turns
+    local: the stages and families a build knows decide nothing."""
     from server.code.app import index_status
     from server.code.domain.extract import extractor_stamp as stamps
 
@@ -3092,7 +3093,8 @@ async def test_a_family_one_build_lacks_is_recorded_and_compared_by_every_build(
         snapshot = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A)
         assert await _apply(env, snapshot) == "applied"
     held = env.store.state_of(ORG, NS)
-    assert "extractor_stamp_lang_shell" not in held and "extractor_stamp_guard" not in held
+    assert held["extractor_stamp_lang_shell"][0] == language_stamps()["shell"]
+    assert held["extractor_stamp_guard"][0] == stage_stamps()["guard"]
     state = await env.store.all_state(ORG, NS)
     assert index_state.shipped_stamps(state) == (stage_stamps(), language_stamps())
     assert index_status._moved_extractor(state) == []
@@ -3226,6 +3228,39 @@ async def test_the_bound_of_an_entry_takes_one_state_read_a_pass(
 
     monkeypatch.setattr(env.store, "all_state", all_state)
     env.store.ledger = {B: 1_700_000_900}
-    await worker._publish_bounds(env.store, [])
+    await worker._publish_bounds(env.store, [], float("inf"))
     assert reads == [True]
     assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
+
+
+async def test_the_bound_pass_resolves_no_entry_past_the_cut(env: Any) -> None:
+    """The bound pass runs inside the pass's deadline: past the cut it resolves no entry,
+    which waits for the next pass, and before it it resolves the one left."""
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    env.store.ledger = {B: 1_700_000_900}
+    now = asyncio.get_running_loop().time()
+    await worker._publish_bounds(env.store, [], now)
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)
+    await worker._publish_bounds(env.store, [], now + 60)
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000900", B)
+
+
+async def test_a_pass_cut_at_its_start_reads_no_backlog_and_resolves_no_bound(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a pass does after its applies runs only before the cut, so the supervisor's
+    deadline does not cancel it there: a pass past the cut leaves the backlog gauges as
+    they are and every bound to the next pass."""
+    from server.observability import metrics_gauges
+
+    chain = [(B, 1_700_000_300), (A, 1_700_000_200)]
+    _ship(env, 1, [_file("src/a.py", "f", commit=B)], commit_sha=B, chain=chain)
+    assert (await worker.run_pass()).batches_applied == 1
+    env.store.ledger = {B: 1_700_000_900}
+    metrics_gauges.clear_code_paths_apply_backlog()
+    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S)  # cut at its start
+    await worker.run_pass()
+    assert metrics_gauges._paths_apply_pending(None) == []
+    assert env.store.state_of(ORG, NS)["history_until"] == ("1700000300", B)

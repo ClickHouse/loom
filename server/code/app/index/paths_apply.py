@@ -688,21 +688,31 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _stamp_rows(header: PathsHeader) -> tuple[dict[str, str], dict[str, str]]:
+    """The stage and the language family stamps a complete snapshot at `header` records a
+    row of each: every one the header names, and '' for a stage or family this build runs
+    that the header lacks. A family the header names and this build does not run gets its
+    row too, so a pass of a build that runs it never reads a stamp the rows are not at."""
+    stages = dict.fromkeys(STAGES, "") | header.stage_stamps
+    families = dict.fromkeys(LANGUAGE_FAMILIES, "") | header.language_stamps
+    return stages, families
+
+
 def header_stamps(header: PathsHeader) -> dict[str, str]:
     """The state rows a complete snapshot at `header` records of the extractor and the
     settings that built the entry's rows, by key: the `_DECIDING` rows, which hold the
     header's stamps and settings whole (`shipped_stamps` reads them), then a stamp per stage
-    and per language family this build runs ('' for one the header lacks): what this
-    deployment's ingest pass reads if the entry turns local, and what calibration and
-    constructor coverage read."""
+    and per language family (`_stamp_rows`): what an ingest pass reads if the entry turns
+    local, and what calibration and constructor coverage read."""
     stamps = {"stages": header.stage_stamps, "languages": header.language_stamps}
     held = {
         "extractor_stamp": header.extractor_stamp,
         SHIPMENT_STAMPS_KEY: _canonical(stamps),
         SHIPMENT_SETTINGS_KEY: _canonical(header.settings),
     }
-    held |= {stage_stamp_key(s): header.stage_stamps.get(s, "") for s in STAGES}
-    held |= {language_stamp_key(f): header.language_stamps.get(f, "") for f in LANGUAGE_FAMILIES}
+    stages, families = _stamp_rows(header)
+    held |= {stage_stamp_key(s): stamp for s, stamp in stages.items()}
+    held |= {language_stamp_key(f): stamp for f, stamp in families.items()}
     return held
 
 
@@ -732,10 +742,9 @@ async def _record_stamps(run: _Run, state: IndexState) -> None:
         return
     if stamps_shipped(state) and all(_recorded(state, k) == v for k, v in held.items()):
         return
-    stages = {s: held[stage_stamp_key(s)] for s in STAGES}
-    families = {f: held[language_stamp_key(f)] for f in LANGUAGE_FAMILIES}
-    had_stages = {s: _recorded(state, stage_stamp_key(s)) for s in STAGES}
-    had_families = {f: _recorded(state, language_stamp_key(f)) for f in LANGUAGE_FAMILIES}
+    stages, families = _stamp_rows(run.header)
+    had_stages = {s: _recorded(state, stage_stamp_key(s)) for s in stages}
+    had_families = {f: _recorded(state, language_stamp_key(f)) for f in families}
     await _record_stage_stamps(run.repo, run.cfg, stages, had_stages, "shipment")
     await _record_language_stamps(run.repo, run.cfg, families, had_families, "shipment")
     for key in (SHIPMENT_STAMPS_KEY, SHIPMENT_SETTINGS_KEY):

@@ -2,11 +2,13 @@
 whose every ClickHouse insert and statement is sent under the run's lease, renewed for
 it (`pg_paths_jobs._index_store`), while its reads take no lease; the job's store
 answers the apply's batch reads from the job, its parts by the hash each recorded; and a
-run the pass's deadline would cut hands its job back
+run the pass's deadline would cut hands its job back, the pass then starting no backlog
+read or bound
 (server/code/store/index/pg_paths_jobs.py, server/code/workers/paths_apply.py)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import hashlib
@@ -106,13 +108,58 @@ def test_every_write_goes_under_the_lease_and_no_read_does(
     assert leases == 3  # a lease of its own for each write
 
 
+def _handed_client(tree: ast.Module) -> set[tuple[str, str]]:
+    """(module, function) of each function a store module passes its client to: a call
+    that names `self._ch` as an argument calls a function it imports."""
+    imported = {
+        alias.asname or alias.name: node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+        for alias in node.names
+    }
+    handed: set[tuple[str, str]] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        args = [*node.args, *(keyword.value for keyword in node.keywords)]
+        if "self._ch" in {ast.unparse(arg) for arg in args}:
+            name = node.func.id if isinstance(node.func, ast.Name) else ast.unparse(node.func)
+            assert name in imported, f"the store passes its client to {name}"
+            handed.add((imported[name], name))
+    return handed
+
+
+def _client_calls(module: str, function: str) -> set[str]:
+    """The methods `function` of `module` calls on the client it takes first."""
+    path = ROOT / (module.replace(".", "/") + ".py")
+    tree = ast.parse(path.read_text())
+    (node,) = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
+    ]
+    client = node.args.args[0].arg
+    return {
+        n.attr
+        for n in ast.walk(node)
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == client
+    }
+
+
 def test_the_leased_client_serves_every_client_method_the_code_store_calls() -> None:
     """The leased client serves the methods it names and no other: a store method that
     called another one would fail rather than write past the lease. Every client method
-    the code store calls is one it serves."""
-    called = set()
+    the code store calls is one it serves, and so is every one the functions it passes
+    its client to call on it."""
+    called: set[str] = set()
+    handed: set[tuple[str, str]] = set()
     for path in (ROOT / "server/code/store").rglob("*.py"):
-        called |= set(re.findall(r"\._ch\.(\w+)", path.read_text()))
+        text = path.read_text()
+        called |= set(re.findall(r"\._ch\.(\w+)", text))
+        handed |= _handed_client(ast.parse(text))
+    assert {"next_version", "query_all_sliced"} <= {name for _, name in handed}
+    for module, function in handed:
+        called |= _client_calls(module, function)
     served = {"query_one", "query_all", "insert", "execute"}
     assert called and called <= served, called - served
     leased = pg_paths_jobs._LeasedWrites(object(), contextlib.nullcontext)
@@ -207,3 +254,37 @@ async def test_a_run_the_pass_deadline_would_cut_is_handed_back_at_once(
     cut_at = asyncio.get_running_loop().time() + 0.05
     await asyncio.wait_for(worker._run_job(_job(), [], result, float("inf"), cut_at), 5)
     assert ended == [(worker._PASS_ENDS, 0)] and result.partial
+
+
+@pytest.mark.parametrize("cut", [True, False])
+async def test_a_pass_whose_run_reached_the_cut_reads_no_backlog_and_resolves_no_bound(
+    monkeypatch: pytest.MonkeyPatch, cut: bool
+) -> None:
+    """Under the Postgres authority a pass whose last run was cut shortly before the
+    pass's deadline ends there: the backlog read and the bounds wait for the next pass.
+    One that ends before the cut does both."""
+    after: list[str] = []
+
+    async def run_jobs(result: Any, refused: list[str], stop_after: float, cut_at: float) -> None:
+        if cut:  # a run cancelled at the cut
+            await asyncio.sleep(max(0.0, cut_at - asyncio.get_running_loop().time()))
+
+    async def read_backlog(*_: Any) -> None:
+        after.append("backlog")
+
+    async def publish_bounds(*_: Any) -> None:
+        after.append("bounds")
+
+    async def work_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(worker.pg, "enabled", lambda: True)
+    monkeypatch.setattr(worker.org_registry, "work_refused", work_refused)
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", _nothing)
+    monkeypatch.setattr(worker, "CodeRepo", object)
+    monkeypatch.setattr(worker, "_run_jobs", run_jobs)
+    monkeypatch.setattr(worker, "_read_backlog", read_backlog)
+    monkeypatch.setattr(worker, "_publish_bounds", publish_bounds)
+    monkeypatch.setattr(worker, "MAX_PASS_SECONDS", worker._PASS_END_S + (0.05 if cut else 60))
+    await asyncio.wait_for(worker._run(worker.CodePathsApplyResult()), 5)
+    assert after == ([] if cut else ["backlog", "bounds"])

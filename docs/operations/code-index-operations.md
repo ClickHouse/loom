@@ -498,13 +498,15 @@ one pass, such as a first index, continues at its cursor in the next pass;
   tier with kind `shipment`. An org that takes no work on the cell, an erasure under way
   and an org whose model calls are switched off leave the batch waiting, not failed.
 
-`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog
-every pass, and [`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires
-when the oldest ready batch has waited more than 15 minutes for 15 minutes. The batches of
-an org that takes no work on the cell, or whose model calls are switched off, wait for
-the org and are left out of both. One pod applies a namespace's batches one after another
-and embeds their new chunks inline, so its rate is bounded by the embedder: under the
-Postgres authority add workers pods to apply more namespaces at once.
+`loom.code.paths_apply_pending` and `loom.code.paths_apply_lag_seconds` read the backlog at
+the end of every pass, but for one that runs into the last 30 seconds before its deadline,
+which leaves the last reading.
+[`LoomCodePathsApplyBehind`](alerts.md#loomcodepathsapplybehind) fires when the oldest ready
+batch has waited more than 15 minutes for 15 minutes. The batches of an org that takes no
+work on the cell, or whose model calls are switched off, wait for the org and are left out
+of both. One pod applies a namespace's batches one after another and embeds their new chunks
+inline, so its rate is bounded by the embedder: under the Postgres authority add workers
+pods to apply more namespaces at once.
 
 ## First index
 
