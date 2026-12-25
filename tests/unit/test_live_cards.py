@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -356,6 +358,26 @@ async def test_enum_values_need_no_statement(target: list[Any]) -> None:
     # Tagged as a check statement: `loom_check` holds an item's number, as a golden one's.
     assert json.loads(sent["log_comment"]) == {"loom_check": 10, "part": "values"}
     assert sent["quota_key"]
+
+
+def test_an_enum_column_s_labels_leave_no_name_in_the_type_parser_or_its_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stored column type's Enum labels are a table's data. The type parser caches every
+    name it parses, an element's too, with no bound or expiry, and logs a base type it does
+    not know with the whole name. Fails when reading an Enum's values leaves such a name in
+    the parser's cache or lets that record through; a name cached before stays."""
+    from clickhouse_connect.datatypes import registry
+
+    registry.get_from_name("Int16")
+    marker = f"mark{uuid.uuid4().hex[:12]}"  # a name no earlier parse cached
+    with caplog.at_level(logging.DEBUG):
+        listed = live_cards.enum_values(f"Nullable(Enum8('{marker}' = 1, 'b' = 2))")
+        unknown = live_cards.enum_values(f"Tuple(a Object('{marker}_json'))")
+    assert listed == (marker, "b") and unknown is None
+    assert [name for name in registry.type_cache if marker in name] == []
+    assert "Int16" in registry.type_cache
+    assert marker not in " ".join(r.getMessage() for r in caplog.records)
 
 
 async def test_a_column_past_the_bound_or_too_long_is_left_out(

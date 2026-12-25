@@ -52,8 +52,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
-from clickhouse_connect.datatypes.registry import get_from_name
-
 from server.auth import machines
 from server.auth import reach as auth_reach
 from server.auth.context import current_auth
@@ -76,7 +74,7 @@ from server.core.errors import (
 )
 from server.core.read_envelope import NextCall
 from server.core.ttl_cache import MISS, TtlCache
-from server.live.app import broker, checklist, registrations
+from server.live.app import broker, checklist, column_types, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
 from server.live.domain import checks, outcomes, probes, schema_text
@@ -186,9 +184,10 @@ def _removing(org: str, ns: str, name: str) -> str:
 
 def enum_values(column_type: str) -> tuple[str, ...] | None:
     """The values of an Enum8 or Enum16 type, also inside Nullable or LowCardinality;
-    None for any other type, and for one the driver cannot parse."""
+    None for any other type, and for one the driver cannot parse. The labels are a table's
+    data, so the parse leaves no name behind (`column_types.parse`)."""
     try:
-        parsed = get_from_name(column_type)
+        parsed = column_types.parse(column_type)
     except Exception:  # noqa: BLE001 — a type the driver cannot parse is read from the table
         return None
     if parsed.base_type not in ("Enum8", "Enum16"):

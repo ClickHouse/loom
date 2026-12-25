@@ -15,7 +15,7 @@ import logging
 import math
 import string
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -1878,6 +1878,7 @@ async def _pack_decisions_from_hits(
     citations: list[str] = []
     labels: list[str] = []  # the label each line prints, "" for none
     names_leads = [replaced_names.lead(h) for h in decision_hits]
+    copied = False  # a line prints copied text (`_prints_copied`)
     for h, t, names_lead in zip(decision_hits, trusts, names_leads, strict=True):
         ns = getattr(h, "namespace", "") or input.namespace
         rec = records.get(str(h.memory_key)) or {}
@@ -1929,6 +1930,7 @@ async def _pack_decisions_from_hits(
         # A cut of the section or the pack never leaves the line without its check lines
         # (`context_layout.item_safe_cut`).
         checks = check_lines(t.check_flags) if t is not None else []
+        copied = copied or _prints_copied(h, checks)
         lines.append("\n".join([one_item(line), *checks]))
         citations.append(f"decision:{ns}/{h.memory_key}")
     # Every decision line names its writer (`by=`), so the said part says whose that is.
@@ -1949,7 +1951,7 @@ async def _pack_decisions_from_hits(
         guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
-        copied=any(map(_copied, decision_hits)),
+        copied=copied,
         extra_chars=names_room(names_leads),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
@@ -2036,6 +2038,15 @@ def _copied(row: Any) -> bool:
     return getattr(row, "source_class", None) in UNTRUSTED_CLASSES
 
 
+def _prints_copied(row: Any, checks: Sequence[str]) -> bool:
+    """Whether the line of `row` with its check lines `checks` prints copied text, so the
+    pack fences its section: the row names a copied class (`_copied`), or a check line
+    prints (`check_flags.check_lines`), whatever the row's class. A check line quotes a
+    meeting's words and may suggest a glossary term that was copied, and the flag keeps no
+    class for either; the pack fences whole sections, and escapes any marker a line holds."""
+    return _copied(row) or bool(checks)
+
+
 def _any_copied(items: list[EvidenceItem]) -> bool:
     """Whether a line of `items` prints text copied from outside Loom or read live."""
     return any(item.copied for item in items)
@@ -2082,6 +2093,7 @@ def _hit_evidence(
         scope=printed_scope_label(h),
         unconfirmed=served_label.unconfirmed_of(h),
     )
+    checks = tuple(check_lines(getattr(h, "check_flags", None) or ()))
     return EvidenceItem(
         citation=_hit_citation(h, home),
         text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
@@ -2107,9 +2119,9 @@ def _hit_evidence(
         rest_call=rest_call(h),
         discussion_labels=_gone_label(getattr(h, "use_guidance", None)),
         # A meeting decision's words to check, which the item drops with rather than lose.
-        after=tuple(check_lines(getattr(h, "check_flags", None) or ())),
+        after=checks,
         skip_if_unfit=is_hint_key(getattr(h, "memory_key", "")),
-        copied=_copied(h),
+        copied=_prints_copied(h, checks),
     )
 
 

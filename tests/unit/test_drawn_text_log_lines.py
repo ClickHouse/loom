@@ -1,6 +1,7 @@
 """The INFO lines for a query Loom composed and an entity it drew from stored records give
 the text's length, never its words: those records may hold a rolling copy's words, which
-no trace row stores either."""
+no trace row stores either. The lines for the rows a completion leg added give counts,
+never the rows' keys."""
 
 from __future__ import annotations
 
@@ -100,3 +101,27 @@ async def test_a_bridge_entity_is_logged_by_its_length(
     logged = _words_logged(caplog)
     assert f"entity-follow of {len(_DRAWN)} characters via key added 1 hit(s)" in logged
     assert "Roe" not in logged
+
+
+@pytest.mark.parametrize(
+    ("leg", "logged"),
+    [
+        ("bridge_completion", "memory.ask: bridge completion added 1 memories for 2 prefix(es)"),
+        ("option_completion", "memory.ask: option completion added 1 memories for 2 option(s)"),
+    ],
+)
+async def test_a_completion_leg_logs_counts_and_no_memory_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, leg: str, logged: str
+) -> None:
+    """Bridge completion reads the prefixes it cuts from the top hits' memory keys, and
+    option completion adds rows by their keys; a key can name a person or a copied
+    document's words. Fails when either leg's log line prints a key or a prefix."""
+    from server.memory.app.ask import pool
+    from tests.unit.test_ask_pool_holds_out_untrusted_rows import _LEGS, _leg_hits
+
+    _, kept = _leg_hits(leg)
+    with caplog.at_level(logging.INFO, logger=pool.logger.name):
+        await _LEGS[leg](monkeypatch, kept)
+    lines = [r.getMessage() for r in caplog.records if "completion added" in r.getMessage()]
+    assert lines == [logged]
+    assert not any(k in _words_logged(caplog) for k in ("gala", f"{leg}_"))

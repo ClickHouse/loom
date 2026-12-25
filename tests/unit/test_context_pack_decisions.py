@@ -956,3 +956,48 @@ def test_a_pack_cut_in_a_decisions_check_lines_drops_it_from_the_counts(
     assert "ns/d1" not in out.rendered and "Check the " not in out.rendered
     _assert_no_line_without_its_checks(out.rendered)
     assert served_item_counts(out.rendered, ["decisions"])["decisions"] == 1
+
+
+@pytest.mark.parametrize("flagged", [True, False], ids=["flagged", "unflagged"])
+def test_a_decisions_section_that_prints_a_check_line_is_fenced_whatever_the_class(
+    monkeypatch: pytest.MonkeyPatch, flagged: bool
+) -> None:
+    """Fails when the rendered pack prints a check line outside a fence: the line quotes a
+    meeting's words and may suggest a glossary term that was copied, and the flag keeps no
+    class for either, so the section is fenced as one that prints copied text, though its
+    decisions name no copied class. A section with no check line is not fenced."""
+    _flagged_world(monkeypatch, flagged=flagged)
+    out = _decisions(section_token_budgets={"decisions": 3000}, token_budget=4000)
+    assert bool(out.section_meta["decisions"].get("copied")) is flagged
+    body = out.rendered.split("<decisions>\n", 1)[1].split("\n</decisions>", 1)[0]
+    assert body.startswith("<<data decisions ") is flagged
+    if flagged:
+        assert re.fullmatch(r"<<data decisions (\w+)>>\n.*\n<</data \1>>", body, re.DOTALL)
+        assert _CHECK_NUMBER in body and _CHECK_NAME in body
+    # `sections` keeps the body unfenced, as `copied` in its meta tells a reader.
+    assert "<<data " not in out.sections["decisions"]
+
+
+def test_an_evidence_line_that_prints_a_check_line_fences_its_section() -> None:
+    """Fails when an evidence list's line of a decision with an open check flag leaves its
+    section unfenced, as the decisions section's line does not; a line with only reviewed
+    flags prints no check line and keeps its class's verdict."""
+    from server.memory.app import context_pack
+
+    flag = {
+        "category": "name",
+        "text": "Russia",
+        "suggestion": "Rusk",
+        "reviewed": False,
+        "offset_text": "",
+    }
+
+    def item(flags: list[dict[str, Any]], cls: str = "derived") -> Any:
+        hit = NS(**{**vars(_DECISION), "source_class": cls, "check_flags": flags})
+        return context_pack._hit_evidence(hit, "ns", group="decision", score=0.8, author="")
+
+    checked = item([flag])
+    assert checked.after and checked.copied
+    reviewed = item([{**flag, "reviewed": True}])
+    assert not reviewed.after and not reviewed.copied
+    assert item([{**flag, "reviewed": True}], "imported").copied
