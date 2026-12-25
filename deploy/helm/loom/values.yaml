@@ -349,7 +349,7 @@ alerts:
     # LoomStuckWork: the age-to-budget ratio of the oldest request (Loom time against its
     # op's budget), answer (against LOOM_ASSISTANT_ANSWER_TTL_S) or live leg (against its
     # run's deadline), held for stuckWorkFor. At 2 and 10m, an answer that reaches twice
-    # its time-to-live fires within 10 minutes, one LOOM_OTEL_METRICS_EXPORT_INTERVAL_S
+    # its time-to-live fires within 10 minutes plus one LOOM_OTEL_METRICS_EXPORT_INTERVAL_S
     # period and one rule evaluation interval: the export that first reads it there also
     # writes the process's stuck line.
     stuckWorkBudgetFactor: 2

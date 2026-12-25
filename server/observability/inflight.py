@@ -4,7 +4,7 @@ against its budget.
 - A request's age is its Loom time: its wall time less its waits on model providers, live
   upstreams and gates, which its op's budget does not price. Its budget is the one its
   ledger row is held to (`budgets.effective_budget_ms`), resolved again as its consumer and
-  its shape become known, and a long-poll's wait extends it.
+  its shape become known.
 - An answer's age is its wall time, from admission until its slot is given back, against
   `assistant_answer_ttl_s`.
 - A live leg's age is its wall time against its deadline.
@@ -52,9 +52,6 @@ class Entry:
     # `age_s` subtracts readings of one clock.
     started: float
     budget_s: float | None  # None: no budget, so no ratio
-    # A long-poll's wait, which the budget gains when the ratio is read: kept apart, so a
-    # budget resolved again keeps it.
-    extended_s: float = 0.0
     work: RequestWork | None = None  # a request's bag: its waits and its mirror mark
     # The bag of the HTTP request it runs in, which a mark on any of its calls marks too.
     owner: RequestWork | None = None
@@ -78,11 +75,6 @@ class Entry:
             return max(0.0, wall)
         return max(0.0, wall - (w.provider_wait_ms_at(now) + w.gate_wait_ms) / 1000.0)
 
-    def limit_s(self) -> float | None:
-        """The budget its age is read against, a long-poll's wait included; None with no
-        budget."""
-        return self.budget_s + self.extended_s if self.budget_s is not None else None
-
     def private(self) -> bool:
         """Marked for a mirror, by its own call or by another call of its HTTP request."""
         return any(bag is not None and bag.mirror_marked for bag in (self.work, self.owner))
@@ -102,7 +94,9 @@ _request: ContextVar[Entry | None] = ContextVar("loom_inflight_request", default
 
 
 def _transport(value: str) -> str:
-    return value if value in ("http", "mcp") else "other"
+    from server.observability.metrics import TRANSPORTS
+
+    return value if value in TRANSPORTS else "other"
 
 
 def open_entry(kind: InflightKind, *, transport: str, budget_s: float | None) -> Entry | None:
@@ -161,10 +155,11 @@ def note_request(request_id: str) -> None:
 def set_budget(op_name: str) -> None:
     """The request's op once its call resolves it, and the budget that op holds it to
     (`resolve_budget`). A label that names no op changes nothing."""
+    if (entry := _open_request()) is None:
+        return
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    entry = _open_request()
-    if entry is not None and op_name in OPERATIONS_BY_NAME:
+    if op_name in OPERATIONS_BY_NAME:
         entry.op = op_name
         resolve_budget()
 
@@ -172,24 +167,18 @@ def set_budget(op_name: str) -> None:
 def resolve_budget() -> None:
     """The request's budget, resolved from its op as its ledger row resolves it
     (`budgets.effective_budget_ms`: overrides, the consumer, the shape its handler noted,
-    `latency_budget_multiplier`). Resolved again once each input is known: the transports
-    call it when they bind the consumer, and `note_budget_shape` when a handler notes its
-    shape."""
+    `latency_budget_multiplier`). Resolved again once each input is known:
+    `set_current_consumer` calls it when the consumer is bound, and `note_budget_shape` when
+    a handler notes its shape."""
+    if (entry := _open_request()) is None or not entry.op:
+        return
     from server.observability.budgets import effective_budget_ms
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    entry = _open_request()
-    if entry is None or (op := OPERATIONS_BY_NAME.get(entry.op)) is None:
+    if (op := OPERATIONS_BY_NAME.get(entry.op)) is None:
         return
     ms = effective_budget_ms(op.name, op.budget_p99_ms)
     entry.budget_s = ms / 1000.0 if ms > 0 else None
-
-
-def extend(seconds: float) -> None:
-    """A long-poll's wait is not Loom work: the request's budget gains it."""
-    entry = _open_request()
-    if entry is not None and seconds > 0:
-        entry.extended_s += seconds
 
 
 def end_request() -> None:
@@ -213,8 +202,8 @@ def snapshot(now: float | None = None) -> dict[tuple[str, str], Reading]:
         if e.private():
             continue
         age = e.age_s(t)
-        limit = e.limit_s()
-        ratio = age / limit if limit else 0.0
+        budget = e.budget_s  # read once: its request may resolve it again meanwhile
+        ratio = age / budget if budget else 0.0
         if ratio >= STUCK_LOG_RATIO and not e.logged:
             e.logged = True
             log.warning(
@@ -225,7 +214,7 @@ def snapshot(now: float | None = None) -> dict[tuple[str, str], Reading]:
                 e.op or "-",
                 e.request_id or "-",
                 age,
-                limit,
+                budget,
             )
         key = (e.kind, e.transport)
         r = readings[key]

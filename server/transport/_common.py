@@ -502,16 +502,6 @@ def begin_request() -> RequestWork:
     return bag
 
 
-def hold_long_poll(op: Any, payload: Any) -> None:
-    """Move a validated long-poll to the held pools once its org's slot is held
-    (`tenant_slots.hold_long_poll`). Its wait is no Loom work, so the call's in-flight
-    budget gains it."""
-    from server.core import tenant_slots
-    from server.observability import inflight
-
-    inflight.extend(tenant_slots.hold_long_poll(op, payload))
-
-
 def begin_call() -> None:
     """`begin_request` for one MCP entry, and the request-scoped state a batch would carry
     over: it runs its entries in one task, so the previous entry's hint, traffic class,

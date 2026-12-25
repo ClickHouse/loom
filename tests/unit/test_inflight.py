@@ -20,7 +20,7 @@ from starlette.requests import ClientDisconnect
 import server.auth.bearer as bearer_mod
 from server.assistant.app import routes, runtime
 from server.auth.jwt import AuthInfo
-from server.core import request_work, tenant_slots
+from server.core import request_work
 from server.core.diagnostics import private_work
 from server.core.logging_config import request_id_var
 from server.core.request_work import RequestWork
@@ -31,7 +31,8 @@ from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
-from server.transport import _common, gates, mcp_call
+from server.tasks.api.models_task import MAX_WAIT_SECONDS
+from server.transport import gates, mcp_call
 from tests.unit._mcp_request import handle_request
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE, _caller
@@ -124,8 +125,7 @@ def test_a_requests_budget_follows_its_consumer_and_its_noted_shape(
             assert entry is not None
             inflight.set_budget("memory.delete")
             assert entry.budget_s == pytest.approx(base_s)
-            set_current_consumer("bench")
-            inflight.resolve_budget()  # as a transport does once it binds the consumer
+            set_current_consumer("bench")  # binding the consumer resolves the budget again
             assert entry.budget_s == pytest.approx(base_s * 10)
             note_budget_shape("kinds")
             assert entry.budget_s == pytest.approx(kinds_s * 10)
@@ -133,43 +133,16 @@ def test_a_requests_budget_follows_its_consumer_and_its_noted_shape(
     contextvars.copy_context().run(request)
 
 
-def test_a_long_polls_wait_extends_its_budget(clock: ManualClock) -> None:
-    inflight.extend(20)  # no request in flight: nothing to extend
-    with inflight.track("request", "http") as entry:
-        assert entry is not None
-        inflight.extend(20)
-        assert entry.limit_s() is None  # no budget, so no ratio, whatever the wait
-        inflight.set_budget("memory.search")
-        budget = entry.budget_s
-        assert budget is not None
-        inflight.extend(0)
-        assert entry.limit_s() == pytest.approx(budget + 20)
-        inflight.resolve_budget()  # a budget resolved again keeps the wait
-        assert entry.limit_s() == pytest.approx(budget + 20)
-        clock.advance(budget + 20)
-        assert inflight.snapshot()[("request", "http")].max_ratio == pytest.approx(1.0)
-
-
-def test_a_long_poll_held_by_its_transport_extends_the_budget_by_its_wait(
-    monkeypatch: pytest.MonkeyPatch,
+def test_a_long_poll_is_read_against_its_ops_budget_which_prices_its_wait(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held: list[bool] = []
-
-    def to_held() -> bool:
-        held.append(True)
-        return True
-
-    monkeypatch.setattr(tenant_slots, "to_held", to_held)
-    pull = OPERATIONS_BY_NAME["task.pull"]
-    payload = pull.input_model.model_construct(wait_seconds=25)
-    other = OPERATIONS_BY_NAME["memory.search"]
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
     with inflight.track("request", "http") as entry:
         assert entry is not None
-        _common.hold_long_poll(pull, payload)
-        assert entry.extended_s == pytest.approx(25)
-        _common.hold_long_poll(other, payload)  # its input has no wait
-        assert entry.extended_s == pytest.approx(25)
-    assert held == [True]
+        inflight.set_budget("task.pull")
+        assert entry.budget_s == pytest.approx(MAX_WAIT_SECONDS + 3)
+        clock.advance(2 * (MAX_WAIT_SECONDS + 3))
+        assert inflight.snapshot()[("request", "http")].max_ratio == pytest.approx(2.0)
 
 
 def test_private_work_opens_no_entry_and_a_marked_request_is_left_out(

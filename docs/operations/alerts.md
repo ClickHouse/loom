@@ -540,8 +540,7 @@ The oldest work of one kind in a process has run `stuckWorkBudgetFactor` (2) tim
 budget, for `stuckWorkFor` (10 minutes). The alert's `kind` label names which:
 
 - a `request` is an HTTP op or an MCP tool call, aged by its Loom time (its wall time less
-  its waits on model providers, live upstreams and gates) against its op's budget, which a
-  long-poll's wait extends;
+  its waits on model providers, live upstreams and gates) against its op's budget;
 - an `answer` is an assistant answer, from admission until its slot is given back, against
   `LOOM_ASSISTANT_ANSWER_TTL_S`;
 - a `live_leg` is one leg of a live read, against the deadline of the read that runs it.
@@ -556,8 +555,8 @@ max by (instance, loom_transport) (loom_inflight_oldest_budget_ratio{kind="reque
 The work is still running, so no ledger row names it yet. When an entry first reaches
 twice its budget, the process logs one warning, `work in flight at N times its budget`,
 with `kind`, `op` (`-` for an answer or a leg), `request` (the request id), `age_s` and
-`budget_s` (in seconds), and no tenant, argument or content. At the chart's defaults the alert fires
-about ten minutes after that line.
+`budget_s` (in seconds), and no tenant, argument or content. At the chart's defaults the
+alert fires about ten minutes after that line.
 
 First step, by kind:
 

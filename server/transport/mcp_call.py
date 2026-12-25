@@ -91,7 +91,6 @@ from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import (
     begin_call,
     errors_more,
-    hold_long_poll,
     ledger_arguments,
     ledger_identity,
     sli_columns,
@@ -754,7 +753,7 @@ def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     """The handler runs, so the early charge is spent. The org's slot is already held
     (`mcp._charged_call`, `_hold_tenant_slot`), so a long-poll that moves to the held
     pools counts against its org's held share."""
-    hold_long_poll(op, input_obj)
+    tenant_slots.hold_long_poll(op, input_obj)
     ratelimit.keep_charge()
     yield
 
@@ -1224,7 +1223,6 @@ async def _bind_caller_identity(
     from server.observability.traffic_class import bind_claimed_class
 
     bind_current_consumer(arguments, auth)
-    inflight.resolve_budget()  # the consumer's budget, not a batch's earlier entry's
     bind_claimed_class(auth)
 
     request_id = str(uuid.uuid4())

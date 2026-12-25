@@ -47,6 +47,7 @@ from server.core import (
     ratelimit,
     read_envelope,
     request_work,
+    tenant_slots,
 )
 from server.core.errors import (
     AuthInsufficientError,
@@ -102,7 +103,6 @@ from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
     errors_more,
-    hold_long_poll,
     http_exception_note,
     ledger_arguments,
     ledger_identity,
@@ -1191,7 +1191,6 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
-            inflight.resolve_budget()  # the consumer's budget
             # The audience the call reads for, bound from the gate to the response.
             bound, delegation = await _audience(op, request, call, payload)
             slots.enter_context(reach.bound(bound, delegation=delegation))
@@ -1202,7 +1201,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             if not token_org:
                 # A wildcard-org token's slot is its target org's, known once authorized.
                 _hold_tenant_slot(op, call, target, slots)
-            hold_long_poll(op, payload)  # once the org's slot is held
+            tenant_slots.hold_long_poll(op, payload)  # once the org's slot is held
             payload = gates.with_target(op, payload, target)
             _rate_limit(op, response, call, target)
             await _bot_cost(op, call, target)
