@@ -17,7 +17,7 @@ stays), knowledge hits from other namespaces, and the past-session turns after
 the first `TURNS_BESIDE_A_LEAD`, which quote why the fact holds. It never withholds
 the caller's own private note about the home namespace: a note is shown beside that
 namespace's rows. Nor does it withhold for its similarity a replaced fact whose
-successor stays (`with_replaced`). The counts, per section and reason, ride under
+successor stays (`replaced_facts`). The counts, per section and reason, ride under
 `HELD_BACK` until `search_sections` moves them into the coverage legs (`held_back_of`),
 and the text summary names them (`held_back_note`); `explain=true` keeps everything.
 Pure; no I/O.
@@ -29,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final, NamedTuple, get_args
 
 from server.core.read_envelope import HeldBack, HeldBackReason
-from server.memory.app.served_superseded import with_replaced
+from server.memory.app.served_superseded import replaced_facts
 from server.memory.domain.search_types import is_computed_row
 from server.memory.domain.transcript_rows import is_hint_key
 
@@ -179,8 +179,8 @@ def apply_precision_floor(
     `mcp_loom_search_foreign_margin` — and return the number withheld. A hit
     without a similarity (a pinned or structural row) is kept, and so are a hit of a
     search at another time with no measured similarity (`similarity_unmeasured`) and a
-    replaced fact whose successor is kept or among `beside`, the governed definitions
-    (`with_replaced`). Pure apart from reading the settings."""
+    replaced fact whose successor is kept or among `beside`, the governed definitions,
+    after the others (`replaced_facts`). Pure apart from reading the settings."""
     from server.settings import settings
 
     mem = payload.get("memory")
@@ -200,10 +200,11 @@ def apply_precision_floor(
         ns = str(h.get("namespace") or home_ns)
         return float(h.get("similarity") or 0.0) >= (f if not home_ns or ns == home_ns else foreign)
 
-    kept = with_replaced(rows, keep, beside)
-    if len(kept) != len(rows):
-        mem["results"] = kept
-    return len(rows) - len(kept)
+    passed = [h for h in rows if keep(h)]
+    if len(passed) == len(rows):
+        return 0
+    mem["results"] = passed + replaced_facts(rows, passed, beside)
+    return len(rows) - len(mem["results"])
 
 
 MAX_CHUNKS_BEHIND_FACT = 1
@@ -274,7 +275,7 @@ def answer_first(
     (see the module docstring), and put that fact first whether or not anything was
     withheld. Foreign rows stay within `margin` of the lead's similarity, home rows within
     `home_margin`, a hit at another time with no measured similarity
-    (`similarity_unmeasured`), a replaced fact whose successor stays (`with_replaced`), and
+    (`similarity_unmeasured`), a replaced fact whose successor stays (`replaced_facts`), and
     the first `keep_conversations` past-session turns (all of them for None). The rows kept
     are the same dict objects (`search_sections` maps each back to its search model by id);
     `HELD_BACK` is added only when something was withheld. Under `explain` nothing is
@@ -374,23 +375,23 @@ def _answer_first(
     if lead is None:
         return None
     lead_sim = float(lead.get("similarity") or 0.0)
-
     # The lead comes first whatever rank said, and a row that is
     # itself a Loom recall is withheld outright — every lookup writes one,
     # and each competes with the fact it recalled. A hit with no measured similarity
     # (`similarity_unmeasured`) has nothing to set beside the lead's, and stays.
-    def stays(h: dict[str, Any]) -> bool:
-        return h is lead or (
-            not recall_echo_hit(h)
-            and (
-                h.get("private_to") == home_ns
-                or similarity_unmeasured(h)
-                or float(h.get("similarity") or 0.0)
-                >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
-            )
+    kept = [lead] + [
+        h
+        for h in hits
+        if h is not lead
+        and not recall_echo_hit(h)
+        and (
+            h.get("private_to") == home_ns
+            or similarity_unmeasured(h)
+            or float(h.get("similarity") or 0.0)
+            >= lead_sim - (home_margin if str(h.get("namespace") or "") == home_ns else margin)
         )
-
-    kept = with_replaced([lead] + [h for h in hits if h is not lead], stays, governed)
+    ]
+    kept += replaced_facts(hits, kept, governed)
     _hold(payload, "memory", "home_fact_leads", len(hits) - len(kept))
     mem["results"] = kept
     know = payload.get("knowledge")

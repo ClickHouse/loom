@@ -1074,9 +1074,10 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 later write replaced: what was used before, or why it changed. Each has `status: superseded` and, in a search with no
 time field, `superseded_by`, the key that replaced it, and `superseded_at`; its text opens with
 `[superseded <day>; replaced by <key>]`, or with `[superseded]` in a search at another time. A replaced fact counts
-toward `top_k`, but it is never taken as the answer that withholds other hits. While the fact that replaced it stays in
-the section, no similarity floor or margin above drops it: "what did we use before switching to chDB?" names only the
-new value, so the old one's similarity is low.
+toward `top_k`, but it is never taken as the answer that withholds other hits. In a search with no time field, a
+similarity floor or margin above that keeps the fact that replaced it keeps the replaced one too, after the hits that
+clear it, unless the namespace's `retrieval_defaults` set a `min_similarity` it is under: "what did we use before
+switching to chDB?" names only the new value, so the old one's similarity is low.
 
 A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
 `include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then

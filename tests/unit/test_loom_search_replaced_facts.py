@@ -415,6 +415,31 @@ def test_a_replaced_fact_leaves_without_the_fact_that_replaced_it(
     assert step(page) == ({h["memory_key"] for h in page} - dropped, len(dropped))
 
 
+def test_a_replaced_fact_kept_over_its_flag_is_served_without_it() -> None:
+    """Fails when the row the question asks for is marked as a weak hit to ignore, or is
+    copied, which leaves `search_sections` no search model for it."""
+    old, new = _replaced(0.5, below_threshold=True), _current(0.77)
+    served = fanout.drop_flagged_hits({"results": [old, new]})["results"]
+    assert [id(h) for h in served] == [id(new), id(old)]
+    assert "below_threshold" not in old
+
+
+def test_a_tracker_verdict_cuts_a_weak_replaced_fact_before_a_current_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replaced fact under the floor, ranked second, takes one of the places a
+    verdict leaves and a current fact that cleared the floor is held back."""
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.3)
+    new, *others = [_current(0.77), _hit("a", "Lunch is at noon", 0.6), _hit("b", "Tea", 0.55)]
+    payload: dict[str, Any] = {
+        "tracker": {"verdict": "likely_duplicate"},
+        "memory": {"results": [new, _replaced(0.2), *others]},
+    }
+    answer_first(payload, HOME)
+    assert payload["memory"]["results"] == [new, *others]
+    assert payload[HELD_BACK] == {"memory": {"tracker_verdict_leads": 1}}
+
+
 def test_a_governed_definition_keeps_the_fact_it_replaced() -> None:
     """Fails when the definition that leads the section, which no floor reads, does not count
     as the successor on the page."""

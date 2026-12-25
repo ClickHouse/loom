@@ -23,7 +23,7 @@ read stays inside the request's read scope, like `served_duplicates`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, TypedDict
 
@@ -89,29 +89,32 @@ def superseded_label(m: Any) -> str:
     return "[" + "; ".join(parts) + "]"
 
 
-def with_replaced[RowT](
-    rows: Sequence[RowT], keep: Callable[[RowT], bool], beside: Sequence[Any] = ()
+def replaced_facts[RowT](
+    rows: Sequence[RowT], kept: Sequence[RowT], beside: Sequence[Any] = ()
 ) -> list[RowT]:
-    """The `rows` a similarity step passes (`keep`) and each replaced fact it would drop
-    whose successor stays, in their order; `beside` are the page's rows the step does not
-    judge. A question that names only the new value is far from the old one, and the stored
-    link says the old one is about it. A fact kept this way keeps the one it replaced in
-    turn. The successor is a row of the key `superseded_by` names, in the fact's namespace
-    and, for a fact of one user, of that user. `rows` are hits or their dumps. A chain needs
-    no bound of its own: `top_k` cut the rows, and no step refills a place it empties."""
-    kept = {id(h) for h in rows if keep(h)}
+    """The replaced facts of `rows` a similarity step serves although it does not pass them,
+    in their order: each whose successor is in `kept`, the rows the step passes, or in
+    `beside`, the page's rows it does not judge. A question that names only the new value is
+    far from the old one, and the stored link says the old one is about it. A fact found
+    this way speaks for the one it replaced in turn. The successor is a row of the key
+    `superseded_by` names, in the fact's namespace and, for a fact of one user, of that
+    user. Rows are hits or their dumps. A step puts these after `kept`, so that a later cut
+    to the first rows (`verdict_leads`) takes them before a current fact."""
+    passed = {id(h) for h in kept}
     behind: dict[tuple[str, str], list[RowT]] = {}
     for h in rows:
-        if id(h) not in kept and (successor := _text(h, "superseded_by")):
+        if id(h) not in passed and (successor := _text(h, "superseded_by")):
             behind.setdefault((_text(h, "namespace"), successor), []).append(h)
-    if behind:
-        staying: list[Any] = [*beside, *(h for h in rows if id(h) in kept)]
-        for h in staying:  # grows as it is read: a fact kept below may have replaced another
-            for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
-                if id(old) not in kept and named(_user(old)) in (None, _user(h)):
-                    kept.add(id(old))
-                    staying.append(old)
-    return [h for h in rows if id(h) in kept]
+    if not behind:
+        return []
+    found: set[int] = set()
+    staying: list[Any] = [*beside, *kept]
+    for h in staying:  # grows as it is read: a fact found below may have replaced another
+        for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
+            if id(old) not in found and named(_user(old)) in (None, _user(h)):
+                found.add(id(old))
+                staying.append(old)
+    return [h for h in rows if id(h) in found]
 
 
 def _text(row: Any, name: str) -> str:

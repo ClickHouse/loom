@@ -8,7 +8,7 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
-from server.memory.app.served_superseded import with_replaced
+from server.memory.app.served_superseded import replaced_facts
 from server.memory.domain import probation
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.transcript_rows import is_hint_key
@@ -312,7 +312,7 @@ def _apply_min_similarity_floor(
     "ids_only" appends them with an empty `content_excerpt`, so the caller
     learns a weak match exists without its text entering the agent's
     context; "drop" skips the small-pool exemption and appends only the replaced
-    facts whose successor cleared the floor (`with_replaced`), and none under a
+    facts whose successor cleared the floor (`replaced_facts`), and none under a
     floor the request or its namespace set (`chosen`), so the floor is a bound
     rather than a label.
 
@@ -342,13 +342,9 @@ def _apply_min_similarity_floor(
             floor,
         )
         return hits
-
-    def clears(h: Any) -> bool:
-        # A row the recency re-rank ordered or the backfill added answers "the newest in
-        # scope"; the floor does not judge it.
-        return (1.0 - h.distance) >= floor or _floor_exempt(h)
-
-    kept = [h for h in hits if clears(h)]
+    # A row the recency re-rank ordered or the backfill added answers "the newest in scope";
+    # the floor does not judge it.
+    kept = [h for h in hits if (1.0 - h.distance) >= floor or _floor_exempt(h)]
     dropped = len(hits) - len(kept)
     if top_k <= 0 or dropped == 0:
         if dropped > 0:
@@ -360,7 +356,7 @@ def _apply_min_similarity_floor(
             )
         return kept
     if mode == "drop":
-        replaced = [] if chosen else [h for h in with_replaced(hits, clears) if not clears(h)]
+        replaced = [] if chosen else replaced_facts(hits, kept)
         for h in replaced:
             h.score_components["below_floor"] = 1.0
         log.info(
