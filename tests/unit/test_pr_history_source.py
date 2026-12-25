@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.app import person_rows
 from server.code.app import pr_history_source as step
 from server.code.app.index.entry_lock import EntryLockLost
 from server.code.store.index import CodeRepo
@@ -174,6 +175,20 @@ async def test_the_citations_follow_the_repository_the_history_was_read_from() -
     assert await cited(_entry()) == "github.com/org/app"
     assert await cited(_entry(), pr_history_source="fork/app") == "github.com/fork/app"
     assert await cited(_entry(), pr_history_source="team/app") == "github.com/team/app"
+
+
+@pytest.mark.asyncio
+async def test_the_stored_rows_are_the_repositorys_that_supplied_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The entry's name until the step has run, then the remote its record names."""
+    cfg, ch = _entry(), _CH()
+    monkeypatch.setattr(person_rows, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr(person_rows, "CodeRepo", lambda: CodeRepo(ch))
+    assert await person_rows.history_repository(cfg.org, cfg.namespace) == "org/app"
+    ch.state["pr_history_source"] = "fork/app"
+    assert await person_rows.history_repository(cfg.org, cfg.namespace) == "fork/app"
+    assert await person_rows.history_repository(cfg.org, "docs") == ""
 
 
 def test_the_gate_constant_names_its_file() -> None:

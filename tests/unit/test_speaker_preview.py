@@ -202,6 +202,8 @@ class World:
     names_asked: list[tuple[str, list[str]]] = field(default_factory=list)
     names_by: list[float] = field(default_factory=list)
     repositories: dict[str, str] = field(default_factory=dict)
+    # namespace -> the repository its stored history was read from, where not its remote's
+    read_from: dict[str, str] = field(default_factory=dict)
     elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
     code_namespaces_asked: list[list[str]] = field(default_factory=list)
     code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
@@ -433,6 +435,9 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
 
+    async def history_repository(org: str, ns: str) -> str:
+        return w.read_from.get(ns, w.repositories[ns])
+
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
@@ -466,6 +471,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
     monkeypatch.setattr(person_rows, "login_repositories", lambda org: dict(w.repositories))
+    monkeypatch.setattr(person_rows, "history_repository", history_repository)
     monkeypatch.setattr(person_rows, "histories_elsewhere", lambda org: dict(w.elsewhere))
     monkeypatch.setattr(auth_context, "admitted", admitted)
     monkeypatch.setattr(legal_holds, "held_set", held_set)

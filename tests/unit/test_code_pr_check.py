@@ -21,6 +21,7 @@ from server.memory.domain import pr_block
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from tests.unit.code_fixtures import repo_config
 
 ORG, NS = "acme", "code-app"
 
@@ -352,7 +353,9 @@ async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_
 
 @pytest.mark.asyncio
 async def test_handler_reads_issue_urls_in_the_namespaces_repository(stub, monkeypatch) -> None:
-    entries = {(ORG, NS): SimpleNamespace(repo="acme/widgets")}
+    # Named after its upstream: its PRs and issues are its remote's.
+    remote = "https://github.com/acme/widgets.git"
+    entries = {(ORG, NS): repo_config(repo="up/widgets", git_remote=remote)}
     monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: entries.get((org, ns)))
     body = (
         "Fixes https://github.com/acme/widgets/issues/120\n"

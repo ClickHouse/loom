@@ -32,6 +32,16 @@ def login_repositories(org: str) -> dict[str, str]:
     return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
+async def history_repository(org: str, ns: str) -> str:
+    """The repository `ns`'s stored history was read from (`pr_history_source.source`),
+    which is not its remote's until the step has run; '' unless `ns` is an entry of `org`
+    whose history names its authors by login (`_by_login`)."""
+    for cfg in _by_login(org):
+        if cfg.namespace == ns:
+            return await pr_history_source.source(cfg, CodeRepo())
+    return ""
+
+
 async def citation_repository(org: str, ns: str) -> str:
     """The repository, lower-cased, that the citation of a decision read back from `ns`'s
     stored history names (`pr_history_source.cited_repository`); '' unless `ns` is an
@@ -84,6 +94,7 @@ __all__ = [
     "authors_by_namespace",
     "citation_repository",
     "histories_elsewhere",
+    "history_repository",
     "login_repositories",
     "rows_of",
 ]

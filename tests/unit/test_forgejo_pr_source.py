@@ -8,10 +8,12 @@ the client maps them onto the GitHub client's `MergedPR`, so the worker writes t
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -19,7 +21,7 @@ import httpx
 import pytest
 
 from server.clients import forgejo
-from server.clients.github import GitHubError, RateLimited
+from server.clients.github import GitHubError, MergedPR, RateLimited
 from server.code.app import pr_decisions_state
 from server.code.domain.index import repos as r
 from server.code.domain.index.remote import forgejo_api_repo, issue_web_url, pr_web_url
@@ -842,3 +844,36 @@ def test_a_pr_link_keeps_the_port_of_the_remote() -> None:
     assert pr_web_url(cfg.repo, 7, git_remote=ssh, pr_source="forgejo") == (
         "https://forgejo.example.org/acme/widgets/pulls/7"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["acme/widgets", "forgejo.example.org/acme/widgets"])
+@pytest.mark.parametrize("read", ["sync", "backfill"])
+async def test_a_closing_reference_to_the_remotes_repository_is_linked(
+    monkeypatch: pytest.MonkeyPatch, name: str, read: str
+) -> None:
+    """`Fixes acme/widgets#7` names the entry's repository as Forgejo writes it, without
+    the host, whatever the entry is called; another repository's issue is not linked."""
+    from server.cli import code_prs
+    from server.code.workers import pr_history as w
+
+    cfg = repo_config(org="o", namespace="code-w", repo=name, git_remote=REMOTE, forge="forgejo")
+    at, body = datetime(2026, 11, 2), "Fixes acme/widgets#7, fixes other/widgets#8"
+    prs = [MergedPR(5, "t", "ana", [], "a" * 40, at, at, files=["x.py"], body=body)]
+    repo = AsyncMock()
+    repo.get_state.return_value = ""
+    repo.gh_item_titles.return_value = {}
+    if read == "sync":
+        none = SimpleNamespace(written=0, ambiguous=0, queued=0, unchanged=0)
+        monkeypatch.setattr(w, "_merged_prs", AsyncMock(return_value=prs))
+        monkeypatch.setattr(w.run_links, "record_trailers", AsyncMock(return_value=none))
+        monkeypatch.setattr(w.pr_decision_queue, "enqueue_reads", AsyncMock(return_value=none))
+        assert await w._sync_repo(cfg, repo, w.CodePrHistoryResult(), AsyncMock())
+    else:
+        monkeypatch.setattr(forgejo, "merged_prs_back_to", AsyncMock(return_value=(prs, 0, at)))
+        monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+        monkeypatch.setattr(code_prs, "connect_code_plane", AsyncMock())
+        args = argparse.Namespace(months=1, max_prs=1)
+        assert await code_prs._backfill_prs_forgejo(args, cfg) == 0
+    ((table, rows),) = [c.args for c in repo.insert_rows.call_args_list]
+    assert (table, rows[0]["linked_issues"]) == ("code_pr_history", [7])

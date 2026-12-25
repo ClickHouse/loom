@@ -226,6 +226,15 @@ class RepoConfig:
         return remote_repo(self.repo, self.git_remote)
 
     @property
+    def issue_repo(self) -> str:
+        """The repository as a closing reference in one of the entry's pull requests names
+        it (`linked_issues`): `owner/name` of `remote_repo`, without a Forgejo host. An
+        entry whose history no forge API serves keeps its name."""
+        if self.pr_source not in ("github", "forgejo"):
+            return self.repo
+        return "/".join(self.remote_repo.split("/")[-2:])
+
+    @property
     def pr_source(self) -> str:
         """Where the entry's merged-PR history is read from: `github`, `forgejo`, `git`
         (the mirror's first-parent history, for an entry with `forge: git` this deployment

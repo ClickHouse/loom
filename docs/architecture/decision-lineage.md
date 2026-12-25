@@ -34,12 +34,12 @@ most 600 characters), the support check's flags, and the edge's `state`, `cause`
 `kept_by`, `pass_id` and `judged_version`. Bloom filters on `source_uri` and `memory_id`
 serve "the decisions of a document" and "the edge of a row". The columns of a decision's
 versions are read and copied by every rewrite and written by no writer yet:
-`said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
-([versions and their sources](#versions-and-their-sources)). One case writes
-`speaker_keys`: before a repository entry's pull request history is deleted because it was
-read from another repository, each edge citing one of its pull requests gets the author's
-login as `uid:github:<login>` (`speaker_decisions.name_authors`), since the deleted row
-was what named the author.
+`said_at`, `speaker`, `record_ids`, `scope` and `stance`
+([versions and their sources](#versions-and-their-sources)). `speaker_keys` is copied the
+same way, and one case writes it: before a repository entry's pull request history is
+deleted because it was read from another repository, each edge citing one of its pull
+requests gets the author's login as `uid:github:<login>`
+(`speaker_decisions.name_authors`), since the deleted row was what named the author.
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |

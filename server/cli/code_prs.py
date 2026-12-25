@@ -151,7 +151,7 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
             print(f"forgejo error at page {page}: {e}", file=sys.stderr)
             return 1
         if prs:
-            rows = await pr_rows(repo, org, ns, prs, repository=cfg.remote_repo)
+            rows = await pr_rows(repo, org, ns, prs, repository=cfg.issue_repo)
             await repo.insert_rows("code_pr_history", rows)
             total += len(prs)
         print(f"  from page {page}: {len(prs)} merged PRs (total {total})")

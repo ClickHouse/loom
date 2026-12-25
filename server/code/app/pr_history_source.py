@@ -27,7 +27,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.core import governance_journal
-from server.core.ch import get_client, own_write_reads
+from server.core.ch import decision_reads, get_client, own_write_reads
 from server.workers import pass_context
 
 logger = logging.getLogger("loom.workers.code_pr_history")
@@ -55,8 +55,13 @@ async def settle(cfg: Any, repo: Any) -> str:
     org, ns = cfg.org, cfg.namespace
     try:
         async with pass_lease("code_pr_history_source", org, ns):
-            # A replica that lags would show neither another process's record nor every row.
-            with own_write_reads(), governance_journal.not_journalled("code.pr_history_source"):
+            # A replica that lags would show neither another process's record nor every row,
+            # and the rows counted decide what is deleted.
+            with (
+                own_write_reads(),
+                decision_reads(),
+                governance_journal.not_journalled("code.pr_history_source"),
+            ):
                 if await _is_the_remotes(cfg, repo):
                     return ""
                 if not await _authors_kept(cfg, repo):
@@ -86,7 +91,7 @@ async def settled(cfg: Any, repo: Any) -> bool:
 async def cited_repository(cfg: Any, repo: Any) -> str:
     """The repository a decision read back from the entry's stored history cites
     (`display_repo`), lower-cased: the one the history was read from."""
-    return f"github.com/{await _source(cfg, repo)}".lower()
+    return f"github.com/{await source(cfg, repo)}".lower()
 
 
 async def _authors_kept(cfg: Any, repo: Any) -> bool:
@@ -103,7 +108,7 @@ async def _authors_kept(cfg: Any, repo: Any) -> bool:
     )
 
 
-async def _source(cfg: Any, repo: Any) -> str:
+async def source(cfg: Any, repo: Any) -> str:
     """The repository the stored history was read from."""
     return str(await repo.get_state(cfg.org, cfg.namespace, STATE_KEY) or cfg.repo)
 
@@ -111,4 +116,4 @@ async def _source(cfg: Any, repo: Any) -> str:
 async def _is_the_remotes(cfg: Any, repo: Any) -> bool:
     """Whether the stored history was read from the repository the remote names, compared as
     GitHub compares names, without case."""
-    return bool((await _source(cfg, repo)).lower() == cfg.remote_repo.lower())
+    return bool((await source(cfg, repo)).lower() == cfg.remote_repo.lower())

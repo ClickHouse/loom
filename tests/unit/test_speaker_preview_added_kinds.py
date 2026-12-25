@@ -351,6 +351,19 @@ async def test_a_repository_namespace_lists_the_logins_rows_newest_first(world: 
     assert not out.leads_with_unchecked
 
 
+async def test_rows_read_from_another_repository_are_listed_under_it(world: World) -> None:
+    """Until the entry's history is collected again from its remote, a number is the other
+    repository's (`pr_history_source.settle`)."""
+    world.admin_of = {"code-app"}
+    world.repositories = {"code-app": "fork/app"}
+    world.read_from = {"code-app": "org/app"}
+    _rows(world, "code-app", "octo-ana", 1)
+    out = await _preview(
+        world, namespaces=["code-app"], identifiers=_ids(upstream_ids=["github:octo-ana"])
+    )
+    assert [(r.repository, r.number) for r in out.namespaces[0].code_rows] == [("org/app", 1)]
+
+
 async def test_rows_past_the_bound_are_counted(world: World) -> None:
     world.admin_of = {"code-app"}
     world.repositories = {"code-app": "acme/app"}

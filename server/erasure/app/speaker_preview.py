@@ -353,7 +353,7 @@ class _Ids:
     # ns -> its chat sources whose workspace's names were not read in full: a member id
     # with no name may have one there
     names_unread: Mapping[str, tuple[str, ...]]
-    repositories: Mapping[str, str]  # a searched repository namespace -> its repository
+    repositories: Mapping[str, str]  # a searched repository namespace -> its remote's
     # The chat member ids found from an email, as a block that answers them lists them
     resolved: tuple[SpeakerResolved, ...]
     # (kind, id) of each upstream id S10 found, a chat member id's under CHAT_KIND: every
@@ -1530,7 +1530,8 @@ async def _beside(
     more = 0
     elsewhere = ctx.elsewhere.get(ns)
     unchecked = [_elsewhere_line(*elsewhere)] if elsewhere else []
-    if repository := ctx.ids.repositories.get(ns):
+    if ns in ctx.ids.repositories:
+        repository = await person_rows.history_repository(org, ns)
         found, more = await person_rows.rows_of(
             org, ns, ctx.ids.logins, limit=MAX_PREVIEW_DOCUMENTS
         )

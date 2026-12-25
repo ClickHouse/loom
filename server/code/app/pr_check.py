@@ -174,7 +174,7 @@ async def handle_code_pr_check(input: Any) -> Any:
         symbols=list(input.symbols),
         issues=list(input.issues),
         pr_number=int(input.pr_number or 0),
-        repo=entry.repo if entry is not None else "",
+        repo=entry.issue_repo if entry is not None else "",
     )
     if draft.empty():
         raise ValidationError("code.pr_check needs a title, changed paths or an issue number")

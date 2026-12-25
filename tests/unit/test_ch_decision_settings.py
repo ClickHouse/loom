@@ -65,10 +65,10 @@ from server.auth.reader_identity import ReaderIdentity
 from server.cli import doctor_rollback, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
-from server.code.app import person_rows, repo_admin
+from server.code.app import person_rows, pr_history_source, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import code_repo_audience
+from server.code.store.index import CodeRepo, code_repo_audience, pr_history
 from server.core import (
     backup_points,
     ch,
@@ -233,6 +233,8 @@ from server.memory.store import shared as shared_repo
 from server.tracker.app import loom_gate
 from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
+from tests.unit.claims_fake import held_leases
+from tests.unit.code_fixtures import repo_config
 
 OFF = {"use_query_condition_cache": 0}
 # Kept before the unit suite's stand-in replaces it for every read of withheld sources.
@@ -626,6 +628,24 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     assert sum("FROM loom.documents" in r for r in read) == 2, read
     assert sum("FROM loom.decision_sources" in r for r in read) == 3, read
     assert any("loom.code_pr_history" in r for r in read), read
+
+
+async def _other_history_deletion(client: _SettingsRecorder) -> None:
+    """The step that deletes the pull request history an entry read from another
+    repository, under its lease: whether it has run, the edges whose author it keeps, and
+    the count of each table's rows, which decides whether the table's are deleted. A
+    lagging replica's answer is no answer either: each reads in order."""
+    cfg = repo_config(repo="org/app", git_remote="https://github.com/fork/app.git")
+    with pytest.MonkeyPatch.context() as patch:
+        held_leases(patch)
+        patch.setattr(pr_history_source, "settled", AsyncMock(return_value=False))
+        patch.setattr(pr_history_source.machines, "fleet_at", AsyncMock(return_value=True))
+        patch.setattr(pr_history_source, "get_client", lambda: client)
+        patch.setattr(CodeRepo, "set_state", AsyncMock())  # the record: past the reads
+        assert await pr_history_source.settle(cfg, CodeRepo(client)) == ""
+    counts = [sql for sql, _ in client.sent if "count() AS n" in sql]
+    assert len(counts) == len(pr_history._HISTORY_TABLES)
+    assert all(sent["select_sequential_consistency"] == 1 for _, sent in client.sent)
 
 
 async def _speaker_gone_judgement(client: _SettingsRecorder) -> None:
@@ -2740,6 +2760,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "rollback check": _rollback_check,
+    "history of another repository": _other_history_deletion,
 }
 
 
