@@ -26,6 +26,26 @@ import { MAIN, openRailItem } from "../layout/Sidebar";
 import { entry } from "../test/libraryCollections";
 import { must } from "../test/must";
 import { SourcesList } from "./SourcesList";
+// Loaded with the file: the list and its tabs import each dialog and panel on its first
+// use, and a test's time bound is not for that first load.
+import "../flows/AssignedSourceEdit";
+import "../flows/EditSourceItemsDialog";
+import "../flows/KnowledgeSourceDialog";
+import "../flows/PauseSourceDialog";
+import "../flows/PlaceLegalHoldDialog";
+import "../flows/RateBudgetDialog";
+import "../flows/SourceDetailsDialog";
+import "../flows/SourcePrivacyDialog";
+import "../flows/SourcePushDialog";
+import "../flows/SourceRetentionDialogs";
+import "../flows/WorkerAccounts";
+import "../flows/WorkerCapabilities";
+import "../flows/WorkerProfilesDialog";
+import "../flows/WorkerSourceEdit";
+import "../flows/WorkerSourceLinkDialog";
+import "./Catalogue";
+import "./SourceDestination";
+import "./SourceHeldPanel";
 
 // A failed read of the document sources shows the error, its request id and a Retry that
 // reads them again; a reader who cannot manage the sources gets no section at all.

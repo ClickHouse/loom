@@ -1118,6 +1118,62 @@ the target's value is kept.
 The stored rows keep the shadow, so the read's record and receipts tell a shadow row from a
 target row, and a follow-up call that names the target reads the same row.
 
+### Audit rows of labelled rows
+
+An audit row is filed under the namespace its op names, the target for a shadow row, and
+every reader of that namespace lists it. So the audit row of a write, a removal or a read of
+a row stored in a shadow, or of one that carries a removal, holds the row's label in its
+subject under `row_labels`: the name the row is stored under and its `input_namespaces`,
+`label_set_id` and `reach_removed`, one entry for each such row it names
+(`server/core/audit_label.py`). A row with a label set is named by its shadow, whatever
+name a read presented it under. A receipt that names its rows sets the entries itself:
+`memory.set`'s, the `knowledge.upsert` row, `memory.bulk_set`'s, a revision's
+(`memory.update`, `memory.update_by_id`, and the `memory.revision` row of a Postgres
+commit), `memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and
+hidden-text rows, and the `memory.sensitive_read` row of a key, version, history, evidence
+or chunk read or of an export. `erasure.export` reads no shadow (every export read leaves
+the reserved names out), but it reads the label columns of the memory rows it exports, so
+its row carries the entry of each `high` row there that carries a removal. A subject whose
+rows carry no label stores no `row_labels`.
+
+Every other audit row of a request or a worker pass, the transport's row of an audited op
+among them, takes the entries of the rows the request noted that its subject names. The
+memory and document builders, `memory.set`, `memory.pin` and a version delete note each
+labelled row they write. The reads that serve a request its rows note each labelled row they
+serve, a writer's own shadow row (`own_actor`) among them: the memory store's `get_by_key`,
+`get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
+pair serves (`labels.split_key`), the documents `document_pair`, `served_document` and
+`served_documents` serve, and the chunk read `knowledge.synthesize` serves. So an op that
+acts on a row it read there and writes nothing files an audit row that carries the row's
+entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with no pin, a
+repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
+`memory.change_request_decide` reject. A write's read that leaves no row out
+(`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
+The ops that read a row with no label condition note it only when the request's label
+scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
+under ClickHouse, `memory.redact`, whose scrub writes no version row,
+`knowledge.update_metadata` and `knowledge.dedup_resolve`. A note of a row the caller is
+not served would drop the caller's audit row of the call from its own list, which would
+tell it the row exists. A row is noted under its org, its target and each of its key,
+id, URI, document id and content hash, and an audit row of that org and target takes the
+entry of each noted row one of whose identifiers is a value in its subject; the transport's
+row keeps the naming fields of an op's input as sent (`audit.input_subject`). An entry so
+rides only an audit row that names its row, or a value the row shares, which lists the audit
+row to fewer readers, never to more, and a request that touches many labelled rows hides no
+other row's audit row. The versions a keyed write or delete leaves behind without serving
+them to its caller, under the other name or hidden from it (`tombstone_unannounced`, a
+document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the
+caller's own audit row of the key or address is listed as it would be with no such version.
+
+`audit.list` (and the audit section of a compliance report, which pages through it), a
+namespace snapshot's audit tail and `erasure.export` serve such a row only when the
+caller's label scope of each entry's target admits the entry, as it would admit the row
+(`label_scope.admits`), and serve no subject with `row_labels` in it. An entry that cannot
+be read serves the row to nobody, and a scope that cannot be loaded fails the call. A
+request with no caller reads the plain filter, so it is served no row whose entry names a
+shadow. A page of `audit.list` keeps its cursor when the caller is served none of its rows,
+and `erasure.export` counts the rows it serves.
+
 ### Recording the labelled rows a run read
 
 A served row adds its label to its run's record (`request_work.note_served_row`): a shadow
@@ -1455,6 +1511,12 @@ An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` arg
 (`server/transport/arg_check.py`). A client that sends a dry run to a replica that does
 not know it gets a refusal, never a real write. A read-only op still serves and reports
 the key.
+
+An audit row without `row_labels` is served to every reader of its namespace as stored. No
+release stores a labelled write before the first release after 1.4, which also writes
+`row_labels`: 1.4 ends at migration 119 and computes no label, and the upgrade from it is a
+full stop, so no 1.4 process reads an audit row that holds `row_labels`
+([rolling upgrades](rolling-upgrades.md), rule 825).
 
 Do not roll back below this release once a row carries `reach_removed` or a setting names
 a default label: an older build drops the columns from the rows it rewrites and serves

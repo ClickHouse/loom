@@ -1,8 +1,10 @@
 """The field classes a request reads unmasked: every one for an admin of the namespace,
-else those its grants list, no more than any other party of the read reads."""
+else those its grants list, and for either no more than any other party of the read
+reads."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -11,9 +13,14 @@ from server.auth import authz, field_access, reach, sharing
 from server.core import grant_cache
 from server.core.field_classes import EVERY, Held
 from server.operations.base import Role
+from tests.unit.audience_forms import FORMS, gate_reach
 from tests.unit.principals import acting_as, principal
 
 ORG, NS = "acme", "support"
+# A person reading for themselves: the audience is the person the request reads as.
+PERSON = reach.Reach(
+    org=ORG, person="u1", audience=reach.Audience("user", name="u1", sent="user:u1")
+)
 
 
 class _World:
@@ -203,3 +210,130 @@ async def test_a_public_audience_shows_no_class(world: _World) -> None:
     world.bound = reach.Reach(ORG, audience=reach.Audience("public", "", "public"))
     with acting_as(principal("viewer", subject="jdoe")):
         assert await field_access.held(ORG, NS) == Held(False, frozenset())
+
+
+# ── An admin of the namespace is one party of the read ───────────────────────
+
+
+@pytest.mark.parametrize("form", FORMS)
+async def test_an_admins_read_narrowed_to_an_audience_shows_only_what_the_audience_reads(
+    world: _World, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Fails when an admin's read narrowed to a group reads a class the grants of the
+    group's principals do not list, for any way a request names its audience."""
+    world.admin = True
+    world.collection["group:g"] = frozenset({"customer_id"})
+    auth, bound = await gate_reach(monkeypatch, "knowledge.get", form, "viewer", org=ORG)
+    assert bound.narrowed and bound.audience.sent == "group:g"
+    world.bound = bound
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"customer_id"}))
+
+
+@pytest.mark.parametrize("audience", ["group:g", "everyone", "public"])
+async def test_an_admins_read_for_a_group_everyone_or_the_public_shows_no_class_they_lack(
+    world: _World, audience: str
+) -> None:
+    """Fails when an admin's read for an audience whose grants list no class reads one."""
+    world.admin = True
+    world.bound = reach.Reach(ORG, audience=reach.parse_audience(audience))
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset())
+
+
+async def test_an_admins_read_for_a_person_shows_what_that_person_reads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin's read for another person reads a class that person's grant
+    does not list, or masks a class from a person who is an admin by grants."""
+    world.admin = True
+    world.grant("u2", "customer_id")
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"customer_id"}))
+
+        async def admin_by_grants(org: str, namespace: str, subject: str) -> Role | None:
+            return Role.ADMIN if subject == "u2" else None
+
+        monkeypatch.setattr(authz, "subject_grant_role", admin_by_grants)
+        assert await field_access.held(ORG, NS) == EVERY
+
+
+async def test_an_admins_read_through_a_bot_shows_only_what_the_bot_reads_too(
+    world: _World,
+) -> None:
+    """Fails when an admin's read run through a bot reads a class the bot's grants do not
+    list, or when the same read narrowed to an audience reads a class that only the bot's
+    grants, or only the audience's, list."""
+    world.admin = True
+    world.grant("sa:helper", "contact")
+    auth = principal("viewer", subject="jdoe", impersonated_by="sa:helper")
+    through_bot = reach.for_token(auth, ORG)
+    world.bound = through_bot
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        # Each party lists a class the other lacks, so the answer names what both read.
+        world.grant("sa:helper", "contact", "security_posture")
+        world.collection["group:g"] = frozenset({"contact", "customer_id"})
+        world.bound = dataclasses.replace(
+            through_bot, audience=reach.Audience("group", "g", "group:g")
+        )
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_a_bots_own_token_the_gate_admits_as_admin_reads_every_class(
+    world: _World,
+) -> None:
+    """Fails when a bot's own token, which the gate admits as admin, is met with the bot's
+    grants as a read run through that bot is: the token is the bot's, so it is the one
+    party of the read. The bot holds no grant of its own here."""
+    world.admin = True
+    auth = principal("viewer", subject="sa:helper")
+    world.bound = reach.for_token(auth, ORG)
+    assert world.bound.bot == "helper"  # the reach names the bot the token is
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == EVERY
+
+
+async def test_an_admin_reading_for_itself_or_as_the_reading_person_reads_every_class(
+    world: _World,
+) -> None:
+    """Fails when a request that is not narrowed masks a class from an admin: one bound
+    with no audience, and one whose audience is the person it reads as."""
+    world.admin = True
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        for bound in (reach.Reach(org=ORG), PERSON):
+            assert not bound.narrowed
+            world.bound = bound
+            assert await field_access.held(ORG, NS) == EVERY
+
+
+async def test_an_admin_acting_for_a_person_by_attribution_reads_what_that_person_reads(
+    world: _World,
+) -> None:
+    """Fails when a caller the gate admits as admin, acting for a person by attribution,
+    reads a class that person's grant does not list: every audience narrows such a read."""
+    world.admin = True
+    world.grant("u1", "contact")
+    world.bound = dataclasses.replace(PERSON, mode="attribution")
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_an_admins_narrowed_read_refuses_when_a_grant_cannot_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin's narrowed read answers without the audience's grants: a grant
+    that cannot be read refuses the read."""
+
+    async def down(org: str, subject: str) -> grant_cache.GrantMap:
+        raise ConnectionError("down")
+
+    world.admin = True
+    monkeypatch.setattr(grant_cache, "grant_map", down)
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    with (
+        acting_as(principal("viewer", subject="u1", service_account=False)),
+        pytest.raises(ConnectionError),
+    ):
+        await field_access.held(ORG, NS)

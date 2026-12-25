@@ -58,6 +58,23 @@ def test_parse_tells_an_unreadable_reply_from_one_with_no_picks() -> None:
     assert dr.parse_top('{"top": [[1e999, "s", 0.9], [1, "s", 0.9]]}', [1]) == [(1, "same", 0.9)]
 
 
+@pytest.mark.parametrize("confidence", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_a_pick_whose_confidence_is_no_finite_number_is_ignored(confidence: str) -> None:
+    """Fails when a confidence JSON reads as a float that is no finite number is kept:
+    `min(1.0, nan)` is 1.0, so the pick would lead every pick of its label. It is
+    ignored as a pick whose confidence is no number is."""
+    text = '{"top": [[1, "s", ' + confidence + '], [2, "s", 0.4], [3, "s", "high"]]}'
+    assert dr.parse_top(text, [1, 2, 3]) == [(2, "same", 0.4)]
+
+
+@pytest.mark.parametrize("number", ["1.9", "true"])
+def test_a_pick_whose_number_is_no_whole_number_is_ignored(number: str) -> None:
+    """Fails when `int` alone reads a pick's number: it cuts `1.9` to 1 and reads `true`
+    as 1, a candidate the reply did not name. A float that is whole names its candidate."""
+    text = '{"top": [[' + number + ', "s", 0.9], [2.0, "s", 0.4]]}'
+    assert dr.parse_top(text, [1, 2]) == [(2, "same", 0.4)]
+
+
 class _LLM:
     def __init__(self, text: str = "", fail: bool = False) -> None:
         self.text, self.fail, self.calls = text, fail, 0
