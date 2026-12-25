@@ -193,8 +193,9 @@ built from it is right.
   search of that head makes, each excerpt built by the search's own function from what
   a hit serves, posted straight to the endpoint in the common shape; per head the p50
   and p95 by nearest rank over at least 100 queries, pairs a second and the timeout
-  1.5 × p95 gives, as rows of the CPU profile in `docs/operations/reranker.md`. No
-  model provider and no write; `--out` holds timings and counts only.
+  1.5 × p95 gives, as rows of the CPU profile in `docs/operations/reranker.md`. Calls
+  no LLM or reranker provider; each fetch embeds its query with the deployment's
+  embedder, once per query. No write; `--out` holds timings and counts only.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,

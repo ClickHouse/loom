@@ -108,10 +108,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace d
   --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
 ```
 
-The run calls no model provider and writes nothing. It prints one table row per head in
-this page's columns, and refuses fewer than 100 queries or any failed call. Its JSON
-records the node's 1-minute load before and after the measured calls: on a `dedicated`
-row it stays near the endpoint's own cores.
+The run writes nothing and calls no LLM or reranker provider; each fetch embeds its query
+with the deployment's embedder, once per query. It prints one table row per head in this
+page's columns, and refuses fewer than 100 queries or any failed call. Its JSON records
+the `machine`, `cpu_count` and 1-minute load, before and after the measured calls, of the
+node the harness runs on. When the endpoint shares that node, the load of a `dedicated`
+row stays near the endpoint's own cores; when the endpoint runs on another node, read
+that node's load there.
 
 ## Change the default reranker
 
@@ -132,8 +135,9 @@ PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py /tmp/fused.json /tmp/re
 ```
 
 Any labelled set can be gated: a report in the shape `bench/beir_knowledge.py --out`
-writes holds `instrument`, `params`, and `queries` rows with `id`, `kind`, `cluster` and
-`metrics`. The gate exits 0 only when every class passes
+writes holds `instrument`, `params`, and `queries` rows with `id` and `metrics`, and
+optionally `kind` (the query class; otherwise the report's dataset) and `cluster`. The
+gate exits 0 only when every class passes
 ([the verdict](../benchmarks/methodology.md#the-verdict)).
 
 ## Skips and incidents

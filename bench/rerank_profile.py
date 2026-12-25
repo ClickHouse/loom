@@ -38,11 +38,14 @@ every head is checked for before the first call, and one failed call fails the r
 failed call is not a latency. Calls are not cut at the search's timeout: a call past
 60 s fails.
 
-The run writes nothing and calls no model provider: the fetch embeds each query on the
-server, and only the endpoint scores. It prints the instrument (with the 1-minute load
-before and after the measured calls, to check that a dedicated node was idle) and one
-JSON row per head; `--out` writes the same JSON, timings and counts only, never a query
-or an excerpt; `--markdown` prints the rows in the page's columns.
+The run writes nothing and calls no LLM or reranker provider: each fetch embeds its query
+with the deployment's embedder, once per query, and only the endpoint scores. It prints
+the instrument and one JSON row per head; `--out` writes the same JSON, timings and
+counts only, never a query or an excerpt; `--markdown` prints the rows in the page's
+columns. The instrument's `machine`, `cpu_count` and 1-minute load before and after the
+measured calls are those of the node the harness runs on: the load shows a dedicated
+endpoint idle only when the endpoint shares that node, so read a separate endpoint
+node's load there.
 """
 
 from __future__ import annotations
@@ -108,8 +111,9 @@ _SEARCH = "/v1/knowledge.search"
 
 @dataclass(frozen=True, slots=True)
 class Instrument:
-    """What a profile measured: the model class and node as given, and the node the run
-    read them on."""
+    """What a profile measured: the model class and node as given, and the node the
+    harness ran on (`machine`, `cpu_count`, the load), which is the endpoint's only when
+    the endpoint shares it."""
 
     model: str  # a class description, never a product name
     params_m: int
