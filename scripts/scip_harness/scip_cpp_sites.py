@@ -83,7 +83,14 @@ class CppSites:
         if argument is None:
             return None
         token = argument.child_by_field_name("type") or argument
-        while name := token.child_by_field_name("name"):
+        while True:
+            # The grammar wraps both typename and the template keyword.
+            if token.type in {"dependent_type", "dependent_name"}:
+                name = next((n for n in token.named_children if n.type != "comment"), None)
+            else:
+                name = token.child_by_field_name("name")
+            if name is None:
+                break
             token = name
         row, byte = token.start_point
         if self.encoding == 1 or self.lines[row].isascii():

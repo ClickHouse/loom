@@ -101,6 +101,9 @@ def test_cpp_utf8_replacement_character_is_valid_in_a_comment(tmp_path: Path) ->
     [
         ("auto p=&std::make_shared<Widget>", False),
         ("auto p=std::make_shared<Widget>()", True),
+        ("auto p=std::make_shared<typename DB::Widget>()", True),
+        ("auto p=std::make_shared<const typename DB::Widget>()", True),
+        ("auto p=&std::make_shared<typename DB::Widget>", False),
         ("auto p=std::make_shared<Widget<int>>()", True),
         ("auto p=&std::make_shared<Widget<int>>", False),
         ("auto p=&std::template make_shared<Widget<int>>", False),
@@ -270,3 +273,15 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         "Plain::Item::Item"
     ]
     assert result["stats"]["factory_ctor_edges"] == 3
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    ["typename Outer<T>::template Inner<U>", "typename /* type */ DB::template Inner<int>"],
+)
+def test_dependent_factory_type_uses_the_terminal_identifier(spelling: str):
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    source = f"void save(){{auto p=make_shared<{spelling}>();}}"
+    sites = CppSites([source], 1, [(1, 5, "save", "")])
+    assert sites.factory_type(1, source.index("make_shared")) == (1, source.index("Inner"))
