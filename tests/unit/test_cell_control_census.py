@@ -232,8 +232,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_apply", "INSERT INTO", "{schema}"): 1,
     },
     # `loom deployment move`: its staging copies and the target's partitions of the copied
-    # Loom tables, on the target's own ClickHouse, and the partitions and triggers of the
-    # copied Postgres tables, on the target's own Postgres; a cell refuses the move.
+    # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
+    # `loom instance absorb` pass's); a cell refuses both commands.
     "server/cli/move_ch.py": {
         ("_copy_table", "ALTER TABLE", "{quoted(target.database)}"): 1,
         ("_copy_table", "DROP TABLE IF EXISTS", "{_staged(target, staging)}"): 1,
@@ -244,6 +244,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_copy_relaid", "ALTER TABLE", "{quoted(target.database)}"): 2,
         ("_copy_relaid", "DROP TABLE IF EXISTS", "{staging}"): 1,
         ("_copy_keys", "TRUNCATE TABLE", "{target}"): 1,
+    },
+    # Its Postgres copy: the partitions and triggers of the copied Postgres tables, on the
+    # target's own Postgres.
+    "server/cli/move_pg.py": {
+        ("_add_partitions", "CREATE TABLE", "{_qualified(name)}"): 1,
+        ("_copy_table", "ALTER TABLE", "{_qualified(table.name)}"): 2,
+        # The copied tables' user triggers, off for the TRUNCATE that empties them.
+        ("_truncate", "ALTER TABLE", "{name}"): 2,
     },
     # `loom instance absorb`: its staging copy of each Loom table, the attach of the orgs'
     # rows to this deployment's table, and the delete of the rows an earlier pass attached
@@ -267,13 +275,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_copy_over", "INSERT INTO", "{move_pg._qualified(table.name)}"): 1,
         ("drop_worker_state", "DELETE FROM", "{move_pg._qualified(table)}"): 1,
     },
-    "server/cli/move_pg.py": {
-        ("_add_partitions", "CREATE TABLE", "{_qualified(name)}"): 1,
-        ("_copy_table", "ALTER TABLE", "{_qualified(table.name)}"): 2,
-        # The copied tables' user triggers, off for the TRUNCATE that empties them.
-        ("_truncate", "ALTER TABLE", "{name}"): 2,
-    },
-    # A restore's and a move's staging table, built from the target table's own DDL.
+    # A restore's, a deployment move's and an absorb's staging table, built from the target
+    # table's own DDL.
     "server/core/schema/staging_tables.py": {
         ("staging_engine_ddl", "CREATE TABLE", "{staging}"): 1,
         ("staging_ddl", "CREATE TABLE", "{staging}"): 1,

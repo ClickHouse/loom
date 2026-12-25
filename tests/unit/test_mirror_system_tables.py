@@ -98,8 +98,12 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
-    "server/core/schema/staging_tables.py::staging_ddl": "a restore's or a move's client",
-    "server/core/schema/staging_tables.py::staging_engine_ddl": "a restore's or a move's client",
+    "server/core/schema/staging_tables.py::staging_ddl": (
+        "a restore's, a deployment move's or an absorb's client"
+    ),
+    "server/core/schema/staging_tables.py::staging_engine_ddl": (
+        "a restore's, a deployment move's or an absorb's client"
+    ),
     "server/core/schema/table_rebuild.py::apply": "the migration runner's client",
     "server/core/schema/table_rebuild.py::copy_sql": (
         "the runner's twin copy, or the shared table's unpartition copy"
