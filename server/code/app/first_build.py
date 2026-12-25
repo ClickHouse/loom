@@ -12,14 +12,17 @@ first descendant is the first build that carried the change (`lower_bound`). The
 
 Verdicts: `built`, `not_yet_built` (every base in the window was checked and none descends),
 `unknown` with causes `tracker_unbound | tracker_unavailable | sha_unknown |
-candidates_exhausted`. `note` states what the view does not show: the numbered master builds
-(`pull_request_number = 0`) and docker tags (empty upstream) are not in it.
+candidates_exhausted` (bases remained unchecked: more than the ten checked, or all of them
+for a commit the mirror did not place). `note` states what the view does not show: the
+numbered master builds (`pull_request_number = 0`) and docker tags (empty upstream) are not
+in it.
 
 The subject is known only inside what the namespace's index holds (`blame.IndexedView`): the
 ledger read carries the head bound, and a commit the mirror holds outside the view is left
 as a sha the mirror lacks. A subject the ledger or the mirror holds outside it is not asked
 of the tracker either, whose runs would name it: the answer is the one for a subject no
-build names.
+build names. A commit inside it, sent with a pull request the ledger holds outside it or
+could not be read to place, is asked of the tracker without that pull request's number.
 """
 
 from __future__ import annotations
@@ -69,9 +72,15 @@ class Subject:
     # The mirror holds the commit inside the indexed head, dated or not: the bases of a
     # window can be checked against it.
     placed: bool = False
+    # The namespace has an indexed head, so `placed` is by ancestry. With nothing
+    # indexed the mirror places every commit it resolves, an unmerged change's too.
+    bounded: bool = False
     # The ledger or the mirror holds the change outside what the namespace's index
     # holds, or the ledger could not be read to place it.
     outside: bool = False
+    # The ledger holds the pull request past the indexed head, or could not be read to
+    # place it.
+    pr_outside: bool = False
     branches: list[str] = field(default_factory=list)
 
     @property
@@ -82,6 +91,19 @@ class Subject:
     def known(self) -> bool:
         return self.ledger_known or self.mirror_known
 
+    @property
+    def tracker_pr(self) -> int:
+        """The pull request whose own builds the tracker is asked for: none when the
+        ledger holds it past the indexed head or could not be read to place it."""
+        return 0 if self.pr_outside else self.pr_number
+
+    def merged(self, in_a_branch: bool) -> bool:
+        """Whether the commit is known to be merged: the ledger holds its merge, or an
+        indexed head contains it. With nothing indexed it is when a configured branch
+        contains it (`in_a_branch`)."""
+        placed = self.placed and (self.bounded or in_a_branch)
+        return bool(self.sha and (self.ledger_known or placed))
+
 
 def _naive(v: Any) -> datetime | None:
     if isinstance(v, datetime):
@@ -91,7 +113,8 @@ def _naive(v: Any) -> datetime | None:
 
 async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
     """The PR ledger's merge commit and time, by number or by sha, inside the indexed
-    head. A change the whole ledger holds and the head does not is marked `outside`."""
+    head. A change the whole ledger holds and the head does not is marked `outside`, and
+    `pr_outside` when it was asked for by its number."""
     pr = sub.pr_number
     sha = sub.sha if (not pr and len(sub.sha) == 40) else ""
     try:
@@ -101,10 +124,12 @@ async def _ledger(repo: CodeRepo, org: str, ns: str, sub: Subject) -> None:
                 org, ns, pr_number=pr, merge_sha=sha, within_head=False
             )
             sub.outside = sub.outside or bool(later)
+            sub.pr_outside = bool(pr and later)
     except Exception as e:  # noqa: BLE001 — the mirror is the other witness
         degradations.partial("code_index", "merge_ledger_unread", e)
         logger.info("first_build: ledger read failed (%s)", e)
         sub.outside = True  # not placed: only the mirror can make it known
+        sub.pr_outside = bool(pr)
         return
     if not row:
         return
@@ -135,6 +160,7 @@ async def _mirror(git_dir: str, sub: Subject, view: IndexedView) -> None:
         sub.outside = True
         return
     sub.sha, sub.placed = parts[0], True
+    sub.bounded = bool(await view.head())
     when = unix_time(parts[1]) if len(parts) > 1 else None
     if when is not None:
         sub.mirror_known = True
@@ -182,6 +208,17 @@ async def _first_carrier(
     return None, checked, len(candidates) > fb.MAX_CANDIDATES
 
 
+async def _descend(
+    git_dir: str, sub: Subject, candidates: list[fb.BaseCandidate]
+) -> tuple[fb.BaseCandidate | None, int, bool]:
+    """`_first_carrier` for a commit the mirror placed. No base is checked against one it
+    did not place, so every base remains unchecked."""
+    if not (sub.sha and sub.placed):
+        return None, 0, True
+    with code_span("first_build.descend", seeds=len(candidates)):
+        return await _first_carrier(git_dir, sub.sha, candidates)
+
+
 async def _tracker_reads(
     source: Any, org: str, tracker_ns: str, sub: Subject
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
@@ -195,7 +232,7 @@ async def _tracker_reads(
 
     try:
         naming, after = await asyncio.gather(
-            source.builds_naming(org, tracker_ns, sub.sha, sub.pr_number), _after()
+            source.builds_naming(org, tracker_ns, sub.sha, sub.tracker_pr), _after()
         )
     except TrackerUnavailable as e:
         logger.info("first_build: qa unavailable (%s)", e)
@@ -233,13 +270,13 @@ async def handle_code_first_build(input: Any) -> Any:
     elif source is not None and (sub.sha or sub.pr_number):
         with code_span("first_build.qa"):
             naming, after, qa_ok = await _tracker_reads(source, org, tracker_ns, sub)
-    named, own = fb.split_named(naming, sub.sha, sub.pr_number)
+    named, own = fb.split_named(naming, sub.sha, sub.tracker_pr)
     candidates = fb.candidates_of(after)
+    contained, nearest = fb.nearest_namespace(sub.branches, siblings, ns)
     carrier: fb.BaseCandidate | None = None
     checked, exhausted = 0, False
-    if qa_ok and not named and sub.sha and sub.placed and candidates:
-        with code_span("first_build.descend", seeds=len(candidates)):
-            carrier, checked, exhausted = await _first_carrier(git_dir, sub.sha, candidates)
+    if qa_ok and not named and candidates:
+        carrier, checked, exhausted = await _descend(git_dir, sub, candidates)
     verdict, causes, epistemic = fb.verdict_of(
         qa_ok=qa_ok,
         subject_known=sub.known or bool(named or own),
@@ -248,7 +285,7 @@ async def handle_code_first_build(input: Any) -> Any:
         carrier=carrier,
         checked=checked,
         exhausted=exhausted,
-        merge_known=bool(sub.sha and (sub.ledger_known or sub.placed)),
+        merge_known=sub.merged(bool(contained)),
     )
     if not tracker_ns and "tracker_unavailable" in causes:
         causes = ["tracker_unbound" if c == "tracker_unavailable" else c for c in causes]
@@ -258,7 +295,6 @@ async def handle_code_first_build(input: Any) -> Any:
     if first is None and own and verdict == fb.BUILT:
         first = own[0]
     later = fb.later_builds(candidates, first) if first is not None else 0
-    contained, nearest = fb.nearest_namespace(sub.branches, siblings, ns)
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,

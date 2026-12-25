@@ -401,6 +401,28 @@ async def test_all_bases_checked_and_stale_is_not_yet_built_but_a_cut_list_is_un
 
 
 @pytest.mark.asyncio
+async def test_a_commit_the_mirror_lacks_is_not_unbuilt_while_bases_stand_unchecked(wired) -> None:
+    """Fails when a commit the ledger holds and the mirror does not is answered
+    `not_yet_built` over a window that holds runs: no base was checked against it. A
+    window with no run leaves nothing unchecked."""
+    _, git, src, _ = wired
+    del git.commits[MERGE]
+    src.after = [_agg(NEXT, 30, 5)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=118706)
+    )
+    assert out.sha == MERGE and out.ledger_known and not out.mirror_known
+    assert (out.verdict, out.causes) == ("unknown", ["candidates_exhausted"])
+    assert (out.candidates_checked, out.candidates_total) == (0, 1)
+    assert not any(c[0] == "is-ancestor" for c in git.calls)
+    src.after = []
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=118706)
+    )
+    assert (out.verdict, out.causes, out.epistemic) == ("not_yet_built", [], "exact")
+
+
+@pytest.mark.asyncio
 async def test_an_unmerged_pr_answers_with_its_own_head_builds(wired) -> None:
     repo, git, src, _ = wired
     src.naming = [_row(HEAD, STALE, 119986, -60), _row("e" * 40, STALE, 119986, -30)]
@@ -481,6 +503,9 @@ async def test_a_commit_with_no_unix_time_and_no_ledger_row_is_a_sha_nobody_date
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=sha))
     assert (out.verdict, out.causes, out.candidates_checked) == ("unknown", ["sha_unknown"], 0)
     assert out.sha == MERGE and not out.ledger_known and not out.mirror_known
+    # The mirror placed the commit, so it names the branches that hold it.
+    assert out.containing_branches == ["master"]
+    assert out.containing_namespaces == [NS] and out.nearest_namespace == NS
     assert [c[0] for c in src.calls] == ["naming"], "no window without a time"
 
 
@@ -490,7 +515,8 @@ async def test_a_commit_of_the_indexed_head_is_merged_whatever_its_time(wired, w
     """Fails when a commit counts as merged only once the mirror dates it: one the
     indexed head holds, asked with a pull request the ledger lacks and answered by that
     pull request's own builds, would be called unmerged when its time is no Unix time."""
-    _, git, src, _ = wired
+    repo, git, src, _ = wired
+    repo.heads = {NS: NEXT}
     git.commits[MERGE] = (when, ["master"])
     src.naming = [_row(HEAD, STALE, 119986, -60)]
     out = await h.handle_code_first_build(
@@ -498,6 +524,72 @@ async def test_a_commit_of_the_indexed_head_is_merged_whatever_its_time(wired, w
     )
     assert (out.verdict, out.causes, out.epistemic) == ("built", [], "exact")
     assert out.first_build["kind"] == "own" and not out.ledger_known
+    assert ("is-ancestor", MERGE, NEXT) in git.calls, "placed by the head's ancestry"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("branches", "causes"),
+    [
+        pytest.param([], ["pr_not_merged"], id="no branch"),
+        pytest.param(["some-branch"], ["pr_not_merged"], id="a branch nothing indexes"),
+        pytest.param(["master"], [], id="a configured branch"),
+    ],
+)
+async def test_with_nothing_indexed_a_commit_is_merged_only_in_a_configured_branch(
+    wired, branches, causes
+) -> None:
+    """Fails when a namespace with nothing indexed, which places every commit the mirror
+    resolves, calls a commit of no configured branch merged: asked with a pull request
+    the ledger lacks and answered by that pull request's own builds, it would carry no
+    `pr_not_merged`."""
+    _, git, src, _ = wired
+    git.commits[HEAD] = (1789470419, branches)
+    src.naming = [_row("e" * 40, STALE, 119986, -60)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, sha=HEAD, pr_number=119986)
+    )
+    assert (out.verdict, out.causes, out.epistemic) == ("built", causes, "exact")
+    assert out.first_build["kind"] == "own" and out.mirror_known and not out.ledger_known
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger", ["past the head", "unread"])
+async def test_a_pull_request_the_ledger_does_not_place_lends_a_commit_no_builds(
+    wired, monkeypatch, ledger
+) -> None:
+    """Fails when a commit the indexed head holds, sent with a pull request the ledger
+    holds past that head or could not be read to place, is answered by that pull
+    request's own builds: the tracker is asked for the runs that name the commit alone,
+    and the answer still names the pull request it was asked with."""
+    repo, _git, src, _ = wired
+    repo.heads = {NS: MERGE}
+    repo.later[118800] = {"pr_number": 118800, "merge_sha": NEXT.encode(), "merged_at": T0}
+    if ledger == "unread":
+
+        async def _unread(org, ns, **kw):
+            raise RuntimeError("ledger read failed")
+
+        monkeypatch.setattr(repo, "pr_merge_facts", _unread)
+    src.naming = [_row(NEXT, MERGE, 118800, 30)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE, pr_number=118800)
+    )
+    assert ("naming", (STALE, 0)) in src.calls
+    assert (out.verdict, out.causes) == ("not_yet_built", [])
+    assert out.first_build == {} and out.own_builds == []
+    assert out.sha == STALE and out.pr_number == 118800 and out.mirror_known
+
+
+@pytest.mark.asyncio
+async def test_a_zero_padded_commit_time_dates_the_commit_by_its_value(wired) -> None:
+    """Fails when the op reads the mirror's commit time by its text: a time git wrote
+    with a leading zero would date the commit differently, or not at all."""
+    _, git, _src, _ = wired
+    plain = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE))
+    git.commits[STALE] = ("01789460000", ["master"])
+    padded = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE))
+    assert padded.mirror_known and padded.commit_time == plain.commit_time != ""
 
 
 @pytest.mark.asyncio
