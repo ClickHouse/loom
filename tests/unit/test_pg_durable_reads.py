@@ -175,7 +175,7 @@ _CALLERS = {
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
     "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
-    "not serve, and dates and classes the rest, for the hit and its trace row; sends nothing",
+    "not serve, and dates and classes the rest for the hit; sends nothing",
     "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
     "against; sends nothing",
     "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
