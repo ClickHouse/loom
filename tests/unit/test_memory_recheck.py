@@ -909,6 +909,7 @@ def test_a_merged_row_is_due_when_its_first_source_is_at_the_shortest_cadence() 
             version=1,
             now=_T0,
             sensitivity="",
+            label=None,
         )
 
     row = merged(
