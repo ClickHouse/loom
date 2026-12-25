@@ -452,7 +452,7 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
         metrics_gauges, "set_pass_count", lambda gauge, n: published.append((gauge, n))
     )
     with caplog.at_level(logging.INFO, logger=decision_cascade.log.name):
-        await decision_cascade._owners_gauge(["o", "p"], math.inf)
+        await decision_cascade._owners_gauge(["o", "p"], {}, math.inf)
     assert published == [(metrics_gauges.DECISION_OWNERS_INACTIVE, 10)]
     assert caplog.messages[-1].endswith(": o/n 3, p/n 3, o/m 2 and 1 more")
 
@@ -479,7 +479,7 @@ async def test_a_gauge_read_that_fails_is_noted_and_publishes_nothing(
     published: list[int] = []
     monkeypatch.setattr(metrics_gauges, "set_pass_count", lambda gauge, n: published.append(n))
     with pass_context.ensure_pass(decision_cascade.WORKER) as ctx:
-        await decision_cascade._owners_gauge(["o"], math.inf)
+        await decision_cascade._owners_gauge(["o"], {}, math.inf)
     assert ([f[0] for f in ctx.failures], published, ctx.public_counts) == (
         ["owners_inactive"],
         [],
@@ -509,8 +509,12 @@ async def test_a_capped_directory_counts_a_floor_that_is_published_and_no_failur
     published: list[int] = []
     monkeypatch.setattr(metrics_gauges, "set_pass_count", lambda gauge, n: published.append(n))
     with pass_context.ensure_pass(decision_cascade.WORKER) as ctx:
-        await decision_cascade._owners_gauge(["o"], math.inf)
-    assert (ctx.failures, published, ctx.public_counts) == ([], [2], {"owners_capped_orgs": 1})
+        await decision_cascade._owners_gauge(["o"], {}, math.inf)
+    assert (ctx.failures, published, ctx.public_counts) == (
+        [],
+        [2],
+        {"owners_capped_orgs": 1, "owners_unread_orgs": 0},
+    )
 
 
 @needs_clickhouse

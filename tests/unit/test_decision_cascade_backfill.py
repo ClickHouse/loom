@@ -102,6 +102,7 @@ class _World:
         self.gauge_cost = 0.0  # the clock time each org's read takes
         self.owners: list[int] = []  # each owners gauge published
         self.capped: set[str] = set()  # the orgs whose owners count is a floor
+        self.waiting = {"n1": 2}  # each org's aged open decisions by namespace
         self.stored_first: list[bool] = []  # whether the cursor was stored before each read
         self.leg_answers: dict[str, Any] = {}
         self.leg_cost = 0.0
@@ -202,7 +203,7 @@ class _World:
             self.stored_first.append(ctx is not None and "namespaces" in ctx.public_counts)
             self.gauged.append(org)
             self.clock.mono += self.gauge_cost
-            return {"n1": 2}, org in self.capped
+            return dict(self.waiting), org in self.capped
 
         def published(gauge: str, n: int) -> None:
             if gauge == dc.metrics_gauges.DECISION_OWNERS_INACTIVE:
@@ -503,7 +504,12 @@ async def test_a_pass_runs_inside_its_record_and_declares_public_counts(
     out, ctx = await world.run()
     assert recorded == ["decision_cascade"]
     assert out == {"backfilled": 1, "namespaces": 1}
-    assert ctx.public_counts == {"backfilled": 1, "namespaces": 1, "owners_capped_orgs": 0}
+    assert ctx.public_counts == {
+        "backfilled": 1,
+        "namespaces": 1,
+        "owners_capped_orgs": 0,
+        "owners_unread_orgs": 0,
+    }
     world.refused = None
     out, ctx = await world.run()
     assert out == {"idle": "cell_gate"} and ctx.idle
@@ -567,13 +573,37 @@ async def test_a_capped_owners_count_publishes_its_floor_and_fails_no_leg(
     assert streak == 0
 
 
-async def test_a_pass_out_of_time_publishes_no_owners_gauge(world: _World) -> None:
-    """Fails when the gauge reads an org past its share of the pass's deadline, or
-    publishes the smaller count of the orgs it read."""
+async def test_a_pass_out_of_time_publishes_its_floor_and_the_next_reads_on_from_it(
+    world: _World,
+) -> None:
+    """Fails when the gauge reads an org past its share of the pass's deadline, drops the
+    count of the orgs it read, leaves the orgs it did not read uncounted on the pass, or
+    starts the next pass at the first org again, so the later orgs are never read."""
     world.discovered = [("o", "n1"), ("p", "n1")]
     world.gauge_cost = dc.OWNERS_STOP_SHARE * world.deadline + 1
-    await world.run()
-    assert (world.gauged, world.owners) == (["o"], [])
+    _out, ctx = await world.run()
+    assert (world.gauged, world.owners, ctx.public_counts["owners_unread_orgs"]) == (["o"], [2], 1)
+    assert json.loads(ctx.cursor)["owners_after"] == "o"
+    world.clock.mono = 0.0
+    _out, ctx = await world.run(ctx.cursor)
+    assert (world.gauged, world.owners) == (["o", "p"], [2, 2])
+    world.clock.mono, world.gauge_cost = 0.0, 0.0
+    _out, ctx = await world.run(ctx.cursor)
+    assert (world.gauged[2:], world.owners[2:]) == (["o", "p"], [4])
+    assert "owners_after" not in json.loads(ctx.cursor)
+    assert ctx.public_counts["owners_unread_orgs"] == 0
+
+
+async def test_a_pass_out_of_time_that_read_none_waiting_publishes_nothing(
+    world: _World,
+) -> None:
+    """Fails when a pass that ran out of time before every org was read publishes 0, which
+    says that the orgs it did not read hold no decision whose owner left."""
+    world.discovered = [("o", "n1"), ("p", "n1")]
+    world.waiting = {}
+    world.gauge_cost = dc.OWNERS_STOP_SHARE * world.deadline + 1
+    _out, ctx = await world.run()
+    assert (world.gauged, world.owners, ctx.public_counts["owners_unread_orgs"]) == (["o"], [], 1)
 
 
 async def test_a_pass_whose_ring_was_cut_still_publishes_the_owners_gauge(
