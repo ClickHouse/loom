@@ -319,11 +319,11 @@ class DecisionClient:
         kind of source; `source` one source's items; `source_uri` one item; `memory_key`
         one decision. `has_check_flags` and `needs_evidence` keep the rows with (True) or
         without (False) words to check or a request for evidence; `participant_mine`
-        keeps the items you took part in. `window_days` (0: every date) bounds when each
-        decision was said. `marked_wrong` lists the decisions whose mark stands instead,
-        newest mark first, filtered by `origin` or `memory_key` only. `include_quotes`
-        serves each row's other supporting quotes. Pass the answer's `next_cursor` back
-        with the same filters for the next page.
+        keeps the items you took part in and the decisions you confirmed. `window_days`
+        (0: every date) bounds when each decision was said. `marked_wrong` lists the
+        decisions whose mark stands instead, newest mark first, filtered by `origin` or
+        `memory_key` only. `include_quotes` serves each row's other supporting quotes.
+        Pass the answer's `next_cursor` back with the same filters for the next page.
 
         Returns {rows, total, participant_items, older_total, next_cursor, degraded};
         each row has the decision's memory_id, content_sha256 (what `review` names),

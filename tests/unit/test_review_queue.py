@@ -354,6 +354,8 @@ class _Queue:
                 item_time=e.item_time,
                 has_flags=bool(e.check_flags),
                 caller_item=caller_item,
+                kinds=("unconfirmed",),
+                agent=EXTRACTOR_AGENT,
             )
         )
         emails = (ANA,) if caller_item else ()
@@ -388,6 +390,7 @@ def _filters(**over: Any) -> store.QueueFilters:
     base: dict[str, Any] = {
         "origins": ("meeting", "chat"),
         "since": None,
+        "kinds": ("unconfirmed",),
         "source": "",
         "source_uri": "",
         "memory_key": "",
@@ -485,16 +488,18 @@ def test_the_page_statement_groups_every_kind_by_decision() -> None:
     )
     assert none["owner_tags"] == []
     assert "owner_tags" not in store.queue_keys_params(
-        "o", NS, _filters(kinds=("owner_inactive",)), aliases=(), after=None, limit=1
+        "o", NS, _filters(kinds=("owner_inactive",)), aliases=(), caller="", after=None, limit=1
     )
 
 
 def test_the_page_parameters_bind_the_privacy_causes_and_the_window() -> None:
-    p = store.queue_keys_params("o", NS, _filters(), aliases=(), after=None, limit=20)
+    p = store.queue_keys_params("o", NS, _filters(), aliases=(), caller="", after=None, limit=20)
     assert p["privacy"] == list(PRIVACY_CAUSES)
     assert (p["all"], p["aliases"], p["limit_plus_one"]) == (1, [""], 21)
     since = NOW - timedelta(days=30)
-    p = store.queue_keys_params("o", NS, _filters(since=since), aliases=(ANA,), after=None, limit=1)
+    p = store.queue_keys_params(
+        "o", NS, _filters(since=since), aliases=(ANA,), caller="", after=None, limit=1
+    )
     assert (p["all"], p["since"], p["aliases"]) == (0, since, [ANA])
 
 
@@ -515,7 +520,7 @@ def test_each_filter_binds_its_condition(over: dict[str, Any], fragment: str, ti
     sql = _page_sql(f, after=False)
     assert sql.count(fragment) == times, sql
     assert fragment not in _page_sql(_filters(), after=False)
-    params = store.queue_keys_params("o", NS, f, aliases=(), after=None, limit=20)
+    params = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
     for name in ("source_uri", "memory_key", "source"):
         assert (name in params) == bool(over.get(name)), name
 
@@ -526,7 +531,7 @@ def test_a_later_page_reads_after_its_position() -> None:
     assert "mid > {cm:String}" in sql
     at = NOW - timedelta(days=2)
     params = store.queue_keys_params(
-        "o", NS, _filters(), aliases=(), after=(at, "decision:2", "m2"), limit=20
+        "o", NS, _filters(), aliases=(), caller="", after=(at, "decision:2", "m2"), limit=20
     )
     assert (params["ct"], params["ck"], params["cm"]) == (at, "decision:2", "m2")
 

@@ -1352,7 +1352,8 @@ entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's o
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
 `label` the owner's name as its record quotes it. `open_count` is absent from every other
-kind's entry. The kind's `total` counts the entries, one per person, and `capped` says
+kind's entry. `loom worklist` names `loom review list --kind owner_inactive`, which lists
+every open decision whose owner left. The kind's `total` counts the entries, one per person, and `capped` says
 that the directory held more deactivated people than one read takes (10,000).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader

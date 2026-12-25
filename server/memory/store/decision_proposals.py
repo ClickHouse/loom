@@ -168,12 +168,13 @@ async def insert(org: str, proposal: Proposal, *, ch: _CHClient | None = None) -
     await (ch or _default_client()).insert(TABLE, [row], settings=committed_insert_settings())
 
 
-# A state change by a reviewer (`by` set) also names them and when they decided.
+# A reviewer's accept or decline (`decided` set) also stamps when it was decided. Who
+# decided is never stored here: a proposal is mined text, and the reviewer's act lives in
+# the decision's review record and the audit row, which an erasure of the reviewer reaches.
 _SET_COLUMNS: Final = ", ".join(
     {
         "state": "{state:String}",
-        "decided_by": "if({by:String} = '', decided_by, {by:String})",
-        "decided_at": "if({by:String} = '', decided_at, now64(3, 'UTC'))",
+        "decided_at": "if({decided:UInt8}, now64(3, 'UTC'), decided_at)",
         "version": "version + 1",
     }.get(c, c)
     for c in COLUMNS
@@ -196,11 +197,11 @@ _STATE_BACK: Final = """SELECT state, version FROM loom.decision_proposals FINAL
 
 
 async def set_state(
-    org: str, proposal: Proposal, state: str, *, by: str = "", ch: _CHClient | None = None
+    org: str, proposal: Proposal, state: str, *, decided: bool = False, ch: _CHClient | None = None
 ) -> bool:
     """Rewrite the proposal's stored row with `state` at its read version + 1, only while
-    it is still at that version, naming the reviewer `by` and the time when one decided it;
-    whether it landed, read back."""
+    it is still at that version, with the time a reviewer `decided` it; whether it landed,
+    read back."""
     namespace, agent, user_id, session_id, memory_key = proposal.key
     params = {
         "org": org,
@@ -212,7 +213,7 @@ async def set_state(
         "pid": proposal.proposal_id,
         "ver": proposal.version,
         "state": state,
-        "by": by,
+        "decided": int(decided),
     }
     client = ch or _default_client()
     with own_write_reads():

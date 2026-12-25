@@ -208,7 +208,7 @@ KIND_RECORD_HISTORY_PER_WRITER = 200
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
-  identity_agent, user_id, session_id,
+  identity_agent, user_id, session_id, version,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
@@ -473,6 +473,9 @@ class DecisionRecord(NamedTuple):
     # When the decision took effect, as its writer stated it (a mined meeting decision:
     # when its outcome was said); None when no time was stated.
     valid_at: datetime | None = None
+    # The record row's stored version, which an in-place rewrite of it is conditioned on
+    # (`RecordChange.read_version`); 0 from a read that does not take it.
+    version: int = 0
 
     @property
     def made_at(self) -> datetime:
@@ -903,8 +906,8 @@ async def active_decision_records(
     *,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, the keys bound a slice at a time; under
-    Postgres the keys' heads."""
+    """The active decision records under `keys`, each with its stored version, the keys
+    bound a slice at a time; under Postgres the keys' heads."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -927,6 +930,7 @@ async def active_decision_records(
             r["rid"],
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
             r["valid_at"],
+            int(r["version"]),
         )
         for r in rows
     ]

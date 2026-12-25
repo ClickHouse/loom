@@ -33,7 +33,7 @@ from pydantic import BaseModel
 
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, utc_now
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -60,7 +60,7 @@ from server.memory.app.provenance import deciding_actor
 from server.memory.app.use_guidance import guidance_source_states
 from server.memory.domain import memory_stage, trust
 from server.memory.domain.decision_people import People, read_people
-from server.memory.domain.decision_schema import OWNER_TAG
+from server.memory.domain.decision_schema import OWNER_TAG, outcome_open
 from server.memory.domain.decision_versions import said_order
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.lineage import (
@@ -100,7 +100,7 @@ from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guid
 from server.memory.store import MemoryRow, decision_proposals, decision_reviews, decision_sources
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.reads import guidance_heads
-from server.memory.store.records import active_decision_records
+from server.memory.store.records import DecisionRecord, active_decision_records
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.base import Role
@@ -724,13 +724,23 @@ async def trust_fields(
 
 
 class ActiveRecord(NamedTuple):
-    """A decision's active record, its writer's: its id, its fields and its people fields
-    as `read_people` serves them."""
+    """A decision's active record, its writer's: its id, its fields, its people fields as
+    `read_people` serves them, and its stored version."""
 
     record_id: str
     record: dict[str, Any]
     people: People
     writer_agent: str
+    version: int
+
+    @classmethod
+    def of(cls, rec: DecisionRecord) -> ActiveRecord:
+        """The active record `rec` as read."""
+        fields = parse_record_json(rec.record_json)
+        agent = rec.identity[0]
+        return cls(
+            str(rec.record_id), fields, read_people(fields, writer_agent=agent), agent, rec.version
+        )
 
 
 async def _people_round(
@@ -763,10 +773,7 @@ async def _people_round(
         for rec in records:
             mid = by_ns[ns].get((*rec.identity, rec.memory_key))
             if mid is not None:
-                fields = parse_record_json(rec.record_json)
-                agent = rec.identity[0]
-                people = read_people(fields, writer_agent=agent)
-                out[mid] = ActiveRecord(str(rec.record_id), fields, people, agent)
+                out[mid] = ActiveRecord.of(rec)
     return out
 
 
@@ -912,14 +919,17 @@ async def _set_revisions(
 
 async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
     """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
-    decision whose owner's account was deactivated or removed: a row carrying an owner tag
-    of a departed person's key. The directory is read only when a row carries an owner tag;
-    a read that fails answers none, named in `degraded`."""
-    owned = {
-        str(_field(r, "memory_id")): set(_field(r, "tags") or ())
-        for r in rows
-        if any(str(t).startswith(OWNER_TAG) for t in _field(r, "tags") or ())
-    }
+    decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
+    removed: a row carrying an owner tag of a departed person's key, as the queue's
+    `owner_inactive` kind lists it. The directory is read only when an open row carries an
+    owner tag; a read that fails answers none, named in `degraded`."""
+    now = utc_now()
+    owned: dict[str, set[str]] = {}
+    for r in rows:
+        tags = {str(t) for t in _field(r, "tags") or ()}
+        expires = as_aware_utc(_field(r, "expires_at"))
+        if any(t.startswith(OWNER_TAG) for t in tags) and outcome_open(tags, expires, now):
+            owned[str(_field(r, "memory_id"))] = tags
     if not owned:
         return set()
     try:

@@ -567,6 +567,8 @@ def _decision_key(n: int, origin: str = "meeting") -> review_queue_store.QueueKe
         item_time=(AT + timedelta(minutes=n)).replace(tzinfo=UTC),
         has_flags=False,
         caller_item=False,
+        kinds=("unconfirmed",),
+        agent=EXTRACTOR_AGENT,
     )
 
 

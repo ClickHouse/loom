@@ -450,7 +450,8 @@ class DecisionReviewQueueInput(ReplyChars, AudienceInput):
     # true: only decisions a steward asked evidence for; false: only those without.
     needs_evidence: bool | None = None
     # Only decisions mined from an item whose recorded emails of the people in it include
-    # one of your verified emails or verified aliases.
+    # one of your verified emails or verified aliases, and those you confirmed or
+    # corrected and did not withdraw.
     participant_mine: bool = False
     # Days back from now by when each decision was said: an unconfirmed decision's item
     # time, a proposed revision's statement, a people lead's version (0 lists every one;

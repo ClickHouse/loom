@@ -15,7 +15,7 @@ revision, or withdraw your confirmation or mark.
   loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
       --outcome "Keep the in-process cache at 80 MB" --sha256 <content_sha256> --apply
   loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
-      --owner "Ana Diaz" --due 2026-12-01 --sha256 <content_sha256> --apply
+      --owner "Ana Diaz" --due 2026-12-01 --clear decision-maker --sha256 <content_sha256> --apply
   loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
       --reason "Not decided in this meeting" --sha256 <content_sha256> --apply
   loom review accept 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng \\
@@ -24,21 +24,25 @@ revision, or withdraw your confirmation or mark.
       --revision <proposed_revision_id> --apply
 
 `list` sends decision.review_queue and prints a block per decision, newest said first.
-Its first line holds six fields separated by two spaces: the memory_id, what the decision
-waits for, the origin, the item's title and date, the speaker with where in the
-recording, and the open check flags; an empty field prints `-`, and so do a sensitive
-decision's check flags. What it waits for is one or more of `revision proposed` (a later
-statement changed a decision a person confirmed), `unconfirmed` (no person confirmed a
-mined decision), `people unconfirmed` (no person confirmed its owner or decision maker)
-and `owner left`. The second line, indented, holds the outcome, or for a sensitive
-decision the `show` command that reads it. A decision whose people wait adds a line with
-its owner, decision maker and due date; a proposed revision adds its id, its source and
-one line per field it changes, `field: current -> proposed` (for a sensitive decision,
-the changed fields' names only). `--kind K` lists one of proposed_revision, unconfirmed,
-people_lead or owner_inactive (the open decisions whose owner left, at every date); the
-list holds the first three without it. `--origin` keeps the decisions mined from one kind
-of source: meeting, chat, email, issue or document; without it the list also holds
-recorded decisions. `--mine` keeps the items you took part in; `--window-days D`
+Its first line holds seven fields separated by two spaces: the memory_id, the
+confirmation state, the origin, the item's title and date, the speaker with where in the
+recording, the open check flags, and what the decision waits for; an empty field prints
+`-`, and so do a sensitive decision's check flags. What it waits for is one or more of
+`proposed revision` (a later statement changed a decision a person confirmed),
+`unconfirmed` (no person confirmed a mined decision), `people lead` (no person confirmed
+its owner or decision maker) and `owner left`. The second line, indented, holds the
+outcome, or for a sensitive decision the `show` command that reads it. A decision whose
+people wait adds a line with its decision maker, owner and due date and how each is
+known; a proposed revision adds its id, its source and when it was said, then one line
+per field it changes, `field: current -> proposed` (for a sensitive decision, the changed
+fields' names only), and for one proposed before the decision changed again what to do.
+`--kind K` lists one of proposed_revision, unconfirmed, people_lead or owner_inactive
+(the open decisions whose owner left, at every date); the list holds the first three
+without it, and after its rows one line per person who left owning open decisions of the
+namespace, with the command that lists them. `--origin` keeps the decisions mined from
+one kind of source: meeting, chat, email, issue or document; without it, and without
+`--source` or `--source-uri`, the list also holds recorded decisions. `--mine` keeps the
+decisions from items you took part in and those you confirmed; `--window-days D`
 (default 30) bounds when each decision was said and `--all-dates` lists every date;
 `--source-uri` keeps one item, `--key` one decision. `--marked-wrong` lists the decisions
 whose mark stands instead, newest mark first, at every date. The content_sha256 a review
@@ -46,8 +50,8 @@ names is printed by `show` and in `--json` only. When more rows wait, the last l
 the command for the next page.
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, what it waits
-for, its owner, decision maker and due date with how each is known, the quote with its
-speaker, offset and UTC time, its confirmation, one `Check …` line for each word of a
+for, the quote with its speaker, offset and UTC time, its decision maker, owner and due
+date with how each is known, its confirmation, one `Check …` line for each word of a
 meeting decision no person checked yet (where to listen in which recording file, as the
 server serves it), its proposed revision (its id, source, changes and quotes), and the
 full content_sha256. `--save FILE` writes {memory_id, namespace, content_sha256}.
@@ -71,26 +75,30 @@ the decision was mined from confirms with read access.
 
 `correct` writes the outcome, reasoning, alternatives (--alternative once per
 alternative), owner, due date or decision maker you give as the decision's new version
-and confirms it; an empty --owner, --due or --decision-maker clears it, and its category
-and scenario stay. `reject` marks it wrong: it leaves search and is not mined again from
-its quote; the reason is kept on the review record only. `accept` makes the proposed
-revision --revision the current version, confirmed as written; `decline` drops it and
-leaves the decision as it is. A revision proposed before the decision changed again can
-only be declined. Writers of the namespace correct, mark wrong, accept and decline;
-marking wrong a decision another person confirmed or edited, or a pinned one, needs a
-namespace admin. `correct`, `reject` and `accept` take the hash as `confirm` does, and at
-a terminal may leave it out the same way: the command prints the decision with its full
-content_sha256 and asks. `withdraw` also undoes your own mark, which reopens the
-decision; a namespace admin's withdraw reopens a decision another person marked wrong.
+and confirms it as written; --clear owner, due or decision-maker clears one, and its
+category and scenario stay. Loom then stops changing it from its sources: a later change
+waits as a proposed revision. An owner or decision maker you give is stored as a name,
+not linked to a person, and the command prints each one it sent as stored. `reject`
+marks it wrong: it leaves search and is not mined again from its quote; the reason is
+kept on the review record only. `accept` makes the proposed revision --revision the
+current version, confirmed as written; `decline` drops it and leaves the decision as it
+is. A revision proposed before the decision changed again can only be declined. Writers
+of the namespace correct, mark wrong, accept and decline; marking wrong a decision
+another person confirmed or edited, or a pinned one, needs a namespace admin. `correct`,
+`reject` and `accept` take the hash as `confirm` does, and at a terminal may leave it out
+the same way: the command prints the decision with its full content_sha256 and asks.
+`withdraw` also undoes your own mark, which reopens the decision; a namespace admin's
+withdraw reopens a decision another person marked wrong.
 
 Exit codes of `list`: 0 for a list printed, empty or not; 2 when the server refused the
 read or could not be reached. Of `show`: 0 for a decision printed, 1 when no decision
 with that id can be read, 2 when the server refused the read or could not be reached. Of
 `confirm`, `correct`, `reject`, `accept`, `decline` and `withdraw`: 0 for a review sent,
 or without --apply its arguments printed; 1 when the server answered the review with an
-error, nothing was sent, no decision with that id can be read at a terminal, or --from
-FILE holds no hash; 2 when the server refused the read or could not be reached, or a
-review naming a hash is sent off a terminal without one.
+error (its sentence printed, a stale revision's or a rollout's among them), nothing was
+sent, no decision with that id can be read at a terminal, or --from FILE holds no hash;
+2 when the server refused the read or could not be reached, a review naming a hash is
+sent off a terminal without one, or `correct` both sets and clears a field.
 """
 
 from __future__ import annotations
@@ -128,45 +136,64 @@ REVISED = ("accept", "decline")
 # decision.review_queue's origins and kinds.
 ORIGINS = ("meeting", "chat", "email", "issue", "document")
 KINDS = ("proposed_revision", "unconfirmed", "people_lead", "owner_inactive")
-# The people fields `correct` takes, by flag.
+# The people fields `correct` takes, by flag, and those `--clear` names.
 PEOPLE_FIELDS = ("owner", "due", "decision_maker")
+CLEARABLE = ("owner", "due", "decision-maker")
+# The worklist entries of the people who left owning open decisions, which the default
+# list prints after its rows.
+WORKLIST = "namespace.worklist"
+OWNER_INACTIVE = "decision_owner_inactive"
+OWNERS_UNREAD = "who left owning open decisions could not be read"
 _YES = ("y", "yes")
 NOTHING_SENT = "Nothing was sent."
 WITHDRAWN = "Confirmation withdrawn. The decision's text stays as it is."
-DECLINED = "Revision declined. The decision stays as it is."
+ACCEPTED = "Accepted: the decision now reads as proposed."
+DECLINED = "Declined: the decision stays as it is."
 REOPENED_TEXT = "Decision reopened."
 REOPENED_AS_ADMIN = "Decision reopened as namespace admin."
 UNREAD_FIELD = "(could not be read)"
 # Where a decision came from, as the dashboard's origin badge words it.
 ORIGIN_WORDS: Mapping[str, str] = {
     "meeting": "From a meeting transcript",
-    "chat": "From Slack",
+    "chat": "From a chat conversation",
     "email": "From an email thread",
-    "issue": "From an issue thread",
+    "issue": "From an issue",
     "document": "From a document",
     "recorded": "Recorded",
 }
+# A proposed revision's source when its title is not served, by its origin.
+FROM_WORDS: Mapping[str, str] = {
+    "meeting": "from a meeting",
+    "chat": "from a chat conversation",
+    "email": "from an email thread",
+    "issue": "from an issue",
+    "document": "from a document",
+}
 # What a decision waits for, by decision.review_queue's kind.
 KIND_WORDS: Mapping[str, str] = {
-    "proposed_revision": "revision proposed",
+    "proposed_revision": "proposed revision",
     "unconfirmed": "unconfirmed",
-    "people_lead": "people unconfirmed",
+    "people_lead": "people lead",
     "owner_inactive": "owner left",
 }
-# How a people field is known, by its basis; '' adds nothing.
+# How a people field is known, by its basis, as the dashboard labels it.
 BASIS_WORDS: Mapping[str, str] = {
-    "stated": "stated in a quote",
-    "field": "unconfirmed",
-    "asserted": "unconfirmed",
-    "reviewed": "confirmed",
-    "self": "",
+    "stated": "From a quote",
+    "field": "From a tracker field · not confirmed",
+    "asserted": "Not confirmed",
+    "reviewed": "Confirmed by a person",
+    "self": "Recorded in the session that made it",
 }
-PEOPLE_WORDS: Mapping[str, str] = {
-    "owner": "owner",
-    "decision_maker": "decision maker",
-    "due": "due",
+# The people fields in the order they print, each with its label.
+PEOPLE_LABELS: Mapping[str, str] = {
+    "decision_maker": "Decision maker",
+    "owner": "Owner",
+    "due": "Due",
 }
-STALE_REVISION = "the decision changed since: decline it, or correct the decision"
+STALE_REVISION = (
+    "The decision changed after this was proposed: decline it (loom review decline),"
+    " or make the change with loom review correct."
+)
 # What each review record did, as its history line words it.
 ACTION_WORDS: Mapping[str, str] = {
     "confirm": "confirmed",
@@ -193,22 +220,23 @@ REVIEWS_UNREAD = "reviews could not be read"
 HISTORY_UNREAD = "The review history could not be read."
 # The `degraded` notes of a read whose review records were not folded.
 _UNREAD_NOTES = ("decision_trust: review_records_unread", "decision_trust: review_records_over_cap")
-# What `list` prints for an empty page, by --origin; with --mine, for the caller's items.
+# What `list` prints for an empty page, by --origin ('' for none, which any other falls
+# back to); with --mine, for the caller's decisions.
 EMPTY: Mapping[str, str] = {
     "": "No decisions wait for review.",
     "meeting": "No meeting decisions wait for review.",
-    "chat": "No Slack decisions wait for review.",
+    "chat": "No chat decisions wait for review.",
     "email": "No email decisions wait for review.",
     "issue": "No issue decisions wait for review.",
     "document": "No document decisions wait for review.",
 }
 EMPTY_MINE: Mapping[str, str] = {
-    "": "Nothing from items you took part in.",
-    "meeting": "Nothing from meetings you attended.",
-    "chat": "Nothing from Slack conversations you were in.",
-    "email": "Nothing from email threads you were on.",
-    "issue": "Nothing from issue threads you took part in.",
-    "document": "Nothing from documents you took part in.",
+    "": "Nothing you took part in or confirmed.",
+    "meeting": "Nothing from meetings you attended or confirmed.",
+    "chat": "Nothing from conversations you took part in or confirmed.",
+    "email": "Nothing from email threads you took part in or confirmed.",
+    "issue": "Nothing from issues you took part in or confirmed.",
+    "document": "Nothing from documents you confirmed.",
 }
 # What `list --kind K` prints for an empty page, where the origin's words do not say it.
 EMPTY_KIND: Mapping[str, str] = {
@@ -266,7 +294,9 @@ def add_parser(sub: Any) -> None:
     correct = actions.add_parser(
         "correct",
         help="edit a decision's outcome, reasoning, alternatives, owner, due date or decision"
-        " maker and confirm it, by the hash of the text you read",
+        " maker, by the hash of the text you read; a correction confirms the decision as"
+        " written, and Loom stops changing it from its sources: later changes wait as"
+        " proposed revisions",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -279,12 +309,26 @@ def add_parser(sub: Any) -> None:
         metavar="TEXT",
         help="a rejected alternative; once per alternative, replacing the decision's list",
     )
-    correct.add_argument("--owner", metavar="NAME", help="who carries it out; '' clears it")
     correct.add_argument(
-        "--due", type=_due, metavar="YYYY-MM-DD", help="the date it is due; '' clears it"
+        "--owner",
+        type=_named,
+        metavar="PERSON",
+        help="who carries it out, stored as a name and not linked to a person",
+    )
+    correct.add_argument("--due", type=_due, metavar="YYYY-MM-DD", help="the date it is due")
+    correct.add_argument(
+        "--decision-maker",
+        dest="decision_maker",
+        type=_named,
+        metavar="PERSON",
+        help="who decided, stored as a name and not linked to a person",
     )
     correct.add_argument(
-        "--decision-maker", dest="decision_maker", metavar="NAME", help="who decided; '' clears it"
+        "--clear",
+        action="append",
+        default=[],
+        choices=CLEARABLE,
+        help="clear the owner, due date or decision maker; once per field",
     )
     reject = actions.add_parser(
         "reject",
@@ -348,9 +392,7 @@ def _add_list(actions: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ls.add_argument("--namespace", help="the namespace (default: the token's)")
-    ls.add_argument(
-        "--origin", choices=ORIGINS, help="only the decisions mined from one kind of source"
-    )
+    ls.add_argument("--origin", choices=ORIGINS, help="only decisions from that kind of source")
     ls.add_argument(
         "--kind",
         choices=KINDS,
@@ -364,7 +406,9 @@ def _add_list(actions: Any) -> None:
     ls.add_argument(
         "--key", default="", metavar="KEY", help="only the decision with this memory_key"
     )
-    ls.add_argument("--mine", action="store_true", help="only the items you took part in")
+    ls.add_argument(
+        "--mine", action="store_true", help="only decisions you took part in or confirmed"
+    )
     ls.add_argument(
         "--with-check-flags", action="store_true", help="only decisions with words to check"
     )
@@ -432,6 +476,7 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
                 return code
             body = queue_body(args)
             answer = dict(await agent.call(QUEUE, body))
+            owners = await owners_left(agent) if default_view(args) and not args.json else []
             others = None
             if args.mine and not answer.get("rows") and not args.cursor and not args.json:
                 # A page of the caller's items counts only theirs: one row of the
@@ -446,9 +491,35 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     else:
-        print(line("\n".join(render_list(answer, args, namespace=namespace, others=others))))
+        lines = render_list(
+            answer,
+            args,
+            namespace=namespace,
+            others=others,
+            owners=owners if isinstance(owners, list) else (),
+        )
+        print(line("\n".join(lines)))
     print_notes(answer)
+    if isinstance(owners, LoomError):
+        print(refusal(f"review: {OWNERS_UNREAD}", owners), file=sys.stderr)
     return 0
+
+
+def default_view(args: argparse.Namespace) -> bool:
+    """`list` with no `--kind`, of what waits rather than of the marks, on its first page:
+    the view that ends with who left owning open decisions."""
+    return not (args.kind or args.marked_wrong or args.cursor)
+
+
+async def owners_left(agent: Agent) -> list[Mapping[str, Any]] | LoomError:
+    """The namespace's worklist entries of the people who left owning open decisions,
+    read for that kind alone; the error when the read failed."""
+    try:
+        answer = await agent.call(WORKLIST, {"kinds": [OWNER_INACTIVE]})
+    except LoomError as e:
+        return e
+    entries = answer.get("entries") or ()
+    return [e for e in entries if isinstance(e, Mapping) and e.get("kind") == OWNER_INACTIVE]
 
 
 def render_list(
@@ -457,9 +528,11 @@ def render_list(
     *,
     namespace: str,
     others: int | None = None,
+    owners: Sequence[Mapping[str, Any]] = (),
 ) -> list[str]:
-    """The lines `list` prints for a decision.review_queue answer: two per row, then the
-    next page's command; for an empty page, why it is empty and where the rest wait."""
+    """The lines `list` prints for a decision.review_queue answer: a block per row, then
+    a line per person in `owners` who left owning open decisions, then the next page's
+    command; for an empty page, why it is empty and where the rest wait."""
     rows = [r for r in answer.get("rows") or () if isinstance(r, Mapping)]
     out: list[str] = []
     for row in rows:
@@ -469,10 +542,29 @@ def render_list(
             out.extend("    " + t for t in waiting_lines(row))
     if not rows:
         out.append(_empty_line(answer, args, namespace=namespace, others=others))
+    out.extend(owner_left_lines(owners, args, namespace))
     if any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
         out.append(ACTIONS_UNREAD)
     if cursor := answer.get("next_cursor"):
         out.append(f"Next page: {list_command(args, namespace, cursor=str(cursor))}")
+    return out
+
+
+def owner_left_lines(
+    owners: Sequence[Mapping[str, Any]], args: argparse.Namespace, namespace: str
+) -> list[str]:
+    """`Ana Diaz left: 3 open decisions need a new owner; <command>` per worklist entry,
+    the command listing the decisions whose owner left."""
+    if not owners:
+        return []
+    words = ["loom", "review", "list", *option("--namespace", namespace), "--kind"]
+    command = printed_command([*words, "owner_inactive"], session_words(args))
+    out = []
+    for entry in owners:
+        n = int(entry.get("open_count") or 0)
+        label = _one_line(str(entry.get("label") or "")) or "An owner"
+        need = "decision needs" if n == 1 else "decisions need"
+        out.append(f"{label} left: {n} open {need} a new owner; {command}")
     return out
 
 
@@ -493,19 +585,22 @@ def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: s
 
 def waiting_lines(row: Mapping[str, Any]) -> list[str]:
     """A waiting row's lines after its outcome: its people when they wait, then its
-    proposed revision's id and source and the fields it changes, by name alone for a
-    sensitive decision, whose list serves none of their words."""
+    proposed revision's head and the fields it changes, by name alone for a sensitive
+    decision, whose list serves none of their words, and what settles a stale one."""
     out = []
-    if {"people_lead", "owner_inactive"} & set(_kinds(row)) and (people := people_text(row)):
-        out.append(people)
+    if {"people_lead", "owner_inactive"} & set(_kinds(row)) and (people := people_lines(row)):
+        out.append("; ".join(people))
     revision = row.get("proposed_revision")
     if isinstance(revision, Mapping):
-        out.append(revision_head(revision))
+        head = revision_head(revision)
         if row.get("sensitivity") == "high":
             names = [str(c.get("field") or "") for c in _changes(revision)]
-            out.append("  changes " + ", ".join(names))
+            out.append(f"{head}: changes {', '.join(names)}")
         else:
+            out.append(f"{head}:")
             out.extend("  " + t for t in revision_changes(revision))
+        if revision.get("stale"):
+            out.append(STALE_REVISION)
     return out
 
 
@@ -514,37 +609,28 @@ def _kinds(row: Mapping[str, Any]) -> list[str]:
     return [str(k) for k in kinds] if isinstance(kinds, list) else []
 
 
-def _waits(row: Mapping[str, Any]) -> str:
-    """What a waiting row waits for, in words; a server a release behind serves no kinds,
-    and its confirmation state stands in."""
-    if kinds := _kinds(row):
-        return ", ".join(KIND_WORDS.get(k, k) for k in kinds)
-    confirmation = row.get("confirmation")
-    return str(confirmation.get("state") or "") if isinstance(confirmation, Mapping) else ""
-
-
-def people_text(row: Mapping[str, Any]) -> str:
-    """`owner Ana (unconfirmed), decision maker Ben (confirmed), due 2026-12-01` for the
-    people fields the row holds, each with how it is known; '' for none."""
-    parts = []
-    for name, word in PEOPLE_WORDS.items():
-        if not (value := _one_line(str(row.get(name) or ""))):
-            continue
-        how = BASIS_WORDS.get(str(row.get(f"{name}_basis") or ""), "")
-        parts.append(f"{word} {value}" + (f" ({how})" if how else ""))
-    return ", ".join(parts)
+def people_lines(row: Mapping[str, Any]) -> list[str]:
+    """`Decision maker: Ben (Confirmed by a person)`, then the owner's and the due date's
+    lines, for the people fields the decision holds, each with how it is known."""
+    out = []
+    for name, label in PEOPLE_LABELS.items():
+        if value := _one_line(str(row.get(name) or "")):
+            how = BASIS_WORDS.get(str(row.get(f"{name}_basis") or ""), "")
+            out.append(f"{label}: {value}" + (f" ({how})" if how else ""))
+    return out
 
 
 def revision_head(revision: Mapping[str, Any]) -> str:
-    """`revision <id>: <its source's title> <date>`, the source's origin in words when its
-    title is not served, and why only a decline settles a stale one."""
+    """`Proposed revision <id> from <its source's title>, said <date>`, the source named
+    by its kind when its title is not served."""
     source = revision.get("source")
     source = source if isinstance(source, Mapping) else {}
+    title = _one_line(str(source.get("title") or ""))
     origin = str(source.get("origin") or "")
-    where = _one_line(str(source.get("title") or "")) or ORIGIN_WORDS.get(origin, origin)
-    said = " ".join(p for p in (where, _date(revision.get("said_at"))) if p)
-    head = f"revision {revision.get('proposed_revision_id') or ''}: {said or _EMPTY_FIELD}"
-    return head + (f" ({STALE_REVISION})" if revision.get("stale") else "")
+    head = f"Proposed revision {revision.get('proposed_revision_id') or ''}"
+    head += f" from {title}" if title else f" {FROM_WORDS.get(origin, 'from a document')}"
+    said = _date(revision.get("said_at"))
+    return head + (f", said {said}" if said else "")
 
 
 def _changes(revision: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -562,9 +648,12 @@ def revision_changes(revision: Mapping[str, Any]) -> list[str]:
 
 
 def _fields(row: Mapping[str, Any]) -> list[str]:
-    """The six fields of a waiting row's first line; a sensitive decision's check flags,
-    which the list leaves out, print `-`."""
-    state = _waits(row)
+    """The seven fields of a waiting row's first line, the six of the confirmation state
+    first and what the decision waits for last, so a script that reads the six keeps them;
+    a sensitive decision's check flags, which the list leaves out, print `-`, and so does
+    what it waits for from a server that serves no kinds."""
+    confirmation = row.get("confirmation")
+    state = confirmation.get("state") if isinstance(confirmation, Mapping) else ""
     quote = row.get("quote")
     said = ""
     if isinstance(quote, Mapping):
@@ -577,6 +666,7 @@ def _fields(row: Mapping[str, Any]) -> list[str]:
         _field(_item_text(row.get("item"))),
         _field(said),
         _field("" if high else flags_text(row.get("check_flags"))),
+        _field(", ".join(KIND_WORDS.get(k, k) for k in _kinds(row))),
     ]
 
 
@@ -674,7 +764,7 @@ def _empty_line(
     origin = args.origin or ""
     older = int(answer.get("older_total") or 0)
     if args.mine:
-        text = EMPTY_MINE[origin]
+        text = EMPTY_MINE.get(origin, EMPTY_MINE[""])
         if others:
             mine = list_command(args, namespace, mine=False)
             text += f" {others} other{'s' if others != 1 else ''} wait: {mine}"
@@ -684,7 +774,7 @@ def _empty_line(
         wide = list_command(args, namespace, all_dates=True)
         noun = "older decision waits" if older == 1 else "older decisions wait"
         return f"None from the last {days} days. {older} {noun}: {wide}"
-    return EMPTY_KIND.get(args.kind or "") or EMPTY[origin]
+    return EMPTY_KIND.get(args.kind or "") or EMPTY.get(origin, EMPTY[""])
 
 
 def list_command(
@@ -783,11 +873,14 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
     if args.action in REVISED:
         body["proposed_revision_id"] = args.revision
     if args.action == "correct":
+        if both := set_and_cleared(args):
+            print(f"loom review: `correct` both sets and clears {', '.join(both)}", file=sys.stderr)
+            return 2
         fields = corrected(args)
         if not fields:
             print(
                 "loom review: `correct` needs --outcome, --reasoning, --alternative, --owner,"
-                " --due or --decision-maker",
+                " --due, --decision-maker or --clear",
                 file=sys.stderr,
             )
             return 2
@@ -815,26 +908,43 @@ def _review(args: argparse.Namespace, base_url: str | None) -> int:
     return asyncio.run(_send(args, base_url, body))
 
 
+def _cleared(args: argparse.Namespace) -> list[str]:
+    """The people fields --clear names, by their field names."""
+    return [name.replace("-", "_") for name in getattr(args, "clear", None) or ()]
+
+
+def set_and_cleared(args: argparse.Namespace) -> list[str]:
+    """The flags of the people fields a `correct` both sets and clears."""
+    named = [n for n in _cleared(args) if getattr(args, n, None) is not None]
+    return [f"--{n.replace('_', '-')}" for n in dict.fromkeys(named)]
+
+
 def corrected(args: argparse.Namespace) -> dict[str, Any]:
-    """The fields a `correct` sends: those its flags give, an empty person or due date
-    included, which clears it."""
+    """The fields a `correct` sends: those its flags give, and '' for each people field
+    --clear names, which clears it."""
     fields: dict[str, Any] = {}
     for name in ("outcome", "reasoning", "alternatives", *PEOPLE_FIELDS):
         value = getattr(args, name, None)
         if value is not None:
             fields[name] = value
-    return fields
+    return fields | dict.fromkeys(_cleared(args), "")
+
+
+def _named(text: str) -> str:
+    """--owner's and --decision-maker's value: a name; an empty one is --clear's."""
+    if not text.strip():
+        raise argparse.ArgumentTypeError("an empty name: clear the field with --clear")
+    return text
 
 
 def _due(text: str) -> str:
-    """--due's value: '' or a YYYY-MM-DD date."""
-    if text:
-        try:
-            if len(text) != 10:
-                raise ValueError(text)
-            date.fromisoformat(text)
-        except ValueError as e:
-            raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}") from e
+    """--due's value: a YYYY-MM-DD date; an empty one is --clear's."""
+    try:
+        if len(text) != 10:
+            raise ValueError(text)
+        date.fromisoformat(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {text!r}") from e
     return text
 
 
@@ -967,7 +1077,8 @@ async def _sent(args: argparse.Namespace, agent: Agent, body: dict[str, Any]) ->
         text = review_text(
             args.action, answer, namespace=args.namespace, session=session_words(args)
         )
-        print(line(text))
+        sent = people_sent_lines(body.get("fields") or {}, answer)
+        print(line("\n".join([text, *sent])))
     print_notes(dict(answer))
     return 0
 
@@ -976,10 +1087,10 @@ def review_text(
     action: str, answer: Mapping[str, Any], *, namespace: str = "", session: Sequence[str]
 ) -> str:
     """What a sent review did, in words: who the confirm, correction or accepted revision
-    is recorded under, the check flags it marked as checked and the people it stored as a
-    name alone, that the decision was marked wrong and how to withdraw the mark (a command
-    with the run's `session` options), that it was reopened, that the confirmation was
-    withdrawn, or that the revision was declined."""
+    is recorded under and the check flags it marked as checked, that the decision was
+    marked wrong and how to withdraw the mark (a command with the run's `session`
+    options), that it was reopened, that the confirmation was withdrawn, or that the
+    revision was declined."""
     if action == "decline":
         return DECLINED
     if action == "withdraw":
@@ -997,8 +1108,9 @@ def review_text(
     who = actor_text(actor) + (" (participant)" if answer.get("participant") else "")
     if action in ("correct", "accept"):
         sha = str(answer.get("content_sha256") or "")
-        done = "Edited" if action == "correct" else "Revision accepted"
-        return f"{done} and confirmed by {who}. content_sha256 {sha}" + unlinked_text(answer)
+        if action == "accept":
+            return f"{ACCEPTED} Confirmed by {who}. content_sha256 {sha}"
+        return f"Edited and confirmed by {who}. content_sha256 {sha}"
     out = f"Confirmed by {who}." if actor else "Confirmed."
     flags = int(answer.get("check_flags_reviewed") or 0)
     if flags:
@@ -1006,15 +1118,26 @@ def review_text(
     return out
 
 
-def unlinked_text(answer: Mapping[str, Any]) -> str:
-    """` Stored as a name, linked to no person: owner.` for the people fields a review
-    stored that name no person; '' for none."""
+def people_sent_lines(fields: Mapping[str, Any], answer: Mapping[str, Any]) -> list[str]:
+    """One line per people field a correction sent, as the answer's `people` stores it:
+    `Owner: Ana Diaz (not linked to a person)`, `(linked to a person)` for a person the
+    server linked, the due date as stored, and `(none)` for one cleared."""
     people = answer.get("people")
-    unlinked = people.get("unlinked") if isinstance(people, Mapping) else None
-    if not isinstance(unlinked, list) or not unlinked:
-        return ""
-    names = [PEOPLE_WORDS.get(str(n), str(n)) for n in unlinked]
-    return f" Stored as a name, linked to no person: {_joined(names)}."
+    if not isinstance(people, Mapping):
+        return []
+    unlinked = people.get("unlinked")
+    unlinked = unlinked if isinstance(unlinked, list) else []
+    out = []
+    for name, label in PEOPLE_LABELS.items():
+        if name not in fields:
+            continue
+        value = _one_line(str(people.get(name) or ""))
+        if not value or name == "due":
+            out.append(f"{label}: {value or '(none)'}")
+        else:
+            linked = "not linked" if name in unlinked else "linked"
+            out.append(f"{label}: {value} ({linked} to a person)")
+    return out
 
 
 def render_show(answer: Mapping[str, Any], *, history: bool = False) -> list[str]:
@@ -1029,11 +1152,10 @@ def render_show(answer: Mapping[str, Any], *, history: bool = False) -> list[str
         out.extend(dict.fromkeys(str(t) for t in refusals.values() if t))
     if kinds := _kinds(answer):
         out.append("Waits for: " + ", ".join(KIND_WORDS.get(k, k) for k in kinds))
-    if people := people_text(answer):
-        out.append(f"People: {people}")
     quote = answer.get("quote")
     if isinstance(quote, Mapping):
         out.extend(_quote_lines(quote))
+    out.extend(people_lines(answer))
     if answer.get("source_gone"):
         out.append("Its source was removed: the quote can no longer be checked.")
     out.extend(check_lines(answer.get("check_flags")))
@@ -1098,9 +1220,12 @@ def _joined(names: Sequence[str]) -> str:
 
 def revision_lines(revision: Mapping[str, Any]) -> list[str]:
     """A proposed revision as `show` prints it: its id, source and date, a line per field
-    it changes, its source's link, then each quote it rests on."""
-    out = [f"Proposed {revision_head(revision)}"]
+    it changes, what settles a stale one, its source's link, then each quote it rests
+    on."""
+    out = [f"{revision_head(revision)}:"]
     out.extend("  " + t for t in revision_changes(revision))
+    if revision.get("stale"):
+        out.append(STALE_REVISION)
     source = revision.get("source")
     if isinstance(source, Mapping) and source.get("link"):
         out.append(f"Source: {source['link']}")

@@ -828,11 +828,15 @@ serves the decision's `confirmation`
   marks wrong, accepts, declines or withdraws.
 
 **People.** A correction's `fields` take `owner`, `due` and `decision_maker`; `""` clears one, and a field left unset
-stays. Each one sent is stored with the basis `reviewed`, the others keep theirs, and the statement and its
-`content_sha256` change only when the outcome, reasoning or alternatives do. A confirm restamps an owner or decision
-maker whose basis is `field` or `asserted` as `reviewed`. The answer's `people` holds the fields as stored, and
-`unlinked` names those stored as a name alone, linked to no person. Until every live server runs a build that keeps
-the people fields, a correction that sends one is refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
+stays. Each one sent is stored with the basis `reviewed`, and the statement and its `content_sha256` change only when
+the outcome, reasoning or alternatives do. A correction confirms the decision as written, so a people field it leaves
+unchanged whose basis is `field` or `asserted` turns `reviewed` too, and a `stated` or `self` one keeps its basis. A
+confirm restamps an owner, decision maker or due date whose basis is `field` or `asserted` as `reviewed`, over the
+record version it read: a record another write changed meanwhile, such as an erasure's scrub, stays as that write left
+it. An accept writes the proposed version's `field` and `asserted` people fields as `reviewed` the same way. The
+answer's `people` holds the fields as stored, and `unlinked` names those stored as a name alone, linked to no person.
+Until every live server runs a build that keeps the people fields, a correction that sends one is refused with 503
+`OVERLOADED`, reason `rollout_incomplete`.
 
 **Proposed revisions.** When a later statement changes a decision a person confirmed, the extractor stores the change as
 a proposed revision instead of a new version
@@ -843,9 +847,11 @@ the version it would replace, when it was said, the document that stated it, the
 and the `proposed_revision_id`, makes it the current version, confirmed as written, said at the statement's time;
 `decline`, with the id alone, leaves the decision as it is. A revision of a version that has since changed is
 `stale`: `accept` is refused with reason `proposed_revision_stale`, and a change it holds is made by correcting the
-decision. An id that names no pending revision answers 409 `no_pending_revision`, and the id with another action 422
-`proposed_revision_id`. Until every live server runs a build that keeps decision versions, `accept` and `decline` are
-refused with 503 `OVERLOADED`, reason `rollout_incomplete`.
+decision. An accept or decline of a revision already decided that way writes nothing and answers `changed: false`;
+the proposal keeps when it was decided, and the audit row and an accept's review record keep who did. An id that names
+no pending revision answers 409 `no_pending_revision`, and the id with another action 422 `proposed_revision_id`.
+Until every live server runs a build that keeps decision versions, `accept` and `decline` are refused with 503
+`OVERLOADED`, reason `rollout_incomplete`.
 
 `memory.get` and `memory.get_by_id` of a decision serve `review_actions`, and for each action closed to the caller its
 reason in `review_refusals` and its sentence in `review_refusal_text`, which names the item's kind and its source.
@@ -893,8 +899,9 @@ A recorded decision is listed for a proposed revision or its people, with `origi
 mined row holds the quote the decision was mined from, the turns before and after it, its check flags, its
 confirmation and the review actions the caller may take. A viewer reads it. `total` counts every page and
 `participant_items` the decisions from items the caller took part in, matched by their verified emails and verified
-aliases as for a confirm. `participant_mine`, `origin` (`meeting`, `chat`, `email`, `issue` or `document`, which
-leaves out the recorded decisions), `source`, `has_check_flags` and `needs_evidence` narrow the list, and
+aliases as for a confirm, and those the caller confirmed or corrected and did not withdraw. `participant_mine`, `origin`
+(`meeting`, `chat`, `email`, `issue` or `document`, which leaves out the recorded decisions), `source`, `source_uri`
+(each of which also leaves out the recorded decisions), `has_check_flags` and `needs_evidence` narrow the list, and
 `include_quotes` adds up to five other quotes of each decision.
 
 - **The window.** The list holds the last 30 days (`window_days`) by when each decision was said: an unconfirmed
@@ -918,11 +925,15 @@ included, with reason `sensitive`; the decision's read by id, which is audited, 
 reviews. A read that could not decide the actions offers none and names `decision_trust: item_facts_unread` or
 `roles_unread` in `degraded`.
 
-In the dashboard the Review queue's **Meetings and chat** tab holds the list of meeting and chat decisions, with its
-count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view,
-**All**, **Meetings** and **Slack** the origin, and the chips the filters; **Include older than 30 days** lifts the
-window. While a decision waits, the memory drawer's **Unconfirmed** label and **Copy link to this decision** open the
-tab on that decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers **Show all from** its
+In the dashboard the Review queue's **Meetings and chat** tab reads this list, with its count
+([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked wrong** switch the view, **All**,
+**Meetings** and **Slack** the origin, and the chips the filters; **Include older than 30 days** lifts the window.
+**All** sends no `origin`, so it lists every row of the default view: decisions of every origin, recorded ones
+included, and each kind but `owner_inactive`. The tab offers confirm, correct, mark wrong and withdraw on each row,
+and names an item whose title the caller cannot read as a meeting, or as a conversation for chat; a proposed revision
+is accepted or declined through `decision.review`, or with `loom review accept` and `loom review decline`. While a
+decision waits, the memory drawer's **Unconfirmed** label and **Copy link to this decision** open the tab on that
+decision (`/admin/review_queue?tab=meetings_chat&key=<memory_key>`), whose row offers **Show all from** its
 meeting, the decisions of that meeting at every date (`source_uri` in the address). A decision the list leaves out,
 confirmed or with its meeting gone, keeps a plain label, and its Copy link opens it in the memory drawer. A sensitive
 decision's row shows **Sensitive: open it to read**, which opens it in the memory drawer. From the command line,
@@ -974,7 +985,7 @@ is read, by `memory.get`, `memory.get_by_id` and the queue:
 
 | Reason                   | When                                                                                         | `next_step`                                                                                                               |
 | ------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `discussion_unconfirmed` | a meeting or Slack decision no person confirmed                                              | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
+| `discussion_unconfirmed` | a decision mined from a source that no person confirmed                                      | as the other rules decide; `validate_lead` under `no_attestation`                                                         |
 | `people_unconfirmed`     | an owner or decision maker known from a source's field or as sent, which no person confirmed | as the other rules decide                                                                                                 |
 | `check_flags_open`       | a check flag that no confirm or edit reviewed                                                | as the other rules decide                                                                                                 |
 | `source_removed`         | its document was removed while a person kept it, so there is no source to check it again     | as the other rules decide: `follow_if_applicable` under `human_review_current`, `validate_lead` without a person's review |

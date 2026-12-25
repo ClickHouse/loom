@@ -48,8 +48,10 @@ ORDER BY oldest_at, person, namespace"""
 
 def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str]) -> str:
     """The predicate of an open decision row whose tags hold one of `owner_tags`: typed
-    `decision`, served now, with no known outcome. The tags are bound in `params`
-    (`ch_params.has_one_of`), and the `tags` bloom index skips the parts that hold none."""
+    `decision`, served now, with no known outcome and not expired
+    (`decision_schema.outcome_open` states the same of a row read). The tags are bound in
+    `params` (`ch_params.has_one_of`), and the `tags` bloom index skips the parts that hold
+    none."""
     held, bound = ch_params.has_one_of("tags", owner_tags, "owner_tags")
     params |= bound
     return (

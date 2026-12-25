@@ -76,12 +76,12 @@ from server.memory.app import (
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.provenance import acting_actor
+from server.memory.app.review_queue import default_view
 from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
-from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
@@ -331,9 +331,7 @@ async def _discussion_decisions(
     page = await decision_queue.queue_keys(
         org,
         namespace,
-        decision_queue.QueueFilters(
-            origins=(*MINED_ORIGINS, "recorded"), since=since, kinds=DEFAULT_KINDS
-        ),
+        default_view(since=since),
         aliases=(),
         after=None,
         limit=limit,

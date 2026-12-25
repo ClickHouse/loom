@@ -28,10 +28,12 @@ from server.memory.domain.lineage import EXTRACTOR_ACTORS, LineageEdge
 # Tied to the migration file by
 # tests/unit/test_decision_review.py::test_the_gate_names_the_migration_that_creates_the_table.
 DECISION_REVIEW_MIGRATION = 251
+# The actions on the decision itself.
+BASE_ACTIONS = ("confirm", "correct", "reject", "withdraw")
 # The actions on a proposed revision: accept makes it the current version, confirmed as
 # written; decline leaves the decision as it is.
 PROPOSAL_ACTIONS = ("accept", "decline")
-REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw", *PROPOSAL_ACTIONS)
+REVIEW_ACTIONS = (*BASE_ACTIONS, *PROPOSAL_ACTIONS)
 # The actions taken only over the content the caller read (`if_match_sha256`).
 HASHED_ACTIONS = ("confirm", "correct", "reject", "accept")
 # The actions a review record holds: an accept is recorded as the reviewer's `correct` (the
@@ -676,7 +678,7 @@ def allowed_actions(
     if row.memory_type != "decision":
         return [], {}
     if not caller:
-        shown = REVIEW_ACTIONS if proposed else REVIEW_ACTIONS[:4]
+        shown = REVIEW_ACTIONS if proposed else BASE_ACTIONS
         return [], dict.fromkeys(shown, PERSON_REQUIRED)
     person = caller.startswith(trust.HUMAN_PREFIX)
     actions: list[str] = []
@@ -698,18 +700,24 @@ def allowed_actions(
         refused["confirm"] = WRITER_REQUIRED
     else:
         refused["confirm"] = NOT_PARTICIPANT if item_has_emails else NO_PARTICIPANT_EMAILS
-    for action in ("correct", "reject", "withdraw", *(PROPOSAL_ACTIONS if proposed else ())):
-        if action == "withdraw":
-            if not person:
-                refused[action] = PERSON_REQUIRED
-            elif mine is not None:
-                actions.append(action)
-        elif not person:
+    for action in ("correct", "reject"):
+        if not person:
             refused[action] = PERSON_REQUIRED
         elif not can_write:
             refused[action] = WRITER_REQUIRED
         elif action == "reject" and not is_admin and kept_by_another(row, records, caller):
             refused[action] = ADMIN_REQUIRED
+        else:
+            actions.append(action)
+    if not person:
+        refused["withdraw"] = PERSON_REQUIRED
+    elif mine is not None:
+        actions.append("withdraw")
+    for action in PROPOSAL_ACTIONS if proposed else ():
+        if not person:
+            refused[action] = PERSON_REQUIRED
+        elif not can_write:
+            refused[action] = WRITER_REQUIRED
         elif action == "accept" and stale:
             refused[action] = PROPOSED_REVISION_STALE
         else:
@@ -720,6 +728,7 @@ def allowed_actions(
 __all__ = [
     "ADMIN_REQUIRED",
     "AS_ADMIN",
+    "BASE_ACTIONS",
     "CALLER_REVIEWS",
     "CORRECTABLE_FIELDS",
     "DECISION_REVIEW_MIGRATION",

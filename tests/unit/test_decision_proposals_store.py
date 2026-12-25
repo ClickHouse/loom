@@ -55,6 +55,19 @@ async def test_a_state_change_lands_over_the_version_read_and_is_read_back() -> 
     assert back.params["pid"] == "p1"
 
 
+async def test_a_reviewers_decision_stamps_when_never_who() -> None:
+    """Fails when a proposal stores who decided it: an erasure of that person reaches the
+    review records and the audit rows, not a mined proposal."""
+    ch = RecordingCH().on("SELECT state, version", [{"state": "declined", "version": 8}])
+    assert await store.set_state("o", _proposal(version=7), "declined", decided=True, ch=ch)
+    write, _ = ch.statements()
+    assert write.params["decided"] == 1 and "now64(3, 'UTC')" in write.sql
+    # `decided_by` is named once in the inserted columns and once copied as stored.
+    assert write.sql.count("decided_by") == 2
+    key = {"org", "ns", "agent", "user_id", "session_id", "key", "pid"}
+    assert set(write.params) == {*key, "ver", "state", "decided"}
+
+
 async def test_a_state_change_another_writer_won_is_not_counted() -> None:
     ch = RecordingCH().on("SELECT state, version", [{"state": "accepted", "version": 8}])
     assert not await store.set_state("o", _proposal(version=7), "superseded", ch=ch)

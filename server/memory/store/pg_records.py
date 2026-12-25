@@ -866,8 +866,8 @@ async def live_writer_head(
 async def kind_heads(
     org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
 ) -> list[dict[str, Any]]:
-    """The heads of `keys` the request may read (`_served`), each with whether its
-    writer's live row of the schema's kind carries `tag` (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`), each with its version and
+    whether its writer's live row of the schema's kind carries `tag` (`proposed`)."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
@@ -876,7 +876,8 @@ async def kind_heads(
     served = await _served(org, namespace, args)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
-        f"r.created_at, r.identity_agent, r.user_id, r.session_id, {tagged} AS proposed "
+        "r.created_at, r.identity_agent, r.user_id, r.session_id, r.version, "
+        f"{tagged} AS proposed "
         "FROM loom.records r WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
         f"AND r.memory_key = ANY($4::text[]){served}",
         *args,

@@ -1015,37 +1015,43 @@ loom call namespace.worklist namespace=<ns> kinds:='["conflict"]' limit:=20  # o
 
 `loom review list` prints the decisions of a namespace that wait for a reviewer, newest
 said first, from `decision.review_queue`. Each decision takes a block. The first line
-holds six fields separated by two spaces: the `memory_id`, what the decision waits for,
-the origin, the item's title and date, who said the quote and where in the recording, and
-the open check flags; an empty field prints `-`. What it waits for is one or more of
-`revision proposed`, `unconfirmed`, `people unconfirmed` and `owner left`. The second line
-is the outcome, indented four spaces. A decision whose owner or decision maker waits adds
-a line with its people and how each is known; a proposed revision adds its id, the title
-of the document that stated it and its date, and one line per field it changes. A
-sensitive decision's outcome and check flags are left out of the list: its check flags
-field prints `-`, its second line is the `loom review show` command that reads it, and its
-revision names the changed fields alone.
+holds seven fields separated by two spaces: the `memory_id`, the confirmation state, the
+origin, the item's title and date, who said the quote and where in the recording, the
+open check flags, and what the decision waits for; an empty field prints `-`. What it
+waits for is one or more of `proposed revision`, `unconfirmed`, `people lead` and
+`owner left`. The second line is the outcome, indented four spaces. A decision whose owner
+or decision maker waits adds a line with its people and how each is known; a proposed
+revision adds its id, the title of the item that stated it and its date, then one line
+per field it changes, and for a revision proposed before the decision changed again, what
+to do with it. A sensitive decision's outcome and check flags are left out of the list:
+its check flags field prints `-`, its second line is the `loom review show` command that
+reads it, and its revision names the changed fields alone. After the rows, the list names
+each person who left owning open decisions of the namespace, with the command that lists
+those decisions.
 
 ```console
 $ loom review list --namespace eng
-6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none
+6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11  unconfirmed  meeting  Weekly planning 2026-11-03  Ben 12:34 into the recording  check flags: none  unconfirmed
     Drop the Redis session cache
-7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22  revision proposed, people unconfirmed  recorded  -  -  check flags: none
+7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22  confirmed  recorded  -  -  check flags: none  proposed revision, people lead
     Ship on Friday
-    owner Ben (unconfirmed)
-    revision p1: Release thread 2026-11-04
+    Owner: Ben (From a tracker field · not confirmed)
+    Proposed revision p1 from Release thread, said 2026-11-04:
       outcome: Ship on Friday -> Ship on Monday
+Cy Park left: 2 open decisions need a new owner; loom review list --namespace eng --kind owner_inactive
 Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
 
 The list prints no hash: a review names the hash `loom review show --save` writes, or the
 `content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `unconfirmed`
 and `people_lead`, or lists the open decisions whose owner left (`owner_inactive`, at
-every date). `--mine` keeps the decisions from items you took part in; `--origin`
-(`meeting`, `chat`, `email`, `issue` or `document`), `--source`, `--with-check-flags` and
-`--needs-evidence` narrow the list, and `--quotes` adds each decision's other quotes to
-`--json`. The list holds the last 30 days (`--window-days`), and `--all-dates` lists every
-date. An empty page says where the rest wait:
+every date). `--mine` keeps the decisions from items you took part in and those you
+confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
+`--with-check-flags` and `--needs-evidence` narrow the list, and `--quotes` adds each
+decision's other quotes to `--json`. Without `--origin`, `--source` or `--source-uri`
+the list also holds recorded decisions. The list holds the last 30 days
+(`--window-days`), and `--all-dates` lists every date. An empty page says where the rest
+wait:
 
 ```console
 $ loom review list --namespace eng
@@ -1065,8 +1071,8 @@ $ loom review list --namespace eng --marked-wrong
 
 ## Check a decision's confirmation
 
-`loom review show` prints a decision with the quote it was mined from, who confirmed it,
-what it waits for, its owner, decision maker and due date with how each is known, one
+`loom review show` prints a decision with who confirmed it, what it waits for, the quote
+it was mined from, its decision maker, owner and due date with how each is known, one
 `Check …` line for each word no person checked against the recording yet, its proposed
 revision with its changes, source and quotes, and its full `content_sha256`, from
 `memory.get_by_id`. `--save FILE` writes the decision's `memory_id`, `namespace` and
@@ -1118,18 +1124,21 @@ Confirmation withdrawn. The decision's text stays as it is.
 `loom review correct` writes the outcome, reasoning, alternatives (`--alternative` once
 per alternative, replacing the list), owner (`--owner`), due date (`--due YYYY-MM-DD`) or
 decision maker (`--decision-maker`) you give as the decision's new version and confirms
-it; an empty `--owner ''`, `--due ''` or `--decision-maker ''` clears it, and the category
-and scenario stay. When it stores a person as a name that names no account, it says so.
-`loom review reject` marks the decision
-wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
+it as written; `--clear owner`, `--clear due` or `--clear decision-maker` clears one (a
+field both set and cleared exits 2), and the category and scenario stay. Loom then stops
+changing the decision from its sources: a later change waits as a proposed revision. An
+owner or decision maker you give is stored as a name, and the command prints each people
+field it sent as stored, with whether it is linked to a person. `loom review reject`
+marks the decision wrong: it leaves search and is not mined again from its quote; `--reason` is kept on the
 review record only. Both take the hash as `confirm` does; at a terminal without one, a
 correction also prints each changed field as `outcome: <old> -> <new>` before it asks.
 `loom review withdraw` also takes back your own mark, which reopens the decision; a
 namespace admin's withdraw reopens a decision another person marked wrong.
 
 ```console
-$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --from d.json --apply
+$ loom review correct 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --outcome "Keep the in-process cache at 80 MB" --owner "Ana Diaz" --from d.json --apply
 Edited and confirmed by ana@acme.com. content_sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d
+Owner: Ana Diaz (not linked to a person)
 $ loom review reject 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --reason "Not decided in this meeting" --sha256 4f0c8e1d9b7a6c5e3f2d1a0b9c8e7d6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d --apply
 Marked as wrong. Withdraw the mark with: loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
 $ loom review withdraw 6b47c9b7-1f0e-4c51-9d2a-0d3c2f6e8a11 --namespace eng --apply
@@ -1145,9 +1154,9 @@ decision changed again can only be declined.
 
 ```console
 $ loom review accept 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p1 --from d.json --apply
-Revision accepted and confirmed by ana@acme.com. content_sha256 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d
+Accepted: the decision now reads as proposed. Confirmed by ana@acme.com. content_sha256 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d
 $ loom review decline 7c58d0c8-2a1f-4d62-8e3b-1e4d3a7f9b22 --namespace eng --revision p2 --apply
-Revision declined. The decision stays as it is.
+Declined: the decision stays as it is.
 ```
 
 A service account's confirm prints `Checked by ci-bot (process).`. A refusal prints the

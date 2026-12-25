@@ -1,11 +1,13 @@
 """`loom review` for what a decision waits for, against a server answering as the wire
-models serve them. These tests fail when `list` prints a row's kinds other than in words,
-leaves out the people of a row whose people wait or the changes of a proposed revision,
-prints the words of a sensitive decision's revision, or sends or replays another kind
-than `--kind`; when `show` leaves out what the decision waits for, its people with how
-each is known, or its proposed revision; when `correct` sends other people fields than
-its flags give or takes a due date that is not one; and when `accept` or `decline` sends
-no revision id, or `accept` no hash."""
+models serve them. These tests fail when `list` prints a row's kinds other than in words
+or in another field than the seventh, leaves out the people of a row whose people wait or
+the changes of a proposed revision, prints the words of a sensitive decision's revision,
+leaves out what settles a stale one, or sends or replays another kind than `--kind`; when
+`show` leaves out what the decision waits for, its people with how each is known, or its
+proposed revision; when `correct` sends other people fields than its flags give, takes a
+due date that is not one, or both sets and clears a field; when a sent correction does
+not print the people it stored; and when `accept` or `decline` sends no revision id, or
+`accept` no hash."""
 
 from __future__ import annotations
 
@@ -16,10 +18,12 @@ from typing import Any
 
 import pytest
 from loom import cli
+from loom.cli_review import ACCEPTED, DECLINED, STALE_REVISION
 from loom.decision import DecisionClient
 
 from server.memory.api.models_decision import DecisionPeopleAnswer, QueueItem
 from server.memory.api.models_trust import (
+    Confirmation,
     ProposedRevisionOut,
     QuoteOut,
     RevisionChange,
@@ -75,6 +79,7 @@ def test_list_names_what_each_decision_waits_for_with_its_people_and_revision(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     revised = _recorded(
+        confirmation=Confirmation(state="confirmed"),
         kind="proposed_revision",
         kinds=["proposed_revision", "people_lead"],
         proposed_revision=_revision(),
@@ -88,15 +93,15 @@ def test_list_names_what_each_decision_waits_for_with_its_people_and_revision(
     server.queue.append(_page(revised, left))
     assert _list_cmd() == 0
     assert capsys.readouterr().out.splitlines() == [
-        f"{MID}  revision proposed, people unconfirmed  recorded  -  -  check flags: none",
+        f"{MID}  confirmed  recorded  -  -  check flags: none  proposed revision, people lead",
         "    Ship on Friday",
-        "    owner Ben (unconfirmed), due 2026-12-01 (stated in a quote)",
-        "    revision p1: Release thread 2026-11-04",
+        "    Owner: Ben (From a tracker field · not confirmed); Due: 2026-12-01 (From a quote)",
+        "    Proposed revision p1 from Release thread, said 2026-11-04:",
         "      outcome: Ship on Friday -> Ship on Monday",
         "      owner: (none) -> Ana Diaz",
-        "m2  owner left  recorded  -  -  check flags: none",
+        "m2  unconfirmed  recorded  -  -  check flags: none  owner left",
         "    Ship on Friday",
-        "    owner Cy",
+        "    Owner: Cy",
     ]
 
 
@@ -120,9 +125,8 @@ def test_a_sensitive_revision_lists_the_changed_fields_alone(
     assert _list_cmd() == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[2:] == [
-        "    revision p1: From Slack 2026-11-04 (the decision changed since: decline it, or"
-        " correct the decision)",
-        "      changes outcome, due",
+        "    Proposed revision p1 from a chat conversation, said 2026-11-04: changes outcome, due",
+        f"    {STALE_REVISION}",
     ]
 
 
@@ -155,9 +159,16 @@ def test_show_prints_what_it_waits_for_its_people_and_its_revision(
     )
     assert _run() == 0
     out = capsys.readouterr().out.splitlines()
-    assert "Waits for: revision proposed, people unconfirmed" in out
-    assert "People: owner Ben (unconfirmed), decision maker Ana (confirmed)" in out
-    start = out.index("Proposed revision p1: Release thread 2026-11-04")
+    assert "Waits for: proposed revision, people lead" in out
+    # The people print after the quote, the decision maker first.
+    quoted = out.index(
+        "  so let's drop the Redis session cache and keep the in-process one at 18 MB"
+    )
+    assert out[quoted + 1 : quoted + 3] == [
+        "Decision maker: Ana (Confirmed by a person)",
+        "Owner: Ben (Not confirmed)",
+    ]
+    start = out.index("Proposed revision p1 from Release thread, said 2026-11-04:")
     assert out[start + 1 : start + 7] == [
         "  outcome: Ship on Friday -> Ship on Monday",
         "  owner: (none) -> Ana Diaz",
@@ -166,28 +177,47 @@ def test_show_prints_what_it_waits_for_its_people_and_its_revision(
         "  we ship on monday now",
         f"content_sha256 {SHA}",
     ]
+    assert server.queued == []  # all of it from memory.get_by_id's answer
 
 
 def test_correct_sends_the_people_fields_its_flags_give(
     server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("sys.stdin", _Stdin("", tty=False))
-    people = ("--owner", "Ana Diaz", "--due", "2026-12-01", "--decision-maker", "")
-    server.reviewed = _reviewed(
-        content_sha256="d" * 64, people=DecisionPeopleAnswer(owner="Ana Diaz", unlinked=["owner"])
-    )
+    people = ("--owner", "Ana Diaz", "--due", "2026-12-01", "--clear", "decision-maker")
+    stored = DecisionPeopleAnswer(owner="Ana Diaz", due=date(2026, 12, 1), unlinked=["owner"])
+    server.reviewed = _reviewed(content_sha256="d" * 64, people=stored)
     assert _act("correct", "--sha256", SHA, *people, "--apply") == 0
     sent = server.reviews[-1]
     assert sent["fields"] == {"owner": "Ana Diaz", "due": "2026-12-01", "decision_maker": ""}
-    assert capsys.readouterr().out == (
-        f"Edited and confirmed by ana@acme.com (participant). content_sha256 {'d' * 64}"
-        " Stored as a name, linked to no person: owner.\n"
-    )
-    assert _act("correct", "--sha256", SHA, "--due", "", "--apply") == 0
-    assert server.reviews[-1]["fields"] == {"due": ""}
-    for bad in ("12/01/2026", "20261201"):
+    assert capsys.readouterr().out.splitlines() == [
+        f"Edited and confirmed by ana@acme.com (participant). content_sha256 {'d' * 64}",
+        "Decision maker: (none)",
+        "Owner: Ana Diaz (not linked to a person)",
+        "Due: 2026-12-01",
+    ]
+    server.reviewed = _reviewed(people=DecisionPeopleAnswer())
+    assert _act("correct", "--sha256", SHA, "--clear", "due", "--clear", "owner", "--apply") == 0
+    assert server.reviews[-1]["fields"] == {"due": "", "owner": ""}
+    assert capsys.readouterr().out.splitlines()[1:] == ["Owner: (none)", "Due: (none)"]
+    for bad in ("12/01/2026", "20261201", ""):
         with pytest.raises(SystemExit):
             _act("correct", "--sha256", SHA, "--due", bad)
+    for flag in ("--owner", "--decision-maker"):
+        with pytest.raises(SystemExit):
+            _act("correct", "--sha256", SHA, flag, " ")
+    with pytest.raises(SystemExit):
+        _act("correct", "--sha256", SHA, "--clear", "outcome")
+
+
+def test_correct_refuses_a_field_both_set_and_cleared(
+    server: _Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Stdin("", tty=False))
+    both = ("--owner", "Ana Diaz", "--clear", "owner", "--clear", "due")
+    assert _act("correct", "--sha256", SHA, *both, "--apply") == 2
+    assert server.reviews == []
+    assert "both sets and clears --owner" in capsys.readouterr().err
 
 
 def test_at_a_terminal_a_people_correction_shows_the_stored_people(
@@ -216,18 +246,37 @@ def test_accept_and_decline_name_the_revision(
         SHA,
     )
     assert capsys.readouterr().out == (
-        "Revision accepted and confirmed by ana@acme.com (participant)."
-        f" content_sha256 {'e' * 64}\n"
+        f"{ACCEPTED} Confirmed by ana@acme.com (participant). content_sha256 {'e' * 64}\n"
     )
     assert _act("decline", "--revision", "p1", "--note", "already shipped", "--apply") == 0
     sent = server.reviews[-1]
     assert sent["proposed_revision_id"] == "p1" and "if_match_sha256" not in sent
     assert sent["note"] == "already shipped"
-    assert capsys.readouterr().out == "Revision declined. The decision stays as it is.\n"
+    assert capsys.readouterr().out == f"{DECLINED}\n"
     with pytest.raises(SystemExit):
         _act("decline", "--apply")  # the revision is required
     with pytest.raises(SystemExit):
         _act("decline", "--revision", "p1", "--sha256", SHA)
+
+
+@pytest.mark.parametrize(
+    ("reason", "message"),
+    [
+        ("proposed_revision_stale", "The decision changed after this was proposed."),
+        ("rollout_incomplete", "Accepting waits until every server runs this release."),
+    ],
+)
+def test_a_refused_accept_prints_the_servers_sentence(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    reason: str,
+    message: str,
+) -> None:
+    monkeypatch.setattr("sys.stdin", _Stdin("", tty=False))
+    server.refusal = {"code": "PRECONDITION_FAILED", "message": message, "reason": reason}
+    assert _act("accept", "--revision", "p1", "--sha256", SHA, "--apply") == 1
+    assert f"{message} ({reason})" in capsys.readouterr().err
 
 
 def test_at_a_terminal_accept_shows_the_revision_and_sends_the_shown_hash(
@@ -237,7 +286,7 @@ def test_at_a_terminal_accept_shows_the_revision_and_sends_the_shown_hash(
     server.answer = _decision(proposed_revision=_revision())
     assert _act("accept", "--revision", "p1") == 0
     captured = capsys.readouterr()
-    assert "Proposed revision p1: Release thread 2026-11-04\n" in captured.out
+    assert "Proposed revision p1 from Release thread, said 2026-11-04:\n" in captured.out
     assert "Send accept for this text? [y/N] " in captured.err
     assert server.reviews[-1]["if_match_sha256"] == SHA
 

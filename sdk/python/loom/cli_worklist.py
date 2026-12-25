@@ -129,8 +129,8 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     ),
     "discussion_decision": ("review show REF --namespace {ns}", ""),
     "decision_owner_inactive": (
-        "review show REF --namespace {ns}",
-        "; it is the person's oldest open decision",
+        "review list --kind owner_inactive --namespace {ns}",
+        "it lists the decisions whose owner left, every departed owner's",
     ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.

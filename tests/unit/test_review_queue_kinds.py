@@ -13,15 +13,15 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
 from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
 from server.memory.domain.lineage import Quote
+from server.memory.domain.review_state import DEFAULT_KINDS, REVIEW_KINDS
 from server.memory.store import review_queue as store
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import DecisionRecord
 from tests.unit.test_review_queue import NOW, NS, _list, _Queue, _row, queued
-
-pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture
@@ -161,3 +161,60 @@ async def test_a_kind_asks_the_page_for_that_kind_alone(
     assert (f.kinds, f.origins) == (("people_lead",), ("email",)) and asked == []
     await _list(kind="owner_inactive")
     assert queue.queue_calls[-1][0].kinds == ("owner_inactive",) and asked == ["o"]
+
+
+async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:
+    """Fails when a filter by an item or a source lists recorded decisions, which no item
+    holds, beside that item's."""
+    for over in ({"source_uri": "zoom://m1"}, {"source": "zoom"}):
+        await _list(**over)
+        assert "recorded" not in queue.queue_calls[-1][0].origins
+    await _list()
+    assert queue.queue_calls[-1][0].origins[-1] == "recorded"
+    await _list(origin="email", source_uri="mail://t1")
+    assert queue.queue_calls[-1][0].origins == ("email",)
+
+
+def test_mine_holds_the_decisions_the_caller_confirmed() -> None:
+    """Fails when `participant_mine` leaves out a decision the caller confirmed or
+    corrected and did not withdraw, or reads review records for no caller."""
+    f = store.QueueFilters(origins=("meeting",), since=None, kinds=DEFAULT_KINDS)
+    params = store.queue_keys_params(
+        "o", NS, f, aliases=(), caller="human:ana@acme.com", after=None, limit=20
+    )
+    assert params["caller"] == "human:ana@acme.com"
+    sql = store.queue_keys_sql(f, after=False, label=LabelScope(targets=(NS,)), params=params)
+    g = sql[sql.index("g AS (") :]
+    assert "max(caller_item) OR mid IN (" in g and "actor = {caller:String}" in g
+    assert "action IN ('confirm', 'correct')" in g and "action = 'withdraw'" in g
+    nobody = store.queue_keys_params("o", NS, f, aliases=(), caller="", after=None, limit=20)
+    assert "caller" not in nobody
+    sql = store.queue_keys_sql(f, after=False, label=LabelScope(targets=(NS,)), params=nobody)
+    assert "decision_reviews" not in sql
+
+
+def test_each_kind_holds_only_the_keys_of_its_window() -> None:
+    """Fails when an arm of `x` carries keys of every date into the joins, when an owner
+    who left is windowed, or when the decision rows are read by a key that is no prefix of
+    the table's sort key."""
+    f = store.QueueFilters(origins=("meeting",), since=NOW, kinds=REVIEW_KINDS)
+    sql = store.queue_keys_sql(f, after=False, label=LabelScope(targets=(NS,)), params={})
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    revision, lead, owner = x.split("UNION ALL")
+    assert "said_at >= {since:DateTime64(3, 'UTC')}" in revision
+    assert "ifNull(valid_at, created_at), 3, 'UTC') >= {since:DateTime64(3, 'UTC')}" in lead
+    assert "{since:" not in owner
+    xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
+    assert "{since:" not in xk
+    xm = sql[sql.index("xm AS (") : sql.index("xk AS (")]
+    assert "(agent, user_id, session_id, memory_key)" in xm
+
+
+def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:
+    f = store.QueueFilters(
+        origins=("meeting",), since=None, kinds=REVIEW_KINDS, memory_key="decision:1"
+    )
+    sql = store.queue_keys_sql(f, after=False, label=LabelScope(targets=(NS,)), params={})
+    assert "/*" not in sql
+    x = sql[sql.index("x AS (") : sql.index("xe AS (")]
+    assert x.count("memory_key = {memory_key:String}") == 3

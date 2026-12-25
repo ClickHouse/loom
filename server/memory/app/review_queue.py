@@ -72,10 +72,9 @@ from server.memory.app.decision_trust import (
     skipped,
     source_gone_of,
 )
-from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
-from server.memory.domain.decision_people import People, read_people
+from server.memory.domain.decision_people import People
 from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     LineageEdge,
@@ -267,13 +266,27 @@ async def _aliases(org: str, caller: str) -> tuple[str, ...] | None:
         return None
 
 
-def queue_filters(input: DecisionReviewQueueInput, *, since: datetime | None) -> store.QueueFilters:
-    """What S-Q1 selects for `input`: its kind, else DEFAULT_KINDS; its origin, else every
-    mined one and the recorded decisions."""
+def default_view(*, since: datetime | None) -> store.QueueFilters:
+    """What S-Q1 selects with no filter: DEFAULT_KINDS of every mined origin and of the
+    recorded decisions, said since `since`. The worklist's `discussion_decision` count
+    reads this view, so it counts the rows the list shows."""
     return store.QueueFilters(
-        origins=(input.origin,) if input.origin else (*MINED_ORIGINS, "recorded"),
-        since=since,
-        kinds=(input.kind,) if input.kind else DEFAULT_KINDS,
+        origins=(*MINED_ORIGINS, "recorded"), since=since, kinds=DEFAULT_KINDS
+    )
+
+
+def queue_filters(input: DecisionReviewQueueInput, *, since: datetime | None) -> store.QueueFilters:
+    """What S-Q1 selects for `input`: the default view narrowed to its kind, its origin
+    and its filters. A filter by a source or an item leaves out the recorded decisions,
+    which no item holds."""
+    view = default_view(since=since)
+    origins = (input.origin,) if input.origin else view.origins
+    if input.source or input.source_uri:
+        origins = tuple(o for o in origins if o != "recorded")
+    return replace(
+        view,
+        origins=origins,
+        kinds=(input.kind,) if input.kind else view.kinds,
         source=input.source,
         source_uri=input.source_uri,
         memory_key=input.memory_key,
@@ -309,7 +322,7 @@ async def _waiting(
         f: store.QueueFilters, at: tuple[datetime, str, str] | None, limit: int
     ) -> store.KeyPage:
         return await store.queue_keys(
-            org, ns, f, aliases=spellings, after=at, limit=limit, owner_tags=tags
+            org, ns, f, aliases=spellings, caller=caller, after=at, limit=limit, owner_tags=tags
         )
 
     page = await keyed(f, at, limit)
@@ -519,14 +532,14 @@ async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dic
     found = await active_decision_records(org, namespace, sorted(set(keys)))
     out: dict[_Writer, _Parts] = {}
     for r in found:
-        rec = parse_record_json(r.record_json)
-        people = read_people(rec, writer_agent=r.identity[0])
+        active = ActiveRecord.of(r)
+        rec = active.record
         out[(*r.identity, r.memory_key)] = _Parts(
             str(rec.get("outcome") or ""),
             str(rec.get("category") or ""),
             str(rec.get("scenario") or ""),
-            people,
-            ActiveRecord(str(r.record_id), rec, people, r.identity[0]),
+            active.people,
+            active,
         )
     return out
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from datetime import datetime
 from typing import Any, Final, Literal
 
 from server.core.naming import named
@@ -67,6 +68,13 @@ def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_sessio
 def is_decision(memory_type: str, tags: Collection[str]) -> bool:
     """A row typed `decision`, or tagged so."""
     return memory_type == SCHEMA_NAME or DECISION_TAG in tags
+
+
+def outcome_open(tags: Collection[str], expires_at: datetime | None, now: datetime) -> bool:
+    """Whether a served decision row is still open: no outcome is known (no
+    OUTCOME_KNOWN_TAG) and it has not expired by `now`, a time of the same kind as
+    `expires_at`. `store.decision_owners.open_owned_sql` states the same of a stored row."""
+    return OUTCOME_KNOWN_TAG not in tags and (expires_at is None or expires_at > now)
 
 
 def is_whole_row(memory_type: str, tags: Collection[str]) -> bool:

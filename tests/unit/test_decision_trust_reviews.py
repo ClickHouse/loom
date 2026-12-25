@@ -593,6 +593,11 @@ async def test_a_decision_whose_owner_left_is_named_and_a_failed_directory_read_
     assert await decision_trust.owners_left(ORG, [untagged]) == set() and reads == []
     named = await decision_trust.owners_left(ORG, [left, kept, untagged])
     assert named == {left["memory_id"]}
+    # A decision whose outcome is known, or that expired, is no open one: the queue's
+    # owner_inactive kind never lists it, so no read names it.
+    known = _decision(tags=["decision:owner:k1", "decision:outcome-known"])
+    expired = _decision(tags=["decision:owner:k1"], expires_at=datetime(2020, 1, 1))
+    assert await decision_trust.owners_left(ORG, [known, expired]) == set()
 
     async def unreadable(org):
         raise RuntimeError("directory unreachable")

@@ -1033,13 +1033,17 @@ while every live server runs the lineage migration. An `accept` names the propos
 unless the proposal's `base_record_id` is still the active record. It names the base
 version on each of the key's edges that names none (`decision_sources.pin_edges`), writes
 the proposed record as the next version under the writer's identity through
-`rewrite_decision`, said at the proposal's `said_at`, with its people fields `reviewed`,
-records a `correct` review naming the fields it changed, and turns the proposal
-`accepted`. A `decline` writes no version and no review record. Either stores the deciding
-actor and time on the proposal (`decided_by`, `decided_at`), and the audit row names the
-proposal. A correction stores each people field it sends as `reviewed`, and a confirm
-restamps an owner or decision maker stored `field` or `asserted` as `reviewed` through
-`restamp_records`, naming those fields in its review record's `fields`.
+`rewrite_decision`, said at the proposal's `said_at`, with its `field` and `asserted`
+people fields `reviewed`, records a `correct` review naming the fields it changed, and
+turns the proposal `accepted`. A `decline` writes no version and no review record. Either
+stores when it was decided on the proposal (`decided_at`) and never who: a proposal is
+mined text, and the reviewer's act lives in the review record and the audit row, which
+name the proposal and which an erasure of the reviewer reaches. A correction stores each
+people field it sends as `reviewed`, and turns those it leaves that are stored `field` or
+`asserted` `reviewed` too. A confirm restamps the people fields stored `field` or
+`asserted` as `reviewed` through `restamp_records`, conditioned on the record version read
+under the review lease (`RecordChange.read_version`), and names those fields in its review
+record's `fields`; a record another rewrite changed since the read is left as it stands.
 
 ## Versions and scopes
 

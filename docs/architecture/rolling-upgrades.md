@@ -13276,9 +13276,9 @@ in ClickHouse as before.
      decision's people, and `decision.review_queue` lists every mined origin by what each
      decision waits for** (no migration). N stores an accept as a `correct` review record
      naming the fields the revision changed, which N-1 folds as the correction it is, and
-     a decline as the proposal's state with its `decided_by` and `decided_at`, with no
-     review record. A confirm's record names in `fields` the people fields it restamped
-     `reviewed`, which N-1 serves as the free strings `fields` holds. N answers `accept`
+     a decline as the proposal's state with its `decided_at`, with no review record. A
+     confirm's record names in `fields` the people fields it restamped `reviewed`, which
+     N-1 serves as the free strings `fields` holds. N answers `accept`
      and `decline` with 503 `OVERLOADED`, reason `rollout_incomplete`, and a retry in 30
      seconds until `decision_gates.versions_ready` holds, and a correction that sends
      `owner`, `due` or `decision_maker` until `decision_gates.people_ready` does. N-1

@@ -81,8 +81,8 @@ READS = {
     ),
     "discussion_decision": ("review show REF --namespace team", ""),
     "decision_owner_inactive": (
-        "review show REF --namespace team",
-        "; it is the person's oldest open decision",
+        "review list --kind owner_inactive --namespace team",
+        "it lists the decisions whose owner left, every departed owner's",
     ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
@@ -881,7 +881,7 @@ def test_the_commands_it_prints_parse(
         "report": ("reports", "show"),
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),
-        "decision_owner_inactive": ("review", "show"),
+        "decision_owner_inactive": ("review", "list"),
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),

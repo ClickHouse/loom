@@ -6,9 +6,13 @@ columns by key afterwards (server/memory/app/review_queue.py).
 S-Q1 lists each decision once with every review kind it holds (`review_state.REVIEW_KINDS`):
 the mined decisions no person stands behind (`unconfirmed`, the CTEs `n`, `e`, `m`, `k`),
 and the decisions with a pending proposed revision, an owner or decision maker no person
-confirmed, or an open decision whose owner left (`x`, `xe`, `xm`, `xk`). A decision with no
-live edge of a listed origin is listed only when it is no mined one (`recorded`). The kinds
-are grouped by decision (`g`), which takes its edge, origin and time from its first kind.
+confirmed, or an open decision whose owner left (`x`, `xe`, `xm`, `xk`). Each kind's arm
+applies its own window: an unconfirmed decision by its item's time, a proposed revision by
+when it was said, a people lead by its record's time, and an owner who left at every date.
+A mined decision with no live edge of a listed origin is left out; any other decision with
+none is listed as `recorded`. The kinds are grouped by decision (`g`), which takes its edge,
+origin and time from its first kind, and whether the caller took part in its item or
+confirmed it.
 
 S-Q1 names `decision_sources` three times for the unconfirmed kind: twice in the narrow CTE
 `n` (three key columns, no FINAL), which only restricts the reads of `loom.memory` and
@@ -21,7 +25,8 @@ WHERE, ORDER BY and LIMIT BY. The id is served as `mid`.
 
 S-Q1 reads the decision rows of `loom.memory` and the records of `loom.memory_records`
 under the request's whole label condition (`label_scope`), after FINAL: a row the request
-may not read waits for no one there.
+may not read waits for no one there. The record fields that name a lead only select records
+among those.
 
 S-Q1 ignores `loom.memory`'s `memory_key_ngram` index: `m` reads its rows by key prefix,
 which the index never narrows, while checking each key of `n` against each granule's
@@ -61,11 +66,28 @@ _LIVE_EDGES: Final = (
 )
 _URI: Final = " AND source_uri = {source_uri:String}"
 _KEY: Final = " AND memory_key = {memory_key:String}"
+# Where an arm of `x` takes `_KEY`: a marker of this module's own, never a `label_scope`
+# place, which `label_scope.fill` would fill with a condition.
+_KEY_AT: Final = "/*memory_key*/"
+# Whether a time is inside the window.
+_WINDOW: Final = "({{all:UInt8}} OR {at} >= {{since:DateTime64(3, 'UTC')}})"
 _SOURCE: Final = " AND doc_namespace = {ns:String} AND source_name = {source:String}"
 _EVIDENCE: Final = (
     " AND mid IN (SELECT toString(memory_id) FROM loom.decision_reviews"
     " WHERE org = {org:String} AND namespace = {ns:String} AND action = 'needs_evidence')"
 )
+# The decisions the caller confirmed or corrected and did not withdraw since: a superset,
+# as a confirmation of an earlier text still counts here.
+_CONFIRMED: Final = """mid IN (
+        SELECT toString(memory_id) FROM loom.decision_reviews
+        WHERE org = {org:String} AND namespace = {ns:String} AND actor = {caller:String}
+          AND action IN ('confirm', 'correct')
+          AND review_id NOT IN (
+              SELECT withdraws FROM loom.decision_reviews
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND actor = {caller:String} AND action = 'withdraw'
+          )
+    )"""
 _AFTER: Final = (
     " AND (item_time < {ct:DateTime64(3, 'UTC')}"
     " OR (item_time = {ct:DateTime64(3, 'UTC')} AND (memory_key > {ck:String}"
@@ -90,20 +112,26 @@ def _strings(values: tuple[str, ...]) -> str:
     return "(" + ", ".join(f"'{v}'" for v in values) + ")"
 
 
-# Each kind of `x`: the identities of the decisions holding it, and its time. A pending
-# proposal by when it was said; a lead by its record's time; a departed owner's decision at
-# every date.
+def _rank(column: str) -> str:
+    """The place of the kind in `column` in REVIEW_KINDS, from 1."""
+    return f"indexOf([{_strings(REVIEW_KINDS)[1:-1]}], {column})"
+
+
+# Each kind of `x`: the identities of the decisions holding it in its window, and its
+# time. A pending proposal by when it was said; a lead by its record's time; a departed
+# owner's decision at every date.
 _X_ARMS: Final = {
-    "proposed_revision": """SELECT agent, user_id, session_id, memory_key,
+    "proposed_revision": f"""SELECT agent, user_id, session_id, memory_key,
            'proposed_revision' AS kind, max(said_at) AS at
     FROM loom.decision_proposals FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND state = 'pending'/*key*/
+    WHERE org = {{org:String}} AND namespace = {{ns:String}} AND state = 'pending'{_KEY_AT}
+      AND {_WINDOW.format(at="said_at")}
     GROUP BY agent, user_id, session_id, memory_key""",
     "people_lead": f"""SELECT identity_agent AS agent, user_id, session_id, memory_key,
            'people_lead' AS kind, {_ROW_AT} AS at
     FROM loom.memory_records FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'/*key*/
-      AND status = 'active' AND tombstoned_at IS NULL
+    WHERE org = {{org:String}} AND /*names*/ AND schema_name = '{SCHEMA_NAME}'{_KEY_AT}
+      AND status = 'active' AND tombstoned_at IS NULL AND {_WINDOW.format(at=_ROW_AT)}
       AND record_id IN (
           SELECT record_id FROM loom.memory_record_fields FINAL
           WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -113,7 +141,7 @@ _X_ARMS: Final = {
     "owner_inactive": f"""SELECT agent, user_id, session_id, memory_key,
            'owner_inactive' AS kind, {_ROW_AT} AS at
     FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}/*key*/
+    WHERE org = {{org:String}} AND /*names*/ AND namespace = {{ns:String}}{_KEY_AT}
       AND /*owned*/""",
 }
 
@@ -127,7 +155,7 @@ class QueueFilters:
 
     origins: tuple[str, ...]
     since: datetime | None
-    kinds: tuple[str, ...] = ("unconfirmed",)
+    kinds: tuple[str, ...]
     source: str = ""
     source_uri: str = ""
     memory_key: str = ""
@@ -148,9 +176,10 @@ class QueueKey(NamedTuple):
     origin: str
     item_time: datetime
     has_flags: bool
-    caller_item: bool  # the item's recorded emails include one of the caller's
-    kinds: tuple[str, ...] = ("unconfirmed",)
-    agent: str = EXTRACTOR_AGENT  # the decision's writer
+    # The item's recorded emails include one of the caller's, or the caller confirmed it.
+    caller_item: bool
+    kinds: tuple[str, ...]
+    agent: str  # the decision's writer
 
 
 class KeyPage(NamedTuple):
@@ -203,7 +232,7 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     """`x`, `xe` and `xm`: the identities holding the other kinds, the live edge of each
     mined one, and their decision rows."""
     key = _KEY if f.memory_key else ""
-    arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace("/*key*/", key) for k in kinds)
+    arms = "\n    UNION ALL\n    ".join(_X_ARMS[k].replace(_KEY_AT, key) for k in kinds)
     return [
         f"x AS (\n    {arms}\n)",
         f"""xe AS (
@@ -219,7 +248,8 @@ def _other_ctes(f: QueueFilters, narrow: str, kinds: list[str]) -> list[str]:
     SELECT memory_key, agent, user_id, session_id, toString(memory_id) AS mid
     FROM loom.memory FINAL
     WHERE org = {{org:String}} AND /*names*/
-      AND memory_key IN (SELECT memory_key FROM x){key}
+      AND (agent, user_id, session_id, memory_key)
+          IN (SELECT agent, user_id, session_id, memory_key FROM x){key}
       AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'active'
 )""",
     ]
@@ -269,21 +299,24 @@ _XK: Final = f"""xk AS (
         AND xm.user_id = x.user_id AND xm.session_id = x.session_id
     LEFT JOIN xe ON xe.memory_key = xm.memory_key
     WHERE if({_MINED_XM}, xe.origin, 'recorded') IN {{origins:Array(String)}}
-      AND (x.kind = 'owner_inactive' OR {{all:UInt8}}
-           OR x.at >= {{since:DateTime64(3, 'UTC')}})
 )"""
-# Each decision once: its kinds in REVIEW_KINDS order, and its first kind's row.
-_RANK: Final = f"indexOf([{', '.join(repr(k) for k in REVIEW_KINDS)}], kind)"
-_G: Final = f"""g AS (
+
+
+def _g(*, confirmed: bool) -> str:
+    """`g`: each decision once, its kinds in REVIEW_KINDS order and its first kind's row;
+    with `confirmed`, a decision the caller confirmed counts as theirs."""
+    rank = _rank("kind")
+    mine = f"max(caller_item) OR {_CONFIRMED}" if confirmed else "max(caller_item)"
+    return f"""g AS (
     SELECT mid, memory_key, agent,
-           argMin(doc_namespace, {_RANK}) AS doc_namespace,
-           argMin(source_uri, {_RANK}) AS source_uri,
-           argMin(source_name, {_RANK}) AS source_name,
-           argMin(origin, {_RANK}) AS origin,
-           argMin(item_time, {_RANK}) AS item_time,
+           argMin(doc_namespace, {rank}) AS doc_namespace,
+           argMin(source_uri, {rank}) AS source_uri,
+           argMin(source_name, {rank}) AS source_name,
+           argMin(origin, {rank}) AS origin,
+           argMin(item_time, {rank}) AS item_time,
            max(has_flags) AS has_flags,
-           max(caller_item) AS caller_item,
-           arraySort(t -> {_RANK.replace("kind", "t")}, groupUniqArray(kind)) AS kinds
+           {mine} AS caller_item,
+           arraySort(t -> {_rank("t")}, groupUniqArray(kind)) AS kinds
     FROM u
     GROUP BY mid, memory_key, agent
 )"""
@@ -300,7 +333,8 @@ def queue_keys_sql(
     """S-Q1 for `f`, with the cursor condition when `after`, its decision rows and
     records under `label`, whose values are bound in `params`, and for the
     `owner_inactive` kind the open decisions whose tags hold one of `owner_tags`, the
-    departed owners' (none matches no decision)."""
+    departed owners' (none matches no decision). The decisions the caller confirmed are
+    theirs when `params` names a caller."""
     narrow = (_URI if f.source_uri else "") + (_KEY if f.memory_key else "")
     flags = {None: "", True: " AND has_flags", False: " AND NOT has_flags"}
     wide = (
@@ -328,7 +362,7 @@ def queue_keys_sql(
         ctes.append(_XK)
         arms.append("SELECT * FROM xk")
     ctes.append("u AS (\n    " + "\n    UNION ALL\n    ".join(arms) + "\n)")
-    ctes.append(_G)
+    ctes.append(_g(confirmed="caller" in params))
     if "owner_inactive" in others:
         ctes = [c.replace("/*owned*/", open_owned_sql(params, owner_tags)) for c in ctes]
     columns = "memory_key, mid, agent, doc_namespace, source_uri, origin, item_time, has_flags"
@@ -350,11 +384,13 @@ def queue_keys_params(
     f: QueueFilters,
     *,
     aliases: tuple[str, ...],
+    caller: str,
     after: tuple[datetime, str, str] | None,
     limit: int,
 ) -> dict[str, Any]:
     """S-Q1's parameters but the departed owners' tags, which `queue_keys_sql` binds. With
-    no aliases `[""]`, which no recorded email equals."""
+    no aliases `[""]`, which no recorded email equals; the caller, whose confirmations
+    make a decision theirs, only when one is given."""
     params: dict[str, Any] = {
         "org": org,
         "ns": namespace,
@@ -365,6 +401,8 @@ def queue_keys_params(
         "aliases": list(aliases) or [""],
         "limit_plus_one": limit + 1,
     }
+    if caller:
+        params["caller"] = caller
     if f.source_uri:
         params["source_uri"] = f.source_uri
     if f.memory_key:
@@ -382,6 +420,7 @@ async def queue_keys(
     f: QueueFilters,
     *,
     aliases: tuple[str, ...],
+    caller: str = "",
     after: tuple[datetime, str, str] | None,
     limit: int,
     owner_tags: tuple[str, ...] = (),
@@ -389,9 +428,12 @@ async def queue_keys(
 ) -> KeyPage:
     """One page of S-Q1, newest first, after the `(item_time, memory_key, memory_id)`
     position `after`; the counts cover every page. A page with no row counts nothing:
-    rerun with no cursor and `limit` 0 for the counts alone. `owner_tags` are the departed
-    owners' tags the `owner_inactive` kind matches."""
-    params = queue_keys_params(org, namespace, f, aliases=aliases, after=after, limit=limit)
+    rerun with no cursor and `limit` 0 for the counts alone. `aliases` and `caller` are
+    whose items and confirmations `participant_mine` keeps ('' for no caller);
+    `owner_tags` the departed owners' tags the `owner_inactive` kind matches."""
+    params = queue_keys_params(
+        org, namespace, f, aliases=aliases, caller=caller, after=after, limit=limit
+    )
     label = await label_scope.scope(org, [namespace])
     sql = queue_keys_sql(
         f, after=after is not None, label=label, params=params, owner_tags=owner_tags

@@ -224,7 +224,7 @@ The decisions of `namespace` that wait for a reviewer, newest first; with marked
 | `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
 | `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
 | `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |
-| `participant_mine` | `bool` | `False` | Only decisions mined from an item whose recorded emails of the people in it include one of your verified emails or verified aliases. |
+| `participant_mine` | `bool` | `False` | Only decisions mined from an item whose recorded emails of the people in it include one of your verified emails or verified aliases, and those you confirmed or corrected and did not withdraw. |
 | `window_days` | `int` | `30` | Days back from now by when each decision was said: an unconfirmed decision's item time, a proposed revision's statement, a people lead's version (0 lists every one; default 30). |
 | `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's, a conversation's, a thread's or a document's source_uri); '' lists every one. |
 | `memory_key` | `str` | `''` | Only the decision under this memory_key (its one row; send window_days 0 to find it at any date); '' lists every one. |

@@ -1,9 +1,10 @@
 """decision.review's people fields and proposed revisions (`server.memory.app.decision_review`):
 a correction sets the owner, due date and decision maker as confirmed by the reviewer; a
-person's confirm turns the people fields no person confirmed `reviewed`; a writer accepts a
-pending proposed revision (its version written as the current one, then a `correct`
-record, then the proposal `accepted` in the reviewer's name) or declines it (the proposal
-`declined`, no record), and a revision proposed over another version only declines."""
+person's confirm turns the people fields no person confirmed `reviewed`, over the record
+version it read, and leaves a `stated` field as it is; a writer accepts a pending proposed
+revision (its version written as the current one, then a `correct` record, then the
+proposal `accepted`) or declines it (the proposal `declined`, no record), and a revision
+proposed over another version only declines. No proposal stores who decided it."""
 
 from __future__ import annotations
 
@@ -47,10 +48,13 @@ class _People:
         self.m = m
         self.record: dict[str, Any] = dict(LEAD)
         self.record_id = "rec-1"
+        self.version = 10
+        # Another rewrite of the record lands after each read of it, as a scrub may.
+        self.moves = False
         self.restamps: list[dict[str, Any]] = []
         self.rewrites: list[dict[str, Any]] = []
         self.proposal: Proposal | None = None
-        self.states: list[tuple[str, str]] = []
+        self.states: list[str] = []
         self.ready = True
         self.pinned: list[str] = []
         people = self
@@ -60,16 +64,17 @@ class _People:
 
         async def active_decision_records(org: str, ns: str, keys: list[str], **kw: Any):
             head = m.op.head
-            return [
-                DecisionRecord(
-                    head.memory_key,
-                    json.dumps(people.record),
-                    T0,
-                    False,
-                    people.record_id,
-                    (head.agent, head.user_id, head.session_id),
-                )
-            ]
+            read = DecisionRecord(
+                head.memory_key,
+                json.dumps(people.record),
+                T0,
+                False,
+                people.record_id,
+                (head.agent, head.user_id, head.session_id),
+                version=people.version,
+            )
+            people.version += int(people.moves)
+            return [read]
 
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> Any:
             head = m.op.head
@@ -79,8 +84,11 @@ class _People:
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
             ((rid, change),) = changes.items()
+            if change.read_version != people.version:
+                return 0  # the record moved since the read: left as it stands
             people.restamps.append({"record_id": rid, "record": dict(change.record_json)})
             people.record = dict(change.record_json)
+            people.version += 1
             return 1
 
         async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256, **kw):
@@ -103,24 +111,23 @@ class _People:
             p = people.proposal
             return p if p is not None and p.proposal_id == proposal_id else None
 
-        async def set_state(org: str, p: Proposal, state: str, *, by: str = "", **kw: Any):
-            people.states.append((state, by))
+        async def set_state(org: str, p: Proposal, state: str, *, decided: bool, **kw: Any):
+            assert decided
+            people.states.append(state)
             assert people.proposal is not None
-            people.proposal = replace(people.proposal, state=state, decided_by=by)
+            people.proposal = replace(people.proposal, state=state)
             return True
 
         async def pin_edges(org: str, edges: Any, record_id: str, **kw: Any) -> int:
             people.pinned.append(record_id)
             return 0
 
-        from server.memory.app import records
-
         monkeypatch.setattr(dr.decision_gates, "people_ready", ready)
         monkeypatch.setattr(dr.decision_gates, "versions_ready", ready)
         monkeypatch.setattr(dr, "active_decision_records", active_decision_records)
         monkeypatch.setattr(dr, "live_writer_record", live_writer_record)
         monkeypatch.setattr(dr, "rewrite_decision", rewrite_decision)
-        monkeypatch.setattr(records, "restamp_records", restamp_records)
+        monkeypatch.setattr(dr, "restamp_records", restamp_records)
         monkeypatch.setattr(dr.decision_proposals, "by_id", by_id)
         monkeypatch.setattr(dr.decision_proposals, "set_state", set_state)
         monkeypatch.setattr(dr.decision_sources, "pin_edges", pin_edges)
@@ -193,6 +200,16 @@ async def test_the_people_fields_wait_for_every_server_to_keep_them(people: _Peo
     assert people.rewrites == [] and people.m.op.world.records == []
 
 
+async def test_a_text_correction_confirms_only_the_unconfirmed_people(people: _People) -> None:
+    people.record = {**LEAD, "owner_basis": "stated", "due_basis": "field"}
+    await _review(
+        BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(outcome="Keep the cache")
+    )
+    payload = people.rewrites[0]["payload"]
+    assert (payload["owner_basis"], payload["due_basis"]) == ("stated", "reviewed")
+    assert people.m.op.world.records[0].fields == ("outcome",)
+
+
 async def test_the_same_owner_changes_nothing(people: _People) -> None:
     with pytest.raises(ValidationError) as e:
         await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Priya"))
@@ -219,6 +236,31 @@ async def test_a_confirm_with_no_lead_rewrites_no_record(people: _People) -> Non
     people.record = {**RECORD, "owner": "Priya", "owner_basis": "reviewed"}
     await _review(BEN)
     assert people.restamps == [] and people.m.op.world.records[0].fields == ()
+
+
+async def test_a_confirm_leaves_a_quoted_owner_as_quoted(people: _People) -> None:
+    people.record = {
+        **RECORD,
+        "owner": "Priya",
+        "owner_basis": "stated",
+        "decision_maker": "Dana",
+        "decision_maker_basis": "asserted",
+    }
+    out = await _review(BEN)
+    (stamp,) = people.restamps
+    bases = (stamp["record"]["owner_basis"], stamp["record"]["decision_maker_basis"])
+    assert bases == ("stated", "reviewed")
+    assert people.m.op.world.records[0].fields == ("decision_maker",)
+    assert out.people is not None and out.people.owner_basis == "stated"
+
+
+async def test_a_confirm_leaves_a_record_that_moved_since_its_read(people: _People) -> None:
+    people.moves = True
+    out = await _review(BEN)
+    assert people.restamps == [] and people.record["owner_basis"] == "field"
+    (record,) = people.m.op.world.records
+    assert (record.action, record.fields) == ("confirm", ())
+    assert out.people is not None and out.people.owner_basis == "field"
 
 
 # accept and decline
@@ -254,7 +296,7 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
     assert people.pinned == ["rec-1"]
     (record,) = people.m.op.world.records
     assert (record.action, record.fields, record.sha256_before) == ("correct", ("outcome",), SHA)
-    assert people.states == [("accepted", BEN)]
+    assert people.states == ["accepted"]
     assert out.changed and out.confirmation.state == "corrected"
     assert out.review_id == record.review_id
     # A repeat writes nothing and answers the caller's own record.
@@ -270,7 +312,7 @@ async def test_a_revision_of_an_earlier_version_is_only_declined(people: _People
     assert e.value.to_detail()["reason"] == "proposed_revision_stale"
     assert people.rewrites == [] and people.states == []
     out = await _decide(BEN, "decline")
-    assert people.states == [("declined", BEN)]
+    assert people.states == ["declined"]
     assert (out.changed, out.review_id) == (True, "")
     assert people.m.op.world.records == []
 
@@ -285,15 +327,22 @@ async def test_a_reader_neither_accepts_nor_declines(people: _People) -> None:
     assert people.states == [] and people.rewrites == []
 
 
-async def test_a_revision_another_person_decided_is_no_longer_pending(people: _People) -> None:
-    people.propose(state="declined", decided_by=ANA)
+async def test_a_decided_revision_is_settled_only_as_it_was_decided(people: _People) -> None:
+    people.propose(state="declined")
+    # A decline of a declined revision, a retry or another person's, writes nothing.
+    assert not (await _decide(BEN, "decline")).changed
+    assert people.states == []
     with pytest.raises(PreconditionFailedError) as e:
-        await _decide(BEN, "decline")
+        await _decide(BEN, "accept")
     assert e.value.to_detail()["reason"] == "no_pending_revision"
     with pytest.raises(PreconditionFailedError):
         await _decide(BEN, "decline", pid="p9")
-    # The decliner's own retry is a repeat.
-    assert not (await _decide(ANA, "decline")).changed
+
+
+async def test_an_accepted_revision_keeps_its_quoted_owner(people: _People) -> None:
+    people.propose(record_json=json.dumps({**PROPOSED, "owner_basis": "stated"}))
+    await _decide(BEN, "accept")
+    assert people.rewrites[0]["payload"]["owner_basis"] == "stated"
 
 
 async def test_accept_and_decline_wait_for_every_server_to_keep_versions(
