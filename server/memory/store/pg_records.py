@@ -837,8 +837,9 @@ async def head(
 
 async def key_heads(org: str, keys: Sequence[tuple[str, str, str]]) -> list[dict[str, Any]]:
     """The newest head of each (namespace, schema_name, memory_key) of `keys`, across
-    namespaces: its record id, writer and JSON. A key with none, or one Postgres cannot
-    store, is absent."""
+    namespaces: its record id, writer, JSON and the class it stores (`source_class`, ''
+    for a head an older build wrote). A key with none, or one Postgres cannot store, is
+    absent."""
     wanted = sorted({k for k in keys if not pg.unstorable(list(k))})
     if not wanted or not _storable(org):
         return []

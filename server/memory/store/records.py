@@ -682,8 +682,9 @@ async def key_heads(
     org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest active record of each (namespace, schema_name, memory_key) of `keys`:
-    its key, record id (`rid`), writer and JSON; a key with none is absent. Under
-    Postgres its head. The keys go in parts of `ch_params.chunks`, each one keyed read."""
+    its key, record id (`rid`), writer, JSON and the class it stores (`source_class`, ''
+    for a record an older build wrote); a key with none is absent. Under Postgres its
+    head. The keys go in parts of `ch_params.chunks`, each one keyed read."""
     if pg.enabled():
         return await pg_records.key_heads(org, keys)
     ch = ch or _default_client()
