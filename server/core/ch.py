@@ -1917,6 +1917,12 @@ class CHClient:
             return session.channel
         return self.client
 
+    def _statement_settings(
+        self, sql: str, extra: dict[str, Any] | None = None, cls: str | None = None
+    ) -> dict[str, Any]:
+        """The settings one statement of this client sends (`statement_settings`)."""
+        return statement_settings(sql, extra, cls)
+
     @property
     def generation(self) -> int:
         self._ensure_state()
@@ -2258,7 +2264,7 @@ class CHClient:
             res = await self._statement_client().query(
                 sql,
                 parameters=bound,
-                settings=statement_settings(sql, settings, cls="read"),
+                settings=self._statement_settings(sql, settings, cls="read"),
                 **payload,
                 **_reader_auth(),
             )
@@ -2313,7 +2319,7 @@ class CHClient:
             return await self._statement_client().raw_query(
                 sql,
                 parameters=bound,
-                settings=statement_settings(sql, settings, cls="read"),
+                settings=self._statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
 
@@ -2347,7 +2353,7 @@ class CHClient:
             stream = await client.raw_stream(
                 sql,
                 parameters=bound,
-                settings=statement_settings(sql, settings, cls="read"),
+                settings=self._statement_settings(sql, settings, cls="read"),
                 **_reader_auth(),
             )
             # Held before `_bounded` drops its count, so the client is never
@@ -2433,14 +2439,14 @@ class CHClient:
                 await self._statement_client().raw_query(
                     sql,
                     parameters=bound,
-                    settings=statement_settings(sql, extra, cls=cls),
+                    settings=self._statement_settings(sql, extra, cls=cls),
                     **payload,
                 )
                 return 0
             res = await self._statement_client().command(
                 sql,
                 parameters=bound,
-                settings=statement_settings(sql, extra, cls=cls),
+                settings=self._statement_settings(sql, extra, cls=cls),
                 **payload,
             )
             note_result_summary(res)
@@ -2810,7 +2816,9 @@ class CHClient:
             sql = f"DESCRIBE TABLE {table}"
 
             async def _d() -> Any:
-                res = await self.client.query(sql, settings=statement_settings(sql, cls="read"))
+                res = await self.client.query(
+                    sql, settings=self._statement_settings(sql, cls="read")
+                )
                 note_result_summary(res)
                 return res
 
@@ -3025,6 +3033,8 @@ class AnalystCHClient(CHClient):
 
 
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
+# What every statement on a content shard sends: what it reads decides what a read serves.
+_SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
 
 
 class ContentShardClient(CHClient):
@@ -3032,7 +3042,8 @@ class ContentShardClient(CHClient):
     `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
     Loom's settings, guards, query tags and quota key
     (docs/architecture/content-directory.md). Every statement on a shard decides what a
-    read serves, so each runs with the decision settings and under sequential consistency
+    read serves, so each runs with the decision settings and under sequential consistency,
+    whatever its own settings or its traffic class's say
     (docs/architecture/content-shards.md)."""
 
     def __init__(self, host: str, port: int, database: str) -> None:
@@ -3045,11 +3056,19 @@ class ContentShardClient(CHClient):
         }
         self._failed_connects = 0
 
+    def _statement_settings(
+        self, sql: str, extra: dict[str, Any] | None = None, cls: str | None = None
+    ) -> dict[str, Any]:
+        # Over the statement's own settings and its traffic class's, which the driver would
+        # otherwise send in place of the client settings `connect` sets.
+        return {**super()._statement_settings(sql, extra, cls), **_SHARD_SETTINGS}
+
     async def connect(self) -> None:
         # No schema or vector probe: a shard's tables are the content set's, not Loom's.
         limit = int(settings.ch_pool_maxsize)
         client = await _make_driver(self._shard_connection, connector_limit=limit)
-        for name, value in {**decision_settings(), "select_sequential_consistency": 1}.items():
+        # Inserts, and the statements the driver sends itself, carry them from here.
+        for name, value in _SHARD_SETTINGS.items():
             client.set_client_setting(name, value)
         self._client = client
         self._connection_config = self._shard_connection

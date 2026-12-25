@@ -149,8 +149,10 @@ a run after a member is resized or replaced brings every table to the new pool.
 Every statement sent to a shard joins `placement` or reads heads, holds, access groups or
 the rows a check or a pass relies on, so each runs with `ch.decision_settings()`, which
 turns the query condition cache off, and under sequential consistency. The shard's client
-(`ch.ContentShardClient`) sets both as client settings when it connects, so every statement
-and insert sent through it carries them and none can be sent without them
+(`ch.ContentShardClient`) sets both as client settings when it connects, and puts them over
+each statement's own settings and its traffic class's (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`),
+which the driver would otherwise send in their place. So every statement and insert sent
+through it carries them, and none can be sent without them
 (`tests/unit/test_content_statement_settings.py`).
 
 ## Registries
@@ -161,10 +163,9 @@ The shard tables are named `content.<table>` in the registries:
   (`server/erasure/store/census.py`) with its namespace predicate on `ns_id`, its user and
   speaker predicates, and no session step. A derived row's user is its head's, read within
   the org's range of `heads`, since tenants share a shard. The cell's residue census never
-  reads them. `CONTENT_DERIVED` names the vectors, codes and centres,
-  derived from text with no person column; `CONTENT_NO_MEMORY_CONTENT` names the tables
-  that hold ids, marks and counts only, `hold_waits` and `pass_sets` among them.
-  `content_tables()` takes the rest.
+  reads them. `CONTENT_DERIVED` names the vectors, codes and centres, derived from text with
+  no person column; `CONTENT_NO_MEMORY_CONTENT` names the tables that hold ids, marks and
+  counts only, `hold_waits` and `pass_sets` among them. `content_tables()` takes the rest.
 - `PERSON_ID_TABLES` names `heads` and `discussion_turns` with the speaker rewrite, and the
   access tables with the reason a person erasure removes words, not access.
 - `label_scope.CONTENT_HEAD_TABLES` holds `heads`, which carries the four head columns; every
