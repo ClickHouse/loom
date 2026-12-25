@@ -22676,6 +22676,16 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:budget_limit"
     );
     assert_eq!(
+        encoded["table"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:table"
+    );
+    assert_eq!(
+        encoded["part_budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:part_budget"
+    );
+    assert_eq!(
         encoded["reference"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:reference"
@@ -22766,6 +22776,16 @@ fn knowledge_vector_search_set() {
         encoded["budget_limit"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.vector_search_set:budget_limit"
+    );
+    assert_eq!(
+        encoded["table"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:table"
+    );
+    assert_eq!(
+        encoded["part_budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:part_budget"
     );
     assert_eq!(
         encoded["reference"],

@@ -19,6 +19,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.core.vectors.index.classes import CLASS_TABLES
 from server.erasure.domain.held_scope import (
     ERASABLE_PAGE,
     DocFilter,
@@ -42,7 +43,7 @@ from server.knowledge.domain.legal_holds import (
 )
 
 # Every table of kind `doc` whose rows a document step deletes by row (DOC_FILTER_KINDS
-# less loom.chunk_vectors, whose rows go by partition drop), plus loom.chunk_terms through
+# less the document graph tables, whose rows go by partition drop), plus loom.chunk_terms through
 # its chunk rows (term = '', which carry source_uri), plus every `owner_doc` table through
 # its owner (`owner_uri`). A table holding an owner-keyed table's rows in another order
 # (loom.item_link_ends, loom.address_aliases, loom.document_facets) is read through that
@@ -541,6 +542,16 @@ def exclusion(held: HeldScope) -> DocFilter | None:
     return held.exclusion(chunks)
 
 
+# The document graph tables: a namespace's vector rows are in one of them.
+GRAPH_TABLES = CLASS_TABLES["documents"][0].graph
+
+
+def vector_rows_sql(columns: str, where: str) -> str:
+    """`columns` of the document vector rows under `where`, of every graph table, one
+    `UNION ALL` branch each with the predicate inside it."""
+    return " UNION ALL ".join(f"SELECT {columns} FROM {t} WHERE {where}" for t in GRAPH_TABLES)
+
+
 async def released_have_vectors(
     org: str,
     namespace: str,
@@ -555,9 +566,12 @@ async def released_have_vectors(
     if not uris:
         return False
     mine = " AND user_id = {uid:String}" if user_id else ""
+    where = (
+        "org = {org:String} AND namespace = {ns:String} "
+        f"AND source_uri IN {{uris:Array(String)}}{mine}"
+    )
     rows = await _read(
-        "SELECT 1 FROM loom.chunk_vectors WHERE org = {org:String} AND namespace = {ns:String} "
-        f"AND source_uri IN {{uris:Array(String)}}{mine} LIMIT 1",
+        f"SELECT 1 FROM ({vector_rows_sql('source_uri', where)}) LIMIT 1",
         {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
         ch=ch,
         sliced="uris",

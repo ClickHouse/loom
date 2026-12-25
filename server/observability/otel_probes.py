@@ -16,10 +16,12 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch_errors import error_code
+from server.core.ch_names import database
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import warm
+from server.core.vectors.index.classes import CLASS_TABLES
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -681,10 +683,11 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
     }
 
 
-# Ops' reads of the document vector index in the last ten minutes, and their vector index
-# cache misses, per replica (`warm.OPS_READ`: the build's reads stay out, as they do of
-# the build's own count of misses). `system.query_log` is per server, so the read goes
-# through every replica of LOOM_CH_CLUSTER, a name its pattern keeps to [A-Za-z0-9_.-].
+# Ops' reads of the document vector index (any of its graph tables) in the last ten
+# minutes, and their vector index cache misses, per replica (`warm.OPS_READ`: the build's
+# reads stay out, as they do of the build's own count of misses). `system.query_log` is
+# per server, so the read goes through every replica of LOOM_CH_CLUSTER, a name its
+# pattern keeps to [A-Za-z0-9_.-].
 _INDEX_CACHE_SQL = f"""
 SELECT hostName() AS replica,
        count() AS reads,
@@ -693,7 +696,7 @@ FROM {{source}}
 WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
   AND event_time > now() - INTERVAL 10 MINUTE
   AND {warm.OPS_READ}
-  AND has(tables, concat({{loom_db:String}}, '.chunk_vectors'))
+  AND hasAny(tables, {{graphs:Array(String)}})
 GROUP BY replica
 SETTINGS skip_unavailable_shards = 1
 """
@@ -705,15 +708,68 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     client = _probe_client()
     cluster = settings.ch_cluster
     source = f"clusterAllReplicas('{cluster}', system.query_log)" if cluster else "system.query_log"
+    params = {"graphs": [_qualified(t) for t in _DOCUMENT_GRAPHS]}
     try:
-        rows = client.query(_INDEX_CACHE_SQL.replace("{source}", source)).result_rows
+        sql = _INDEX_CACHE_SQL.replace("{source}", source)
+        rows = client.query(sql, parameters=params).result_rows
     except Exception as e:
         if not cluster or error_code(e) != CLUSTER_DOESNT_EXIST:
             raise
-        rows = client.query(_INDEX_CACHE_SQL.replace("{source}", "system.query_log")).result_rows
+        sql = _INDEX_CACHE_SQL.replace("{source}", "system.query_log")
+        rows = client.query(sql, parameters=params).result_rows
     return {
         "document_index_reads": [(float(n), {"replica": str(r)}) for r, n, _ in rows],
         "document_index_cache_misses": [(float(m or 0), {"replica": str(r)}) for r, _, m in rows],
+    }
+
+
+# The graph tables of every vector class, named without their database, and those of
+# the documents class.
+_GRAPH_TABLES: tuple[str, ...] = tuple(
+    t.removeprefix("loom.")
+    for entries in CLASS_TABLES.values()
+    for entry in entries
+    for t in entry.graph
+)
+_DOCUMENT_GRAPHS: tuple[str, ...] = tuple(
+    t.removeprefix("loom.") for entry in CLASS_TABLES["documents"] for t in entry.graph
+)
+
+
+def _qualified(table: str) -> str:
+    """`table` in Loom's configured database, as `system.query_log.tables` names it."""
+    return f"{database()}.{table}"
+
+
+# The active parts of each graph table, and on a managed service (its migrations ledger
+# is a Shared table) the active parts of every table it holds: what the build pass counts
+# against vector_index_part_budget when it places a new graph (`budget.table_parts`).
+_VECTOR_PARTS_SQL = """
+SELECT table, count() AS parts
+FROM system.parts
+WHERE database = {loom_db:String} AND active AND table IN {tables:Array(String)}
+GROUP BY table
+"""
+_SERVICE_PARTS_SQL = """
+SELECT startsWith(engine, 'Shared') AS managed,
+       (SELECT count() FROM system.parts WHERE active) AS parts
+FROM system.tables
+WHERE database = {loom_db:String} AND name = '_migrations'
+"""
+
+
+def _probe_vector_parts() -> dict[str, list[tuple[float, dict[str, str]]]]:
+    """The active parts of every graph table of every vector class, a table with none at
+    0, the part budget, and on a managed service the parts of every table it holds."""
+    client = _probe_client()
+    rows = client.query(_VECTOR_PARTS_SQL, parameters={"tables": list(_GRAPH_TABLES)})
+    found = {str(t): float(n) for t, n in rows.result_rows}
+    service = client.query(_SERVICE_PARTS_SQL).result_rows
+    managed, parts = service[0] if service else (False, 0)
+    return {
+        "vector_parts": [(found.get(t, 0.0), {"table": t}) for t in _GRAPH_TABLES],
+        "vector_part_budget": [(float(settings.vector_index_part_budget), {})],
+        "vector_service_parts": [(float(parts or 0), {})] if managed else [],
     }
 
 
@@ -731,6 +787,7 @@ def _state_gauge_probes() -> dict[str, Any]:
             _agent_trusts_read if pg.enabled() else _census_only(_probe_agent_trusts)
         ),
         "index_cache_probe": _census_only(_probe_index_cache),
+        "vector_parts_probe": _census_only(_probe_vector_parts),
         # Under the Postgres authority the source sync worker's reading, exported where that
         # worker runs.
         "slack_follow_probe": (

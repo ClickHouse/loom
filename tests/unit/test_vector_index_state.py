@@ -135,6 +135,18 @@ def test_each_slot_has_its_writers() -> None:
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
     assert writing == {PG_STORE}
+    # The table slot, which names the graph table a namespace's index was placed in: the
+    # placement alone writes it, through core's state module.
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_table\(")
+    assert {
+        path
+        for path, text in sources.items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    } == {"server/core/vectors/index/placement.py", STORE}
+    assert DOCUMENT_INDEX.table_slot == pg_state.TABLE_SLOT == "table/documents"
     inserts = {
         S.write_method: vi.METHOD,
         S.write_reset: vi.RESET,
@@ -142,6 +154,7 @@ def test_each_slot_has_its_writers() -> None:
         S.write_build: vi.BUILD,
         S.write_purge: vi.PURGE,
         S.write_purge_due: vi.PURGE_DUE,
+        S.write_table: DOCUMENT_INDEX.table_slot,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
@@ -161,6 +174,7 @@ def test_each_slot_has_its_writers() -> None:
         pg_state.WRITE_BUILD: vi.BUILD,
         pg_state.WRITE_PURGE: vi.PURGE,
         pg_state.WRITE_PURGE_DUE: vi.PURGE_DUE,
+        pg_state.WRITE_TABLE: pg_state.TABLE_SLOT,
     }
     statements = {
         v

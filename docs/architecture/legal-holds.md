@@ -394,8 +394,8 @@ scrubs it. Two edges go although a hold keeps one end of them:
   the edge names an address of the erased namespace. Keeping the edge would take a wait
   row in the other namespace and a census that counts across namespaces.
 
-**The index.** No statement deletes a `loom.chunk_vectors` row: the table is partitioned
-by namespace and carries an HNSW index. A held namespace's index partitions are dropped
+**The index.** No statement deletes a row of a document graph table (`loom.chunk_vectors`
+and the three beside it): each is partitioned by namespace and carries an HNSW index. A held namespace's index partitions are dropped
 and the build refills them from the chunks the hold kept (`rebuild_document_index`), with
 the index state kept; an unheld namespace's index is dropped with its state as before.
 

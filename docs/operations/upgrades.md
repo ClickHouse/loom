@@ -1944,7 +1944,12 @@ the setting, and need the `knowledge_vector_index` and `memory_vector_index` wor
 running. Before rolling back below migration 382, also wait until
 `SELECT count() FROM loom.chunk_vectors_staging` and
 `SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
-know the staging tables, and its erasure does not reach them (rule 595). The chosen
+know the staging tables, and its erasure does not reach them (rule 595). Before
+rolling back below migration 407, set `vector_index_tables_per_class` to `1`, set every
+document namespace whose `loom knowledge vector-search status` names an index table
+other than `chunk_vectors` to `brute_force`, wait until its state reads `off`, and keep
+it there until the newer build serves alone: the build before searches every index in
+`chunk_vectors` (rule 598). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget

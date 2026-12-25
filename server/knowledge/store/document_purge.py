@@ -169,6 +169,9 @@ PURGED_TABLES: Final = (
     "loom.chunk_terms",
     "loom.chunk_supersessions",
     "loom.chunk_vectors",
+    "loom.chunk_vectors_2",
+    "loom.chunk_vectors_3",
+    "loom.chunk_vectors_4",
     "loom.chunk_vectors_staging",
     "loom.document_parses",
     "loom.discussion_turns",
@@ -696,8 +699,8 @@ async def _purge_slice(
             {**scope, "rows": part},
         )
         sent += 6  # chunks; the postings: ids, delete, count, delete; supersessions
-    # 4: a vector copy leaves only at a rebuild's partition drop, of the index table and
-    # of its staging table
+    # 4: a vector copy leaves only at a rebuild's partition drop, of every graph table
+    # and of their staging table
     if vectors == "window":
         await index_state.request_purge_within(
             DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, due_by=due_by, ch=ch

@@ -56,6 +56,7 @@ class _CH:
     ) -> None:
         self.state, self.failing, self.width = state, failing, width
         self.partitions: list[str] = []
+        self.partitions_in = "loom.chunk_vectors"  # the graph table that holds them
         self.state_after_partitions: list[dict[str, Any]] | Exception | None = None
         self.state_reads: list[bool] = []
         self.calls: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
@@ -76,7 +77,8 @@ class _CH:
         if "_partition_id" in sql:
             if self.state_after_partitions is not None:
                 self.state = self.state_after_partitions
-            return [{"partition_id": p, "n": 3} for p in self.partitions]
+            held = f"FROM {self.partitions_in} " in sql
+            return [{"partition_id": p, "n": 3} for p in self.partitions] if held else []
         return []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
@@ -170,6 +172,23 @@ async def test_the_index_row_is_inserted_before_the_chunk(install: Any) -> None:
         for idx in (0, 1)
     ]
     assert ch.rows["loom.chunks"] == rows
+
+
+async def test_each_namespaces_index_rows_go_to_the_table_its_slot_names(install: Any) -> None:
+    """A namespace placed in another graph table gets its index rows there, one insert
+    a table, and one with no slot gets them in the first table. No part count is read:
+    a write is never refused for the part budget."""
+    placed = {"namespace": "docs", "slot": DOCUMENT_INDEX.table_slot, "detail": "{}"}
+    ch = install(
+        _CH([_method("docs"), _method("notes"), placed | {"value": DOCUMENT_INDEX.tables[2]}])
+    )
+
+    await chunk_writes.insert_chunks([_chunk("docs"), _chunk("notes"), _chunk("docs", 1)])  # type: ignore[list-item]
+
+    assert ch.writes() == ["loom.chunk_vectors", "loom.chunk_vectors_3", "loom.chunks"]
+    assert [r["namespace"] for r in ch.rows["loom.chunk_vectors_3"]] == ["docs", "docs"]
+    assert [r["namespace"] for r in ch.rows["loom.chunk_vectors"]] == ["notes"]
+    assert not any("system.parts" in text for _, text, _, _ in ch.calls)
 
 
 async def test_a_failed_index_insert_fails_the_write_and_no_chunk_is_inserted(
@@ -467,7 +486,7 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     """A namespace erasure deletes the state rows, and a method can be turned off: a
     write that held the older state put its index rows in first, and no rebuild would
     remove them. The state is read again, not taken from the cache, and where the
-    namespace has no index its partitions of the index table are dropped."""
+    namespace has no index its partitions of every graph table are dropped."""
     ch = install(_CH([_method("docs")]))
     assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset(
         {"docs"}
@@ -480,8 +499,9 @@ async def test_a_namespace_with_no_index_loses_the_rows_an_overtaken_write_left(
     kind, sql, params, _ = next(c for c in ch.calls if c[0] == "execute")
     assert sql.startswith("ALTER TABLE loom.chunk_vectors DROP PARTITION ID ")
     assert params == {"partition_id": "0af3"}
-    partitions_read = next(c for c in ch.calls if "_partition_id" in c[1])
-    assert partitions_read[2] == {"org": "o", "ns": "docs"}  # the namespace's own, no other
+    partitions_read = [c for c in ch.calls if "_partition_id" in c[1]]
+    assert len(partitions_read) == len(DOCUMENT_INDEX.tables)
+    assert all(c[2] == {"org": "o", "ns": "docs"} for c in partitions_read)  # its own, no other
     # what it read is what the next write is served
     assert await index_state.indexed_namespaces(DOCUMENT_INDEX, "o") == frozenset()
 

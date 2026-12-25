@@ -9,7 +9,10 @@ not name, so a new table states its class before any search ranks it.
 
 `CLASS_TABLES` names, for each base table of a class, the state table its method
 rows live in (memory's in `loom.memory_vector_state`, every other class's in
-`loom.chunk_vector_state`) and the graph index tables built from it.
+`loom.chunk_vector_state`) and the graph index tables built from it. A class with
+several graph tables places each namespace's graph in one of them
+(`server/core/vectors/index/placement.py`); the first is the table of a namespace built
+before there were more.
 
 Pure: no I/O; `codes_first_multiplier` reads a live setting.
 """
@@ -73,9 +76,10 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("categories", "embedding"): "other",
         ("query_nodes", "embedding"): "other",
         ("events", "embedding"): "other",
-        ("chunk_vectors", "embedding"): Excluded(
-            "the documents graph table: a copy of chunks.embedding"
-        ),
+        **{
+            (table, "embedding"): Excluded("a documents graph table: a copy of chunks.embedding")
+            for table in ("chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4")
+        },
         ("memory_vectors", "embedding"): Excluded(
             "the memory graph table: a copy of memory_embeddings.embedding"
         ),
@@ -100,7 +104,18 @@ _MEMORY_STATE: Final = "loom.memory_vector_state"
 # One entry per base table of a class, the table of its base column first.
 CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProxyType(
     {
-        "documents": (ClassTables("loom.chunks", _CHUNK_STATE, ("loom.chunk_vectors",)),),
+        "documents": (
+            ClassTables(
+                "loom.chunks",
+                _CHUNK_STATE,
+                (
+                    "loom.chunk_vectors",
+                    "loom.chunk_vectors_2",
+                    "loom.chunk_vectors_3",
+                    "loom.chunk_vectors_4",
+                ),
+            ),
+        ),
         "memory": (
             ClassTables("loom.memory_embeddings", _MEMORY_STATE, ("loom.memory_vectors",)),
             ClassTables("loom.memory_chunks", _MEMORY_STATE),
@@ -141,6 +156,25 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
             f"{name}.{column} has no vector class: map it in server/core/vectors/index/classes.py"
         )
     return found
+
+
+def graph_tables(table: str) -> tuple[str, ...]:
+    """Every graph table of the base table whose graph tables hold `table`
+    (`loom.`-qualified), the first one first; `(table,)` when no class names it."""
+    for entries in CLASS_TABLES.values():
+        for entry in entries:
+            if table in entry.graph:
+                return entry.graph
+    return (table,)
+
+
+def graph_class(table: str) -> VectorClass:
+    """The class whose graph tables hold `table` (`loom.`-qualified); raises ValueError
+    for a table no class names."""
+    for cls, entries in CLASS_TABLES.items():
+        if any(table in entry.graph for entry in entries):
+            return cls
+    raise ValueError(f"{table} is no graph table of a vector class")
 
 
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:

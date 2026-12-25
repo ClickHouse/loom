@@ -19,6 +19,9 @@ from server.core.schema.vector_index_ddl import INDEX_TABLES
 # only the builds in flight hold staging rows.
 TENANT_PARTITIONED = {
     "chunk_vectors": "(org, namespace, embedding_model)",
+    "chunk_vectors_2": "(org, namespace, embedding_model)",
+    "chunk_vectors_3": "(org, namespace, embedding_model)",
+    "chunk_vectors_4": "(org, namespace, embedding_model)",
     "memory_vectors": "(org, namespace, embedding_model, scope)",
     "chunk_vectors_staging": "(org, namespace, embedding_model)",
     "memory_vectors_staging": "(org, namespace, embedding_model, scope)",

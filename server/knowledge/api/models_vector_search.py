@@ -91,6 +91,22 @@ class ReplicaWarmth(BaseModel):
     warmup_seconds: float | None = None
 
 
+class VectorPartBudget(BaseModel):
+    """The active parts of the index table that holds, or would hold, the namespace's
+    index, against the part budget. A platform admin's read alone: the figures are the
+    deployment's."""
+
+    # The index table, named without its database.
+    table: str
+    # Its active parts, on the ClickHouse replica that answered.
+    parts: int
+    # vector_index_part_budget: the active parts one index table may take.
+    budget: int
+    # The share, 0 and up, of the org's allowance in that table its partitions' parts
+    # take: they over vector_index_parts_per_org_max times the budget.
+    share: float
+
+
 class VectorClassDefault(BaseModel):
     """One vector class and its default method, a platform setting no search reads."""
 
@@ -117,8 +133,9 @@ class VectorSearchStatusOutput(BaseModel):
     # '' when it serves, else building, merging, page_size, filtered, unverified,
     # erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free
     # build slot), held (its graphs would pass the vector index memory budget, or fit
-    # and its recall check waits for a build slot), warming (a ClickHouse replica has
-    # not loaded it, or read it too slowly) or disabled.
+    # and its recall check waits for a build slot, or every index table it could be
+    # placed in is at the part budget), warming (a ClickHouse replica has not loaded it,
+    # or read it too slowly) or disabled.
     reason: Reason = ""
     # One sentence on what `reason` means and what ends it; '' when the index serves.
     detail: str = ""
@@ -153,9 +170,17 @@ class VectorSearchStatusOutput(BaseModel):
     # search may read; empty otherwise.
     replicas: list[ReplicaWarmth] = Field(default_factory=list)
     # The setting that holds or queues the build: vector_index_memory_budget_bytes,
-    # vector_index_memory_org_share_max, vector_index_builds_in_flight or
-    # vector_index_builds_in_flight_per_org; '' when none does.
+    # vector_index_memory_org_share_max, vector_index_builds_in_flight,
+    # vector_index_builds_in_flight_per_org, vector_index_part_budget or
+    # vector_index_parts_per_org_max; '' when none does.
     budget_limit: str = ""
+    # The index table the namespace's index is in, named without its database, for a
+    # namespace whose method is 'hnsw'; null otherwise.
+    table: str | None = None
+    # That table's active parts against the part budget, or for a build held before it
+    # was placed the fullest table it could take; null for anyone but a platform admin,
+    # and for a namespace whose method is not 'hnsw'.
+    part_budget: VectorPartBudget | None = None
     # What an index of the namespace's live chunks would take.
     estimate: VectorSearchEstimate
     # Null until the benchmark has a row at the deployment's vector width.

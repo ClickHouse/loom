@@ -25688,6 +25688,8 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
     replicas: NotRequired[list["ReplicaWarmth"]]
     budget_limit: NotRequired[str]
+    table: NotRequired[Optional[str]]
+    part_budget: NotRequired[Optional["VectorPartBudget"]]
     estimate: Required["VectorSearchEstimate"]
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]
@@ -25703,6 +25705,15 @@ class ReplicaWarmth(TypedDict, total=False):
     warm: Required[bool]
     warmed_at: NotRequired[Optional[str]]
     warmup_seconds: NotRequired[Optional[float]]
+
+
+class VectorPartBudget(TypedDict, total=False):
+    "The active parts of the index table that holds, or would hold, the namespace's"
+
+    table: Required[str]
+    parts: Required[int]
+    budget: Required[int]
+    share: Required[float]
 
 
 class VectorSearchEstimate(TypedDict, total=False):
@@ -25786,6 +25797,8 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     memory_counted_by: NotRequired[Literal["observed", "block_capacity"]]
     replicas: NotRequired[list["ReplicaWarmth"]]
     budget_limit: NotRequired[str]
+    table: NotRequired[Optional[str]]
+    part_budget: NotRequired[Optional["VectorPartBudget"]]
     estimate: Required["VectorSearchEstimate"]
     reference: NotRequired[Optional["VectorSearchReference"]]
     eligible: Required[bool]

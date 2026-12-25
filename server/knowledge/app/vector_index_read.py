@@ -41,6 +41,8 @@ off.
 
 **The read.** The candidate statement returns the nearest index rows of a group of
 graph namespaces with their exact distances, each flagged when its version is retired.
+A group's namespaces are in one graph table (`methods.graph_table`), so the namespaces
+of each graph table are read by one statement of their own, the groups at once.
 The process drops the flagged rows and a key's second row and reads the nearest keys
 from `loom.chunks` under the leg's scope: the page and some spare keys, divided by the
 share of rows the plan expects the filters to keep, and once more the rest of the
@@ -78,7 +80,7 @@ import hashlib
 import json
 import logging
 import math
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
@@ -181,6 +183,8 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # The graph table a graph leg reads: the one the namespace's index is in.
+    table: str = DOCUMENT_INDEX.index_table
 
 
 @dataclass(frozen=True)
@@ -321,7 +325,8 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     # read and one warning, and serves each namespace its scan.
     values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
     legs: dict[str, LegPlan] = {}
-    graph: list[str] = []
+    # The namespaces whose graph may serve, each with the graph table it is in.
+    graph: dict[str, str] = {}
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         if q.brute_force:
@@ -335,7 +340,7 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
         elif reason:
             legs[ns] = LegPlan(ns, scan, reason)
         else:
-            graph.append(ns)
+            graph[ns] = state.table or DOCUMENT_INDEX.index_table
     if graph:
         served = await _graph_legs(q, graph, ch, scan=scan, removals=removals)
         legs.update((leg.namespace, leg) for leg in served)
@@ -344,15 +349,15 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
 
 async def _graph_legs(
     q: search.HybridSearchQuery,
-    graph: list[str],
+    graph: Mapping[str, str],
     ch: search._CHClient,
     *,
     scan: Method,
     removals: bool,
 ) -> list[LegPlan]:
-    """The legs of the namespaces whose graph serves: those the plan reads through it,
-    under the request's filters and its label `removals` or not, and those it sends to
-    `scan`."""
+    """The legs of the namespaces whose graph serves, each named with its graph table:
+    those the plan reads through it, under the request's filters and its label
+    `removals` or not, and those it sends to `scan`."""
     verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return [LegPlan(ns, scan, vi.SKIP_UNVERIFIED) for ns in graph]
@@ -368,7 +373,9 @@ async def _graph_legs(
             for ns, state in kept.items()
         )
     )
-    read = [leg for leg in legs if leg.method == "hnsw"]
+    read = [
+        dataclasses.replace(leg, table=graph[leg.namespace]) for leg in legs if leg.method == "hnsw"
+    ]
     out += [leg for leg in legs if leg.method != "hnsw"]
     if _rescored(read) >= vi.RESCORING_BOUND_ROWS:
         return [*out, *(LegPlan(leg.namespace, scan, vi.SKIP_MERGING) for leg in read)]
@@ -385,7 +392,7 @@ async def _graph_legs(
 
 async def _refused(
     q: search.HybridSearchQuery,
-    graph: list[str],
+    graph: Collection[str],
     verified: index_state.Verified,
     ch: search._CHClient,
     *,
@@ -631,6 +638,7 @@ async def _whole_page(
             count=count,
             candidate_list=max(settings.vector_hnsw_ef_search, count),
             seconds=settings.vector_index_read_timeout_ms / 1000,
+            table=legs[0].table,
             ch=ch,
         )
     except Exception as e:
@@ -687,15 +695,16 @@ async def _keyed(
 
 async def page(q: search.HybridSearchQuery, plan: Plan, ch: search._CHClient) -> GraphPage:
     """The request's page over the plan's graph legs: for each group of legs that ask
-    for one count, the top-K live chunks by cosine distance, then by key. A group whose
+    for one count of one graph table, the top-K live chunks by cosine distance, then by
+    key. A group whose
     read failed or gave no whole page falls to its scan as `failed`, and one whose graph
     read passed `vector_index_read_timeout_ms` as `cold`: the process then skips those
     namespaces' indexes for `INDEX_SKIP_SECONDS`, for the same reason. A filtered group
     whose page stays short at the ceiling, or for which the rescoring bound allows no
     refill, falls with its legs' `fallback`, and its indexes are read again."""
-    groups: dict[tuple[int, str | None], list[LegPlan]] = {}
+    groups: dict[tuple[int, str | None, str], list[LegPlan]] = {}
     for leg in plan.graph():
-        groups.setdefault((leg.count, leg.fallback), []).append(leg)
+        groups.setdefault((leg.count, leg.fallback, leg.table), []).append(leg)
     reads = await asyncio.gather(*(_group_page(q, legs, ch) for legs in groups.values()))
     hits: list[search.ChunkHit] = []
     fell: dict[str, str] = {}

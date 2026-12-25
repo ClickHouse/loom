@@ -35,8 +35,8 @@ history has no warm tier. The search documents' window reaches their vector copi
 in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
 warm tier either. It reaches the index build's staging table the same way: the parts a
 build moves into `loom.memory_vectors` keep the TTL they were written under. The chunks'
-window reaches their vector copies in `loom.chunk_vectors` and its staging table the
-same way (`CHUNK_TABLES`), and the index build rebuilds a namespace whose rows outlive
+window reaches their vector copies in the four document graph tables and their staging
+table the same way (`CHUNK_TABLES`), and the index build rebuilds a namespace whose rows outlive
 their expiry by the time a TTL merge may take to remove them (`ttl_days`).
 """
 
@@ -153,14 +153,17 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_chunks_days,
         lambda s: s.tiering_chunks_warm_days,
     ),
-    # The document vector index's copy of each chunk's vector, and its staging table, as
-    # the memory index's are of the search documents': the chunk's `created_at`, the same
-    # window and namespace overrides, no warm tier.
-    RetentionTarget(
-        "loom.chunk_vectors",
-        "created_at",
-        lambda s: s.retention_chunks_days,
-        lambda s: 0,
+    # The document vector index's copy of each chunk's vector, in each of its graph
+    # tables, and its staging table, as the memory index's are of the search documents':
+    # the chunk's `created_at`, the same window and namespace overrides, no warm tier.
+    *(
+        RetentionTarget(table, "created_at", lambda s: s.retention_chunks_days, lambda s: 0)
+        for table in (
+            "loom.chunk_vectors",
+            "loom.chunk_vectors_2",
+            "loom.chunk_vectors_3",
+            "loom.chunk_vectors_4",
+        )
     ),
     RetentionTarget(
         "loom.chunk_vectors_staging",
@@ -212,6 +215,9 @@ _NO_WARM_TIER = (
     "loom.memory_vectors",
     "loom.memory_vectors_staging",
     "loom.chunk_vectors",
+    "loom.chunk_vectors_2",
+    "loom.chunk_vectors_3",
+    "loom.chunk_vectors_4",
     "loom.chunk_vectors_staging",
 )
 
@@ -229,7 +235,14 @@ _PG_HELD = (
 # copy's has no tiering part). Under the Postgres authority a namespace's window reaches
 # none of them: the document purge removes its documents, and asks the index build to
 # drop their copies.
-CHUNK_TABLES: Final = ("loom.chunks", "loom.chunk_vectors", "loom.chunk_vectors_staging")
+CHUNK_TABLES: Final = (
+    "loom.chunks",
+    "loom.chunk_vectors",
+    "loom.chunk_vectors_2",
+    "loom.chunk_vectors_3",
+    "loom.chunk_vectors_4",
+    "loom.chunk_vectors_staging",
+)
 
 
 def _warm_volume_name(settings_obj: Any) -> str:

@@ -139,6 +139,7 @@ VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
 VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
 VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
 VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
+VECTOR_ORG_PARTS_SETTING = "vector_index_parts_per_org_max"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -531,6 +532,7 @@ __all__ = [
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
     "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_PARTS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",

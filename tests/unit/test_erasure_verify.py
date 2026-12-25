@@ -148,9 +148,11 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # of each source, the links, aliases, facet values, derivation records and audit
     # samples derived from its items, the vocabulary refs anchored in a code namespace, and
     # the label sets and removal entries of the namespace and its derived shadow, the
-    # runs' reads of the namespace, and the staging rows of its vector index builds
+    # runs' reads of the namespace, the staging rows of its vector index builds and the
+    # document graph tables its index can be placed in
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
-    assert len(out) == 167 and sum(out.values()) == 0
+    assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
+    assert len(out) == 171 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -279,9 +281,11 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.label_sets" in out and "loom.label_removals" not in out
     # the runs' reads the user made or that were made for them
     assert "loom.run_reads" in out
-    # the staging rows of the vector index builds that copied the user's vectors
+    # the staging rows of the vector index builds that copied the user's vectors, and
+    # each document graph table that can hold them
     assert {"loom.chunk_vectors_staging", "loom.memory_vectors_staging"} <= set(out)
-    assert len(out) == 110
+    assert {"loom.chunk_vectors_2", "loom.chunk_vectors_3", "loom.chunk_vectors_4"} <= set(out)
+    assert len(out) == 114
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

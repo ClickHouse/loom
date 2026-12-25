@@ -21,6 +21,7 @@ DOCUMENT_INDEX: Final = IndexSpec(
     staging_table="loom.chunk_vectors_staging",
     staging_migration=382,  # tests/unit/test_vector_staging_structure.py ties it to the file
     stamped_migration=401,  # tests/unit/test_vector_index_retention.py ties it to the file
+    tables_migration=407,  # tests/unit/test_vector_index_placement.py ties it to the file
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.

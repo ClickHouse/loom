@@ -870,8 +870,9 @@ flush never fails a request; a crash loses the queue.
 - **One search reads a vector-similarity (HNSW) index.** Search is a `cosineDistance` scan
   over the rows the identity predicates leave: exact, or codes first and rescored where
   codes-first reads (below) apply. The bytes a read scans therefore grow with namespace
-  size, not corpus size. One table, `chunk_vectors`, declares such an index; writes and
-  the index build fill it for a namespace whose method is `hnsw`, and the vector leg of
+  size, not corpus size. The document graph tables, `chunk_vectors` and the three others
+  a namespace's index can be placed in, declare such an index; writes and the index
+  build fill the namespace's one for a namespace whose method is `hnsw`, and the vector leg of
   an unfiltered document search reads it once the build has verified it
   ([a search through the index](#a-search-through-the-index)). Every other search scans.
   [Where there is a vector index, and why not elsewhere](#where-there-is-a-vector-index-and-why-not-elsewhere)
@@ -958,7 +959,8 @@ aggregate function included):
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
 | `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
 
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging tables
+Excluded: the graph tables `chunk_vectors` (with `chunk_vectors_2` to `_4`) and
+`memory_vectors` and their staging tables
 (copies of a class's column), `embedding_cache` (provider embeddings kept by text, which
 no search ranks), and lists of scores or confidences that are not vectors
 (`search_trace_log.returned_scores`, `code_search_trace.returned_scores`,
@@ -993,10 +995,13 @@ A writer of a slot of another class or scope, or of a method other than `hnsw` a
 
 ### Where there is a vector index, and why not elsewhere
 
-Two tables declare a `vector_similarity` index: `chunk_vectors`, the index table for
-document vectors, and `memory_vectors`, the one for memory search documents
+The graph tables declare a `vector_similarity` index: `chunk_vectors`, the index table
+for document vectors, with the three others a namespace's index can be placed in
+([the graph tables of a class](#the-graph-tables-of-a-class-and-the-part-budget)), and
+`memory_vectors`, the one for memory search documents
 ([the memory vector index](#the-memory-vector-index)). This section describes
-`chunk_vectors`; the memory index follows its layout. A row is a chunk's key, its
+`chunk_vectors`, which stands for the namespace's graph table; the memory index follows
+its layout. A row is a chunk's key, its
 identity columns, its `created_at` and retention stamps, and a copy of its vector from
 `chunks`. A write inserts a chunk's row
 there when the namespace's document vector search method is `hnsw`
@@ -1317,19 +1322,22 @@ and skips the audit, and the first pass after the gate begins the build. The ste
 each resumed from the `build` row by whichever process runs the next pass, each logged
 at info when the row first names it:
 
-1. Take a build slot ([the memory budget](#the-vector-index-memory-budget)), then write
-   `building`, and nothing more in that turn. Without a free slot the build writes
-   `queued` once and waits; the oldest queued build takes the next free slot. Only a
-   first build, of an index with no row or one that is `off` or `queued`, takes a slot
-   here: a build begun again from a `building`, `held`, `ready` or `failed` row begins
-   at once. A rebuild of a worn index whose stamp is fresh keeps that index serving: the
+1. Place the index in a graph table, take a build slot
+   ([the memory budget](#the-vector-index-memory-budget)), then write `building`, and
+   nothing more in that turn. A first build, of an index with no row, one that is `off`
+   or `queued`, or one held before it was placed, is placed first
+   ([the graph tables of a class](#the-graph-tables-of-a-class-and-the-part-budget)):
+   with no table under the part budget it writes `held` and waits. Without a free slot
+   the build writes `queued` once and waits; the oldest queued build takes the next free
+   slot. Only a first build takes a slot here: a build begun again from a `building`,
+   `held`, `ready` or `failed` row begins at once. A rebuild of a worn index whose stamp is fresh keeps that index serving: the
    row keeps its graph's figures and its stamp, and each pass vouches for it as for a
    ready index, reading its parts into those figures, which writers' parts move on,
    until the build reaches its swap or is an audit period old, whichever comes first.
    Every other build serves the scan.
 2. Once 35.25 s have passed since that write and 120 s since the last fill start the row
-   holds, drop the namespace's partitions of the staging table, and of the index table
-   all but those of a graph that keeps serving. The 35.25 s are the state cache period and
+   holds, drop the namespace's partitions of the staging table and of every graph
+   table, or, while a graph keeps serving, of its own graph table all but that graph's. The 35.25 s are the state cache period and
    a search's longest candidate read: a search that read the `ready` row the write replaced
    may read the index that long, and a partition dropped sooner would answer it empty or
    half filled.
@@ -1670,11 +1678,43 @@ the block model of the namespace's parts otherwise: a row that a build of the re
 before this one wrote holds no `loaded_by`, and one it failed for the index cache sums
 every org's graphs.
 
-The part counts (`budget.part_room`) answer whether more active parts fit one index
-table within `vector_index_part_budget` and, on a managed service, whose migrations
-ledger is a `Shared` table, every table together within four times it. A count that
-cannot be read raises. No build of this release calls them, so the setting alone bounds
-nothing.
+### The graph tables of a class and the part budget
+
+A graph is built for each active part, and a search plans over the parts of the table
+it reads, so the active parts of each graph table are kept within a budget, without ever
+refusing an insert for it. The documents class
+has four graph tables, `chunk_vectors` and `chunk_vectors_2` to `chunk_vectors_4`, each
+with the columns, keys and index of the first (migration 407); the memory class has one.
+A build that begins from nothing (no `build` row, `off`, `queued`, or held before it was
+placed) places the namespace's index in one of the first
+`vector_index_tables_per_class` of its class (`placement.choose`): the table with the
+fewest active parts under `vector_index_part_budget`, the first of those on a tie, and,
+while `vector_index_parts_per_org_max` is below 1, one where the org's partitions hold
+less than that share of the budget. The choice is written once to the namespace's
+`table/documents` slot (`placement.record`), and the namespace stays there: every later
+build, the writers, the searches, the retention TTL and the erasure use that table. A
+namespace with no slot row is in `chunk_vectors`, where every index built before there
+were more tables is. A build begun from nothing drops the namespace's partitions in
+every graph table before it fills, so the copies a writer made before the placement
+leave with them, and
+the index sweep drops a namespace's partitions in any graph table but its own.
+
+With every table offered at the budget, or on a managed service, whose migrations ledger
+is a `Shared` table, with every table together at four times it (`budget.service_parts`),
+the build is held before it starts: its row is `held` with `limit`
+`vector_index_part_budget` (or `vector_index_parts_per_org_max`), the parts it read and
+no fill, and each pass with time for it reads the counts again. A held build holds no
+partition, its namespace's searches scan, and no write reads the counts: an insert is
+never refused for the part budget. A table read at 80% of the budget or more is logged
+once (`budget.table_parts`), and `loom.vector_index.parts`, by table, against
+`loom.vector_index.part_budget` fires `LoomVectorIndexBudget`
+([alerts](../operations/alerts.md#loomvectorindexbudget)). A count that cannot be read
+raises, and the build begins nothing.
+
+The tables offered are the first alone while a process older than migration 407 is live
+(`IndexSpec.tables_migration`): such a process writes, reads and erases only
+`chunk_vectors`, so no slot row is written until every live process knows the others
+([rolling upgrades](rolling-upgrades.md#the-rules)).
 
 ### A search through the index
 

@@ -7,6 +7,9 @@ writer, so no writer overwrites another's fact:
 - `method`: the namespace's vector search method, `brute_force` or `hnsw`.
 - `reset`: a request to build the index again from an empty partition; its `detail`
   holds the reason.
+- `table/<class>`: the graph table the namespace's index is placed in, written once
+  by the build when it first begins (`server/core/vectors/index/placement.py`). A
+  namespace with no such row is in the class's first table.
 - `build`: what the index build did: `queued`, `building`, `held`, `ready`, `failed`
   or `off`. Its `detail` names the reset, the model and the width the build is of,
   holds the walk's cursor, the counts of its last checks, the sampled keys a cut recall
@@ -46,6 +49,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
+from server.core.vectors.index import classes
+
 
 @dataclass(frozen=True)
 class IndexSpec:
@@ -73,6 +78,27 @@ class IndexSpec:
     # before every live process ran it, is built again once (`BEGAN_UNSTAMPED`). 0: the
     # rows always carried it.
     stamped_migration: int = 0
+    # The migration that creates the graph tables after `index_table`: no namespace's
+    # index is placed in one of them while a process below it is live. 0: the class has
+    # one graph table.
+    tables_migration: int = 0
+
+    @property
+    def tables(self) -> tuple[str, ...]:
+        """Every graph table a namespace's index may be placed in, `index_table` first
+        (`classes.CLASS_TABLES`), each `loom.`-qualified."""
+        return classes.graph_tables(self.index_table)
+
+    @property
+    def table_slot(self) -> str:
+        """The slot that names the graph table a namespace's index is placed in."""
+        return f"{TABLE}/{classes.graph_class(self.index_table)}"
+
+    def table_of(self, placed: str) -> str:
+        """The graph table a namespace's index is in, from its `table_slot` value
+        (`placed`, '' with no row): that table when it is one of `tables`, else
+        `index_table`, the table of an index placed before there were more."""
+        return placed if placed in self.tables else self.index_table
 
     @property
     def index_name(self) -> str:
@@ -91,6 +117,7 @@ class IndexSpec:
 
 
 METHOD: Final = "method"
+TABLE: Final = "table"
 RESET: Final = "reset"
 BUILD: Final = "build"
 PURGE: Final = "purge"
@@ -131,6 +158,10 @@ CACHE_TOO_SMALL: Final = "cache_too_small"
 # queued build's `detail` names the setting that queues it under the same key.
 REASON_BUDGET: Final = "vector_index_budget"
 LIMIT: Final = "limit"
+# The key of a held build's `detail` that holds the active parts of each graph table it
+# could be placed in: a build that begins from nothing and finds every table at its part
+# budget is held before it is placed (`server/core/vectors/index/placement.py`).
+PARTS: Final = "parts"
 # The keys of a `build` row's `detail` that hold its graphs' loaded bytes and how they
 # were counted: `observed` (the cache's growth when the build loaded them) or
 # `block_capacity` (the allocator's block model of their parts).
@@ -543,9 +574,21 @@ class IndexState(NamedTuple):
         return self.build == FAILED and self.detail.get("reason") == CACHE_TOO_SMALL
 
     def held(self) -> bool:
-        """Whether the build is held for the memory budget: a `held` row, or one failed
-        for the index cache (`failed_for_cache`)."""
+        """Whether the build is held for the memory budget or the part budget: a `held`
+        row, or one failed for the index cache (`failed_for_cache`)."""
         return self.build == HELD or self.failed_for_cache()
+
+    def unplaced(self) -> bool:
+        """Whether the build is held before it was placed in a graph table: every table
+        it could take was at its part budget when it was to begin (`PARTS`). Such a row
+        holds no partition, and the build begins from nothing once a table has room."""
+        return self.build == HELD and PARTS in self.detail
+
+    def holds_partitions(self) -> bool:
+        """Whether the build row is of a build that may hold partitions: `building`,
+        `held`, `ready` or `failed`, but one held before it was placed. A build begun
+        again from such a row drops them, and keeps the graph table it is in."""
+        return self.build in (BUILDING, HELD, READY, FAILED) and not self.unplaced()
 
     def loaded_bytes(self) -> int | None:
         """The graphs' loaded bytes the row records as the namespace's own; None when

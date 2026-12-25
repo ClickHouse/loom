@@ -28,16 +28,6 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revisions"): (
         "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
     ),
-    ("server/knowledge/store/vector_index.py", "_copy_revision"): (
-        "knowledge.move's copy of the index rows into another namespace: sets the target's "
-        "stamps, the ones its chunk copy sets"
-    ),
-    ("server/knowledge/store/vector_index.py", "<module>"): (
-        "a tag rewrite's index copy sets the namespace's stamps, the ones its chunk copy sets"
-    ),
-    ("server/knowledge/store/vector_index.py", "_fill_versions"): (
-        "a restore's version fill copies each chunk's stamps within its (org, namespace)"
-    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.
@@ -113,6 +103,18 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
     ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
+    ("server/knowledge/store/vector_index.py", "_copy_revision"): (
+        "knowledge.move's copy of the index rows into the target namespace's graph table: "
+        "sets the target's stamps, the ones its chunk copy sets"
+    ),
+    ("server/knowledge/store/vector_index.py", "_copy_revisions"): (
+        "a tag rewrite's index copy into the namespace's graph table sets the namespace's "
+        "stamps, the ones its chunk copy sets"
+    ),
+    ("server/knowledge/store/vector_index.py", "_fill_versions"): (
+        "a restore's version fill into the namespace's graph table copies each chunk's "
+        "stamps within its (org, namespace)"
+    ),
     ("server/knowledge/store/vector_index.py", "_fill"): (
         "the document index's fill into its index table or its staging table: copies each "
         "chunk's stamps into the row of the same (org, namespace)"

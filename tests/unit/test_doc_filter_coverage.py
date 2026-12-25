@@ -3,7 +3,7 @@ why not: a census `Substrate` whose table has a `source_uri` or `owner_uri` colu
 `DOC_FILTER_KINDS` or `DOC_FILTER_EXEMPT` (never both), each exemption is such a table,
 each filtered table is deleted by a step of `DOCUMENT_STEPS` (the steps `beside_holds`
 wraps), and `steps_held.ADDRESS_TABLES`, where a user's held addresses are read, lists
-every `doc` table but `loom.chunk_vectors`, plus `loom.chunk_terms` and every `owner_doc`
+every `doc` table but the document graph tables, plus `loom.chunk_terms` and every `owner_doc`
 table (rows held by the item that owns them), less the copies whose rows it reads
 through their owner-keyed table. A later census table with either column joins a dict
 in the same change."""
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from server.erasure.app.saga_steps import DOCUMENT_STEPS
 from server.erasure.store import census
 from server.erasure.store.mutations import DOC_FILTER_EXEMPT, DOC_FILTER_KINDS
-from server.erasure.store.steps_held import ADDRESS_TABLES
+from server.erasure.store.steps_held import ADDRESS_TABLES, GRAPH_TABLES
 from tests.unit.schema_ddl import column_names
 
 
@@ -73,7 +73,7 @@ def _problems(
             if step and step not in steps:
                 out.append(f"{s.table}: step {step} is not a document step")
     want = {t for t, k in kinds.items() if k in ("doc", "owner_doc")}
-    want -= {"loom.chunk_vectors", *_READ_BY_OWNER}
+    want -= {*GRAPH_TABLES, *_READ_BY_OWNER}
     want |= {"loom.chunk_terms"}
     if set(addresses) != want:
         out.append(f"ADDRESS_TABLES differs: {sorted(set(addresses) ^ want)}")

@@ -13,8 +13,10 @@ serve an index of the namespace (`server/knowledge/domain/vector_search_option.p
 among them while the index's loaded bytes would pass the vector index memory budget or
 the org's share of it (`budget.refusal`, which reads three sums of the ready graphs'
 figures). A build that would wait for a build slot is no refusal, so neither op reads
-the builds in flight: the set succeeds and the build starts on its own. A fact that
-cannot be read refuses it. `brute_force` is never refused.
+the builds in flight: the set succeeds and the build starts on its own. So is `hnsw` for a
+namespace whose index is not placed in an index table yet while every table it could
+take is at the part budget, or at the org's share of it (`placement.choose`): its build
+would be held. A fact that cannot be read refuses it. `brute_force` is never refused.
 
 The status says whether a search of the namespace that sets only its query reads the
 index now by asking the read path's own plan (`vector_index_read.default_search_skip`).
@@ -24,8 +26,11 @@ as failed for the index cache sums every org's graphs. For an index a search may
 it lists each ClickHouse replica and whether that replica holds the index loaded
 (`replicas`, from the build's warm-ups: `server/core/vectors/index/warm.py`); a host name
 is deployment data, so only a platform admin reads it, and anyone else the replica's
-place in host-name order. It also reports the default method of every vector class
-(`class_defaults`), which no namespace's rows enter.
+place in host-name order. It names the index table the namespace's index is in
+(`table`), and to a platform admin that table's active parts against the part budget
+(`part_budget`), or for a namespace not placed yet those of the table it would take. It
+also reports the default method of every vector class (`class_defaults`), which no
+namespace's rows enter.
 
 A set compares the request with the method the row stores, whatever it says: a
 `brute_force` set over a row that holds another value (a method a newer build wrote)
@@ -48,7 +53,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, methods, warm
+from server.core.vectors.index import budget, classes, methods, placement, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
@@ -56,6 +61,7 @@ from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
     ReplicaWarmth,
     VectorClassDefault,
+    VectorPartBudget,
     VectorSearchEstimate,
     VectorSearchReference,
     VectorSearchSetInput,
@@ -86,9 +92,17 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
 
 
 async def _facts(
-    org: str, namespace: str, *, chunks_live: int, dims: int, memory_bytes: int
+    org: str,
+    namespace: str,
+    *,
+    chunks_live: int,
+    dims: int,
+    memory_bytes: int,
+    chosen: placement.Placement | None,
 ) -> rules.Facts:
-    """What decides whether `hnsw` may be set for the namespace now."""
+    """What decides whether `hnsw` may be set for the namespace now. `chosen` is where a
+    new placement of its index would go, None when it could not be read; a namespace
+    whose index keeps its table passes a placement in it."""
     version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     off = budget.switched_off()
     refused = None
@@ -105,6 +119,51 @@ async def _facts(
         chunks_live=chunks_live,
         memory_bytes=memory_bytes,
         budget_refusal=refused,
+        part_refusal=None if chosen is None else chosen.limit or "",
+        part_budget=settings.vector_index_part_budget,
+        parts_share=settings.vector_index_parts_per_org_max,
+    )
+
+
+async def _placed(org: str, namespace: str, index: vi.IndexState) -> str | None:
+    """The index table the namespace's index is in: the one its table slot names, the
+    first for a build that holds partitions with none; None when it is not placed yet."""
+    placed = (await index_state.placed_tables(DOCUMENT_INDEX, org)).get(namespace)
+    if placed is None and index.method == vi.HNSW and index.holds_partitions():
+        return DOCUMENT_INDEX.index_table
+    return placed
+
+
+async def _choose(org: str) -> placement.Placement | None:
+    """Where a new placement of an index of the org would go now (`placement.choose`);
+    None when the fleet or a part count could not be read."""
+    ready = await _read("fleet", fleet_at(get_client(), DOCUMENT_INDEX.tables_migration))
+    if ready is None:
+        return None
+    return await _read(
+        "vector index parts", placement.choose(DOCUMENT_INDEX, org, fleet_ready=ready)
+    )
+
+
+async def _part_budget(
+    org: str, placed: str | None, chosen: placement.Placement | None
+) -> VectorPartBudget | None:
+    """The part figures of the table the namespace's index is in, or of the table a new
+    placement would take, the one with the most room when none has; None when they
+    could not be read."""
+    table = placed or (chosen.table if chosen is not None else None)
+    if table is None and chosen is not None and chosen.parts:
+        table = min(chosen.parts, key=lambda t: chosen.parts[t])
+    if table is None:
+        return None
+    parts = await _read("vector index parts", budget.table_parts(table))
+    mine = await _read("vector index parts", budget.org_parts(table, org))
+    if parts is None or mine is None:
+        return None
+    limit = settings.vector_index_part_budget
+    allowance = settings.vector_index_parts_per_org_max * limit
+    return VectorPartBudget(
+        table=table.removeprefix("loom."), parts=parts, budget=limit, share=mine / allowance
     )
 
 
@@ -168,13 +227,22 @@ async def _index(
     width: int,
     dims: int,
     fleet_ready: bool,
+    placed: str | None,
+    chosen: placement.Placement | None,
 ) -> dict[str, Any]:
     """The status fields of a namespace whose method is `hnsw`: what the build holds,
     and whether a search reads it. `width` is the serving embedder's, the width of a
     search's query vector: an index declared for another width is read by no search.
-    `dims` is the width the index table declares, its graphs' width."""
+    `dims` is the width the index table declares, its graphs' width. `placed` is the
+    index table its index is in, None before it is placed, and `chosen` where it would
+    be placed now."""
     disabled = budget.switched_off()
-    parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or model))
+    parts = await repo.parts(
+        org,
+        namespace,
+        model=str(index.detail.get("model") or model),
+        table=placed or DOCUMENT_INDEX.index_table,
+    )
     skip, below_age_ms = "", None
     if not disabled:
         skip = await vector_index_read.default_search_skip(
@@ -208,6 +276,12 @@ async def _index(
         "memory_counted_by": counted_by,
         "budget_limit": limit,
         "replicas": await _replicas(index) if readable else [],
+        "table": placed.removeprefix("loom.") if placed else None,
+        "part_budget": (
+            await _part_budget(org, placed, chosen)
+            if authz.is_platform_admin(current_auth())
+            else None
+        ),
     }
 
 
@@ -239,8 +313,15 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
         quantization=vector_index_ddl.quantization(dims),
         connections=vector_index_ddl.MAX_CONNECTIONS,
     )
+    placed = await _placed(org, namespace, index)
+    chosen = placement.Placement(placed) if placed else await _choose(org)
     facts = await _facts(
-        org, namespace, chunks_live=chunks_live, dims=dims, memory_bytes=cost.memory_bytes
+        org,
+        namespace,
+        chunks_live=chunks_live,
+        dims=dims,
+        memory_bytes=cost.memory_bytes,
+        chosen=chosen,
     )
     refusal = rules.refusal(facts)
     row = reference.reference(chunks=chunks_live, dims=dims)
@@ -268,6 +349,8 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
                 width=embedder.dim,
                 dims=dims,
                 fleet_ready=facts.fleet_ready,
+                placed=placed,
+                chosen=chosen,
             )
         )
     return status

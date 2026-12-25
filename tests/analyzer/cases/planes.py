@@ -961,13 +961,13 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
     # The walk's reads, fills and counts in a namespace whose rows never expire and in one
-    # whose rows expire.
-    for staged in (False, True):
+    # whose rows expire, in the first graph table, the staging table and a later graph table.
+    for table in (DOCS.index_table, DOCS.staging_table, DOCS.tables[-1]):
         for days in (0, 7):
-            await V.missing(ORG, NS, **span, staged=staged, days=days, ch=ch)
-            await V.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
-        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
-        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+            await V.missing(ORG, NS, **span, table=table, days=days, ch=ch)
+            await V.fill(ORG, NS, **span, rows=10, table=table, days=days, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", table=table, ch=ch)
+        await V.stored_key(ORG, NS, model="m", table=table, ch=ch)
     for days in (0, 7):
         expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
         await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", **expiry, ch=ch)
@@ -977,7 +977,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await index_staging.clock(ch=ch)
     await index_staging.materialize(DOCS, "0a1b", ch=ch)
     await index_staging.materialize_state(DOCS, "0a1b", since="2026-01-01 00:00:00.000", ch=ch)
-    await index_staging.replace(DOCS, "0a1b", ch=ch)
+    await index_staging.replace(DOCS, "0a1b", table=DOCS.tables[-1], ch=ch)
     await index_staging.staged(DOCS, ch=ch)
     await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
@@ -989,6 +989,9 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
     await V.orphans(ch=ch)
+    await V.indexed(ch=ch)
+    await S.table_slots(DOCS, ch=ch)
+    await S.write_table(DOCS, ORG, NS, DOCS.tables[-1], actor="process:x", ch=ch)
     await instances.read_below(ch, 155)
     await steps_ledgers.delete_index_build_row(ORG, NS, ch=ch)
 
@@ -1043,13 +1046,13 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
     # The walk's reads, fills and counts in a namespace whose rows never expire and in one
-    # whose rows expire.
-    for staged in (False, True):
+    # whose rows expire, in the graph table and the staging table.
+    for table in (MEMORY_INDEX.index_table, MEMORY_INDEX.staging_table):
         for days in (0, 7):
-            await V.missing(ORG, NS, **span, staged=staged, days=days, ch=ch)
-            await V.fill(ORG, NS, **span, rows=10, staged=staged, days=days, ch=ch)
-        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
-        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+            await V.missing(ORG, NS, **span, table=table, days=days, ch=ch)
+            await V.fill(ORG, NS, **span, rows=10, table=table, days=days, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", table=table, ch=ch)
+        await V.stored_key(ORG, NS, model="m", table=table, ch=ch)
     for days in (0, 7):
         expiry: dict[str, Any] = {"days": days, "grace_s": 3600}
         await V.counts(ORG, NS, model="m", after="", upto=start, **expiry, ch=ch)
@@ -1060,7 +1063,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await index_staging.materialize_state(
         MEMORY_INDEX, "0a1b", since="2026-01-01 00:00:00.000", ch=ch
     )
-    await index_staging.replace(MEMORY_INDEX, "0a1b", ch=ch)
+    await index_staging.replace(MEMORY_INDEX, "0a1b", table=MEMORY_INDEX.index_table, ch=ch)
     await index_staging.staged(MEMORY_INDEX, ch=ch)
     await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("agent", "a", "-", "-", "k", 1)
@@ -1081,8 +1084,9 @@ _BUDGET_ROWS = rows_by_substring({"SELECT rows FROM system.parts": [{"rows": 1}]
 
 async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of the vector index memory budget: the cache's size, its bytes on the
-    replica or on every replica, a part's rows and its table's declared index, and the
-    active parts of one table and of the service."""
+    replica or on every replica, a part's rows and its table's declared index, the
+    active parts of one table and of the service, and those of a graph table and of an
+    org's partitions in it."""
     from server.core.vectors.index import budget
 
     await budget.index_cache_bytes(ch=ch)
@@ -1091,6 +1095,8 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     budget._managed = None
     await budget.part_room("chunk_vectors", 1, ch=ch)
     await budget.service_parts(ch=ch)
+    await budget.table_parts("loom.chunk_vectors_2", ch=ch)
+    await budget.org_parts("loom.chunk_vectors_2", ORG, ch=ch)
 
 
 async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1103,7 +1109,7 @@ async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     warm.reset()
     await warm.replicas(ch=ch)
-    await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch)
+    await warm.evicted_replicas(["loom.chunk_vectors", "loom.chunk_vectors_2"], seconds=160, ch=ch)
     await warm.read_shares([ORG], ch=ch)
     read: dict[str, Any] = {"model": "m", "count": 160, "candidate_list": 256, "seconds": 60}
     await docs.warm(ORG, NS, of=("doc://a", 0, 1), **read, ch=ch)

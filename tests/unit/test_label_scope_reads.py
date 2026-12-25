@@ -140,7 +140,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.session_lexical:session_writers",
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_index:_copy_revision",
-            "server.knowledge.store.vector_index:copy_revisions_rows",
+            "server.knowledge.store.vector_index:_copy_revisions",
             "server.memory.app.bulk_set:_bulk_identity_dupes",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",

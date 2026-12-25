@@ -122,7 +122,12 @@ def test_a_part_the_build_moves_in_keeps_the_ttl_it_was_written_under(tmp_path: 
     run(["SET enable_quantized_codec = 1", *tables, *ttl, _ROW], "SELECT 1", path=tmp_path)
     scope = {"org": "o", "ns": "n", "model": "m"}
     (pid,) = run([], repo.PARTITION_IDS_STAGING, scope, path=tmp_path)
-    run([], staging.replace_sql(MEMORY_INDEX), {"pid": pid["partition_id"]}, path=tmp_path)
+    run(
+        [],
+        staging.replace_sql(MEMORY_INDEX, MEMORY_INDEX.index_table),
+        {"pid": pid["partition_id"]},
+        path=tmp_path,
+    )
 
     (moved,) = run([], _MOVED, path=tmp_path)
     assert (int(moved["n"]), int(moved["due"])) == (2, 1)

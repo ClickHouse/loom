@@ -184,7 +184,7 @@ class MethodState:
     source: Literal["default", "override", "upgrade"]
     # Why `serving` differs from what the stored row asked for; None when it does not.
     reason: Reason | None
-    # The graph table a scope serving `hnsw` reads; None otherwise.
+    # The graph table a scope serving `hnsw` reads (`graph_table`); None otherwise.
     table: str | None = None
     # The centroid generation an `ivf` scope reads; 0 otherwise.
     generation: int = 0
@@ -257,5 +257,14 @@ def method_from(
         phase=phase,
         source="override" if raw else "default",
         reason=reason,
-        table=CLASS_TABLES[cls][0].graph[0] if serving == "hnsw" else None,
+        table=graph_table(values, ns, cls) if serving == "hnsw" else None,
     )
+
+
+def graph_table(values: state.SlotValues, ns: str, cls: VectorClass) -> str:
+    """The graph table the namespace's index of `cls` is in: the one its `table/<cls>`
+    row names, else the class's first, where every index built before a class had more
+    is."""
+    graph = CLASS_TABLES[cls][0].graph
+    placed = values.get((ns, slot("table", cls)), "")
+    return placed if placed in graph else graph[0]

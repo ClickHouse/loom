@@ -66,7 +66,7 @@ async def reset_document_indexes() -> None:
     ClickHouse, so a restore of either leaves `ready` rows that vouch for partitions they no
     longer describe. The reset is written over an erasure's pending drop too
     (`pg_state.WRITE_RESTORE_RESET` says why); an open erasure's resumed drop still finds
-    the user's namespaces by the user's rows in `loom.chunk_vectors`."""
+    the user's namespaces by the user's rows in the document graph tables."""
     await index_state.request_restore_reset(DOCUMENT_INDEX, actor=cli_actor("reconcile"))
 
 

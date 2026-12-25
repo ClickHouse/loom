@@ -16,9 +16,11 @@ from server.core.vectors.index import state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import settings
 
+# Another plane's spec: its own state table, over a graph table a class names (each
+# spec's table slot is its class's).
 OTHER = replace(
     DOCUMENT_INDEX,
-    index_table="loom.other_vectors",
+    index_table="loom.memory_vectors",
     state_table="loom.other_vector_state",
     worker="other_vector_index",
 )

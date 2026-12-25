@@ -79,6 +79,12 @@ class _World:
         self.refused: str | Exception = ""
         self.asked: list[budget.BuildRequest] = []
         self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
+        # Each graph table's active parts and the org's of them, whether every live
+        # process knows the other graph tables, and the tables each part read named.
+        self.table_parts: dict[str, int | Exception] = {}
+        self.org_parts: dict[str, int] = {}
+        self.tables_fleet = True
+        self.counted: list[str] = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -150,8 +156,21 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         raise AssertionError("a build waiting for a slot is no refusal: no op reads them")
 
     async def fleet_at(ch: Any, migration: int) -> bool:
+        if migration == DOCUMENT_INDEX.tables_migration:
+            return w.tables_fleet
         assert migration == DOCUMENT_INDEX.migration
         return w.fleet
+
+    async def table_parts(table: str, *, ch: Any = None) -> int:
+        w.counted.append(table)
+        return await value(w.table_parts.get(table, 0))
+
+    async def org_parts(table: str, org: str, *, ch: Any = None) -> int:
+        assert org == ORG
+        return w.org_parts.get(table, 0)
+
+    async def managed_service(*, ch: Any = None) -> bool:
+        return False
 
     async def index_ttl_days(table: str, scopes: Any) -> dict[tuple[str, str], int]:
         assert table == DOCUMENT_INDEX.index_table
@@ -173,6 +192,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: value(w.version))
     monkeypatch.setattr(budget, "refusal", refusal)
+    monkeypatch.setattr(budget, "table_parts", table_parts)
+    monkeypatch.setattr(budget, "org_parts", org_parts)
+    monkeypatch.setattr(budget, "managed_service", managed_service)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
     monkeypatch.setattr(option.retention_stamp, "index_ttl_days", index_ttl_days)
@@ -327,6 +349,71 @@ async def test_the_ops_read_no_builds_in_flight(world: _World) -> None:
     answer = await _set()
     assert answer.eligible is True and answer.changed is True
     assert world.slots() == [(vi.RESET, json.dumps({"reason": "set"})), (vi.METHOD, vi.HNSW)]
+
+
+async def test_every_index_table_at_the_part_budget_refuses_hnsw(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace not placed yet is refused while every index table it could be placed
+    in is at vector_index_part_budget, with the setting and the budget, and taken once
+    one table has room; the tables offered are the first ones the setting allows."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.table_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+    await _refused(world, rules.PART_BUDGET_REFUSAL.format(budget=2_500))
+    assert "2,500 active parts" in rules.PART_BUDGET_REFUSAL.format(budget=2_500)
+
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 3)
+    world.table_parts[DOCUMENT_INDEX.tables[3]] = 0  # not offered
+    world.written.clear()
+    world.counted.clear()
+    await _refused(world, rules.PART_BUDGET_REFUSAL.format(budget=2_500))
+    assert DOCUMENT_INDEX.tables[3] not in world.counted
+    world.table_parts[DOCUMENT_INDEX.tables[1]] = 2_499
+    assert (await _set()).changed is True
+
+
+async def test_an_org_at_its_share_of_the_parts_is_refused_hnsw(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Below 1, vector_index_parts_per_org_max refuses an org whose partitions hold that
+    share of the budget in every table with room, naming the setting's value."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 1_000)
+    monkeypatch.setattr(settings, "vector_index_parts_per_org_max", 0.5)
+    world.org_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 500)
+    await _refused(world, rules.ORG_PARTS_REFUSAL.format(share=0.5))
+
+
+async def test_unreadable_part_counts_refuse_hnsw(world: _World) -> None:
+    world.table_parts = {DOCUMENT_INDEX.index_table: RuntimeError("Code: 159. TIMEOUT")}
+    await _refused(world, rules.PARTS_UNREAD)
+
+
+async def test_a_placed_index_keeps_its_table_and_its_figures_go_to_a_platform_admin(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status names the index table a namespace's index is in, and to a platform
+    admin alone that table's parts against the budget and the org's share of it. A
+    namespace placed already is never refused for the part budget: it keeps its table."""
+    from tests.unit.principals import acting_as, principal
+
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_000)
+    world.table_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_000)
+    world.org_parts = {DOCUMENT_INDEX.tables[2]: 500}
+    world.indexed(vi.READY)
+    cached = index_state._cache[(DOCUMENT_INDEX, ORG)][1]
+    slot = {"namespace": NS, "slot": DOCUMENT_INDEX.table_slot, "value": DOCUMENT_INDEX.tables[2]}
+    cached.rows.append(slot)
+
+    with acting_as(principal("viewer", org=ORG, namespaces=[NS])):
+        answer = await _status()
+    assert (answer.table, answer.part_budget, answer.refusal) == ("chunk_vectors_3", None, "")
+
+    with acting_as(principal("platform_admin", org="*", namespaces=["*"])):
+        answer = await _status()
+    figures = answer.part_budget
+    assert figures is not None and answer.table == "chunk_vectors_3"
+    assert (figures.table, figures.parts, figures.budget) == ("chunk_vectors_3", 2_000, 2_000)
+    assert figures.share == 0.25  # 500 of the org's allowance of 2,000
 
 
 async def test_an_unreadable_budget_refuses_hnsw(world: _World) -> None:

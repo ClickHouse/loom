@@ -13089,6 +13089,13 @@ export interface ReplicaWarmth {
   warmup_seconds?: number | null;
 }
 
+export interface VectorPartBudget {
+  table: string;
+  parts: number;
+  budget: number;
+  share: number;
+}
+
 export interface VectorSearchEstimate {
   storage_bytes: number;
   memory_bytes: number;
@@ -13130,6 +13137,8 @@ export interface KnowledgeVectorSearchSetOutput {
   memory_counted_by?: "observed" | "block_capacity";
   replicas?: ReplicaWarmth[];
   budget_limit?: string;
+  table?: string | null;
+  part_budget?: VectorPartBudget | null;
   estimate: VectorSearchEstimate;
   reference?: VectorSearchReference | null;
   eligible: boolean;
@@ -13164,6 +13173,8 @@ export interface KnowledgeVectorSearchStatusOutput {
   memory_counted_by?: "observed" | "block_capacity";
   replicas?: ReplicaWarmth[];
   budget_limit?: string;
+  table?: string | null;
+  part_budget?: VectorPartBudget | null;
   estimate: VectorSearchEstimate;
   reference?: VectorSearchReference | null;
   eligible: boolean;
