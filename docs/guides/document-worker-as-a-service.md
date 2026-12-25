@@ -1241,8 +1241,9 @@ line holds a row's value, a user's name or the password. `table-check` exits 0 w
 check fails, 1 when one does, and 2 when the profile file cannot be read or `--item` is
 not one of the profile's items.
 
-Each turn runs the checks from `connect` to `clock` before its first read, and
-`unique_id` before each full listing, which a per-document source runs every turn. The
+Each turn runs the checks from `connect` to `clock` before its first read, and a full
+turn that starts a walk runs `unique_id` before it. A per-document source lists in full
+every turn, so each of its turns that starts a walk runs that check. The
 last commit of each turn reports the profile's contract and what the checks found. The
 source's Contract section shows the contract to the namespace's admin, with the failed
 check and its finding.

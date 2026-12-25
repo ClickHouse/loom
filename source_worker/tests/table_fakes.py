@@ -351,12 +351,13 @@ class Table(httpx.AsyncBaseTransport):
 
     def _clock(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         assert values["skew"] == "300", values
-        # `max` of no row is the time's default, 1970.
-        newest = max((row.at for row in self._inside(values)), default=0)
+        # `max` of no row is the time's default, 1970; a listing names none before it.
+        newest = max((row.at for row in self._inside(values) if row.at >= 0), default=0)
         return [{"ok": int(newest <= self._now() + int(values["skew"]) * 1000)}]
 
     def _unique(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
-        inside = self._inside(values)
+        # The rows from 1970 on, as a listing bounds them.
+        inside = [row for row in self._inside(values) if row.at >= 0]
         return [{"n": str(len(inside)), "u": str(len({row.id for row in inside}))}]
 
     def _freshness(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:

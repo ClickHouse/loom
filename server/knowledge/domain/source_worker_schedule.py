@@ -752,14 +752,9 @@ def links_refused(detail: dict[str, Any]) -> dict[str, int]:
     """The links of the turn's copies the relation registry refused, by reason, as its
     counts hold them; a count that is no whole number above 0 is left out."""
     counts = detail.get("counts")
-    refused = counts.get("links_refused") if isinstance(counts, dict) else None
-    if not isinstance(refused, dict):
+    if not isinstance(counts, dict):
         return {}
-    return {
-        reason: n
-        for reason, n in refused.items()
-        if isinstance(reason, str) and type(n) is int and n > 0
-    }
+    return {reason: n for reason, n in _whole_counts(counts, "links_refused").items() if n}
 
 
 def _fields(counts: dict[str, int]) -> dict[str, Any] | None:

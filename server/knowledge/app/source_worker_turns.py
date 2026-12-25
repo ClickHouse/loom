@@ -2136,22 +2136,23 @@ class Upload(NamedTuple):
 
 
 def upload_counts(
-    links_invalid: int, facets_invalid: int, derived: WriteCounts | None
+    links_invalid: int, facets_invalid: int, derive_counts: WriteCounts | None
 ) -> dict[str, Any]:
     """What an answer counts of an upload: the declared links and facet values its copy
     does not keep (`Upload.links_invalid`, `.facets_invalid`), and with the counts of its
-    copy's derive (`derived`; None when no write derived it) what of its links and facet
+    copy's derive (`derive_counts`; None when no write derived it) what of its links and facet
     values that derive did not store: the links held back (`HELD_BACK`) or found invalid
     with `links_invalid`, those the relation registry refused, by reason, those past the
     item's cap, and the facet values its rules dropped or no rule's id names. The worker
     adds them to its turn's counts, which the source's sync block shows."""
     counts: dict[str, Any] = {"links_invalid": links_invalid, "facets_invalid": facets_invalid}
-    if derived is not None:
-        held = sum(derived.reasons.get(reason, 0) for reason in HELD_BACK)
-        counts["links_invalid"] += derived.invalid + held
-        counts["links_refused"] = dict(derived.refused)
-        counts["links_capped"] = derived.capped
-        counts["facets_dropped"] = derived.facets_dropped + derived.reasons.get(UNDECLARED_COUNT, 0)
+    if derive_counts is not None:
+        reasons = derive_counts.reasons
+        held = sum(reasons.get(reason, 0) for reason in HELD_BACK)
+        counts["links_invalid"] += derive_counts.invalid + held
+        counts["links_refused"] = dict(derive_counts.refused)
+        counts["links_capped"] = derive_counts.capped
+        counts["facets_dropped"] = derive_counts.facets_dropped + reasons.get(UNDECLARED_COUNT, 0)
     return counts
 
 

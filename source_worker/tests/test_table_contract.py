@@ -418,7 +418,7 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     """Fails when a full listing of a table that holds a key twice starts, when a
     snapshot listing that skipped a second row of one key, or one that went on from an
     earlier call's checkpoint, reports itself complete, or when a resumed listing reads
-    a count."""
+    a count or checks the ids again."""
     table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
     reader = table.reader(profile(password))
     assert await _refused(_listed(reader)) == "protocol"
@@ -434,10 +434,12 @@ async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(passwor
     table = Table(_rows(3))
     reader = table.reader(profile(password, page_rows=1), pages_per_call=1)
     (first,) = await _pages(reader)
-    assert not first.complete
+    assert not first.complete and len(table.of("unique")) == 1
     del table.sent[:]
     pages = await _pages(reader, first.checkpoint)
     assert "count" not in table.kinds() and not any(page.complete for page in pages)
+    # A full call that goes on with an open walk runs no id check.
+    assert not table.of("unique")
 
 
 async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
