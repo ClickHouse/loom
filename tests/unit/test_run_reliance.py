@@ -1697,9 +1697,12 @@ def _request_receipt(
 
 
 @contextmanager
-def _calling_as(subject: str, held: Role) -> Iterator[None]:
+def _calling_as(
+    subject: str, held: Role, *, theirs: frozenset[str] = frozenset()
+) -> Iterator[None]:
     """A caller whose token has `subject` and holds `held` on every namespace: what the
-    grant check answers for it, and the subjects that are its own."""
+    grant check answers for it, and the subjects that are its own. `theirs`: the
+    namespaces that are another person's own place."""
     from server.code.app import coding_session_reach
     from server.insights.app import session_receipt
 
@@ -1707,7 +1710,7 @@ def _calling_as(subject: str, held: Role) -> Iterator[None]:
         return held >= role
 
     async def others_places(org: str, asked: Any) -> frozenset[str]:
-        return frozenset()
+        return theirs.intersection(asked)
 
     async def own_principals(org: str) -> OwnPrincipals:
         return OwnPrincipals(subjects=[subject], actors=[f"human:{subject}"])
@@ -1852,6 +1855,19 @@ def test_the_request_statement_binds_who_the_caller_is_and_a_runs_binds_neither(
     assert (administered["admin"], administered["own_subjects"]) == (["n"], [ANA])
     assert "actor" not in runs and "{admin:" not in runs
     assert not {"req", "admin", "own_subjects"} & set(a_runs)
+
+
+def test_an_administrator_lists_its_own_receipts_alone_in_another_persons_place(env) -> None:
+    """A namespace that is another person's own place is one its administrator is listed
+    no other reader's receipts in, as a session's reads hold (`session_reach`). Fails
+    when the statement takes the namespace from the admin check alone."""
+    fake, h = env
+
+    with _calling_as(ANA, Role.ADMIN, theirs=frozenset({"n"})):
+        _request(h)
+
+    (_, bound), *_ = [(sql, params) for kind, sql, params in fake.calls if kind == "all"]
+    assert (bound["req"], bound["admin"], bound["own_subjects"]) == ("q1", [], [ANA])
 
 
 def test_a_request_an_unverified_check_leaves_empty_is_the_servers(env) -> None:

@@ -1172,13 +1172,13 @@ document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted
 caller's own audit row of the key or address is listed as it would be with no such version.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
-namespace snapshot's audit tail and `erasure.export` serve such a row only when the
-caller's label scope of each entry's target admits the entry, as it would admit the row
-(`label_scope.admits`), and serve no subject with `row_labels` in it. An entry that cannot
-be read serves the row to nobody, and a scope that cannot be loaded fails the call. A
-request with no caller reads the plain filter, so it is served no row whose entry names a
-shadow. A page of `audit.list` keeps its cursor when the caller is served none of its rows,
-and `erasure.export` counts the rows it serves.
+namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
+serve such a row only when the caller's label scope of each entry's target admits the
+entry, as it would admit the row (`label_scope.admits`), and serve no subject with
+`row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
+caller is served none of its rows, and `erasure.export` counts the rows it serves.
 
 ### Recording the labelled rows a run read
 

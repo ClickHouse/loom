@@ -676,3 +676,51 @@ async def test_a_supporter_whose_key_holds_a_slash_is_named(
     )
     (supporter,) = out.supporters
     assert (supporter.agent, supporter.memory_key) == ("-", "definition/arr")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "left_out"])
+async def test_the_audit_chain_holds_an_event_of_a_labelled_row_only_for_its_readers(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """An event that names a labelled row joins the chain only when the caller's label
+    scope admits the label, as `audit.list` lists it (`audit_label.served`). Fails when
+    the chain holds every event the store returns."""
+    import json
+
+    from server.core import audit_label, label_scope
+    from server.core.label_scope import LabelScope
+    from server.insights.app.audit import audit_rows_for_request
+    from server.insights.store import audit as audit_repo
+
+    shadow, label_set = "finance~derived", 7
+    label = {
+        "namespace": shadow,
+        "input_namespaces": ["r1#0"],
+        "label_set_id": label_set,
+        "reach_removed": [],
+    }
+    promoted = _audit_row(
+        ts=datetime(2026, 5, 18, 12, 0, 0), event_type="memory.promote", request_id="q1"
+    )
+    labelled = promoted.model_copy(
+        update={
+            "event_type": "memory.pin",
+            "subject": json.dumps({"key": "plan", audit_label.FIELD: [label]}),
+        }
+    )
+
+    async def fake_audit(org, namespace, rid, *, ch=None, limit=100):
+        return [promoted, labelled]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        held = {shadow: (label_set,)} if admitted else {}
+        return LabelScope(targets=("finance",), shadows=held)
+
+    monkeypatch.setattr(audit_repo, "list_by_request_id", fake_audit)
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+    rows = await audit_rows_for_request("clickhouse", "finance", "q1")
+
+    kept = ["memory.promote", "memory.pin"] if admitted else ["memory.promote"]
+    assert [r.event_type for r in rows] == kept

@@ -34,10 +34,13 @@ from server.operations.read_projection import project_rows
 async def audit_rows_for_request(
     org: str, namespace: str, request_id: str, *, limit: int = 100
 ) -> list[audit_repo.AuditRow]:
-    """The audit events of request `request_id` in `namespace` of `org`, oldest first (at
-    most `limit`). The caller names the namespace it already reads: the id alone names
-    no tenant."""
-    return await audit_repo.list_by_request_id(org, namespace, request_id, limit=limit)
+    """The audit events of request `request_id` in `namespace` of `org`, oldest first:
+    those of the first `limit` the caller's label scope admits, as `audit.list` lists
+    them (`audit_label.served`). The caller names the namespace it already reads: the id
+    alone names no tenant."""
+    rows = await audit_repo.list_by_request_id(org, namespace, request_id, limit=limit)
+    shown = await audit_label.served(org, [r.subject for r in rows])
+    return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
 # A page cursor comes in two formats. The previous build reads only the first,

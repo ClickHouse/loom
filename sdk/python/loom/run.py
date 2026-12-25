@@ -750,15 +750,17 @@ class RunClient:
         keys: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """What the run was served, at which revisions, and what its client
-        reported using: `found`, `items` (each with `namespace`, `kind`,
-        `key`, `state`, `revisions` and `last_served_at`), `truncated` and
-        `coverage`. `request_id` lists what one request served instead of a
-        run; send one of the two. `namespaces` are other namespaces whose
-        receipts of the run are listed too; the caller needs `viewer` on each,
-        else the call is refused. `include_content=True` adds to each revision
-        the text the run was served where its history retains it (`match`,
-        `served`) and to each item what it says now (`now`). `keys` keeps the
-        items with those keys, which reaches an item a long run's answer cut.
+        reported using: `found`, `items` (each with `namespace`, `kind`, `key`,
+        `state`, `revisions` and `last_served_at`), `truncated` and `coverage`.
+        `request_id` lists what one request served instead of a run, the
+        caller's own receipts and every reader's where the caller administers
+        the namespace; send one of the two. `namespaces` are other namespaces
+        whose receipts of the run are listed too; the caller needs `viewer` on
+        each, else the call is refused. `include_content=True` adds to each
+        revision the text the run was served where its history retains it
+        (`match`, `served`) and to each item what it says now (`now`). `keys`
+        keeps the items with those keys, which reaches an item a long run's
+        answer cut.
 
         `PastTimeNotAnswered` is raised when `request_id`, `include_content`
         or `keys` was sent and the answer carries no `coverage`: a server that

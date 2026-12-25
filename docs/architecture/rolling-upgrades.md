@@ -19982,9 +19982,12 @@ in ClickHouse as before.
      another reader's answers `found: false`, as an id that left no receipt does. N-1 lists
      every reader's receipts of the request to any viewer of the namespace. N's
      `memory.lineage` reads the audit chain of a shared memory among the events of the
-     memory's own organization and namespace, where N-1 reads it by the promotion's id
-     alone. Nothing is stored in another form, so the builds differ only in those two
-     answers until the upgrade ends, and a rollback needs no step.
+     memory's own organization and namespace, and leaves out an event that names a
+     labelled row the caller's label scope does not admit, as `audit.list` does, where
+     N-1 reads the chain by the promotion's id alone and serves its every event. A
+     dashboard tab on N-1's bundle prints N's `found: false` with its own sentence, which
+     names no reader, until it reloads. Nothing is stored in another form, so the builds
+     differ only in those answers until the upgrade ends, and a rollback needs no step.
      `tests/unit/test_run_reliance.py`, `tests/unit/test_memory_lineage.py` and
      `tests/unit/test_audit_repo.py` check N's side; the mixed-version gate does not check
      this rule.
