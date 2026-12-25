@@ -19914,6 +19914,7 @@ in ClickHouse as before.
      `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
      another form, so a rollback needs no step.
      `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 825. **A GitHub entry's pull request history comes from the repository its remote names**
      (`412_pr_history_source_gate.sql`, no statement;
