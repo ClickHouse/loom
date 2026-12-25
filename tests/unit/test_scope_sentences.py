@@ -63,15 +63,11 @@ async def _receipt(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Any:
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
-    async def shows(*_: Any, **__: Any) -> Any:
-        return lambda _ns: True
-
     monkeypatch.setattr(handlers.erasure_ledger, "fetch_request_status", fetch)
     monkeypatch.setattr(handlers, "_authorize_status_read", allowed)
     # The receipt's derived and added rows read stores this test does not hold.
     monkeypatch.setattr(handlers, "_set_derived_fields", nothing)
     monkeypatch.setattr(handlers, "_set_added_fields", nothing)
-    monkeypatch.setattr(handlers, "_reader_shows", shows)
     return await handlers.handle_erasure_status(ErasureStatusInput(erasure_id=row["id"]))
 
 

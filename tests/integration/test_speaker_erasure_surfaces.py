@@ -77,15 +77,7 @@ class _Surfaces:
         )
 
     def http(self, op: str, body: dict[str, Any], token: str = "") -> dict[str, Any]:
-        r = httpx.post(
-            f"{self.url}/v1/{op}",
-            json={"org": self.org, **body},
-            headers={"Authorization": f"Bearer {token or self.admin}"},
-            timeout=120,
-        )
-        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
-        out: dict[str, Any] = r.json()
-        return out
+        return _speakers.post(self.url, token or self.admin, op, {"org": self.org, **body})
 
     def loom_op(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         """`loom_op` of `op` over MCP as Olga: the result, `isError` beside what it holds."""
@@ -271,13 +263,7 @@ def test_an_issue_request_is_resolved_by_an_erasure_read_alike_on_every_surface(
         {"request": request, "answer": answer}, requester=OLGA, report_id=report_id
     )
     erasure_id = str(s.http("erasure.request", body)["erasure_id"])
-    status: dict[str, Any] = {}
-
-    def ended() -> bool:
-        status.update(s.http("erasure.status", {"erasure_id": erasure_id}))
-        return status.get("status") in ("completed", "failed", "abandoned")
-
-    wait_until(ended, max_wait=420, interval=2, description="the person erasure's end")
+    status = _speakers.finished(s.url, s.admin, s.org, erasure_id)
     assert status["status"] == "completed", status
 
     # One receipt over HTTP and `loom call`, which the person reads ending with the sentence.
