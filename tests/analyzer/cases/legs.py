@@ -73,6 +73,16 @@ async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_search_trace(_q(entity_filter=["nate"] if c["entities"] else []), ch=ch)
 
 
+async def _search_trace_log(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the search trace log, each row with the class of its query, and with
+    the agent and run filters a caller names."""
+    from server.memory.api.models_search import SearchTraceLogInput
+    from server.memory.app.search.trace import handle_memory_search_trace_log
+
+    named = {"agent": "a", "run_id": "r1"} if c["filtered"] else {}
+    await handle_memory_search_trace_log(SearchTraceLogInput(org=ORG, namespace=NS, **named))
+
+
 async def _lexical(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
@@ -244,6 +254,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         subject_canonical_expanded=["user", "me"] if c["accessible"] else None,
         since=_AS_OF if c["accessible"] else None,
         rule=_PACK_RULE if c["accessible"] else None,
+        probation=c["triples"],  # as memory.ask's searches read it
     )
 
 
@@ -1415,6 +1426,25 @@ async def _instruction_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instructions.insert_refs(ORG, "0123456789", [ref], ch=ch)
 
 
+async def _consolidation_candidates(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The rows `memory.consolidate` reads to merge, and `memory.consolidate_apply` reads
+    again by the ids a preview answered; the ids and keys are bound values, so the whole
+    identity's read is the same statement."""
+    from server.memory.api.models_common import _Identity
+    from server.memory.app import consolidate
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await consolidate.candidates(
+        ch,
+        _Identity(org=ORG, namespace=NS, agent=AGENT, user_id="u1"),
+        age_cutoff=datetime(2026, 1, 1),
+        limit=100,
+        model=MODEL,
+        ids=[one],
+        keys=["k1"],
+    )
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -1434,6 +1464,12 @@ def cases() -> list[Case]:
             f"{MS}.search",
             _search_trace,
             {"entities": (False, True)},
+        ),
+        Case(
+            "search_trace_log",
+            "server.memory.app.search.trace",
+            _search_trace_log,
+            {"filtered": (False, True)},
         ),
         Case(
             "lexical_fallback",
@@ -1555,6 +1591,12 @@ def cases() -> list[Case]:
             rows=_QUEUE_ROWS,
         ),
         Case("memory_repo.keys_and_fence", MR, _keys_and_fence, {}),
+        Case(
+            "consolidation_candidates",
+            "server.memory.app.consolidate",
+            _consolidation_candidates,
+            {},
+        ),
         Case("memory_repo.kind_heads", MR, _kind_heads, {"held": (False, True)}),
         Case(
             "memory_repo.live_revisions",

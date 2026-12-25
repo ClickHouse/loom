@@ -991,7 +991,10 @@ def test_listing_budget_chars_over_four():
     # run.complete's `memories_misled`, and its text on the calls that only report (64
     # tokens): an agent says which memory sent it the wrong way, and one whose run its
     # plugin or application ends must know it reports rather than closes.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_157
+    # `labels` on working_memory.set and working_memory.append (51 tokens each): a note
+    # written from content its run did not record names where that content came from,
+    # and a bot's append that declares no derivation is refused.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_259
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.

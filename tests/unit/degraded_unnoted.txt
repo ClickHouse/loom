@@ -667,6 +667,7 @@ server/memory/app/key_supersession.py::supersede_same_key_rows::1               
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
+server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/parked.py::park_live::1                                  noted_by_caller  # reply_budget._fitted names live_handle_unstored in the reply's degraded when no handle is returned
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg

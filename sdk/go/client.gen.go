@@ -2546,6 +2546,9 @@ type InstanceTransferListInput = wire.InstanceTransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = wire.InstanceTransferListOutput
 
+// InstructionCopied is a model used by Loom operations.
+type InstructionCopied = wire.InstructionCopied
+
 // InstructionEdit is a model used by Loom operations.
 type InstructionEdit = wire.InstructionEdit
 
@@ -16386,9 +16389,12 @@ var sessionContentOperations = map[string]bool{
 // built with RequireWriteLabels sends one only once the server reports labels
 // enforced.
 var storesContentOperations = map[string]bool{
-	"knowledge.upsert": true,
-	"memory.pin":       true,
-	"memory.set":       true,
+	"knowledge.upsert":       true,
+	"memory.pin":             true,
+	"memory.set":             true,
+	"working_memory.append":  true,
+	"working_memory.replace": true,
+	"working_memory.set":     true,
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask
@@ -16488,6 +16494,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.counts":                            {{"question_namespaces", ""}, {"reply_offset", ""}},
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.ask":                          {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},

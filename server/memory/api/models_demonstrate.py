@@ -79,10 +79,10 @@ class MemoryDemonstrateOutput(AudienceEcho):
     # data, and a block that fences one opens with the sentence that says what the markers
     # mean.
     few_shot_block: Annotated[str, CONTENT] = ""
-    # `imported` or `external` when an example the vote counted, or a page serves, was
-    # copied from outside Loom; '' for any other. Over MCP the vote and the predicted
-    # label of such an answer are fenced as data, and so is every example's text and
-    # label.
+    # The strictest copied class of the examples the vote counted, or a page serves:
+    # `imported` over `external`; '' when none was copied from outside Loom. Over MCP the
+    # vote and the predicted label of such an answer are fenced as data, and so is every
+    # example's text and label.
     source_class: str = ""
     # How many nearest memories were examined and how many carried a label.
     examined: int = 0

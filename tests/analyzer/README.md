@@ -32,7 +32,7 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      item link end and alias reads, field-class declarations and the
                      values items hold under a hidden field
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
-                     admin readers, boot reads
+                     admin readers, boot reads, the instance export's shadow probe
   tracker.py         tracker links, daily roll-up, backport report and record-vector
                      readers, and the projections of a tracker binding on Loom's store
   auth.py            server/auth/: grant and revocation reads, the sign-in state's

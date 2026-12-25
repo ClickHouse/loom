@@ -2444,10 +2444,10 @@ memory opens its memories with `A memory shown with no by= is your own write.` T
 in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
 inside it, and that only the closing tag with the opening tag's id ends it. The files of
 the primer bundle (`LOOM_CODE_PRIMER_BUNDLE`) and the words of a user-correction offer
-copied from outside Loom go in such a block too. Their blocks, and a file's block that
-holds no team rule, leave the note's clause about shared namespaces out, a file's block
-also when a row in it is another member's write to your own namespace; the rest of the
-note is in every block.
+copied from outside Loom go in such a block too. The primer bundle's block and a copied
+offer's block leave out the note's clause about shared namespaces. So does a file's block
+that holds neither a team rule nor documents, even when a row in it is another member's
+write to your own namespace. The rest of the note is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
 text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's

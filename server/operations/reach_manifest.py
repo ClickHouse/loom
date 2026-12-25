@@ -2186,11 +2186,18 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "working_memory.delete": ("sdk_method",),
-    "working_memory.get": ("sdk_method",),
-    "working_memory.render": ("sdk_method",),
+    "working_memory.get": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "working_memory.render": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "working_memory.replace": ("sdk_method",),
     "working_memory.set": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
 }

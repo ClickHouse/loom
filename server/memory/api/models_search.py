@@ -527,6 +527,10 @@ class MemorySearchFields(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the class of a query Loom composed from records (`memory.ask`'s entity
+    # follow, a mined decision's restatement check), which the search's trace row stores;
+    # '' for the query the caller sent, stored as `asserted`.
+    _query_class: str = ""
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
@@ -787,6 +791,9 @@ class _MemorySearchHit(
     # keeps from its answering model, as it holds such a row out of its pool
     # (`probation.row_is_probationary`). The hit's `use_guidance` serves them whole.
     _ask_withheld_claims: frozenset[str] = frozenset()
+    # Set on a figure computed for memory.ask's pool, which counts no external memory
+    # nobody attested (`probation.held_out`): the pool's probation keeps it.
+    _probation_read: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -1298,7 +1305,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold
-    # top_k + 1 entries.
+    # top_k + 1 entries. Its `source_class` is `imported` or `external` when a memory
+    # whose facts it counts was copied from outside Loom (one that names no class counts
+    # as copied), so a reader treats the items' objects and units as data; '' otherwise.
     derived_aggregate: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
@@ -1340,6 +1349,10 @@ class _AggregateRow(BaseModel):
     # group_by field values; empty dict when group_by was [].
     group: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     metric: float  # float for sum/avg/min/max; int for count
+    # `imported` or `external` when a row of the group was copied from outside Loom (a
+    # row that names no class counts as copied), so a reader treats `group`'s values as
+    # data; '' when every row was written in Loom.
+    source_class: str = ""
 
 
 class MemoryAggregateOutput(AudienceEcho):
@@ -1378,6 +1391,9 @@ class _SearchTraceHit(BaseModel):
     source: str = "fact"
     # The chunk's parent fact key (see _MemorySearchHit.parent_memory_key).
     parent_memory_key: str = ""
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt and type are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemorySearchTraceOutput(AudienceEcho):
@@ -1425,6 +1441,10 @@ class _SearchTraceLogRow(BaseModel):
     ts: datetime
     agent: str
     query: Annotated[str, CONTENT]
+    # `imported` or `external` when the query holds text of records copied from outside
+    # Loom (a query Loom composed from them), or was logged before searches stored a
+    # class: over MCP it is then fenced as data; '' for a query its caller sent.
+    source_class: str = ""
     returned_keys: list[str]
     returned_scores: list[float]
     top_k: int

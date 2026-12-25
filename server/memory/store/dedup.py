@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import final_reads, label_scope, pg
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -437,14 +437,22 @@ async def canonical_rows_by_ids(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[CanonicalRow]:
-    """The live ACTIVE rows behind a set of `duplicate_of` ids, one per id:
-    the canonical that answers for a hidden duplicate.
-    Returns nothing for an id whose row is gone or no longer active, so the
-    caller drops the duplicate without a substitute. Malformed ids are
-    skipped rather than bound, and the rest go a form field of ids a statement. A
-    canonical outside `scope` or the request's label scope is not returned: to this read
-    it is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by
-    id scopes its row."""
+    """The live ACTIVE rows behind a set of `duplicate_of` ids, one per id: the canonical
+    that answers for a hidden duplicate. Returns nothing for an id whose row is gone or no
+    longer active, so the caller drops the duplicate without a substitute. Malformed ids are
+    skipped rather than bound, and the rest are bound one form field of ids per statement. A
+    canonical outside `scope` or the request's label scope is not returned: to this read it
+    is gone. Each namespace is scoped by its target (`naming.target_of`), as a read by id
+    scopes its row.
+
+    The PREWHERE keeps only the keys that hold one of the ids in some version
+    (`final_reads.keys_holding`), so `FINAL` merges those keys and not every granule that
+    overlaps one the memory_id bloom filter keeps (the widening `final_reads.keyed_by_index`
+    describes). It tests sort-key columns only: it runs before the merge, and a memory_id,
+    state or label test there would drop a key's newer version and serve an older one. The
+    key set and the read take one snapshot of the parts, so a key rebound meanwhile is in
+    both or in neither, and the query condition cache is off: it keeps granules by part
+    name, while the set's rows change."""
     ids = _uuid_strings(memory_ids)
     nss = sorted({target_of(str(n)) for n in namespaces if n})
     if not ids or not nss:
@@ -454,8 +462,13 @@ async def canonical_rows_by_ids(
         return [_canonical_row(h) for h in heads]
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
-    in_label = await label_scope.where(params, org=org, targets=nss)
+    in_label, in_names = await label_scope.terms(params, org=org, targets=nss)
     in_scope = scope_and(scope, params)
+    in_keys = final_reads.keys_holding(
+        "loom.memory",
+        "namespace, agent, user_id, session_id, memory_key",
+        f"org = {{org:String}} AND {in_names} AND memory_id IN {{ids:Array(UUID)}}",
+    )
     rows = await query_all_sliced(
         ch,
         f"""
@@ -464,14 +477,15 @@ async def canonical_rows_by_ids(
                content_sha256, toString(created_at) AS created_at,
                toString(coalesce(valid_at, toDateTime(0))) AS valid_at
         FROM loom.memory FINAL
-        WHERE org = {{org:String}}
-          AND {in_label}
+        PREWHERE org = {{org:String}} AND {in_keys}
+        WHERE {in_label}
           AND memory_id IN {{ids:Array(UUID)}}
           AND tombstoned_at IS NULL
           AND status = 'active'{in_scope}
         ORDER BY namespace, memory_id, version DESC
         LIMIT 1 BY namespace, memory_id
-        SETTINGS select_sequential_consistency = 0
+        SETTINGS select_sequential_consistency = 0, enable_shared_storage_snapshot_in_query = 1,
+            use_query_condition_cache = 0
         """,
         params,
         "ids",

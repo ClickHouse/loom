@@ -112,6 +112,7 @@ def test_an_unfinished_user_or_namespace_erasure_leaves_its_blocks_out(
         _block(block_key="kept"),
         _block(block_key="user", user_id="erased"),
         _block(block_key="namespace", namespace="gone"),
+        _block(block_key="shadow", namespace="gone~derived"),
         _block(block_key="meeting", namespace="meet"),
         _block(block_key="other org", org="p", user_id="erased"),
     ]

@@ -293,6 +293,8 @@ async def test_the_twin_command_fills_the_store_of_a_shared_index(
     monkeypatch.setattr(code_maintenance, "connect_code_plane", AsyncMock())
     monkeypatch.setattr(code_maintenance, "_compact_after_bulk", AsyncMock())
     monkeypatch.setattr(code_maintenance, "_identity", lambda args: (ORG, ns))
+    # the registry the claim reads again still lists the branch
+    monkeypatch.setattr("server.code.app.index.repo_registry.refresh_db_repos", AsyncMock())
     try:
         args = argparse.Namespace(embedding_model=label, all_namespaces=False)
         assert await code_maintenance._vector_twin(args) == 0
