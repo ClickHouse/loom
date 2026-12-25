@@ -931,9 +931,9 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     deployment mirrors it but the mirror here lacks an end of the window, the watermark's
     commit, the kept one or the base, or cannot tell which commit an abbreviated one names
     (`_commits_here`), the window is unknown, and may have moved the rows of any file
-    (`_window_unknown`). A file whose last build is one the batch does not vouch for, as that
-    of a commit a push dropped, is one too, though its bytes are the same at both ends
-    (`_stray`); one such a build left with no row is not. A file the batch's own window
+    (`_window_unknown`). A file whose last build `_stray` tells the batch does not vouch for,
+    as that of a commit a push dropped, is one too, though its bytes are the same at both
+    ends; one such a build left with no row is not. A file the batch's own window
     changes is its build's, and is not marked, where the window's commit holds it as the
     batch's commit does, as after another batch of the same build, as each Go module's is,
     moved the watermark to the batch's commit (`_own_window`); where the two hold it
@@ -1000,7 +1000,10 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
             if commit
             else (set(), set())
         )
-        moves, window = ((held, ran_from), (kept, kept_from)), (base, delta.commit, commit)
+        moves = [(held, ran_from)]
+        if not same_commit(ran_from, kept):  # else the watermark's build vouches for its rows
+            moves.append((kept, kept_from))
+        window = (base, delta.commit, commit)
         stray = await _stray(repo, org, ns, tier, git_dir, moves, window, listed)
     except _unread_mirror() as e:
         raise OrderUnread(
@@ -1054,23 +1057,25 @@ async def _stray(
     ns: str,
     tier: str,
     git_dir: str,
-    moves: tuple[tuple[str, str], ...],
+    moves: list[tuple[str, str]],
     window: tuple[str, str, str],
     listed: set[str],
 ) -> set[str]:
     """The files of `tier`, but `listed`, whose last build is one the batch does not vouch
     for. A build can move the rows of a file whose bytes stay, as those of a file that
     imports a changed one, so no window's diff has to name it. `moves` is the watermark's
-    commit and the kept one, each with the base its build ran from (`moved_bases_of`), and
-    `window` the batch's base, its commit as uploaded and that by its full id. Two builds
-    are such ones:
+    commit and the kept one, each with the base its build ran from (`moved_bases_of`), but
+    not a kept one the watermark's build ran from: that build listed what moved since, as
+    after a push back, and vouches for the rest. `window` is the batch's base, its commit as
+    uploaded and that by its full id. Two builds are such ones:
     - The build of one of `moves` that ran from the batch's base, or from its commit. The
       two windows share an end, so the batch's commit does not hold the change that moved a
       file that build wrote and the batch does not list: a commit since put it back, or a
       push dropped it. The recorded ids tell it, and two builds of one commit, as after a
-      push back to it, count as one.
+      push back to it, count as one. A build before that one is not told, so a file only it
+      moved reads as current past a revert of its change.
     - A build at a commit neither the batch's base nor its commit contains, as one a push
-      dropped (`_dropped`). None while they contain each of `moves`, and none where the
+      dropped (`_outside`). None while they contain each of `moves`, and none where the
       mirror lacks the batch's commit (''), where a dropped commit and one the batch's
       follows look the same."""
     base, named, commit = window
@@ -1079,15 +1084,15 @@ async def _stray(
         for at, start in moves
         if not same_commit(at, named) and (same_commit(start, base) or same_commit(start, named))
     ]
-    dropped = commit and await _dropped(git_dir, {at for at, _ in moves}, (base, commit))
+    dropped = commit and await _outside(git_dir, {at for at, _ in moves}, (base, commit))
     if not ended and not dropped:
         return set()
     built = await _last_builds(repo, org, ns, tier, listed)
-    gone = await _dropped(git_dir, set(built.values()), (base, commit)) if dropped else set()
+    gone = await _outside(git_dir, set(built.values()), (base, commit)) if dropped else set()
     return {p for p, at in built.items() if at in gone or any(same_commit(at, e) for e in ended)}
 
 
-async def _dropped(git_dir: str, commits: set[str], tips: tuple[str, ...]) -> set[str]:
+async def _outside(git_dir: str, commits: set[str], tips: tuple[str, ...]) -> set[str]:
     """Those of `commits`, as the rows spell them, that none of `tips` contains, by the
     mirror at `git_dir` (`gitrepo.not_contained`): one it does not hold, or an abbreviated
     one it cannot tell (`gitrepo.spelled_out`), is among them, and '', the commit of a row

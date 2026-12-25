@@ -20521,9 +20521,10 @@ in ClickHouse as before.
      to a delta of each file or a full run), and a later unbuilt window marks the file at
      its batch's commit in its place; where the deployment mirrors the entry but no mirror
      on the host can read that window, it marks every file of its tier with compiler rows
-     that it does not list, and where it reads the window, each such file whose last build ran
-     from the batch's base or commit, or is at a commit neither contains, as after a push that
-     dropped it; N-1 marks none and ends none. N writes the full id of a commit
+     that it does not list, and where it reads the window, each such file whose last build was
+     the watermark's or the kept commit's and ran from the batch's base or commit, or, once a
+     push dropped one of those two, is at a commit neither the base nor the commit contains;
+     N-1 marks none and ends none. N writes the full id of a commit
      its upload abbreviated where the host's mirror holds it, and N-1 the id as uploaded,
      which N orders and compares by the commit it names. Each N delta records each file it
      deletes, or compiles to a document with no symbol or edge, its rows retired or none

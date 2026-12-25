@@ -3627,8 +3627,8 @@ Go module's, marks none for it, or, after a late move back, the files that commi
 did not write. A batch of the commit the watermark's build ran from, which applies after it
 where the mirror cannot order the two, marks only the files that build wrote. A build can
 move the rows of a file whose bytes stay, as those of a file that imports a changed one, so
-where the mirror reads the window, the batch also marks at its commit each file it does not
-list whose last build is one of these:
+where the mirror reads the window, the batch also marks each file it does not list whose last
+build is one of these, at its commit where no change of a build input reaches the file:
 
 - the build of the watermark's commit, or of the later one a late move kept, where it ran
   from the batch's base or from the batch's commit: the change that moved the file is not in
@@ -3639,8 +3639,9 @@ list whose last build is one of these:
   batch's commit.
 
 The watermark records the commit a build ran from (`base` in its detail) for a batch that
-skipped no file and is not Go's. A file whose rows such a build retired has none
-left to mark, and reads current. A mark at
+skipped no file and is not Go's. Two such files read as current all the same: one whose rows
+such a build retired, as none is left to mark, and one that only a build before the
+watermark's, or a full run, moved, once a batch reverts that change. A mark at
 the batch's commit, and one with a window no batch builds, stays
 until a delta applies the file or the tier's next full run: the mirror catching up ends
 none. An apply writes the full id of a commit its upload abbreviated where the mirror here

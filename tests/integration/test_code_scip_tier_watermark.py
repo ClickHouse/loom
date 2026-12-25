@@ -43,7 +43,7 @@ from server.code.store.index.rows import build_row
 from server.code.store.index.symbols import UNMOVED_APPLY
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
-from server.core.ch import get_client
+from server.core.ch import get_client, sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.versions import next_version
 from tests.integration._resources import own_scip_batches, unique_org
@@ -6795,6 +6795,12 @@ _STRAYS = {
         [("b", "seed", [TS, _OTHER, _IMP]), ("a", "seed", [TS]), ("x", "b", [_OTHER, _THIRD])],
         {TS},
     ),
+    # a push back to `x`, whose batch, built from `b`, is late and keeps `b`: `w` follows `x`
+    "pushed-back": (
+        [("x", "seed", TS), ("b", "x", _OTHER), ("w", "x", _THIRD)],
+        [("x", "seed", [TS]), ("b", "", _FOUR), ("x", "b", [_OTHER]), ("w", "x", [_THIRD])],
+        {_OTHER},
+    ),
     # `x` wrote again what the dropped `b` wrote; a second push then drops `w`
     "built-since": (
         [("b", "seed", _OTHER), ("x", "seed", TS), ("w", "x", _THIRD), ("z", "x", TS)],
@@ -6869,9 +6875,26 @@ async def test_a_commit_the_mirror_cannot_tell_counts_as_a_dropped_one(tmp_path:
     _git(root, "commit", "-qam", "x")
     asked = {c["seed"], c["seed"][:12], c["b"], c["b"][:12], "f" * 12, "f" * 40}
     git_dir, x = str(root / ".git"), _git(root, "rev-parse", "HEAD")
-    assert await scip_delta._dropped(git_dir, {""}, (x,)) == set()
-    assert await scip_delta._dropped(git_dir, asked, (x,)) == asked - {c["seed"], c["seed"][:12]}
-    assert await scip_delta._dropped(git_dir, asked, (x, c["b"])) == {"f" * 12, "f" * 40}
+    assert await scip_delta._outside(git_dir, {""}, (x,)) == set()
+    assert await scip_delta._outside(git_dir, asked, (x,)) == asked - {c["seed"], c["seed"][:12]}
+    assert await scip_delta._outside(git_dir, asked, (x, c["b"])) == {"f" * 12, "f" * 40}
+
+
+@pytest.mark.asyncio
+async def test_the_last_builds_a_batch_reads_are_of_its_own_tier_s_files() -> None:
+    """A mark a TypeScript batch gave a Go file no batch of either tier would end. The read
+    sees this process's own writes."""
+    sequential: list[bool] = []
+
+    async def last(_org: str, _ns: str, paths: list[str]) -> dict[str, str]:
+        sequential.append(sequential_reads_active())
+        return dict.fromkeys(paths, "a" * 40)
+
+    repo = AsyncMock()
+    repo.live_scip_rowed_paths.return_value = {TS, _OTHER, GO, CPP}
+    repo.scip_last_commits.side_effect = last
+    built = await scip_delta._last_builds(repo, "o", "n", "typescript", {_OTHER})
+    assert (built, sequential) == ({TS: "a" * 40}, [True])
 
 
 @pytest.mark.asyncio
