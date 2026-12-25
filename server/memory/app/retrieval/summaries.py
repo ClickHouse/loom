@@ -361,52 +361,24 @@ async def fetch_entity_summaries(
         where.append("agent IN ({agent:String}, '*')")
         params["agent"] = agent
     where_sql = " AND ".join(where)
-    base = BASES["entity_summaries"]
-
-    async def entity_rows(
-        keys: list[Any] | None, limit: int, *, codes: bool
-    ) -> list[dict[str, Any]]:
-        keyed = f"AND {base.key_restriction}" if keys is not None else ""
-        fragment = (
-            vector_search_settings(
-                limit=limit, table="loom.entity_summaries", column="summary_embedding"
-            )
-            if codes
-            else ""
-        )
-        sql = f"""
-            SELECT entity,
-                   substring(summary_text, 1, 1200) AS content_excerpt,
-                   cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
-                   -- The alias is not `valid_from`: it would shadow the base column.
-                   -- See fetch_session_summaries.
-                   toString(coalesce(valid_from, toDateTime(0))) AS valid_from_iso
-            FROM loom.entity_summaries FINAL
-            WHERE {where_sql} {keyed}
-            -- `LIMIT 1 BY entity` blocks the vector-search rewrite, same as the
-            -- session-summary plane above; the per-entity dedup is worth it here.
-            ORDER BY distance ASC, entity ASC
-            LIMIT 1 BY entity
-            LIMIT {{n:UInt32}}
-            {fragment}
-        """
-        bound = {**params, "n": limit, **({"ck": keys} if keys is not None else {})}
-        rows: list[dict[str, Any]] = await ch.query_all(sql, params=bound)
-        return rows
-
+    sql = f"""
+        SELECT entity,
+               substring(summary_text, 1, 1200) AS content_excerpt,
+               cosineDistance(summary_embedding, {{q:Array(Float32)}}) AS distance,
+               -- The alias is not `valid_from`: it would shadow the base column.
+               -- See fetch_session_summaries.
+               toString(coalesce(valid_from, toDateTime(0))) AS valid_from_iso
+        FROM loom.entity_summaries FINAL
+        WHERE {where_sql}
+        -- `LIMIT 1 BY entity` blocks the vector-search rewrite, same as the
+        -- session-summary plane above; the per-entity dedup is worth it here.
+        ORDER BY distance ASC, entity ASC
+        LIMIT 1 BY entity
+        LIMIT {{n:UInt32}}
+        {vector_search_settings(limit=n, table="loom.entity_summaries", column="summary_embedding")}
+    """
     try:
-        # The read names its entities: a keyed read, which the scan serves.
-        rows = await class_index.nearest(
-            "entity_summaries",
-            org,
-            namespace,
-            model=embedding_model,
-            vector=query_vec,
-            limit=int(n),
-            run=entity_rows,
-            filtered=True,
-            ch=ch,
-        )
+        rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the entity-summary leg is additive; fail open
         degradations.partial("memory.search", "entity_summary_leg_dropped", e)
         log.warning("fetch_entity_summaries failed (fail-open): %s", e)

@@ -34,7 +34,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index.classes import CLASS_INDEXES
 from server.core.vectors.index.staging import checked_ids
 from server.erasure.store.mutations import ns_list_predicate
-from server.erasure.store.predicates import ORG_NS, ORG_UID
+from server.erasure.store.predicates import ORG_NS, ORG_UID, SESSION_TURN_COPIES
 
 CHUNK_TABLE = "loom.chunk_vectors"
 MEMORY_TABLE = "loom.memory_vectors"
@@ -44,7 +44,7 @@ MEMORY_STAGING = "loom.memory_vectors_staging"
 STAGING_OF = {
     CHUNK_TABLE: CHUNK_STAGING,
     MEMORY_TABLE: MEMORY_STAGING,
-    **{spec.index_table: str(spec.staging_table) for spec in CLASS_INDEXES.values()},
+    **{spec.index_table: spec.staging_table for spec in CLASS_INDEXES.values()},
 }
 # The tables that hold vector copies of a document's chunks, in the order a read of what
 # they store takes them: a build's swap copies its staging rows into the index table and
@@ -71,19 +71,35 @@ MEMORY_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.memory_vectors {_
 MEMORY_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory_vectors_staging {_OF_USER_MEMORIES}"
 )
-# The classes whose rows carry a user. A conversation's turns and its sessions' digests
-# carry the user's own id. An entity row of another user can name a memory key of the
-# user, so the namespaces of the user's memory rows are dropped too.
+# The classes whose rows carry a user. An index row of a turn names the user its turn
+# named when it was copied: a turn written unowned and saved by the user later names
+# the user in `loom.conversation_embeddings` alone, so the namespaces of the user's turns
+# there are dropped too, read before `conversations.tombstone` deletes them
+# (`class_vectors.mark_conversations`). A session's digest carries the user's own id. An
+# entity row of another user can name a memory key of the user, so the namespaces of the
+# user's memory rows are dropped too.
+_OF_USER_TURNS = (
+    "WHERE org = {org:String} AND (user_id = {uid:String} OR namespace IN "
+    f"(SELECT namespace FROM loom.conversation_embeddings WHERE {ORG_UID})) ORDER BY namespace"
+)
 CONVERSATIONS_USER_NAMESPACES = (
-    f"SELECT DISTINCT namespace FROM loom.conversations_hnsw WHERE {ORG_UID} ORDER BY namespace"
+    f"SELECT DISTINCT namespace FROM loom.conversations_hnsw {_OF_USER_TURNS}"
 )
 CONVERSATIONS_STAGING_USER_NAMESPACES = (
-    "SELECT DISTINCT namespace FROM loom.conversations_hnsw_staging "
-    f"WHERE {ORG_UID} ORDER BY namespace"
+    f"SELECT DISTINCT namespace FROM loom.conversations_hnsw_staging {_OF_USER_TURNS}"
 )
 ENTITIES_USER_NAMESPACES = f"SELECT DISTINCT namespace FROM loom.entities_hnsw {_OF_USER_MEMORIES}"
 ENTITIES_STAGING_USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.entities_hnsw_staging {_OF_USER_MEMORIES}"
+)
+# A row of one session's turns in the conversation graph, and in its staging table.
+SESSION_TURNS = (
+    "SELECT 1 FROM loom.conversations_hnsw "
+    f"WHERE org = {{org:String}} AND {SESSION_TURN_COPIES} LIMIT 1"
+)
+STAGING_SESSION_TURNS = (
+    "SELECT 1 FROM loom.conversations_hnsw_staging "
+    f"WHERE org = {{org:String}} AND {SESSION_TURN_COPIES} LIMIT 1"
 )
 # Each spelled out, so the mutation inventory test sees it.
 DROP_PARTITION = (
@@ -228,6 +244,19 @@ async def drop_index_by_namespace(
     table `table` and its staging table, the staging table first."""
     staged = await drop_partitions_by_namespace(org, namespace, table=STAGING_OF[table], ch=ch)
     return staged + await drop_partitions_by_namespace(org, namespace, table=table, ch=ch)
+
+
+async def holds_session_turns(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> bool:
+    """Whether the namespace's conversation graph, or its staging table, holds a turn of
+    the session (`predicates.SESSION_TURN_COPIES`)."""
+    client = ch or _default_client()
+    params = {"org": org, "ns": namespace, "sid": session_id}
+    for sql in (SESSION_TURNS, STAGING_SESSION_TURNS):
+        if await client.query_all(sql, params=params):
+            return True
+    return False
 
 
 async def namespaces_of_user(

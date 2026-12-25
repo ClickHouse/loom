@@ -113,7 +113,8 @@ async def vector_search(
     if q.user_id is not None:
         where.append("user_id = {user_id:String}")
         params["user_id"] = q.user_id
-    where.extend(scope_where(q.scope, params))
+    scoped = scope_where(q.scope, params)
+    where.extend(scoped)
     if q.saved_only:
         where.append("is_saved")
     if q.named_session:
@@ -168,7 +169,7 @@ async def vector_search(
         scope=f"{AGENT_SCOPE}{agent}" if agent else "",
         # The graph holds the namespace's own rows, of every reader: a read of a
         # shadow's rows, under label removals, or narrowed by its own terms scans.
-        filtered=labels.narrows or _narrowed(q),
+        filtered=labels.narrows or bool(scoped) or _narrowed(q),
         spans_scopes=not agent or label_scope.names_read(labels) != [q.namespace],
         max_distance=q.max_distance if q.max_distance < 2.0 else None,
         ch=ch,
@@ -191,15 +192,21 @@ async def vector_search(
 
 def _narrowed(q: ConversationVectorQuery) -> bool:
     """Whether the read keeps only a part of a scope's turns by a term of its own: a
-    thread, run, user, a saved or named session, a time window, the caller's own
-    sessions or a set of keys."""
+    thread, role, run, user, saved session, time window or set of keys, or the turns of
+    the caller's writer list alone, in a namespace where not every session is the
+    caller's to read or with the caller's own sessions asked for. A read of named
+    sessions alone counts as the whole scope: it leaves out only turns appended under
+    the thread id '' or '-', and a page they leave short falls to the scan."""
+    reach = q.reach.by_ns.get(q.namespace)
     return bool(
         q.mine
+        or reach is None
+        or not reach.everyone
         or q.thread_id
+        or q.role
         or q.run_id is not None
         or q.user_id is not None
         or q.saved_only
-        or q.named_session
         or q.since is not None
         or q.until is not None
         or q.keys is not None

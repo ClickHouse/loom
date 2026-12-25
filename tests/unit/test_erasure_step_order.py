@@ -832,6 +832,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("namespaces.forget_optout_adder", ()),
     ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
+    # The conversation index's reset request, while the turns still name its namespaces.
+    ("class_vectors.mark_conversations", (("OTHER", "INSERT"),)),
     (
         "conversations.tombstone",
         (

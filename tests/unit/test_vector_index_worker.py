@@ -3619,6 +3619,20 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     assert len(ch.statements(repo.INDEXED_NAMED)) == 4
 
 
+@pytest.mark.parametrize("method", ["exact", "codes_first"])
+async def test_a_class_scan_word_turns_the_index_off(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A class's scan words take its namespace off the graph as `brute_force` does."""
+    monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
+    ch.add(1)
+    ch.ready()
+    ch.method(method, age_s=vi.SEARCH_HOLD_SECONDS)
+
+    await build.run_once()
+    assert _drops(ch) == 1 and ch.builds == [(vi.OFF, {}, [])]
+
+
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(
     ch: _CH,
 ) -> None:

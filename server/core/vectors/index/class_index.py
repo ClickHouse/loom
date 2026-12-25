@@ -12,8 +12,12 @@ statement as a closure (`Run`), with every filter, `FINAL` and liveness term whe
 was: `nearest` calls it once over the whole scope for `exact` and `codes_first`, and
 for `hnsw` over the keys the scope's graph proposes (`BaseSpec.key_restriction`), so
 the base row decides what is served. A page shorter than asked while the graph had more
-to give asks the graph for more candidates, up to `vector_index_candidate_ceiling`,
-then scans. The scan serves, and the graph is not read, when:
+to give asks the graph for four times the candidates, up to
+`vector_index_candidate_ceiling`, while the share of its candidates the read kept says
+the ceiling's would fill the page; else it scans. So a read whose terms keep a small
+share of the scope's rows, such as one user's rows of a scope many users share, sends
+one candidate read and one keyed read before its scan. The scan serves, and the graph
+is not read, when:
 
 - the read narrows the scope by filters of its own or spans scopes (`filtered`,
   `spans_scopes`): the graph would propose rows the read then drops;
@@ -31,7 +35,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol
 
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
-from server.core.ch_writes import partition_blocks
+from server.core.ch_writes import batched_insert_settings, partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import BackendTimeoutError
 from server.core.logging_config import log_value
@@ -117,6 +121,14 @@ def index_rows(
     return out
 
 
+def write_settings() -> dict[str, Any]:
+    """Settings of a write's insert of index rows: batched and waited
+    (`batched_insert_settings`), with no graph built. The rows that concurrent writes
+    send to one partition share a part, and each merge of a partition's parts builds the
+    graph of the part it writes, so an agent's busy appends do not make a part a turn."""
+    return {**batched_insert_settings(), "materialize_skip_indexes_on_insert": 0}
+
+
 async def write_rows(base: str, rows: Sequence[Mapping[str, Any]], *, ch: Any = None) -> None:
     """Send the index rows of a batch of `base` rows (`index_rows`) before the batch
     itself, in blocks of at most 100 partitions, each org's targets read from its cached
@@ -138,7 +150,7 @@ async def write_rows(base: str, rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     client = ch or _default_client()
     for block in partition_blocks(out, lambda r: tuple(r[c] for c in _PARTITION)):
         try:
-            await client.insert(index.index_table, block, settings=vi.INDEX_INSERT_SETTINGS)
+            await client.insert(index.index_table, block, settings=write_settings())
         except Exception as e:
             log.warning(
                 "class vector index insert failed for %s, base %s, namespace %s: %s",
@@ -266,7 +278,8 @@ async def nearest(
         complete = enough(rows) if enough is not None else len(rows) >= limit
         if complete or not full or beyond:
             return rows
-        if count >= ceiling:
+        # At the share of the candidates this page kept, the ceiling's would leave it short.
+        if count >= ceiling or len(rows) * ceiling < limit * count:
             break
         count = min(count * 4, ceiling)
     return await run(None, limit, codes=True)

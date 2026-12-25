@@ -60,6 +60,7 @@ from server.core.vectors.index.domain import (
     UNEXPIRED_SQL,
     count_columns,
     expiry_params,
+    graph_read_settings,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -706,14 +707,6 @@ def _distances(rows: list[dict[str, Any]]) -> dict[Key, float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(candidate_list: int, seconds: int) -> dict[str, Any]:
-    return {
-        "vector_search_with_rescoring": 1,
-        "hnsw_candidate_list_size_for_search": candidate_list,
-        "max_execution_time": seconds,
-    }
-
-
 def _stored_params(org: str, namespace: str, model: str, of: Key) -> dict[str, Any]:
     scope, agent, user_id, session_id, memory_key, version, leg = of
     return {
@@ -750,7 +743,7 @@ async def warm(
             ch or _default_client(),
             WARM_EACH,
             {**_stored_params(org, namespace, model, of), "c": count},
-            read_settings=_search_settings(candidate_list, seconds),
+            read_settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 
@@ -783,10 +776,7 @@ async def candidates(
                 "q": list(vector),
                 "c": count,
             },
-            settings={
-                **_search_settings(candidate_list, seconds),
-                "max_limit_for_vector_search_queries": count,
-            },
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 
@@ -864,7 +854,7 @@ async def staging_load_probe(
         rows = await (ch or _default_client()).query_all(
             LOAD_PROBE_STAGING,
             params={**_stored_params(org, namespace, model, of), "c": count},
-            settings=_search_settings(candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
     return str(rows[0]["replica"]) if rows else ""
 
@@ -887,7 +877,7 @@ async def staging_nearest_keys(
         rows = await (ch or _default_client()).query_all(
             NEAREST_KEYS_STAGING,
             params={**_stored_params(org, namespace, model, of), "c": count, "k": keys},
-            settings=_search_settings(candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
     return _distances(rows)
 

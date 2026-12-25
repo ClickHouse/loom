@@ -2618,12 +2618,12 @@ checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/cla
 | `conversation_embeddings` (`embedding`)   | `conversations` | `thread_id`, `msg_id`                           | user and assistant turns             | `agent:<agent>` |
 | `session_summaries` (`summary_embedding`) | `conversations` | `agent`, `user_id`, `session_id`                | every live digest                    | `agent:<agent>` |
 | `entity_vectors` (`entity_embedding`)     | `entities`      | `agent`, `user_id`, `entity_text`, `memory_key` | every live edge                      | `''`            |
-| `entity_summaries` (`summary_embedding`)  | `entities`      | `agent`, `user_id`, `entity`                    | every live summary                   | `''`            |
 | `qa_item_embeddings` (`embedding`)        | `tracker`       | `kind`, `number`                                | every live item                      | `''`            |
 | `categories` (`embedding`)                | `other`         | `name`                                          | every live category                  | `''`            |
 
-A label's own chunk table (`LOOM_CODE_VECTOR_TABLES`), `code_chunks_prefix` and
-`query_nodes` stay on their scan (`classes.UNINDEXED` says why).
+A label's own chunk table (`LOOM_CODE_VECTOR_TABLES`), `code_chunks_prefix`,
+`entity_summaries` (read only for the entities a query names) and `query_nodes` stay on
+their scan (`classes.UNINDEXED` says why).
 
 **One partition per `(org, namespace, embedding_model, base, scope)`.** `base` names the
 base table, so a read of one base table searches graphs of its rows alone. A
@@ -2643,21 +2643,33 @@ table that holds the same rows. A row also carries the base row's version (its
 **The index row is written first.** A writer of a base table sends the index rows of
 its batch before the batch, once the namespace's method for the class is `hnsw` and its
 `build` row names a model and a width (`class_index.write_rows`,
-`tests/unit/test_class_index_insert_sites.py`); a failed index insert fails the write. A
-version row that copies a stored row (a saved-message mark, a turn handed to another
-agent's copy) and a tombstone send none: the next audit counts the copy that names a
-row no longer live.
+`tests/unit/test_class_index_insert_sites.py`); a failed index insert fails the write.
+The insert is a [batched insert](#batched-inserts) that builds no graph: the rows that
+concurrent writes, such as the appends of a busy agent, send to one partition share a
+part, and each merge of a partition's parts builds the graph of the part it writes, so
+fewer parts take fewer graph builds. A version row that copies a stored
+row (a saved-message mark, a turn handed to another agent's copy) and a tombstone send
+none: the next audit counts the copy that names a row no longer live.
 
 **A search proposes keys, and the base row decides.** A read of a scope whose method is
 `hnsw` asks the graph for candidates, as a document search does, and runs its own
 statement, with every filter and `FINAL`, over the base rows of those keys
 (`class_index.nearest`). A page shorter than asked, while the graph had more to give,
 asks for four times as many candidates, up to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`,
-then scans. A read that narrows the scope with filters of its own (a path prefix, a
-kind, a wall, a set of sessions, a label), that spans scopes (every agent of a
-conversation, several namespaces of an entity boost), or that asks for more rows than
-the ceiling scans, as does a read of a graph that is not built, not loaded on every
-replica, or failed a read in the last 30 seconds.
+while the share of the candidates the page kept says the ceiling's would fill it; else
+it scans. A read that narrows the scope with filters of its own (a path prefix, a kind,
+a wall, a set of sessions, a thread, a role, a writer list, a label), that spans scopes
+(every agent of a conversation, several namespaces of an entity boost), or that asks for
+more rows than the ceiling scans, as does a read of a graph that is not built, not
+loaded on every replica, or failed a read in the last 30 seconds.
+
+A read of one user's rows reads the graph: the session-digest leg (one agent's
+partition) and the entity boost (the namespace's) keep the asking user's rows alone,
+which is every row of a personal namespace. In a scope many users share, the first page
+keeps a small share of the candidates, so the read sends one candidate read and one
+keyed read before its scan. A read of named sessions alone (`conversation.search`)
+counts as the whole scope: it leaves out only turns appended under the thread id `''`
+or `-`.
 
 **The recall check stays within a partition.** The build samples staged rows and
 scores the graph's neighbours of each against an exact scan of the same base table and
@@ -2674,9 +2686,16 @@ erasure drops the entity index of every namespace that holds an entity row or a 
 row of the user (`class_vectors.drop_entities`, before `memory.retire`, since an entity
 row of another user can name a memory key of the user) and the conversation index of
 every namespace that holds a turn or a digest of the user
-(`class_vectors.drop_conversations`, after `conversations.tombstone`). The code, tracker
-and other indexes copy no row of a person. At the publication of an embedding rebuild
-the tables are emptied and declared for the new width.
+(`class_vectors.drop_conversations`, after `conversations.tombstone`). A save writes no
+index row, so the copy of a turn written unowned and saved by the user names no user:
+`class_vectors.mark_conversations`, before `conversations.tombstone`, asks for the
+index of each namespace where a turn or a saved message names the user to be dropped,
+and the drop step reads those requests. A session erasure drops the conversation index
+of the session's namespace when it holds a turn of the session
+(`class_vectors.drop_conversations`, after `conversations.tombstone`), and the
+namespace's conversation reads scan until the build has filled it again. The code,
+tracker and other indexes copy no row of a person. At the publication of an embedding
+rebuild the tables are emptied and declared for the new width.
 
 **Which namespaces get an index.** One whose `method` row in the class's state table
 says `hnsw`, which an operator writes

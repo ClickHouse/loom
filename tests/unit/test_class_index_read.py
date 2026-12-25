@@ -42,17 +42,20 @@ class _State:
 
 
 class _Site:
-    """A site's statement: every call recorded, `rows` answered for a keyed read."""
+    """A site's statement: every call recorded, `rows` answered for a keyed read, or the
+    next of `pages` for each keyed read in turn."""
 
-    def __init__(self, rows: int = 0) -> None:
+    def __init__(self, rows: int = 0, pages: tuple[int, ...] = ()) -> None:
         self.calls: list[tuple[list[Any] | None, int, bool]] = []
         self.rows = rows
+        self.pages = list(pages)
 
     async def __call__(
         self, keys: list[Any] | None, limit: int, *, codes: bool
     ) -> list[dict[str, Any]]:
         self.calls.append((keys, limit, codes))
-        n = limit if keys is None else min(self.rows, len(keys), limit)
+        kept = self.pages.pop(0) if self.pages and keys is not None else self.rows
+        n = limit if keys is None else min(kept, len(keys), limit)
         return [{"name": f"c{i}"} for i in range(n)]
 
 
@@ -139,10 +142,25 @@ async def test_a_short_page_asks_for_more_candidates_up_to_the_ceiling_then_scan
     graph: dict[str, Any],
 ) -> None:
     graph["found"] = 10_000
-    site = _Site(rows=3)  # the site's filters keep 3 of any candidate set
+    # Each page keeps a share of its candidates that would fill the page at the ceiling,
+    # until the ceiling's page itself is short.
+    site = _Site(pages=(1, 4, 9))
     await _nearest(site)
     assert graph["counts"] == [80, 320, 1000]
     assert [c[2] for c in site.calls] == [False, False, False, True]
+    assert site.calls[-1] == (None, 10, True)
+
+
+async def test_a_page_whose_share_the_ceiling_would_leave_short_scans_at_once(
+    graph: dict[str, Any],
+) -> None:
+    """3 rows of 320 candidates: the ceiling's 1,000 would keep about 9 of the 10 asked,
+    so the read scans without asking for them."""
+    graph["found"] = 10_000
+    site = _Site(rows=3)  # the site's filters keep 3 of any candidate set
+    await _nearest(site)
+    assert graph["counts"] == [80, 320]
+    assert [c[2] for c in site.calls] == [False, False, True]
     assert site.calls[-1] == (None, 10, True)
 
 

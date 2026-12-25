@@ -85,6 +85,7 @@ from server.erasure.store.predicates import (
     RUN_READ_READER_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
+    SESSION_TURN_COPIES,
     STEWARD_OR_ACTOR,
     STRATA_NS_EQ,
     STRATA_PERSON_UP_TO,
@@ -200,8 +201,9 @@ class Substrate:
     sequential: bool = False
     # The step that owns the table in the session scope; "" → not counted there. The
     # session's rows are found by `scopes.SESSION_TABLES`, or org-wide when `ns_pred` is
-    # "1".
+    # "1", or by `session_where` for a table that has no session column.
     session_step: str = ""
+    session_where: str | None = None
     # The rows of the scope no count takes as residue (None: every row is).
     not_residue: str | None = None
     # The step that owns the table in the speaker scope; "" -> not counted there. A
@@ -234,14 +236,16 @@ class Substrate:
     def predicate(self, scope_type: str) -> str | None:
         """The rows of a scope (namespace|user_id|session), one namespace's by
         `{ns:String}`; None when the scope does not count the table. A session's rows are
-        found by the columns `session_columns` names, in the namespace of the column
-        `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose `ns_pred` is
-        "1" (the transfer orgs)."""
+        found by `session_where`, by the columns `session_columns` names, in the namespace
+        of the column `SESSION_NAMESPACE_COLUMNS` names, or org-wide for a substrate whose
+        `ns_pred` is "1" (the transfer orgs)."""
         if not self.counted_in(scope_type):
             return None
         if scope_type == "session":
             if not self.session_step:
                 return None
+            if self.session_where is not None:
+                return self.session_where
             if self.ns_pred == "1":
                 return "1"
             ns_column = SESSION_NAMESPACE_COLUMNS.get(self.table, "namespace")
@@ -1248,11 +1252,22 @@ _CENSUS: tuple[Substrate, ...] = (
     # identity, base table, key and version. Their steps drop whole partitions, so every
     # row of a namespace in scope leaves, and any row counts. A user erasure drops the
     # entity index before `memory.retire` and the conversation index after
-    # `conversations.tombstone`.
+    # `conversations.tombstone`, and so does a session erasure, which counts the copies of
+    # the session's turns.
     *(
-        Substrate(table, UID, "class_vectors.drop", f"class_vectors.drop_{cls}")
-        for cls in ("conversations", "entities")
-        for table in (f"loom.{cls}_hnsw", f"loom.{cls}_hnsw_staging")
+        Substrate(
+            table,
+            UID,
+            "class_vectors.drop",
+            "class_vectors.drop_conversations",
+            session_step="class_vectors.drop_conversations",
+            session_where=SESSION_TURN_COPIES,
+        )
+        for table in ("loom.conversations_hnsw", "loom.conversations_hnsw_staging")
+    ),
+    *(
+        Substrate(table, UID, "class_vectors.drop", "class_vectors.drop_entities")
+        for table in ("loom.entities_hnsw", "loom.entities_hnsw_staging")
     ),
     # Those of the code, tracker and other classes: copies of the vectors of a code
     # namespace's chunks, cards and cached questions, of a tracker's items and of a

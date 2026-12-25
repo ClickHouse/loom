@@ -226,7 +226,7 @@ class Statements:
 
     def __init__(self, cls: VectorClass) -> None:
         spec = CLASS_INDEXES[cls]
-        self.index, self.staging = spec.index_table, str(spec.staging_table)
+        self.index, self.staging = spec.index_table, spec.staging_table
         self.partition_ids = {
             False: _partition_ids(self.index),
             True: _partition_ids(self.staging),

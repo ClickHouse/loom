@@ -571,7 +571,8 @@ async def handle_namespace_search_categories(
     async def category_rows(
         keys: list[Any] | None, limit: int, *, codes: bool
     ) -> list[dict[str, Any]]:
-        # The column carries no codes, so a scan reads the vectors whatever `codes` asks.
+        # The statement sends no codes-first settings, so a scan reads the full vectors
+        # whatever `codes` asks.
         keyed = f"AND {BASES['categories'].key_restriction}" if keys is not None else ""
         bound = {**params, "top_k": limit, **({"ck": keys} if keys is not None else {})}
         rows: list[dict[str, Any]] = await ch.query_all(

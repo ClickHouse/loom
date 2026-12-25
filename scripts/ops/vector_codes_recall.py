@@ -433,7 +433,7 @@ SKIPPED_SHAPES: tuple[Unprobed, ...] = (
     Unprobed(
         name="entity_summaries",
         file="server/memory/app/retrieval/summaries.py",
-        function="entity_rows",
+        function="fetch_entity_summaries",
         table="loom.entity_summaries",
         column="summary_embedding",
         reason="a second sort key and `LIMIT 1 BY` entity: always exact",

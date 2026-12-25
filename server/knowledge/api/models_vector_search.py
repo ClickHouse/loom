@@ -20,7 +20,8 @@ least `vector_filter_postfilter_min_share` of the namespace's rows, and its scan
 otherwise. A memory search and a write's conflict check candidate read rank a scope
 with no memory `method` row by the memory default, and `hnsw` there by the scan; an
 `exact` memory default also turns the codes-first read of a memory search's main fact
-leg off. No search reads the other classes' defaults.
+leg off. A search of another class ranks a scope with no `method` row by its class's
+default, and `hnsw` there by the scan.
 """
 
 from __future__ import annotations

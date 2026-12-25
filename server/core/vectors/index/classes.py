@@ -332,13 +332,6 @@ BASES: Final[Mapping[str, BaseSpec]] = MappingProxyType(
                 identity=("agent", "user_id"),
             ),
             BaseSpec(
-                "entity_summaries",
-                "summary_embedding",
-                "entities",
-                (("agent", "String"), ("user_id", "String"), ("entity", "String")),
-                identity=("agent", "user_id"),
-            ),
-            BaseSpec(
                 "qa_item_embeddings",
                 "embedding",
                 "tracker",
@@ -354,6 +347,9 @@ UNINDEXED: Final[Mapping[tuple[str, str], str]] = MappingProxyType(
     {
         ("code_chunks_prefix", "embedding"): (
             "a cut of code_chunks.embedding no search ranks through a graph"
+        ),
+        ("entity_summaries", "summary_embedding"): (
+            "read only for the entities a query names, which the scan of those rows ranks"
         ),
         ("query_nodes", "embedding"): "an aggregate state of query vectors, read by key",
     }

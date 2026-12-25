@@ -1057,7 +1057,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     assert "_model_name(vec_embedder)," in leg.split("vector_shortlist_ids(", 1)[1]
     shapes = {
         "fetch_current_state_observation": "OVER (",
-        "entity_rows": "LIMIT 1 BY",
+        "fetch_entity_summaries": "LIMIT 1 BY",
         "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }

@@ -6,16 +6,21 @@ so a walk's range of the base table and the same range of `item_key` hold differ
 and the build copies a row twice or never; a key that does not read back as the values
 it was written from, so a graph's candidate names no base row; a key that is not the
 base table's sort key, so a walk's range is not a primary-key range; a vector column of
-the five classes that neither a graph nor `UNINDEXED` accounts for; and a gate that names
-another migration than the one that creates the tables.
+the five classes that neither a graph nor `UNINDEXED` accounts for; a gate that names
+another migration than the one that creates the tables; and a Python twin of a SQL term
+(`item_key`, `version_of`, `servable`, `scope_of`) that computes otherwise than ClickHouse
+does on the same row, so every index row a write sends reads as dead to the build and
+every base row as missing.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,6 +40,7 @@ from server.core.vectors.index.classes import (
     servable,
     version_of,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = (ROOT / "schemas" / "schema.sql").read_text()
@@ -92,7 +98,7 @@ def test_the_class_tables_are_created_by_the_migration_the_gates_name() -> None:
     expected = set()
     for cls in SHARED_GRAPH_CLASSES:
         spec = CLASS_INDEXES[cls]
-        expected |= {spec.index_table, str(spec.staging_table), spec.state_table}
+        expected |= {spec.index_table, spec.staging_table, spec.state_table}
         assert spec.migration == spec.staging_migration == CLASS_INDEX_MIGRATION
         assert spec.worker == f"{cls}_vector_index"
     assert created == expected
@@ -201,3 +207,91 @@ def test_a_rows_key_scope_version_and_liveness() -> None:
     assert servable("code_summaries", card)
     assert not servable("code_summaries", {**card, "scope_type": "module"})
     assert not servable("code_summaries", {**card, "summary": ""})
+
+
+# Fixture values of each key column type, the last column's distinct per row; and a value
+# outside each `allowed` column's.
+_KEY_VALUES: dict[str, list[Any]] = {
+    "String": ["", "-", "a.b", "b", "é", "日本", "\x7f", "a"],
+    "UInt64": [0, 9, 10, 255, 256, 2**40, 7, 1],
+    "UUID": [
+        str(uuid.UUID(int=(hi << 64) | lo))
+        for hi, lo in (
+            (0, 0),
+            (1, 7),
+            (2**63, 0),
+            (0, 2**64 - 1),
+            (5, 5),
+            (2**63, 1),
+            (3, 1),
+            (1, 3),
+        )
+    ],
+}
+_OUTSIDE = {"scope_type": "module", "entry_kind": "negative", "role": "tool"}
+_AT = datetime(2026, 5, 1, 12, 0, 0, 123000)
+
+
+def _fixture(base: str, i: int) -> dict[str, Any]:
+    """Row `i` of a base table's fixture, as a writer holds it: every column a term of the
+    spec reads, and an agent where a row's scope is its agent's."""
+    spec = BASES[base]
+    row: dict[str, Any] = {"org": "acme", "namespace": "webapp", "embedding_model": "m"}
+    if spec.agent_scoped:
+        row["agent"] = ("helper", "-")[i % 2]
+    for at, (column, ch_type) in enumerate(spec.key):
+        row[column] = _KEY_VALUES[ch_type][i if at == len(spec.key) - 1 else i % 3]
+    if spec.version_unit == "ms":
+        row[spec.version] = _AT + timedelta(milliseconds=7 * i)
+    elif spec.version_unit == "s":
+        row[spec.version] = _AT.replace(microsecond=0) + timedelta(seconds=i)
+    else:
+        row[spec.version] = 1000 * i
+    for column, values in spec.allowed:
+        row[column] = _OUTSIDE[column] if i % 4 == 1 else values[0]
+    for column in spec.nonempty:
+        row[column] = "" if i % 4 == 2 else "text"
+    row["tombstoned_at"] = _AT if i % 4 == 3 else None
+    return row
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+@pytest.mark.parametrize("base", sorted(BASES))
+def test_each_python_term_computes_what_its_sql_term_does_in_clickhouse(
+    base: str, tmp_path: Path
+) -> None:
+    """The write hook computes a row's key, version, liveness and scope in Python; the
+    build computes them in ClickHouse from the stored row. On the base table's own
+    definition both give the same values for the same rows, the rows sorted by the
+    table's key are sorted by `item_key`, and the keys read back bind the rows they name."""
+    spec = BASES[base]
+    rows = [_fixture(base, i) for i in range(8)]
+    stored = [{c: str(v) if isinstance(v, datetime) else v for c, v in r.items()} for r in rows]
+    columns = ", ".join(rows[0])
+    setup = [
+        # A Quantized codec beside another (entity_vectors') is refused without the second.
+        "SET enable_quantized_codec = 1, allow_suspicious_codecs = 1",
+        ddl(base),
+        f"INSERT INTO loom.{base} ({columns}, {spec.column}) SELECT {columns}, "
+        f"arrayWithConstant(3072, 0.5) FROM format(JSONEachRow, $${json.dumps(stored)}$$)",
+    ]
+    found = run(
+        setup,
+        f"SELECT {spec.item_key_sql} AS ik, {spec.version_sql} AS v, ({spec.live_sql}) AS live, "
+        f"{spec.index_scope_sql} AS sc FROM loom.{base} ORDER BY {spec.key_sql}",
+        path=tmp_path,
+    )
+    sql = [(r["ik"], int(r["v"]), bool(r["live"]), r["sc"]) for r in found]
+    python = [
+        (item_key(base, r), version_of(base, r), servable(base, r), scope_of(base, r)) for r in rows
+    ]
+    assert sorted(sql) == sorted(python)
+    keys = [k for k, *_ in sql]
+    assert keys == sorted(keys)
+    bound = run(
+        [],
+        f"SELECT count() AS n FROM loom.{base} WHERE {spec.key_restriction}",
+        {"ck": key_values(base, keys)},
+        path=tmp_path,
+    )
+    assert int(bound[0]["n"]) == len(rows)
