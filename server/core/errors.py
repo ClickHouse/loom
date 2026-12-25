@@ -1564,15 +1564,16 @@ class DefinitionPromotionRefusedError(LoomServerError):
 
 
 class LabelledCopyRefusedError(LoomServerError):
-    """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
-    `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`,
-    `knowledge.move`): one written from reads of other namespaces, served only to a reader
-    of all of them, or one that carries a removal. The copy would be stored in the
-    destination itself, where no read checks a label, and be served to every reader there;
-    a removal of the destination itself would stop the destination's snapshot and export.
-    A copy into the row's own namespace keeps its removals, except a promotion: the shared
-    layer has no label column. `knowledge.move`'s refusal names every such document of the
-    call (`labelled`, `labelled_count`). Nothing is written."""
+    """422 — no row that carries a label is copied out of its namespace as it is stored
+    (`memory.promote`, `memory.move_to_team`, `knowledge.move`): one written from reads of
+    other namespaces, served only to a reader of all of them, or one that carries a
+    removal. The copy would be stored in the destination itself, where no read checks a
+    label, and be served to every reader there; a removal of the destination itself would
+    stop the destination's snapshot while an upgrade is in progress. A copy into the row's
+    own namespace keeps its removals, except a promotion: the shared layer has no label
+    column.
+    `knowledge.move`'s refusal names every such document of the call (`labelled`,
+    `labelled_count`). Nothing is written."""
 
     code = "LABELLED_COPY_REFUSED"
     status_code = 422

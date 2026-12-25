@@ -837,6 +837,9 @@ TABLE_MODULES: dict[str, str] = {
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.
     "server/memory/store/decision_sources.py": "retirement and sync, count",
+    # The removal summary's upkeep counts the rows of a target and its shadow that carry
+    # each removal entry, and reads which entries they carry; it answers no row.
+    "server/memory/store/label_removals.py": "count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",

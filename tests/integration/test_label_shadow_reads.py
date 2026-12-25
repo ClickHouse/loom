@@ -399,47 +399,34 @@ def test_a_locked_key_of_the_target_takes_no_labelled_write(world: World, ch_cli
 
 
 @pytest.mark.slow
-def test_a_labelled_row_is_not_copied_into_another_namespace(world: World) -> None:
-    """A copy lands in the destination itself, whose reads check no label, so it would be
-    served to every reader there: `memory.copy_to` and `memory.cross_promote` refuse the
-    labelled row with their own code, and a reader of the destination alone finds no copy.
-    The same calls copy an unlabelled row of the same namespace."""
+def test_a_labelled_row_copied_into_another_namespace_carries_its_label(world: World) -> None:
+    """A copy computes its own label from the row it copies: `memory.copy_to` and
+    `memory.cross_promote` of the row labelled `[r1]` store a copy in the destination's
+    shadow, which a reader of the destination alone does not find and a reader of the
+    destination, `c` and `r1` does. No answer names the shadow."""
     w = world
     x, _ = _summary(w)
     both = w.token(w.c, w.r1, role="viewer")
     memory_id = w.get(both, w.c, "summary")["memory_id"]
     admin = w.token(w.r1, w.c, w.d, role="admin")
     copies = {
-        "memory.copy_to": (x, {"memory_key": "summary"}),
-        "memory.cross_promote": (admin, {"from_memory_id": memory_id}),
-    }
-    for op, (token, source) in copies.items():
-        body = {"from_org": w.org, "from_namespace": w.c, "to_namespace": w.d, **source}
-        refused = w.post(token, op, body)
-        assert refused.status_code == 422, f"{op}: {refused.text[:300]}"
-        assert refused.json()["detail"]["code"] == "LABELLED_COPY_REFUSED", op
-        assert SHADOW not in refused.text, op
-    only_d = w.token(w.d, role="viewer")
-    for agent in ("-", "x"):
-        got = w.ok(
-            only_d, "memory.get", {"namespace": w.d, "agent": agent, "memory_key": "summary"}
-        )
-        assert got["found"] is False, got
-    # The same tokens copy an unlabelled row of c, so the refusals above are the label's.
-    w.set(w.token(w.c), w.c, "plain", value=OWN_VALUE)
-    plain_id = w.get(both, w.c, "plain")["memory_id"]
-    copied = {
-        "memory.copy_to": (x, {"memory_key": "plain"}),
+        "memory.copy_to": (x, {"memory_key": "summary"}, "summary"),
         "memory.cross_promote": (
             admin,
-            {"from_memory_id": plain_id, "target_key": "plain_promoted"},
+            {"from_memory_id": memory_id, "target_key": "summary_promoted"},
+            "summary_promoted",
         ),
     }
-    for op, (token, source) in copied.items():
-        w.ok(token, op, {"from_org": w.org, "from_namespace": w.c, "to_namespace": w.d, **source})
-    for key in ("plain", "plain_promoted"):
-        got = w.ok(only_d, "memory.get", {"namespace": w.d, "agent": "-", "memory_key": key})
-        assert got["found"] is True, (key, got)
+    only_d = w.token(w.d, role="viewer")
+    every = w.token(w.d, w.c, w.r1, role="viewer")
+    for op, (token, source, key) in copies.items():
+        body = {"from_org": w.org, "from_namespace": w.c, "to_namespace": w.d, **source}
+        assert SHADOW not in json.dumps(w.ok(token, op, body)), op
+        # The copy may store the shadow's first label set: read it from the next poll.
+        acl_change_adopted()
+        at = {"namespace": w.d, "agent": "-", "memory_key": key}
+        assert w.ok(only_d, "memory.get", at)["found"] is False, op
+        assert w.ok(every, "memory.get", at)["found"] is True, op
 
 
 QUERY = "harbor ledger"

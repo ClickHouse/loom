@@ -20723,6 +20723,31 @@ in ClickHouse as before.
      adds again under the name included, and N checks them again.
      `scripts/gates/mixed_version.py` checks the gate (`source_tier_across`).
 
+856. **A worker's put whose embedding call was not sent for its endpoint answers that
+     error** (`knowledge.source.worker.put` and `knowledge.source.worker.put_batch`; no
+     migration; no stored form, wire field or setting differs). A put's embedding call
+     for a restricted scope (a mirror, or a namespace classified restricted) is not sent
+     to a plain-HTTP or keyless endpoint whose host is neither loopback nor allowed
+     ([model endpoint posture](security.md#model-endpoint-posture)), and nothing is
+     written on either build. N answers the put 503 `MODEL_ENDPOINT_INSECURE`, and a
+     batch `failed` with that code at its first entry to write and `not_attempted` after
+     it. N-1 answers `over_budget`, for the put and for each entry the batch would have
+     written, which both builds answer when the model gateway refuses the call. A worker
+     counts `over_budget` and goes on, so on N-1 the turn can end with the source `ok`;
+     N's answer ends the turn with `internal`, so the source reads `failed` and its next
+     turn waits as after any failure, until the endpoint's setting is fixed. A turn that
+     ends with an error does not renew `verified_at`. So while the setting stands, the
+     copies N-1 went on serving are treated as unverified: those in the source's
+     namespace stop being served 36 hours after its last turn without an error, and its
+     copies there or in a mirror are retired after seven days, at the default bounds
+     ([unverified copies](document-sources.md#copies-of-a-connection-nobody-verified)).
+     While both builds serve, a put gets the answer of the replica that takes it. A
+     worker needs no upgrade: it ends its turn on a code it neither counts nor waits
+     for. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_source_worker_ops.py`, `tests/unit/test_source_worker_mirrored.py`
+     and `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

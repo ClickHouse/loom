@@ -406,6 +406,22 @@ handler's trace snapshot, including inline lesson reads. Concurrent spans can
 overlap. Use `latency_ms` for the elapsed request and read each stage as its own
 measurement. These ledger timings work with the trace exporter disabled.
 
+For `code.search`, the argument `connectivity` records the requested method
+when the caller supplied it. The answer's `out_code_rank` uses the same
+`name=count` format as `out_stage_ms`. It includes `observed=1` when the
+ledger could read the ranking counters. A missing map leaves ranking unknown.
+A request alone does not establish that Loom used the graph.
+
+A method flag such as `connectivity_support=1` together with positive
+`connectivity_candidates` shows that the walk scored candidates. Check
+`connectivity_sampled` and `connectivity_partial` before counting a complete
+walk. The map also reports work counts and elapsed milliseconds.
+`out_session_rank` reports active file counts and swaps, verified delivery
+counts, overlapping results and moves when available. Neither map includes
+paths, source text or session history.
+Join by scoped request ID before comparing latency or provider charges.
+The server row alone cannot establish what the model saw or paid.
+
 Each request row also carries its service-level columns:
 
 - `transport`: `http` or `mcp`.
@@ -936,6 +952,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.memory.writes`                                                             | counter   | write outcomes: created, updated, merged, duplicate, conflicted, rejected, blacklisted, too_large, protected, …; a dry run counts none                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.memory.drops`                                                              | counter   | items the ingest pipeline dropped or truncated, by `stage` and `reason` (rows in `loom.memory_drops`); at stage `instruction_file`, memories left out of an answer because the request's repository instruction file carries them (no row); at stage `fact_scope`, by surface, memories left out because they are kept for another line of work, undecided or tagged only with other repositories (no row)                                                                                                                                               |
 | `loom.memory.protected`                                                          | counter   | protected memories an agent's or a worker's write did not change, by `op` (the operation or worker), `action` (`text`, `delete`, `retire`, …) and `outcome`: `refused` (423 `memory_protected`, at each commit a bulk write repeats) or `skipped` (left by an operation over many, counted at each repeat of a batch). A request to forget deletes one key at a time, so it counts as `refused`                                                                                                                                                          |
+| `loom.labels.summary_repaired`                                                   | counter   | label removal entries the label upkeep recount re-opened after a count had cleared them, or added because rows carry them and the summary lacked them                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom.links.refused`                                                             | counter   | links refused at write, by `reason`: `self_link`, two ends that are one (a `memory.link`: 422 `SELF_LINK`); `relation_unknown`, `relation_retired`, `endpoint_type`, `derived_relation`, `relation_reserved`, a document link a relation registry refused; `source_unknown`, a mirrored copy no source names                                                                                                                                                                                                                                             |
 | `loom.links.written`                                                             | counter   | document link rows an owner's write stored, by `relation` (a seed relation's name, else `other`) and `authority`                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `loom.links.derive_deferred`                                                     | counter   | documents of a write and copies of a sync's catch-up whose links a failure deferred: the next sync turn the server runs for the source that wrote one takes it up from its `pending` record, but a catch-up copy whose derive failed alone on an error no retry would pass waits an hour (`FAILED_RETRY_S`) or for its next revision; one of a source assigned to a worker subject, or of no source, waits for its next write                                                                                                                            |
