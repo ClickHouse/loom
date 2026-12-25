@@ -127,8 +127,16 @@ Receipt failure reports `BACKEND_UNAVAILABLE` for `memory.set.audit`, with
 The deferred error leaves graph reconciliation and high-sensitivity edge-drop
 obligations intact; their ordered follow-ups finish even under cancellation.
 The error says that memory was written: read the current row before retrying.
+The process counts that receipt among the audit rows it could not write
+([audit limits](../features/observability/audit.md#limits-and-failure-modes)), and Loom
+does not write it later.
 The memory and audit inserts are separate; a process loss between them is not an
-atomic transaction. Postgres commits the revision receipt and delivery debt with the row.
+atomic transaction. A row whose receipt was never sent stays uncounted: one whose process
+stopped between the two inserts, one whose own insert raised after the row landed (the
+receipt follows only an acknowledged insert), or one whose write failed or was cancelled
+between the acknowledged insert and the receipt, as it marked the peers of a `conflict`
+or `refines` verdict.
+Postgres commits the revision receipt and delivery debt with the row.
 These follow-up sequences and the high-sensitivity fence finish despite repeated
 request cancellation, and propagate the original cancellation once they finish.
 A fence over many keys takes them in waves: when no key of a wave is held, one holder

@@ -107,10 +107,11 @@ The health body, its problem codes and which probe reads which path are in
 
 `?include=events` adds `events`, the answering process's own counts: `agent_events`
 (the ledger's queue depth and the rows it lost), `stream` (the same for the events
-stream) and `audit`, the rows of the
-[fail-open audit writes](../features/observability/audit.md#limits-and-failure-modes)
-whose insert raised since the process started, as `dropped` (the total) and
-`by_event_type` (a count per event type; `{}` while none raised).
+stream) and `audit`, the
+[audit rows](../features/observability/audit.md#limits-and-failure-modes) the process
+could not write since it started (a fail-open write whose insert raised, a `memory.set`
+receipt that was not acknowledged), as `dropped` (the total) and `by_event_type` (a count
+per event type; `{}` while none raised).
 
 ### Streams and downloads
 

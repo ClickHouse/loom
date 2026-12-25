@@ -795,31 +795,39 @@ All settings are in the [configuration reference](../../reference/configuration.
 ## Limits and failure modes
 
 - **Fail-open writes.** A failed audit insert loses the row and never fails the operation,
-  except a `memory.restore` that undoes a retirement and a `namespace.restore`, which depend
-  on their record. A row is inserted as its work runs: an op's row is in ClickHouse's async
-  insert queue before its response, a detached erasure's is inserted as each step runs. A
-  crash loses only the rows of work still in flight (on Loom Lite, also an op's row not yet
-  written; with `LOOM_RESTRICTED_AUDIT_INLINE=false`, also a restricted-access row written
-  after its answer), and a ClickHouse server that crashes loses the op rows still in its
-  queue. Under the Postgres authority a memory write's audit row is durable in Postgres
-  before the write answers ([audit](../../architecture/storage-authority.md#audit)).
-- **A fail-open write that raised is counted.** Each process counts the rows of its
-  fail-open writes whose insert raised since it started, in total and by event type:
-  `GET /v1/health?include=events` reports them under `events.audit` (`dropped`,
-  `by_event_type`), and the `loom.audit.dropped` counter carries the same numbers by
-  `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count
-  is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
-  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
-  banner and `loom doctor --client` show it
-  ([problem codes](../../operations/monitoring.md#v1health)). The count is the
-  answering process's own, starts at 0 on a restart and names no org, namespace or actor.
-  The verifier cannot report a row that was not inserted: no hash and no sealed count
-  disagrees. The count is an upper bound on the rows missing from `loom.audit_log`, but for
-  an op's row whose flush failed after ClickHouse queued it, which ClickHouse records in
-  `system.asynchronous_insert_log`. A write that raised after it was sent (one cut at its
-  write deadline, or one whose reply was lost) is counted though its row may be stored. A
-  counted write is not repeated, except a `memory.auto_supersede` record: it is owed to the
-  projection repair, which writes it later
+  except in the ops that wait for their record, among them a `memory.restore` that undoes a
+  retirement, a `namespace.restore` and, under the ClickHouse authority, a point write
+  (`memory.set` and the ops that write through it, such as `memory.pin`). A point write's
+  `memory.set` receipt is a second insert, sent once the memory row is stored: when that
+  insert raises, the write fails with 503 `BACKEND_UNAVAILABLE` (`memory.set.audit`,
+  `outcome_unknown`) with its memory stored, and the process counts the receipt as the next
+  item says ([storage authority](../../architecture/storage-authority.md#why-two-stores)). A
+  row is inserted as its work runs: an op's row is in ClickHouse's async insert queue before
+  its response, a detached erasure's is inserted as each step runs. A crash loses only the
+  rows of work still in flight (on Loom Lite, also an op's row not yet written; with
+  `LOOM_RESTRICTED_AUDIT_INLINE=false`, also a restricted-access row written after its
+  answer), and a ClickHouse server that crashes loses the op rows still in its queue. Under
+  the Postgres authority a memory write's audit row is durable in Postgres before the write
+  answers ([audit](../../architecture/storage-authority.md#audit)).
+- **A row a process could not write is counted.** Each process counts the rows of its
+  fail-open writes whose insert raised since it started, and its `memory.set` receipts that
+  were not acknowledged, in total and by event type: `GET /v1/health?include=events` reports
+  them under `events.audit` (`dropped`, `by_event_type`), and the `loom.audit.dropped`
+  counter carries the same numbers by `event_type`
+  ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count is above 0 the
+  process lists the problem `audit_writes_dropped` (`warn`) in the `problems` of
+  `/v1/health`, with the total and up to five event types, so the dashboard banner and
+  `loom doctor --client` show it ([problem codes](../../operations/monitoring.md#v1health)).
+  The count is the answering process's own, starts at 0 on a restart and names no org,
+  namespace or actor. The verifier cannot report a row that was not inserted: no hash and no
+  sealed count disagrees. The count is an upper bound on the rows missing from
+  `loom.audit_log`, but for an op's row whose flush failed after ClickHouse queued it, which
+  ClickHouse records in `system.asynchronous_insert_log`, and for a `memory.set` receipt
+  that was never sent
+  ([storage authority](../../architecture/storage-authority.md#why-two-stores)). A write
+  that raised after it was sent (one cut at its write deadline, or one whose reply was lost)
+  is counted though its row may be stored. A counted write is not repeated, except a
+  `memory.auto_supersede` record: it is owed to the projection repair, which writes it later
   ([automatic retirements](../memory/conflicts-and-refusal.md#automatic-retirements)), so
   that event type's count is of failed attempts, the repair's included.
 - **Detection, not prevention.** Anyone with write access to the ClickHouse table can
