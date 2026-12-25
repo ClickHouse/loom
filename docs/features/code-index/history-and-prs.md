@@ -92,7 +92,9 @@ deleted once, before the next read, and collected again from the window's start.
 decisions read back from that history stay, each with the login of the pull request's
 author, so that a person's erasure still finds them. During a rolling upgrade this waits
 until every server runs the new version, and neither the entry's history nor a decision
-from its pull requests is read meanwhile
+from its pull requests is read meanwhile. A review brief is then built for its caller and
+not stored, no backport verdict is written, and `code.catch_up`, `code.blame_range` and the
+bisect candidates link a pull request at the repository its row was read from
 ([rolling upgrades](../../architecture/rolling-upgrades.md), rule 818).
 
 A description can end with a Loom decisions block: the decisions behind the change,

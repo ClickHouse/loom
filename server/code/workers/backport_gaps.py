@@ -344,7 +344,13 @@ async def refresh_namespace(
 ) -> None:
     """One trunk's pass: the labelled fixes of the window (ledger + QA), the
     table's stamps, then the composed read per fix — paced, capped, budgeted
-    — written in batches with one computed_at / version per pass."""
+    — written in batches with one computed_at / version per pass. Nothing is written of a
+    history that `pr_history_source` is about to replace, or replaced since."""
+    from server.code.app import pr_history_source
+
+    read_from = await pr_history_source.steady_source(code_repo, cfg.org, cfg.namespace)
+    if read_from is None:
+        return
     started = time.monotonic() if started is None else started
     days = int(settings.code_backport_gaps_days)
     cap = int(settings.code_backport_gaps_prs_per_pass)
@@ -385,6 +391,8 @@ async def refresh_namespace(
             )
         )
         if len(batch) >= INSERT_EVERY * max(1, len(sibs)):
+            if not await pr_history_source.unmoved(code_repo, cfg.org, cfg.namespace, read_from):
+                return
             await repo.insert_rows(batch)
             result.statements += 1
             result.rows_written += len(batch)
@@ -392,7 +400,7 @@ async def refresh_namespace(
         wait = pace - (time.monotonic() - t0)
         if wait > 0:
             await asyncio.sleep(wait)
-    if batch:
+    if batch and await pr_history_source.unmoved(code_repo, cfg.org, cfg.namespace, read_from):
         await repo.insert_rows(batch)
         result.statements += 1
         result.rows_written += len(batch)

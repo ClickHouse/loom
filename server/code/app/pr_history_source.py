@@ -30,6 +30,7 @@ from typing import Any, Final
 
 from server.auth import machines
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
+from server.code.domain.index.repos import repo_for_namespace
 from server.core import governance_journal
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.workers import pass_context
@@ -124,6 +125,37 @@ async def _authors_kept(cfg: Any, repo: Any) -> bool:
 async def source(cfg: Any, repo: Any) -> str:
     """The repository the stored history was read from."""
     return str(await repo.get_state(cfg.org, cfg.namespace, STATE_KEY) or cfg.repo)
+
+
+async def steady_source(repo: Any, org: str, ns: str) -> str | None:
+    """The repository the namespace's history is read from, for a writer that stores what it
+    makes of it (a brief, a backport verdict); None while the step has yet to delete it.
+    Such a writer asks before its first read of the history, and stores nothing without an
+    answer: the step runs from an unsettled entry alone, so what is made from a settled one
+    outlives it. An operator who moves the remote meanwhile unsettles the entry again, so
+    the writer asks once more as it stores (`unmoved`)."""
+    cfg = repo_for_namespace(org, ns)
+    if cfg is None or cfg.pr_source != "github":
+        return ""
+    read_from = (await source(cfg, repo)).lower()
+    return read_from if read_from == cfg.remote_repo.lower() else None
+
+
+async def unmoved(repo: Any, org: str, ns: str, read_from: str | None) -> bool:
+    """Whether what was made of the history of `read_from` (`steady_source`) may be stored."""
+    return read_from is not None and await steady_source(repo, org, ns) == read_from
+
+
+async def ledger_remote(cfg: Any, repo: Any) -> str:
+    """The remote a link to a change of the stored history is built from (`pr_web_url`):
+    the entry's own, or until the step has run the one of the repository the history was
+    read from, whose numbers it holds."""
+    if cfg.pr_source != "github":
+        return str(cfg.git_remote)
+    read_from = await source(cfg, repo)
+    if read_from.lower() == cfg.remote_repo.lower():
+        return str(cfg.git_remote)
+    return f"https://github.com/{read_from}.git"
 
 
 async def _is_the_remotes(cfg: Any, repo: Any) -> bool:

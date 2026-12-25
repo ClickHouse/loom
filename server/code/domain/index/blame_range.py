@@ -601,7 +601,8 @@ def merge_legs(
 ) -> list[Candidate]:
     """One candidate per PR: blame-attributed PRs first by lines touched,
     then by recency (ties keep the latest); ledger-only PRs after them,
-    newest first. A PR both legs name is `both`."""
+    newest first. A PR both legs name is `both`. A PR of the ledger is linked at
+    its row's own `git_remote` when it has one (`pr_history_source.ledger_remote`)."""
     from server.tracker.domain.bisect import kind_of
 
     by_pr: dict[int, dict[str, Any]] = {}
@@ -618,6 +619,7 @@ def merge_legs(
         merged = _iso(row.get("merged_at")) if row else _iso_from_unix(att.latest_ts.get(n, 0))
         stored = sha_text(row.get("merge_commit_sha"))
         sha = stored or att.merge_sha.get(n, "")
+        remote = str(row.get("git_remote", git_remote))
         out.append(
             Candidate(
                 pr_number=n,
@@ -633,7 +635,7 @@ def merge_legs(
                 merge_commit_sha=sha,
                 merge_sha_source=("stored" if stored else "mirror") if sha else "",
                 kind=kind_of(title),
-                url=pr_web_url(repo, n, git_remote=git_remote, pr_source=pr_source),
+                url=pr_web_url(repo, n, git_remote=remote, pr_source=pr_source),
             )
         )
     out.sort(key=lambda c: (-c.lines_blamed, -unix_of(c.merged_at), -c.pr_number))

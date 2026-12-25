@@ -14,7 +14,9 @@ import argparse
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -824,3 +826,185 @@ async def test_a_decision_the_worker_mines_names_its_author_from_the_start(
         return [k[4] for k in found]
 
     assert (await theirs("org"), await theirs("fork")) == ([], [key])
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("table", ["code_backport_gaps", "code_review_briefs"])
+async def test_what_was_made_of_a_history_the_step_replaced_is_not_stored(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    table: str,
+    moved: bool,
+) -> None:
+    """A verdict or a brief of org/app's 5 is still being made when the step runs: from the
+    history of the entry's name, or (`moved`) from its remote's, which an operator moves
+    meanwhile. Neither table holds it afterwards, and a build begun after the step does
+    store."""
+    from server.code.app import review_brief
+    from server.code.app.index import review_brief_build
+    from server.code.workers import backport_gaps as gaps
+
+    cfg = entry()
+    if moved:
+        assert (await w.run_pass()).errors == []
+    else:
+        await _older_build_read(cfg)
+    await CodeRepo().insert_rows(
+        "code_pr_history",
+        [
+            build_row(
+                "code_pr_history",
+                org=cfg.org,
+                namespace=cfg.namespace,
+                pr_number=5,
+                title="read before the step",
+                merge_commit_sha="a" * 40,
+                merged_at=NOW - timedelta(days=1),
+                labels=["pr-must-backport"],
+            )
+        ],
+    )
+    between: list[Callable[[], Any]] = []
+
+    async def the_step_runs() -> None:
+        now = replace(cfg, git_remote="https://github.com/team/app.git") if moved else cfg
+        set_registry_repos([now], frozenset())
+        assert (await w.run_pass()).errors == []
+        assert await _titles(cfg) == ({t: [] for t in FORKS_OWN} if moved else FORKS_OWN)
+
+    async def meanwhile() -> None:
+        while between:
+            await between.pop()()
+
+    async def verdict(req: Any) -> Any:
+        await meanwhile()
+        branch = {"namespace": "code-app-1-0", "branch": "1.0", "verdict": "covered"}
+        return SimpleNamespace(
+            branches=[{**branch, "epistemic": "exact"}],
+            fix={},
+            causes=[],
+            tracker_unavailable=False,
+        )
+
+    async def brief(inp: Any, **_: Any) -> dict[str, Any]:
+        await meanwhile()
+        return {"pr_number": inp.pr_number, "merge_sha": inp.merge_sha, "title": inp.title}
+
+    # No mirror here, which by itself keeps a brief unstored.
+    monkeypatch.setattr(review_brief_build, "build_brief", brief)
+    monkeypatch.setattr(review_brief_build, "mark_held_back", lambda _payload: [])
+
+    async def make() -> None:
+        if table == "code_review_briefs":
+            built = await review_brief._build_at(
+                CodeRepo(),
+                cfg.org,
+                cfg.namespace,
+                is_open=False,
+                pr_number=5,
+                sha="",
+                store=True,
+                history_at_merge=False,
+            )
+            assert built.payload is not None
+            return
+        repo = backport_gaps.CodeBackportGapsRepo()
+        sibling = replace(cfg, namespace="code-app-1-0", git_branch="1.0")
+        result = gaps.BackportGapsResult()
+        await gaps.refresh_namespace(
+            cfg, [sibling], repo, CodeRepo(), result=result, now=NOW, runner=verdict
+        )
+
+    async def stored() -> int:
+        briefs = await _rows(cfg, "code_review_briefs")
+        return len(await _verdicts(cfg) if table == "code_backport_gaps" else briefs)
+
+    monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0)
+    if moved:
+        between.append(the_step_runs)
+        await make()
+        assert between == [] and await stored() == 0
+        return
+    # A build that starts before the step stores nothing, whether or not the step ends first.
+    held = await stored()
+    await make()
+    assert await stored() == held
+    between.append(the_step_runs)
+    await make()
+    await meanwhile()
+    assert await stored() == 0
+    await CodeRepo().insert_rows(
+        "code_pr_history",
+        [
+            build_row(
+                "code_pr_history",
+                org=cfg.org,
+                namespace=cfg.namespace,
+                pr_number=5,
+                title="fork/app 5",
+                merge_commit_sha="f" * 40,
+                merged_at=NOW - timedelta(days=1),
+                labels=["pr-must-backport"],
+            )
+        ],
+    )
+    await make()
+    assert await stored() == 1
+
+
+async def test_a_ledger_row_is_linked_at_the_repository_it_was_read_from(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While an older server holds the step back the ledger holds org/app's 4, and no link
+    built from it leads to fork/app's 4; after the step its row is the remote's."""
+    from server.code.api.models_history import CodeCatchUpInput
+    from server.code.app import bisect_scan, blame
+    from server.code.app.catch_up import handle_code_catch_up
+    from server.code.domain.index import blame_range as br
+
+    monkeypatch.setattr(settings, "code_pr_history_enabled", True)
+    cfg = entry()
+    await _older_build_read(cfg)
+    fleet["older"] = BEFORE
+    repo, since = CodeRepo(), NOW - timedelta(days=10)
+
+    async def links(path: str) -> dict[str, list[str]]:
+        plan = bisect_scan.ScanPlan(paths=[path], after=since)
+        bisected = await bisect_scan._code_history_rows(cfg.org, cfg.namespace, plan, limit=9)
+        window = blame.Window(
+            from_time=int(since.timestamp()), to_time=int((NOW + timedelta(days=1)).timestamp())
+        )
+        rows, ok, _ = await blame._ledger_leg(repo, cfg.org, cfg.namespace, [cfg], path, window)
+        assert ok
+        blamed = br.merge_legs(
+            br.Attribution(),
+            rows,
+            range_len=1,
+            branch_points=[],
+            repo=cfg.repo,
+            git_remote=cfg.git_remote,
+            pr_source=cfg.pr_source,
+        )
+        caught = await handle_code_catch_up(
+            CodeCatchUpInput(
+                org=cfg.org, namespace=cfg.namespace, path=path, since=since.date().isoformat()
+            )
+        )
+        return {
+            "bisect": [r["url"] for r in bisected if r["pr_number"] == 4],
+            "blame": [c.url for c in blamed if c.pr_number == 4],
+            "catch_up": [p.url for g in caught.groups for p in g.prs if p.pr_number == 4],
+        }
+
+    def all_at(url: str) -> dict[str, list[str]]:
+        return dict.fromkeys(("bisect", "blame", "catch_up"), [url])
+
+    assert await links("org_4.py") == all_at("https://github.com/org/app/pull/4")
+    del fleet["older"]
+    assert (await w.run_pass()).errors == []
+    assert await links("fork_4.py") == all_at("https://github.com/fork/app/pull/4")

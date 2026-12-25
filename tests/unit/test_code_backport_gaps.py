@@ -52,6 +52,8 @@ class _Cfg:
     git_dir: str = "var/code_repos/clickhouse.git"
     classification: str = "standard"
     source: str = "config"
+    remote_repo: str = "ClickHouse/ClickHouse"
+    pr_source: str = "github"
 
 
 def _groups() -> list[pp.HunkGroup]:

@@ -40,7 +40,7 @@ from server.code.api.models_history import (
     CodeCatchUpInput,
     CodeCatchUpOutput,
 )
-from server.code.app import run_links
+from server.code.app import pr_history_source, run_links
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -143,7 +143,9 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     paths, dirs, files_cut = scoping.result()
     out.since_at, out.until_at = iso_z(since_at), iso_z(until_at or now)
     rows: list[dict[str, Any]] = []
+    remote = ""
     if paths or dirs:
+        remote = await pr_history_source.ledger_remote(target.cfg, repo)
         with code_span("catch_up.prs") as sp:
             rows = await repo.prs_merged_after(
                 org,
@@ -159,7 +161,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
             span_attrs(sp, results=len(rows))
     out.truncated = len(rows) > input.limit
     rows = rows[: input.limit]
-    await _fill(out, repo, org, target, kind, scope, rows)
+    await _fill(out, repo, org, target, kind, scope, rows, remote)
     if files_cut:
         out.causes.append("symbol_files_cut")
     if rows:
@@ -287,6 +289,7 @@ async def _fill(
     kind: cu.ScopeKind,
     scope: str,
     rows: Sequence[Mapping[str, Any]],
+    remote: str,
 ) -> None:
     """`out`'s groups, causes and `pr_history_from`, from the optional reads made at once:
     the stored briefs, the linked runs and the decisions of the listed pull requests'
@@ -338,7 +341,16 @@ async def _fill(
     # runs are listed without their decisions (`CodeCatchUpOutput._run_decisions`).
     versions = out._run_decisions
     listed = [
-        _pr(row, target, (heads or {}).get(int(row["pr_number"])), runs, linked, trunk, versions)
+        _pr(
+            row,
+            target,
+            remote,
+            (heads or {}).get(int(row["pr_number"])),
+            runs,
+            linked,
+            trunk,
+            versions,
+        )
         for row in rows
     ]
     modules = {int(r["pr_number"]): cu.module_of(kind, scope, r["scope_files"]) for r in rows}
@@ -380,6 +392,7 @@ class _Linked:
 def _pr(
     row: Mapping[str, Any],
     target: ReadableRepository,
+    remote: str,
     head: Mapping[str, Any] | None,
     views: LinkedViews,
     linked: _Linked,
@@ -388,7 +401,8 @@ def _pr(
 ) -> dict[str, Any]:
     """One listed pull request as a `CatchUpPr` dict: the ledger's row, its stored brief's
     headline and changed definitions, its runs in goal form with how many the bounds left
-    out, its decisions and checks. `versions` takes the version of each run decision it
+    out, its decisions and checks. `remote` is the ledger's
+    (`pr_history_source.ledger_remote`). `versions` takes the version of each run decision it
     lists (`run_links.run_decision_refs`)."""
     number, cfg = int(row["pr_number"]), target.cfg
     runs = [LinkedRun.model_validate(run) for run in views.by_pr.get(number, ())]
@@ -397,9 +411,7 @@ def _pr(
         "title": str(row.get("title") or ""),
         "author": str(row.get("author") or ""),
         "merged_at": iso_z(row["merged_at"]),
-        "url": pr_web_url(
-            str(cfg.repo or ""), number, git_remote=cfg.git_remote, pr_source=cfg.pr_source
-        ),
+        "url": pr_web_url(str(cfg.repo or ""), number, git_remote=remote, pr_source=cfg.pr_source),
         "headline": str(head.get("symbols_note") or "") if head else "",
         "brief_stored": head is not None,
         "callers_changed": _callers(head.get("symbol_rows") if head else ""),

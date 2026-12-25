@@ -77,6 +77,7 @@ from server.code.app.index.review_brief import (
     whole_files,
     wiring_kind,
 )
+from server.code.app.pr_history_source import steady_source, unmoved
 from server.code.app.symbol.diff import Hunk, _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain import lines_since
@@ -1691,6 +1692,7 @@ async def build_for_merge(
     rows_at: str = "",
     gap: str = "",
     history_before: str = "",
+    read_from: str | None = None,
 ) -> dict[str, Any]:
     """Build the brief of one merged PR from the mirror's diff and store it. Used by the
     ingest step after the pack and by the op on a miss. `provenance` rides the payload
@@ -1702,9 +1704,13 @@ async def build_for_merge(
     `git_head`. An empty `git_dir` is a host without the mirror, and `gap` says why
     (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
     is built from the caller's file list, names the gap and is not stored.
-    `history_before` bounds the history section's record (`BriefInputs`)."""
+    `history_before` bounds the history section's record (`BriefInputs`). `read_from` is
+    `pr_history_source.steady_source` as asked before the caller read the PR in the ledger;
+    None for a caller that read nothing there: it is asked here."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
+        if store and read_from is None:
+            read_from = await steady_source(repo, org, ns)
         if not author:
             author = await _ledger_author(repo, org, ns, pr_number)
         m = await merged_diff(
@@ -1745,6 +1751,8 @@ async def build_for_merge(
         why = mark_held_back(payload)
         if store and why:
             logger.info("review_brief: PR %s served unstored: %s", pr_number, ", ".join(why))
+            payload["stored"] = False
+        elif store and not await unmoved(repo, org, ns, read_from):
             payload["stored"] = False
         elif store:
             try:
@@ -2066,6 +2074,7 @@ async def build_for_open(
     author: str = "",
     diff: str | None = None,
     gap: str = "",
+    read_from: str | None = None,
 ) -> dict[str, Any]:
     """The brief of an OPEN PR: its head on the mirror (`refs/pull/N/head`) diffed
     against its merge-base with the indexed branch, through the same builder with the
@@ -2075,10 +2084,14 @@ async def build_for_open(
     mirror's: git reads no diff, and its drift is read off the blobs it names, since the
     base the caller names may be no commit the mirror holds. An empty `git_dir` is a
     host without the mirror, and `gap` says why (`mirrors.history_dir`): no git is
-    started, and a read the brief needed names the gap and keeps it unstored."""
+    started, and a read the brief needed names the gap and keeps it unstored. `read_from`
+    as for `build_for_merge`."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         from server.code.app.index import gitrepo
+
+        if store and read_from is None:
+            read_from = await steady_source(repo, org, ns)
 
         sent = diff is not None
         diff_failed = ""  # why the diff was not read
@@ -2131,6 +2144,8 @@ async def build_for_open(
         why = mark_held_back(payload)
         if store and why:
             logger.info("review_brief: open PR %s served unstored: %s", pr_number, ", ".join(why))
+            payload["stored"] = False
+        elif store and not await unmoved(repo, org, ns, read_from):
             payload["stored"] = False
         elif store:
             try:

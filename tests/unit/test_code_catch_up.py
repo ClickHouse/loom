@@ -51,6 +51,7 @@ CFG = SimpleNamespace(
     git_branch="main",
     git_remote=REMOTE,
     repo="acme/api",
+    remote_repo="acme/api",
     pr_source="github",
 )
 
@@ -74,6 +75,9 @@ class _Repo:
         self.brief_reads: list[list[int]] = []
         self.brief_error: Exception | None = None
         self.horizon: dict[str, Any] | None = {"merge_sha": "a" * 40, "merged_at": OLDEST}
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""  # no step has run: the history is of the entry name
 
     async def prs_merged_after(self, org: str, ns: str, **kw: Any) -> list[dict[str, Any]]:
         self.asked.append({"org": org, "ns": ns, **kw})
