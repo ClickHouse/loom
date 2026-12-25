@@ -8,7 +8,7 @@ read-receipts.md, "Citation credits"). A credit is written under the current cal
 actor from the token, and a user that counts as a distinct citer only when the credential
 vouches for it.
 
-A credit never fails the call that cites. An answer made under private work or for a
+A credit never fails the call that cites. A call made under private work or for a
 mirrored session writes none, nor does an item under a reserved name, which the table
 refuses with every row of its insert. Nothing is written until every live replica runs
 the table's migration, since an older one's erasure has no step for it. The rows join

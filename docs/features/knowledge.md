@@ -5555,8 +5555,9 @@ is counted as an ingested file. From a checkout,
 `-s` it prints them by format and write path.
 
 **What a verdict does.** The op changes nothing. Each `found` citation records one
-citation credit of its document against the caller's run (the run the call declared, else
-`req:<request id>`): the document, the cited revision and the caller, never the quote
+citation credit of its document against the caller's run (the run bound to the request:
+the `X-Loom-Run-Id` header, or an MCP session's run; else `req:<request id>`): the
+document, the cited revision and the caller, never the quote
 ([citation credits](../architecture/read-receipts.md#citation-credits)). No answer
 carries a credit. A record that acts on a verdict says so where it is described: the
 curator's [draft step](../architecture/curator.md#the-draft-step) writes a drafted

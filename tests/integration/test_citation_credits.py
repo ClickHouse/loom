@@ -23,6 +23,7 @@ import httpx
 import pytest
 
 from server.knowledge.store import citation_credits as store
+from tests.integration import _in_process
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
 
@@ -314,8 +315,9 @@ async def test_a_live_replica_below_the_tables_migration_gates_every_credit(
 ) -> None:
     """While a live replica runs a build older than the table's migration, whose erasure
     has no step for it, a found check writes no credit and counts it `gated`. The handler
-    runs here as the transport runs it, in a request of its own, with the replica registry
-    read as holding one such replica beside a current one."""
+    runs here as the transport runs it, in a request of its own against this process's
+    stores, with the replica registry read as holding one such replica beside a current
+    one."""
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import instances, request_work
@@ -356,7 +358,8 @@ async def test_a_live_replica_below_the_tables_migration_gates_every_credit(
         with request_work.bind(request_work.RequestWork()):
             return await handle_knowledge_citations_check(check)
 
-    out = await asyncio.create_task(call())
+    async with _in_process.stores():
+        out = await asyncio.create_task(call())
     assert [c.verdict for c in out.citations] == ["found"]
     assert queued == []
     assert ticks == [{"basis": "citation_check", "kind": "document", "outcome": "gated", "n": 1}]

@@ -7,11 +7,12 @@ Scoped to the namespaces it is given.
 A defect these fail on: another person's value read back, a value whose fold the
 statement cannot make left out, a row outside the namespaces touched, a store or stream
 left out, a receipt, a credit or a ledger row left naming the person as the end user or
-the subject a trusted caller acted for, a credit of a Loom user's citation deleted, a ledger row left naming them as the audience, a scrub that
-rewrites the trusted caller or a bot, a census that still counts what the step removed,
-a census that counts a row stamped after the second the erasure was recorded in (a person
-still being served adds them), a spelling that only the spend rollup still holds not
-found again, or a statement sent with no spelling to bind.
+the subject a trusted caller acted for, a credit of a Loom user's citation deleted, a
+ledger row left naming them as the audience, a scrub that rewrites the trusted caller or
+a bot, a census that still counts what the step removed, a census that counts a row
+stamped after the second the erasure was recorded in (a person still being served adds
+them), a spelling that only the spend rollup still holds not found again, or a statement
+sent with no spelling to bind.
 """
 
 from __future__ import annotations

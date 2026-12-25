@@ -3,7 +3,9 @@ the citing run, written by the quote check's op, a recorded assistant answer's v
 quotes and a person's `correct` or `partly_correct` label. A mirror's item takes none,
 nothing is written under private work or while a live replica lacks the table, a user
 counts as a citer only where the credential vouches for it, and a credit never fails its
-call. CH-free (`tests/unit/ch_fake.py`)."""
+call. The statement cases run on clickhouse-local against the production table
+definitions and skip without the `clickhouse` binary; the rest use a fake client
+(`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 

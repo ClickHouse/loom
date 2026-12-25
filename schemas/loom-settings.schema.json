@@ -8297,7 +8297,7 @@
           "maximum": 3650,
           "minimum": 90,
           "type": "integer",
-          "description": "Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
+          "description": "Days both receipt tables, and the citation credits read against them, keep a row, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
         },
         "retention_reconcile_enabled": {
           "default": true,
