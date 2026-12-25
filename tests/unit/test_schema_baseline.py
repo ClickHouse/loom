@@ -502,7 +502,8 @@ def test_the_journal_files() -> None:
         "403_speaker_outside_rows.sql",
         "404_source_media_gate.sql",
         "405_suggestion_source_class.sql",
-        "406_record_turn_source_class.sql",
+        "406_person_added_rows_gate.sql",
+        "407_record_turn_source_class.sql",
     ]
 
 
