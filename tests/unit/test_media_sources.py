@@ -32,10 +32,21 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import media as app_media
 from server.knowledge.domain import media
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    assigned_uri,
+    encode_assigned_source,
+)
 from server.knowledge.domain.document_gate import HeldDocument, held_record
 from server.knowledge.domain.ingest_states import OPEN_STATES, JobFailed
 from server.knowledge.domain.media import MediaSourceRef
-from server.knowledge.domain.sources import MIRRORED_ACCESS, SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+)
 from server.knowledge.domain.transcript_upload import TranscriptUpload
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
@@ -1106,6 +1117,129 @@ def test_a_stopped_sources_job_opens_no_media_and_writes_nothing(
     asyncio.run(read())
     assert asyncio.run(media_sources.write_job(job, stored)) == "written"
     assert adapter.opened == adapter.written == [ref] and entered == [registered["source"]]
+
+
+# An assigned source's id: a UUID, as its encoding requires.
+ASSIGNED_ID = "22222222-2222-4333-8444-555555555555"
+
+
+def _assigned(*, tier: str = "", tier_override: str = "", paused: bool = False) -> KnowledgeSource:
+    """A source assigned to a worker subject, its copies in NS, paused by its assignment."""
+    config = AssignedSourceConfig(
+        version=1,
+        reader="pages",
+        ref="notes-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="selected",
+        changed_since=False,
+        max_documents=100,
+        paused=paused,
+    )
+    src = encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="notes",
+        source_id=ASSIGNED_ID,
+        worker_subject="sa:worker",
+        registrant="sa:control",
+        access=NAMESPACE_ACCESS,
+        config=config,
+        items=(AssignedItem(id="page-1"),),
+    )
+    return dataclasses.replace(src, tier=tier, tier_override=tier_override)
+
+
+@pytest.mark.parametrize(
+    ("stopped", "running"),
+    [
+        ({"tier": "staging"}, {"tier": "staging", "tier_override": _STAGING_OVERRIDE}),
+        ({"paused": True}, {}),
+    ],
+    ids=["tier", "paused"],
+)
+def test_a_stopped_sources_table_job_reads_no_upload_takes_no_lease_and_writes_nothing(
+    registry: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    stopped: dict[str, Any],
+    running: dict[str, Any],
+) -> None:
+    """A worker original's job (`TableMedia`) on the real registration read: while its
+    source's tier holds it or its assignment is paused, the media read locates no upload
+    and the write takes no turn lease, so nothing is transcribed or written; once released
+    both run. The write past the lease (`_write_original`, which needs a whole worker's
+    store) is stubbed."""
+    from server.core import leases
+    from server.knowledge.store import blobs
+
+    monkeypatch.setattr(settings, "environment_tier", "production")
+    calls: dict[str, list[Any]] = {"located": [], "leased": [], "written": []}
+    sha = "cd" * 32
+    ref = MediaSourceRef(
+        kind=media_sources.TABLE,
+        source_id=ASSIGNED_ID,
+        item_id="page-1",
+        file_id="11111111-2222-4333-8444-555555555555",
+        revision="r1",
+        size_bytes=4,
+        address=assigned_uri(ASSIGNED_ID, "page-1"),
+    )
+    record = media.MediaJob(seconds=60.0, transcribed_by=BY, source=ref)
+    job = {
+        "org": ORG,
+        "namespace": NS,
+        "format": "audio",
+        "media": record.to_json(),
+        "sha256": sha,
+        "ingestion_id": "job-1",
+    }
+
+    async def locate(org: str, namespace: str, digest: str, **_: Any) -> blobs.Stored:
+        calls["located"].append(digest)
+        return blobs.Stored(4, "")
+
+    @contextlib.asynccontextmanager
+    async def stream(*_: Any, **__: Any) -> AsyncIterator[AsyncIterator[bytes]]:
+        async def chunks() -> AsyncIterator[bytes]:
+            yield b"\x00" * 4
+
+        yield chunks()
+
+    class Lease:
+        @contextlib.asynccontextmanager
+        async def renewed(self) -> AsyncIterator[None]:
+            yield
+
+    async def take(name: str, **_: Any) -> Lease:
+        calls["leased"].append(name)
+        return Lease()
+
+    async def write_original(src: KnowledgeSource, *_: Any) -> str:
+        calls["written"].append(src.source_id)
+        return "written"
+
+    async def stored() -> bytes:
+        raise AssertionError("the transcript was read")
+
+    async def read() -> int | None:
+        async with media_sources.opened(job, ref) as media_stream:
+            return media_stream.size
+
+    monkeypatch.setattr(blobs, "locate", locate)
+    monkeypatch.setattr(blobs, "stream", stream)
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(media_sources, "_write_original", write_original)
+    registry["source"] = _assigned(**stopped)
+    with pytest.raises(media_sources.SourceBusy):
+        asyncio.run(read())
+    with pytest.raises(media_sources.SourceBusy):
+        asyncio.run(media_sources.write_job(job, stored))
+    assert calls == {"located": [], "leased": [], "written": []}
+
+    registry["source"] = _assigned(**running)
+    assert asyncio.run(read()) == 4
+    assert asyncio.run(media_sources.write_job(job, stored)) == "written"
+    assert calls == {"located": [sha], "leased": [calls["leased"][0]], "written": [ASSIGNED_ID]}
 
 
 # ---- the write's governance -------------------------------------------------------------

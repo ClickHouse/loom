@@ -20,8 +20,9 @@ worker's original is the file it uploaded under its turn's claim, stored where t
 lives, and its transcript is written as the worker's put writes a copy (`TableMedia`). A recording's
 copy carries the revision `stt:<start>`, so the store's own transcript, once it comes,
 replaces it; a Drive file's copy keeps the file's revision, and a new revision is a new job.
-A run on a source its environment tier holds, or one a namespace admin paused, reads
-nothing from the store and writes nothing: the job waits until the source syncs again.
+A run on a source its environment tier holds, or one paused (a native source by its row,
+an assignment by its config), reads and writes nothing: the job waits until the source is
+released (`_source_of`).
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_uri,
     decode_assigned_source,
 )
+from server.knowledge.domain.coverage_state import admin_paused
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.extract.artifact import Coverage
 from server.knowledge.domain.ingest_states import OPEN_STATES, JobFailed
@@ -763,12 +765,13 @@ def _adapter(ref: MediaSourceRef) -> MediaSource:
 
 async def _source_of(job: Mapping[str, Any], ref: MediaSourceRef) -> KnowledgeSource:
     """The job's source as registered now (`_registered`), on which both of a job's steps
-    run, the media read (`opened`) and the write (`write_job`). SourceBusy while its
-    environment tier holds it (`source_tiers.held`) or a namespace admin paused it, the
-    two that stop its sync turns: the job waits, with nothing read from the store or
-    written."""
+    run, the media read (`opened`) and the write (`write_job`), whatever its kind.
+    SourceBusy while its environment tier holds it (`source_tiers.held`) or an
+    administrator paused it (`coverage_state.admin_paused`: a native source by its row, an
+    assignment by its config), the two that stop its sync turns and a worker's claims:
+    the job waits, with nothing read or written."""
     src = await _registered(job, ref)
-    if src.paused or source_tiers.held(src):
+    if admin_paused(src) or source_tiers.held(src):
         raise SourceBusy()
     return src
 

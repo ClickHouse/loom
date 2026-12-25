@@ -1430,7 +1430,8 @@ stamped then, in its place, or, while a turn that started with the plain request
 beside it as `full_again`, as an exclusion's request is recorded
 ([a source's exclusion list](#a-sources-exclusion-list)). A paused source is not claimed
 and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names the
-resume.
+resume. Its open transcriptions of the worker's originals wait `source_busy`, reading and
+writing nothing, until the resume ([source media jobs](#source-media-jobs)).
 
 The subject that assigned the source pauses and resumes it with
 `knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
