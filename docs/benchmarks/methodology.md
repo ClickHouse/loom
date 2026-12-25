@@ -1337,10 +1337,9 @@ The decision strata measure decision mining per origin (`meeting`, `chat`, `emai
 and who carries them out, reads their due dates, and joins the items that state one
 decision. The public stratum is a committed set of synthetic items with gold decisions,
 scored by `bench/decision_strata.py` ([commands](./running.md#decision-strata)); its last
-gated result is the [results page](./decision-strata.md). Decision mining is on by default
-only for the origins whose public stratum passed: `gate --write` writes them into
-`server/core/decision_origins.py`, and a unit test keeps that list equal to the committed
-result.
+gated result is the [results page](./decision-strata.md). `gate --write` writes the origins
+that passed into `server/core/decision_origins.py` as the released default origins, and a
+unit test keeps that list equal to the committed result.
 
 **Gold holds references only.** A gold decision names its item and up to eight support
 spans, where the item states or confirms the decision. A span counts in the item's own
@@ -1356,11 +1355,20 @@ item's words. Each row carries its provenance: `unverified`, `person_written` or
 quotes lies in one of the gold decision's support spans. The run places each served quote
 by its text in the bench's copy of its item, with whitespace collapsed on both sides, and
 never by the served turn number: the server joins consecutive turns of one speaker into
-one, so its turn numbers shift. A quote found nowhere is dropped and counted as unplaced.
-Gold decisions joined by `same_as` within one scope are one decision there. Each mined
-decision pairs with at most one of them, by the most quotes that overlap, then the lowest
-gold reference, then the mined id; a second mined decision on a decision already paired is
-a split and counts as wrong.
+one, so its turn numbers shift. The copy is laid out as the server lays out what the run
+sends it: a meeting's transcript labels each run of one speaker once and joins its turns
+with one space, and a thread writes each message under the label its composer writes. A
+quote lands in the turn that holds its first character, its end clipped to that turn. A
+quote found nowhere is dropped and counted as unplaced. Gold decisions joined by `same_as`
+within one scope are one decision there. A mined decision's best candidate is the one its
+quotes overlap most, then the one with the lowest gold reference; best candidates are paired
+in that order, then by mined id, and a mined decision whose best candidate another one
+already holds is a split, which pairs with nothing else and counts as wrong.
+
+**Only person-verified gold counts.** Gold that no person verified is evidence neither way:
+it counts in no recall figure, attribution reads only verified gold, and a mined decision
+whose quotes state only unverified gold counts in no precision or lineage figure. It still
+joins its `same_as` group, so a verified decision linked through it keeps its link.
 
 | Figure                   | Hits over n                                                                           | Origin it counts under |
 | ------------------------ | ------------------------------------------------------------------------------------- | ---------------------- |
@@ -1374,20 +1382,21 @@ a split and counts as wrong.
 | lineage recall           | gold same-decision item pairs one mined decision joins over all such pairs            | each item's            |
 
 A people field or due date whose basis is `self` (the writer named itself) or `asserted`
-(stated with no evidence) reads as not stated. Names compare after Unicode normalization, case folding and dropping
-punctuation, or by the local part when one side is an email address.
+(stated with no evidence) reads as not stated. Names compare after Unicode normalization,
+case folding and dropping punctuation other than `@` and `.`, or by the local part when one
+side is an email address.
 
 **The gate.** Each figure prints its 95% Wilson interval. Decision precision passes when
 the interval's lower bound is at least 0.85; every other figure compares its point
 estimate: decision recall 0.60, decision-maker precision 0.90, owner precision 0.90, owner
 recall 0.60, due precision 0.90, lineage precision 0.90 and lineage recall 0.70. A
 precision figure over no items is not measured (the miner stated no such value); a recall
-figure over no gold fails. The free check requires per origin at least 30 gold decisions
-that name an owner and 30 same-decision item pairs, so both recall figures are measured on
-every origin. An origin passes only with at least 100 `person_verified` gold decisions and
-every figure passing or not measured; with fewer it reads `unverified`. A run cut by its
-timeout or its spend cap reads `broken` and scores nothing, so a cut never reads as low
-recall.
+figure over no gold fails. `check --minimum N` requires per origin N gold decisions, at
+least 30 that name an owner and 30 same-decision item pairs, so both recall figures are
+measured on every origin. An origin passes only with at least 100 `person_verified` gold
+decisions and every figure passing or not measured; with fewer it reads `unverified`. A run
+cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken` and
+scores nothing, so a cut never reads as low recall.
 
 **Why no model grades.** Quote positions answer the question exactly, so a judge would add
 cost and its own error without adding information, and would need its own fingerprint and

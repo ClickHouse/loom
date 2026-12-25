@@ -97,6 +97,18 @@ def test_match_prefers_the_most_overlapping_quotes_then_the_lowest_ref_then_the_
     assert ds.match({"c": C}, gold, [both]).pairs == (("m", "g1"),)
 
 
+def test_a_mined_decision_whose_best_candidate_is_taken_is_a_split_not_a_lesser_pair() -> None:
+    gold = [GoldDecision("ga", "a", (Span(1, 0, 20),)), GoldDecision("gb", "a", (Span(1, 20, 40),))]
+    first = MinedDecision("m1", "meeting", (("a", Span(1, 2, 10)),))
+    # Its quote also reaches gb, but its best candidate is ga, the lower ref of a tie.
+    second = MinedDecision("m2", "meeting", (("a", Span(1, 15, 25)),))
+    m = ds.match({"a": A}, gold, [first, second])
+    assert (m.pairs, m.split, m.missed) == ((("m1", "ga"),), ("m2",), ("gb",))
+    figs = ds.figures({"a": A}, gold, [first, second], m, person=_person)
+    assert _figs(figs, "meeting")["decision_precision"] == (1, 2)
+    assert _figs(figs, "meeting")["decision_recall"] == (1, 2)
+
+
 def _linked(scope_x: str, scope_y: str) -> tuple[dict[str, Item], list[GoldDecision]]:
     x = Item("x", "meeting", "set-1", scope_x, (30,), True)
     y = Item("y", "chat", "set-1", scope_y, (30,), True)
@@ -157,6 +169,20 @@ def test_figures_count_each_key_per_origin_with_its_wilson_interval() -> None:
         for f in figs[origin].values():
             assert f.ci == wilson_interval(f.hits, f.n)
             assert f.value == (f.hits / f.n if f.n else None)
+
+
+def test_unchecked_gold_counts_in_no_recall_and_a_decision_quoting_only_it_in_no_precision() -> (
+    None
+):
+    m = ds.match(ITEMS, GOLD, MINED)
+    figs = ds.figures(ITEMS, GOLD, MINED, m, person=_person, unchecked={"ga"})
+    meeting = _figs(figs, "meeting")
+    # m1 and m2 quote only ga, and gb is still missed.
+    assert meeting["decision_precision"] == (0, 0)
+    assert meeting["decision_recall"] == (0, 1)
+    assert meeting["maker_precision"] == meeting["owner_recall"] == (0, 0)
+    # A decision quoting no gold, and one quoting checked gold, read as before.
+    assert _figs(figs, "document")["decision_precision"] == (1, 2)
 
 
 def test_an_owner_recalled_needs_the_mined_owner_to_be_the_gold_owner() -> None:
@@ -259,6 +285,21 @@ def test_a_wrong_join_fails_its_pair_and_recalls_nothing() -> None:
     }
 
 
+def test_unchecked_gold_still_joins_its_group_and_leaves_lineage_gold_to_checked_items() -> None:
+    joined = MinedDecision("d", "chat", (("ch", Span(1, 0, 4)), ("is", Span(1, 0, 4))))
+    m = ds.match(LINKED, LINKED_GOLD, [joined])
+    figs = ds.figures(LINKED, LINKED_GOLD, [joined], m, person=_person, unchecked={"gm"})
+    lineage = {
+        o: (_figs(figs, o)["lineage_precision"], _figs(figs, o)["lineage_recall"])
+        for o in ("meeting", "chat", "issue")
+    }
+    assert lineage == {
+        "meeting": ((0, 0), (0, 0)),
+        "chat": ((1, 1), (1, 1)),
+        "issue": ((1, 1), (1, 1)),
+    }
+
+
 def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:
     items = {**LINKED, "is": Item("is", "issue", "set-1", "other", (40,), True)}
     assert ds.pairs_by_origin(items, LINKED_GOLD) == {"meeting": 1, "chat": 1}
@@ -276,6 +317,7 @@ def test_gold_pairs_across_scopes_are_not_lineage_gold() -> None:
         ("tomas@acme.example", "Tomas", True),
         ("Tomas", "tomas@acme.example", True),
         ("tomas@acme.example", "tomas@other.example", True),
+        ("tomas\uff20acme.example", "Tomas", True),  # NFKC reads the full-width at sign as @
         ("dev.", "dev", False),  # the dot is kept
         ("Priya", "Marco", False),
         ("", "", False),

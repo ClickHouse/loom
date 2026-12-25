@@ -12,8 +12,9 @@ per origin, against gold decisions matched by quote position.
 
 No model grades: a mined decision matches a gold decision when one of its quotes lies in one
 of the gold decision's support spans (server/knowledge/domain/decision_strata.py). The run
-places each served quote by its text in the bench's own copy of its item, never by the served
-turn id, since a server turn is a run of one speaker. A run cut by its timeout or its budget is
+places each served quote by its text in the bench's own copy of its item, laid out as the
+server lays out the text it was sent, never by the served turn id, since a server turn is a
+run of one speaker. A run cut by its timeout, its budget, or a failed ingest or request is
 broken and scores nothing, so a cut never reads as low recall.
 
 Run as `PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py <command>`.
@@ -26,6 +27,7 @@ import ast
 import asyncio
 import functools
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -43,10 +45,12 @@ from typing import Any, Protocol, cast, get_args
 import httpx
 
 from bench._gate import GoldProvenance
-from bench._http import apost_json, raise_for_status
+from bench._http import apost, apost_json
 from bench.bench_namespaces import erase_on_exit, register_bench_namespace, remember_bench_namespace
 from server.core.decision_origins import STRATUM_ORIGINS
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain.slack import paragraph_prefix
+from server.knowledge.domain.transcripts import Entry, layout_transcript
 
 ROOT = Path(__file__).resolve().parents[1]
 # The example set until the public stratum's own dataset lands.
@@ -55,6 +59,10 @@ PROVENANCE = ("unverified", *get_args(GoldProvenance))
 BY_MAX = 128  # characters of a verifier's pseudonymous key
 VERIFIED_MINIMUM = 100  # person-verified gold decisions an origin needs before it can pass
 POLL_S = 30
+# The review queue reads the same this long before the uploads count as mined: the server
+# serves no mining state of uploads, so the wait outlasts the mining worker's period.
+SETTLE_S = 600
+ATTEMPTS = 3  # requests per call, the first and two after a 5xx
 # A basis the server sets when nobody stated the value: the writer named itself, or a person
 # asserted it with no evidence. Read as not stated.
 UNSTATED_BASES = frozenset({"self", "asserted"})
@@ -64,8 +72,13 @@ _clock = time.monotonic
 _sleep = asyncio.sleep
 PUSHED = ("chat", "email", "issue")  # the origins whose items a push session loads
 _RELEASED_LINE = re.compile(
-    r"^RELEASED_DEFAULT_ORIGINS: Final\[tuple\[str, \.\.\.\]\] = (.*)$", re.M
+    r"^(RELEASED_DEFAULT_ORIGINS: Final\[tuple\[str, \.\.\.\]\] = )(.*)$", re.M
 )
+_ITEM_KEYS = frozenset(
+    {"id", "origin", "set", "title", "said_at", "licence", "attribution", "turns", "text"}
+)
+_TURN_KEYS = frozenset({"speaker", "at", "text"})
+_SPDX = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]*")  # an SPDX licence id, such as CC-BY-4.0
 NAMES = {
     "decision_precision": "decision precision",
     "decision_recall": "decision recall",
@@ -92,15 +105,17 @@ class DatasetError(ValueError):
 
 
 class RunRefused(Exception):
-    """A paid run refused before it spends: exit 2."""
+    """A paid run refused before it loads any item, so before mining spends: exit 2."""
 
 
 class Broken(Exception):
-    """A run cut by its timeout or its budget: it scores nothing."""
+    """A run cut by its timeout, its budget, a failed ingest or a failed request: it scores
+    nothing. `detail` says what failed; it may name the host, so no result holds it."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
+        self.detail = detail
 
 
 # --- the dataset ----------------------------------------------------------------------------
@@ -120,9 +135,10 @@ class DatasetItem:
     set_id: str
     title: str
     said_at: str
-    licence: str
+    licence: str  # synthetic, or an SPDX id with an attribution
     turns: tuple[Turn, ...] = ()
     text: str = ""  # a document's text; a turn item has none
+    attribution: str = ""
 
     def item(self) -> ds.Item:
         chars = tuple(len(t.text) for t in self.turns) if self.turns else (len(self.text),)
@@ -176,13 +192,25 @@ def _turn(obj: Any, i: int) -> Turn:
     if not isinstance(obj, Mapping):
         raise ValueError(f"turns[{i}]: needs an object of speaker, at and text")
     try:
+        ds.no_unknown(obj, _TURN_KEYS)
         return Turn(_text(obj, "speaker"), _instant(obj, "at"), _text(obj, "text"))
     except ValueError as e:
         raise ValueError(f"turns[{i}].{e}") from None
 
 
+def _licence(obj: Mapping[str, Any]) -> tuple[str, str]:
+    """(licence, attribution): `synthetic`, or an SPDX id with the attribution it asks for."""
+    licence, attribution = _text(obj, "licence"), _text(obj, "attribution", empty=True)
+    if licence != "synthetic" and not _SPDX.fullmatch(licence):
+        raise ValueError("licence: needs synthetic or an SPDX licence id")
+    if licence != "synthetic" and not attribution:
+        raise ValueError(f"attribution: licence {licence} needs an attribution")
+    return licence, attribution
+
+
 def item_from_json(obj: Mapping[str, Any]) -> DatasetItem:
     """One line of items.jsonl: a document has `text` and no turns, every other origin turns."""
+    ds.no_unknown(obj, _ITEM_KEYS)
     origin = obj.get("origin")
     if origin not in STRATUM_ORIGINS:
         raise ValueError(f"origin: needs one of {', '.join(STRATUM_ORIGINS)}")
@@ -192,15 +220,17 @@ def item_from_json(obj: Mapping[str, Any]) -> DatasetItem:
         raise ValueError("text: a document item needs a text and no turns")
     if origin != "document" and ("text" in obj or not isinstance(raw_turns, list) or not raw_turns):
         raise ValueError("turns: a turn item needs turns and no text")
+    licence, attribution = _licence(obj)
     return DatasetItem(
         id=_text(obj, "id"),
         origin=origin,
         set_id=_text(obj, "set", empty=True),
         title=_text(obj, "title", empty=True),
         said_at=_instant(obj, "said_at"),
-        licence=_text(obj, "licence"),
+        licence=licence,
         turns=tuple(_turn(t, i) for i, t in enumerate(raw_turns)),
         text=_text(obj, "text", empty=True),
+        attribution=attribution,
     )
 
 
@@ -284,27 +314,81 @@ def check_lines(data: Dataset, minimum: int = 0) -> list[str]:
 # --- placing served quotes ------------------------------------------------------------------
 
 
+# A stretch of an item's text as the server lays it out: (turn, text, the offset of its first
+# character in the turn's text, or -1 for text the server writes around the turns, such as a
+# speaker label or the space that joins one speaker's turns).
+Piece = tuple[int, str, int]
+
+
+def _utc(stamp: str) -> datetime:
+    return datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00")
+
+
+def _cues(item: DatasetItem) -> list[Entry]:
+    """A meeting's turns as transcript cues, timed from the first turn: each ends where the
+    next starts (the last after 5 s) and lasts at least 1 s."""
+    offsets = [(_utc(t.at) - _utc(item.turns[0].at)).total_seconds() for t in item.turns]
+    ends = [*offsets[1:], offsets[-1] + 5]
+    return [
+        Entry(start, max(end, start + 1), t.speaker, t.text)
+        for t, start, end in zip(item.turns, offsets, ends, strict=True)
+    ]
+
+
+def _transcript_pieces(item: DatasetItem) -> list[Piece]:
+    """A meeting as the server lays out the transcript the run uploads
+    (`layout_transcript`): a paragraph per run of one speaker, its label once and its turns
+    joined by one space. Section headings repeat a section's first words, so they are left
+    out of the search."""
+    layout = layout_transcript(_cues(item))
+    pieces: list[Piece] = []
+    for start, _, _, _, _, entries in layout.runs:
+        at = start
+        pieces.append((entries[0] + 1, "\n", -1))
+        for i in entries:
+            begin, end = layout.entry_spans[i]
+            pieces += [(i + 1, layout.text[at:begin], -1), (i + 1, item.turns[i].text, 0)]
+            at = end
+    return pieces
+
+
+def _stamp(t: Turn) -> str:
+    return f"{_utc(t.at):%Y-%m-%dT%H:%M:%SZ}"
+
+
+# The label the server's composer of each thread writes over every message: the chat
+# renderer's paragraph prefix (server/knowledge/domain/slack.py), and the mail and issue
+# composers' header lines (server/knowledge/domain/kinds/mail.py and kinds/issues.py).
+_MESSAGE_LABELS: Mapping[str, Callable[[Turn], str]] = {
+    "chat": lambda t: paragraph_prefix(t.speaker, _utc(t.at)),
+    "email": lambda t: f"{t.speaker} wrote at {_stamp(t)}:\n",
+    "issue": lambda t: f"{t.speaker} commented at {_stamp(t)}:\n",
+}
+
+
+def server_pieces(item: DatasetItem) -> list[Piece]:
+    """The item's text as the server lays out what the run sends it: a meeting's transcript,
+    a thread with each message under its own label, a document's text as it is."""
+    if item.origin == "meeting":
+        return _transcript_pieces(item)
+    if item.origin == "document":
+        return [(0, item.text, 0)]
+    label = _MESSAGE_LABELS[item.origin]
+    return [
+        p for n, t in enumerate(item.turns, 1) for p in ((n, f"\n{label(t)}", -1), (n, t.text, 0))
+    ]
+
+
 @functools.cache
 def _searchable(item: DatasetItem) -> tuple[str, tuple[tuple[int, int], ...]]:
-    """The item's text as the server holds it, each run of whitespace one space, and for each
-    character its (turn, offset in the turn's text), with -1 inside a speaker label. A turn
-    item reads as its turns in order, each `<speaker>: <text>`."""
-    if item.turns:
-        parts = [
-            (n, part, labelled)
-            for n, t in enumerate(item.turns, 1)
-            for part, labelled in ((f"{t.speaker}: ", True), (t.text, False), ("\n", False))
-        ]
-    else:
-        parts = [(0, item.text, False)]
+    """`server_pieces` with each run of whitespace one space, and for each character its
+    (turn, offset in the turn's text), the offset -1 in text the server writes around the
+    turns."""
     chars: list[str] = []
     where: list[tuple[int, int]] = []
-    offsets = Counter[int]()
     space = True  # drops leading whitespace
-    for n, part, labelled in parts:
-        for c in part:
-            offset = -1 if labelled else offsets[n]
-            offsets[n] += not labelled
+    for n, part, base in server_pieces(item):
+        for i, c in enumerate(part):
             if c.isspace():
                 if space:
                     continue
@@ -312,7 +396,7 @@ def _searchable(item: DatasetItem) -> tuple[str, tuple[tuple[int, int], ...]]:
             else:
                 space = False
             chars.append(c)
-            where.append((n, offset))
+            where.append((n, -1 if base < 0 else base + i))
     return "".join(chars), tuple(where)
 
 
@@ -434,11 +518,21 @@ def score(
     unplaced: Mapping[str, int],
     model: str,
 ) -> dict[str, Any]:
-    """The results of a finished run: per origin its state and every figure gated. An origin
-    passes only with enough person-verified gold and every figure passing or not measured."""
+    """The results of a finished run: per origin its state and every figure gated. Only
+    person-verified gold counts, any other is evidence neither way (`ds.figures`'
+    `unchecked`). An origin passes only with enough person-verified gold and every figure
+    passing or not measured."""
     items = {i: it for i, it in data.strata_items().items() if it.origin in origins}
     gold = [g for g in data.gold if g.item in items]
-    figs = ds.figures(items, gold, mined, ds.match(items, gold, mined), person=person_of(data))
+    unchecked = [g.ref for g in gold if data.provenance[g.ref] != "person_verified"]
+    figs = ds.figures(
+        items,
+        gold,
+        mined,
+        ds.match(items, gold, mined),
+        person=person_of(data),
+        unchecked=unchecked,
+    )
     report: dict[str, Any] = {}
     for o in STRATUM_ORIGINS:
         if o not in origins:
@@ -543,11 +637,12 @@ def render_page(result: Mapping[str, Any]) -> str:
         "How well decision mining finds, attributes and links decisions on the public decision",
         "stratum, per origin, against gold decisions matched by quote position",
         "([method](./methodology.md#decision-strata), [commands](./running.md#decision-strata)).",
-        "Decision mining is on by default only for the origins that passed.",
+        "The origins that passed are the released default origins in",
+        "`server/core/decision_origins.py`.",
         "",
         f"- Gold version: {_code_or_none(result.get('gold_version'))}",
         f"- Miner model: {_code_or_none(result.get('miner_model'))}",
-        f"- On by default: {', '.join(result.get('passing') or []) or 'none'}",
+        f"- Released default origins: {', '.join(result.get('passing') or []) or 'none'}",
         "",
     ]
     states = []
@@ -577,7 +672,7 @@ def render_page(result: Mapping[str, Any]) -> str:
 
 def released_origins(path: Path) -> tuple[str, ...]:
     """The released default origins as the module's one assignment line states them."""
-    found = _RELEASED_LINE.findall(path.read_text(encoding="utf-8"))
+    found = [m[2] for m in _RELEASED_LINE.finditer(path.read_text(encoding="utf-8"))]
     if len(found) != 1:
         raise RunRefused(
             f"{path.name}: the RELEASED_DEFAULT_ORIGINS line is not there exactly once"
@@ -591,9 +686,7 @@ def rewrite_released(path: Path, origins: Sequence[str]) -> None:
     released_origins(path)
     ordered = [o for o in STRATUM_ORIGINS if o in origins]
     literal = "(" + ", ".join(f'"{o}"' for o in ordered) + ("," if len(ordered) == 1 else "") + ")"
-    text = _RELEASED_LINE.sub(
-        lambda m: m[0].replace(m[1], literal), path.read_text(encoding="utf-8")
-    )
+    text = _RELEASED_LINE.sub(lambda m: m[1] + literal, path.read_text(encoding="utf-8"))
     path.write_text(text, encoding="utf-8")
 
 
@@ -607,15 +700,15 @@ def _failing(fig: Mapping[str, Any], key: str) -> str:
 
 
 def default_refusal(origin: str, entry: Mapping[str, Any]) -> str:
-    """Why an origin on by default cannot stay on."""
+    """Why a released default origin cannot stay one."""
     state = entry.get("state", "not_run")
     figs = entry.get("figures") or {}
     failing = [
         _failing(figs[k], k) for k in ds.FIGURE_KEYS if figs.get(k, {}).get("state") == "fail"
     ]
     if state == "fail" and failing:
-        return f"origin {origin} is on by default and fails the gate: {failing[0]}"
-    return f"origin {origin} is on by default and reads {state}"
+        return f"origin {origin} is a released default origin and fails the gate: {failing[0]}"
+    return f"origin {origin} is a released default origin and reads {state}"
 
 
 def gate_lines(results: Mapping[str, Any]) -> list[str]:
@@ -685,6 +778,7 @@ class RunContext:
     max_spend_usd: float
     push_subject: str
     started: date
+    settle_s: float = SETTLE_S
 
     @property
     def budget_usd(self) -> float:
@@ -713,19 +807,20 @@ class HttpClient:
         self.push_token = push_token
 
     async def call(self, op: str, body: dict[str, Any]) -> Any:
-        return await apost_json(self.http, f"{self.base}/v1/{op}", body, token=self.token)
+        url = f"{self.base}/v1/{op}"
+        return await apost_json(self.http, url, body, token=self.token, attempts=ATTEMPTS)
 
     async def upload(self, ctx: RunContext, filename: str, data: bytes) -> dict[str, Any]:
         params = {"org": ctx.org, "namespace": ctx.namespace, "filename": filename}
-        headers = {"Authorization": f"Bearer {self.token}"}
-        r = await self.http.post(
+        r = await apost(
+            self.http,
             f"{self.base}/v1/knowledge.upload",
+            None,
+            token=self.token,
             params=params,
             content=data,
-            headers=headers,
-            timeout=60,
+            attempts=ATTEMPTS,
         )
-        raise_for_status(r)
         return dict(r.json())
 
     async def push(
@@ -751,16 +846,23 @@ def _cue_time(seconds: float) -> str:
 
 
 def webvtt(item: DatasetItem) -> bytes:
-    """A meeting as a WebVTT transcript: one cue per turn, timed from the first turn, the
-    speaker as the cue's voice."""
-    starts = [datetime.fromisoformat(t.at.removesuffix("Z") + "+00:00") for t in item.turns]
-    offsets = [(s - starts[0]).total_seconds() for s in starts]
-    cues = ["WEBVTT", ""]
-    for n, (t, start) in enumerate(zip(item.turns, offsets, strict=True), 1):
-        end = offsets[n] if n < len(offsets) else start + 5
-        cues += [str(n), f"{_cue_time(start)} --> {_cue_time(max(end, start + 1))}"]
-        cues += [f"<v {t.speaker}>{' '.join(t.text.split())}", ""]
-    return "\n".join(cues).encode()
+    """A meeting as a WebVTT transcript: one cue per turn (`_cues`), the speaker as the cue's
+    voice, the text escaped so the server reads it back unchanged."""
+    lines = ["WEBVTT", ""]
+    for n, cue in enumerate(_cues(item), 1):
+        lines += [str(n), f"{_cue_time(cue.start)} --> {_cue_time(cue.end)}"]
+        lines += [f"<v {cue.speaker}>{html.escape(' '.join(cue.text.split()), quote=False)}", ""]
+    return "\n".join(lines).encode()
+
+
+async def _served(client: Client, op: str, body: dict[str, Any]) -> Any:
+    """The op's answer when it served every field the run sent: a server that names one in
+    `ignored_args` would run without it, so the run refuses."""
+    answer = await client.call(op, body)
+    ignored = answer.get("ignored_args") if isinstance(answer, Mapping) else None
+    if ignored:
+        raise RunRefused(f"{op} does not serve {', '.join(map(str, ignored))}")
+    return answer
 
 
 @dataclass
@@ -774,10 +876,8 @@ class UploadLoader:
     jobs: dict[str, str] = field(default_factory=dict)  # ingestion id -> item id
 
     async def setup(self, client: Client, ctx: RunContext) -> None:
-        await client.call(
-            "collection.settings_set",
-            {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": True},
-        )
+        body = {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": True}
+        await _served(client, "collection.settings_set", body)
 
     async def load(self, client: Client, ctx: RunContext, items: Sequence[DatasetItem]) -> None:
         for it in items:
@@ -787,19 +887,23 @@ class UploadLoader:
             self.jobs[(await client.call("knowledge.ingest", body))["ingestion_id"]] = it.id
 
     async def state(self, client: Client, ctx: RunContext) -> str:
-        """`busy` while an upload is still being ingested; a failed one fails the run."""
+        """`busy` while an upload is still being ingested; a failed one breaks the run."""
         for job, item_id in list(self.jobs.items()):
             body = {"org": ctx.org, "namespace": ctx.namespace, "ingestion_id": job}
             status = await client.call("knowledge.ingest_status", body)
             state = status.get("state", "")
             if state in ("failed", "cancelled"):
-                raise RunRefused(
-                    f"the ingest of item {item_id} {state}: {status.get('error_code', '')}"
-                )
+                why = f"the ingest of item {item_id} {state}: {status.get('error_code', '')}"
+                raise Broken("ingest", why)
             if state not in ("ready", "partial"):
                 return "busy"
             del self.jobs[job]
         return "idle"
+
+    def settle_s(self, ctx: RunContext) -> float:
+        """The server serves no mining state of uploads, so the review queue must read the
+        same for longer than the mining worker's period."""
+        return ctx.settle_s
 
 
 def _thread(item: DatasetItem, who: str, when: str, words: str) -> list[dict[str, str]]:
@@ -830,7 +934,8 @@ class ThreadLoader:
             "mine_decisions": True,
             "mining": {"daily_budget_usd": ctx.budget_usd, "quiet_period_s": 0},
         }
-        await client.call("knowledge.source.worker_assign", body)
+        await _served(client, "knowledge.source.worker_assign", body)
+        await self.state(client, ctx)  # refuses a server that serves no mining counts
 
     async def load(self, client: Client, ctx: RunContext, items: Sequence[DatasetItem]) -> None:
         docs = []
@@ -845,10 +950,16 @@ class ThreadLoader:
         """`budget` when the source queued work past its daily budget, `busy` while it has
         documents waiting to be mined."""
         body = {"org": ctx.org, "namespace": ctx.namespace, "name": self.source}
-        mining = (await client.call("knowledge.source.inspect", body)).get("mining") or {}
+        mining = (await client.call("knowledge.source.inspect", body)).get("mining")
+        if not isinstance(mining, Mapping):
+            raise RunRefused("knowledge.source.inspect serves no mining counts")
         if mining.get("queued"):
             return "budget"
         return "busy" if mining.get("pending") or mining.get("discovering") else "idle"
+
+    def settle_s(self, ctx: RunContext) -> float:
+        """The source's mining state is served: two reads of the review queue that agree."""
+        return POLL_S
 
 
 Loader = UploadLoader | ThreadLoader
@@ -881,18 +992,18 @@ def loaders() -> dict[str, Callable[[], Loader]]:
     }
 
 
+def _queue_body(ctx: RunContext, cursor: str = "", limit: int = 100) -> dict[str, Any]:
+    """A review-queue page of every decision, every origin and date, with its quotes."""
+    body = {"org": ctx.org, "namespace": ctx.namespace, "window_days": 0, "include_quotes": True}
+    return body | {"limit": limit, "cursor": cursor}
+
+
 async def read_queue(client: Client, ctx: RunContext) -> list[dict[str, Any]]:
     """Every decision the review queue lists, every origin and date, with its quotes."""
     rows: list[dict[str, Any]] = []
     cursor = ""
     while True:
-        body = {
-            "org": ctx.org,
-            "namespace": ctx.namespace,
-            "window_days": 0,
-            "include_quotes": True,
-        }
-        page = await client.call("decision.review_queue", body | {"limit": 100, "cursor": cursor})
+        page = await client.call("decision.review_queue", _queue_body(ctx, cursor))
         rows += page.get("rows") or []
         cursor = page.get("next_cursor") or ""
         if not cursor:
@@ -915,11 +1026,13 @@ async def _cost(client: Client, ctx: RunContext, **extra: Any) -> dict[str, Any]
 async def wait_mined(
     client: Client, ctx: RunContext, run: Sequence[Loader], timeout_s: float
 ) -> list[dict[str, Any]]:
-    """Polls every 30 s until no loader is busy, then until two reads of the review queue
-    agree. Broken past the timeout, when a source queued work past its budget, or when the
-    namespace spent more than the cap."""
+    """Polls every 30 s until no loader is busy, then until the review queue has read the
+    same for the longest settle a loader needs. Broken past the timeout, when a source queued
+    work past its budget, or when the namespace spent more than the cap."""
+    settle = max(loader.settle_s(ctx) for loader in run)
     deadline = _clock() + timeout_s
     last: list[str] | None = None
+    since = 0.0
     while _clock() <= deadline:
         states = [await loader.state(client, ctx) for loader in run]
         spent = (await _cost(client, ctx)).get("total_cost_usd", 0)
@@ -927,9 +1040,11 @@ async def wait_mined(
             raise Broken("budget")
         if all(s == "idle" for s in states):
             rows = await read_queue(client, ctx)
-            if _queue_key(rows) == last:
+            key = _queue_key(rows)
+            if key != last:
+                last, since = key, _clock()
+            elif _clock() - since >= settle:
                 return rows
-            last = _queue_key(rows)
         else:
             last = None
         await _sleep(POLL_S)
@@ -944,11 +1059,22 @@ async def miner_model(client: Client, ctx: RunContext) -> str:
     return str(max(llm, key=lambda r: (r.get("cost_usd", 0), r["model"]))["model"]) if llm else ""
 
 
+async def _setup(client: Client, ctx: RunContext, run: Sequence[Loader]) -> None:
+    """Each loader's setting or source, then one review-queue read. A server that ignores a
+    field the run sends, or serves no mining counts, refuses the run here, before any item is
+    loaded."""
+    for loader in run:
+        await loader.setup(client, ctx)
+    await _served(client, "decision.review_queue", _queue_body(ctx, limit=1))
+
+
 async def paid_run(
     client: Client, data: Dataset, ctx: RunContext, *, timeout_s: float, keep: bool
 ) -> dict[str, Any]:
-    """Loads each origin's items into a bench namespace with mining on, waits for mining to
-    settle, reads the mined decisions and scores them; erases the namespace unless `keep`."""
+    """Sets mining up in a bench namespace (`_setup`, which refuses a server that does not
+    serve what the run sends), loads each origin's items, waits for mining to settle, reads
+    the mined decisions and scores them; a failed ingest or request breaks the run. Erases
+    the namespace unless `keep`."""
 
     async def post(path: str, body: dict[str, Any]) -> Any:
         return await client.call(path.removeprefix("/v1/"), body)
@@ -959,17 +1085,28 @@ async def paid_run(
     async with erase_on_exit(post, org=ctx.org, keep=keep, scope="namespace"):
         remember_bench_namespace(ctx.org, ctx.namespace)
         await register_bench_namespace(
-            post, org=ctx.org, namespace=ctx.namespace, description="decision strata run"
+            post,
+            org=ctx.org,
+            namespace=ctx.namespace,
+            description="decision strata run",
+            keep=keep,
         )
-        for loader in run:
-            await loader.setup(client, ctx)
-            await loader.load(client, ctx, data.of_origin(loader.origin))
         try:
+            await _setup(client, ctx, run)
+        except httpx.HTTPError as e:
+            raise RunRefused(f"the run's setup failed: {e}") from None
+        try:
+            for loader in run:
+                await loader.load(client, ctx, data.of_origin(loader.origin))
             rows = await wait_mined(client, ctx, run, timeout_s)
-        except Broken as b:
-            return broken_results(data, ctx.origins, b.reason)
+            model = await miner_model(client, ctx)
+        except (Broken, httpx.HTTPError) as e:
+            cut = e if isinstance(e, Broken) else Broken("error", f"a request failed: {e}")
+            if cut.detail:
+                print(cut.detail, file=sys.stderr)
+            return broken_results(data, ctx.origins, cut.reason)
         mined, unplaced = mined_decisions(rows, data)
-        return score(data, ctx.origins, mined, unplaced, await miner_model(client, ctx))
+        return score(data, ctx.origins, mined, unplaced, model)
 
 
 def plan_lines(data: Dataset, origins: Sequence[str], args: argparse.Namespace) -> list[str]:
@@ -987,7 +1124,9 @@ def plan_lines(data: Dataset, origins: Sequence[str], args: argparse.Namespace) 
     keep = "kept" if args.keep else "erased"
     return lines + [
         f"mining: on, each push source's daily budget {budget}, no quiet period",
-        f"wait: every {POLL_S} s until mining settles and two reads agree; cap {args.timeout_s} s",
+        f"wait: every {POLL_S} s until each push source's mining is idle and two reads of the"
+        f" review queue agree, and until the queue reads the same for {args.settle_s} s after"
+        f" the uploads are ingested; cap {args.timeout_s} s",
         f"out: {args.out}/results.json and report.md; the bench namespace is {keep}",
     ]
 
@@ -1025,6 +1164,7 @@ async def _run_paid(
         max_spend_usd=args.max_spend_usd,
         push_subject=args.push_subject or "",
         started=datetime.now(UTC).date(),
+        settle_s=args.settle_s,
     )
     if client is not None:
         return await paid_run(client, data, ctx, timeout_s=args.timeout_s, keep=args.keep)
@@ -1093,6 +1233,12 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--paid", action="store_true", help="run it: mining spends provider money")
     run.add_argument("--max-spend-usd", type=float, default=None)
     run.add_argument("--timeout-s", type=int, default=3600)
+    run.add_argument(
+        "--settle-s",
+        type=int,
+        default=SETTLE_S,
+        help="seconds the review queue reads the same before the uploads count as mined",
+    )
     run.add_argument("--keep", action="store_true", help="keep the bench namespace")
     run.add_argument("--org", default=os.environ.get("LOOM_ORG", "bench"))
     run.add_argument("--push-subject", default=os.environ.get("LOOM_PUSH_SUBJECT", ""))
@@ -1100,7 +1246,7 @@ def parser() -> argparse.ArgumentParser:
     gate.add_argument("--results", type=Path, required=True)
     gate.add_argument("--write", action="store_true")
     gate.add_argument(
-        "--drop", type=_origins, default=(), help="origins the release takes off by default"
+        "--drop", type=_origins, default=(), help="origins taken off the released default origins"
     )
     release = sub.add_parser("release-check", help="the committed result against the dataset")
     release.add_argument("--dataset", type=Path, default=DATASET)

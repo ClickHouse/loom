@@ -828,8 +828,8 @@ document) against gold decisions matched by quote position, with no judge: decis
 precision and recall, decision-maker, owner and due attribution, and lineage across the
 items that state one decision, each with its Wilson interval. `check` runs free on
 `fixtures/decision_strata/` (`make bench-decision-strata-check`); `run` is dry unless
-`--paid --max-spend-usd`; `gate --write` commits the release result and the origins
-decision mining is on for by default
+`--paid --max-spend-usd`; `gate --write` commits the result and writes the origins that
+passed into `server/core/decision_origins.py`
 ([method](../docs/benchmarks/methodology.md#decision-strata),
 [commands](../docs/benchmarks/running.md#decision-strata)).
 

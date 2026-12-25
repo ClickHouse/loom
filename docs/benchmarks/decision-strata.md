@@ -5,11 +5,12 @@
 How well decision mining finds, attributes and links decisions on the public decision
 stratum, per origin, against gold decisions matched by quote position
 ([method](./methodology.md#decision-strata), [commands](./running.md#decision-strata)).
-Decision mining is on by default only for the origins that passed.
+The origins that passed are the released default origins in
+`server/core/decision_origins.py`.
 
 - Gold version: none
 - Miner model: none
-- On by default: none
+- Released default origins: none
 
 | Origin   | State   | Gold decisions | Person-verified | Quotes unplaced |
 | -------- | ------- | -------------: | --------------: | --------------: |

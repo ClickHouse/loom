@@ -15,6 +15,10 @@ Gold decisions that state one decision on several items of a set are one group (
 of `same_as`). Decisions join into one only within one scope, so a group's gold decisions in
 one scope are one gold decision there: a mined decision pairs with that whole unit, and a
 second mined decision on it is a split, counted wrong for precision.
+
+Gold that no person checked, which `figures` takes as `unchecked`, is evidence neither way: it
+counts in no recall figure, and a mined decision whose quotes state only such gold counts in
+no precision or lineage figure.
 """
 
 from __future__ import annotations
@@ -22,14 +26,15 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date
 from itertools import combinations
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from server.core.decision_origins import STRATUM_ORIGINS
+from server.knowledge.domain.discussion import normalize_name
 from server.tracker.domain.test_signal import wilson_interval
 
 Origin = Literal["meeting", "chat", "email", "issue", "document"]  # == STRATUM_ORIGINS
@@ -128,7 +133,7 @@ class Matching:
     # (mined id, gold ref): each mined decision with the gold decisions it quotes of the one
     # gold decision (a group within a scope) it pairs with; one to one at that level
     pairs: tuple[tuple[str, str], ...]
-    split: tuple[str, ...]  # mined ids whose gold decision another mined decision holds
+    split: tuple[str, ...]  # mined ids whose best gold decision another mined decision holds
     unmatched: tuple[str, ...]  # mined ids that quote no gold decision's support
     missed: tuple[str, ...]  # gold refs no mined decision pairs with
 
@@ -146,7 +151,8 @@ class Figure:
 # --- gold as JSON ---------------------------------------------------------------------------
 
 
-def _no_unknown(obj: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
+def no_unknown(obj: Mapping[str, Any], allowed: frozenset[str], where: str = "") -> None:
+    """ValueError("<where><field>: unknown field") for the first key outside `allowed`."""
     unknown = sorted(set(obj) - allowed)
     if unknown:
         raise ValueError(f"{where}{unknown[0]}: unknown field")
@@ -164,7 +170,7 @@ def span_from_json(obj: Any, where: str) -> Span:
     turn); ValueError("<field>: <problem>") on a malformed one."""
     if not isinstance(obj, Mapping):
         raise ValueError(f"{where}: needs an object of turn, start and end")
-    _no_unknown(obj, _SPAN_KEYS, f"{where}.")
+    no_unknown(obj, _SPAN_KEYS, f"{where}.")
     span = Span(
         _int(obj, "turn", where, 0), _int(obj, "start", where, -1), _int(obj, "end", where, -1)
     )
@@ -209,14 +215,14 @@ def _list(obj: Mapping[str, Any], key: str) -> list[Any]:
 def _pointer(obj: Any, where: str) -> Pointer:
     if not isinstance(obj, Mapping) or not isinstance(obj.get("item"), str) or not obj["item"]:
         raise ValueError(f"{where}.item: needs an item id")
-    _no_unknown(obj, frozenset({"item", "span"}), f"{where}.")
+    no_unknown(obj, frozenset({"item", "span"}), f"{where}.")
     return Pointer(obj["item"], span_from_json(obj.get("span"), f"{where}.span"))
 
 
 def gold_from_json(obj: Mapping[str, Any]) -> GoldDecision:
     """A gold decision from its JSON object; ValueError("<field>: <problem>") on a malformed
     one. Counts and positions against the item are `check_gold`'s."""
-    _no_unknown(obj, _GOLD_KEYS, "")
+    no_unknown(obj, _GOLD_KEYS)
     ref, item = obj.get("ref"), obj.get("item")
     if not isinstance(ref, str) or not _REF.fullmatch(ref):
         raise ValueError("ref: needs 1 to 40 of a-z, 0-9, _ and -")
@@ -331,14 +337,15 @@ def _origin_problems(
     decisions: Counter[str] = Counter(o for o, _ in placed)
     owners: Counter[str] = Counter(o for o, g in placed if g.owner is not None)
     pairs = pairs_by_origin(items, gold)
-    least = RECALL_MINIMUM
     for o in origins:
         if decisions[o] < minimum:
             yield f"origin {o}: {decisions[o]} gold decisions, fewer than {minimum}"
-        if owners[o] < least:
-            yield f"origin {o}: {owners[o]} gold decisions naming an owner, fewer than {least}"
-        if pairs.get(o, 0) < least:
-            yield f"origin {o}: {pairs.get(o, 0)} same-decision item pairs, fewer than {least}"
+        for count, what in (
+            (owners[o], "gold decisions naming an owner"),
+            (pairs.get(o, 0), "same-decision item pairs"),
+        ):
+            if count < RECALL_MINIMUM:
+                yield f"origin {o}: {count} {what}, fewer than {RECALL_MINIMUM}"
 
 
 def check_gold(
@@ -393,14 +400,18 @@ def _groups(by_item: Mapping[str, list[GoldDecision]]) -> dict[str, str]:
 
 
 def _gold_pairs(
-    items: Mapping[str, Item], by_item: Mapping[str, list[GoldDecision]]
+    items: Mapping[str, Item],
+    by_item: Mapping[str, list[GoldDecision]],
+    unchecked: Collection[str] = (),
 ) -> set[tuple[str, str, str]]:
-    """(group, item, item) for each pair of items of one scope holding gold of one group."""
+    """(group, item, item) for each pair of items of one scope holding gold of one group,
+    counting only checked gold on each item; the groups are the closure of every gold."""
     group = _groups(by_item)
     holders: dict[str, set[str]] = defaultdict(set)
     for item_id, golds in by_item.items():
         for g in golds:
-            holders[group[g.ref]].add(item_id)
+            if g.ref not in unchecked:
+                holders[group[g.ref]].add(item_id)
     return {
         (root, a, b)
         for root, held in holders.items()
@@ -425,15 +436,28 @@ def pairs_by_origin(items: Mapping[str, Item], gold: Sequence[GoldDecision]) -> 
 # --- matching -------------------------------------------------------------------------------
 
 
+class _Edge(NamedTuple):
+    """A mined decision's claim on one gold decision (a group within a scope); edges sort
+    best first."""
+
+    rank: int  # minus the quotes that overlap, so the most overlapping sorts first
+    ref: str  # the lowest gold ref of the unit
+    mined: str
+    unit: tuple[str, str]  # (group, scope)
+    refs: tuple[str, ...]  # the unit's gold refs the quotes state
+
+
 def match(
     items: Mapping[str, Item], gold: Sequence[GoldDecision], mined: Sequence[MinedDecision]
 ) -> Matching:
     """Pairs each mined decision with at most one gold decision, a group within a scope: its
-    candidates are the gold decisions whose support a quote overlaps. Pairs are taken greedily
-    by the quotes that overlap (most first), then by the lowest gold ref, then by mined id."""
+    candidates are the gold decisions whose support a quote overlaps, and its best one has
+    the most overlapping quotes, then the lowest gold ref. Best candidates are taken in that
+    order, then by mined id, one to one; a mined decision whose best candidate another one
+    already holds is a split and pairs with nothing else."""
     by_item = _by_item(items, gold)
     group = _groups(by_item)
-    edges: list[tuple[int, str, str, tuple[str, str], tuple[str, ...]]] = []
+    edges: list[_Edge] = []
     for m in mined:
         overlap: Counter[tuple[str, str]] = Counter()
         held: dict[tuple[str, str], set[str]] = defaultdict(set)
@@ -446,21 +470,25 @@ def match(
                 held[unit] |= stated
         for unit, count in overlap.items():
             refs = tuple(sorted(held[unit]))
-            edges.append((-count, refs[0], m.id, unit, refs))
-    paired_mined: set[str] = set()
-    paired_units: set[tuple[str, str]] = set()
+            edges.append(_Edge(-count, refs[0], m.id, unit, refs))
+    decided: set[str] = set()
+    taken: set[tuple[str, str]] = set()
+    split: set[str] = set()
     pairs: list[tuple[str, str]] = []
-    for _, _, mined_id, unit, refs in sorted(edges):
-        if mined_id not in paired_mined and unit not in paired_units:
-            paired_mined.add(mined_id)
-            paired_units.add(unit)
-            pairs += [(mined_id, ref) for ref in refs]
-    candidates = {e[2] for e in edges}
+    for e in sorted(edges):
+        if e.mined in decided:
+            continue  # a mined decision claims only its best candidate
+        decided.add(e.mined)
+        if e.unit in taken:
+            split.add(e.mined)
+        else:
+            taken.add(e.unit)
+            pairs += [(e.mined, ref) for ref in e.refs]
     paired_refs = {ref for _, ref in pairs}
     return Matching(
         pairs=tuple(sorted(pairs)),
-        split=tuple(m.id for m in mined if m.id in candidates and m.id not in paired_mined),
-        unmatched=tuple(m.id for m in mined if m.id not in candidates),
+        split=tuple(m.id for m in mined if m.id in split),
+        unmatched=tuple(m.id for m in mined if m.id not in decided),
         missed=tuple(g.ref for g in gold if g.item in items and g.ref not in paired_refs),
     )
 
@@ -524,6 +552,7 @@ def _lineage(
     items: Mapping[str, Item],
     by_item: Mapping[str, list[GoldDecision]],
     mined: Sequence[MinedDecision],
+    unchecked: Collection[str],
 ) -> None:
     """Item pairs a mined decision joins against the gold same-decision item pairs."""
     group = _groups(by_item)
@@ -537,8 +566,16 @@ def _lineage(
             same = quoted[a] & quoted[b] if items[a].scope == items[b].scope else set()
             joined |= {(root, a, b) for root in same}
             t.add(_origins_of(items, a, b), "lineage_precision", bool(same))
-    for root, a, b in sorted(_gold_pairs(items, by_item)):
+    for root, a, b in sorted(_gold_pairs(items, by_item, unchecked)):
         t.add(_origins_of(items, a, b), "lineage_recall", (root, a, b) in joined)
+
+
+def _states_only_unchecked(
+    by_item: Mapping[str, list[GoldDecision]], d: MinedDecision, unchecked: frozenset[str]
+) -> bool:
+    """Whether the mined decision's quotes state some gold and all of it is unchecked."""
+    stated = {g.ref for item_id, span in d.quotes for g in _stating(by_item, item_id, span)}
+    return bool(stated) and stated <= unchecked
 
 
 def figures(
@@ -548,25 +585,33 @@ def figures(
     m: Matching,
     *,
     person: Callable[[str, Span], str],
+    unchecked: Collection[str] = (),
 ) -> dict[str, dict[str, Figure]]:
     """Every figure per origin (each of `STRATUM_ORIGINS`): precision figures under a mined
     decision's origin, recall figures under a gold decision's item origin, lineage figures
     under each item's origin. `person(item_id, span)` names the person a gold span names: a
-    whole turn's speaker, else the span's text."""
+    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold no person
+    checked: they count in no recall figure, attribution reads only checked gold, and a
+    mined decision whose quotes state only unchecked gold counts in no precision or lineage
+    figure."""
     t = _Tally()
+    skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
     refs = {g.ref: g for golds in by_item.values() for g in golds}
     paired: dict[str, list[GoldDecision]] = defaultdict(list)
     for mined_id, ref in m.pairs:
         paired[mined_id].append(refs[ref])
-    for d in mined:
+    judged = [d for d in mined if not _states_only_unchecked(by_item, d, skip)]
+    for d in judged:
         t.add((d.origin,), "decision_precision", d.id in paired)
-        if d.id in paired:
-            _people(t, d, paired[d.id], items, person)
+        checked = [g for g in paired.get(d.id, ()) if g.ref not in skip]
+        if checked:
+            _people(t, d, checked, items, person)
     paired_refs = {ref for _, ref in m.pairs}
     for ref, g in refs.items():
-        t.add((items[g.item].origin,), "decision_recall", ref in paired_refs)
-    _lineage(t, items, by_item, mined)
+        if ref not in skip:
+            t.add((items[g.item].origin,), "decision_recall", ref in paired_refs)
+    _lineage(t, items, by_item, judged, skip)
     return t.figures()
 
 
@@ -600,9 +645,12 @@ def passes(figs: Mapping[str, Figure]) -> bool:
 
 
 def _person_key(name: str) -> str:
-    folded = unicodedata.normalize("NFKC", name).casefold()
-    kept = "".join(c for c in folded if c in "@." or not unicodedata.category(c).startswith("P"))
-    return " ".join(kept.split())
+    """`normalize_name` of the name less its punctuation other than `@` and `.`, dropped after
+    NFKC so a full-width at sign reads as `@` first."""
+    nfkc = unicodedata.normalize("NFKC", name)
+    return normalize_name(
+        "".join(c for c in nfkc if c in "@." or not unicodedata.category(c).startswith("P"))
+    )
 
 
 def same_person(a: str, b: str) -> bool:
