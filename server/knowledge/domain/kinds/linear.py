@@ -57,6 +57,7 @@ from server.knowledge.domain.sources import (
     TRACKER_ID_RE,
     KnowledgeSource,
     item_data_sets,
+    item_ids,
     names_teams,
     private_access,
 )
@@ -665,6 +666,57 @@ def reads_team(src: KnowledgeSource, team: Any) -> bool:
     return not team_private(team.get("visibility")) or bool(private_reads(src))
 
 
+def reads_set_team(src: KnowledgeSource, data_set: str, team_id: str, *, private: bool) -> bool:
+    """Whether a turn of `src` reads `data_set`, a data set other than issues, through a
+    team it sees (`team_id`, `private` its visibility): one whose item names the set, or
+    any on a workspace item that names it; a private one only on a source that reads
+    private teams (`private_reads`) and is not in the mirror, where the set's copies would
+    admit anyone."""
+    workspace = next((i for i in src.items if i.get("type") == "workspace"), None)
+    if workspace is not None:
+        named = item_data_sets(workspace)
+    else:
+        named = next(
+            (
+                item_data_sets(i)
+                for i in src.items
+                if i.get("type") == "team" and str(i.get("id") or "") == team_id
+            ),
+            (),
+        )
+    if data_set not in named:
+        return False
+    return not private or (bool(private_reads(src)) and src.access != MIRRORED_ACCESS)
+
+
+def reads_project(src: KnowledgeSource, project: Any) -> bool | None:
+    """Whether a turn of `src` reads the documents of `project`, a document's project as
+    `linear.document_state` reads it (its id and the first page of its teams): one of its
+    project items; on a source of team or workspace items, one that a team the source
+    reads documents through reaches (`reads_set_team`), as the documents stream's filter
+    scopes them (`set_filter`). None when none of the teams read does and more follow, or
+    the answer names no teams: no evidence either way."""
+    if not isinstance(project, Mapping):
+        return False
+    if not names_teams(src.items):
+        return str(project.get("id") or "") in item_ids(src.items, "project")
+    teams = project.get("teams")
+    if not isinstance(teams, Mapping) or not isinstance(teams.get("nodes"), list):
+        return None
+    if any(
+        isinstance(team, Mapping)
+        and team.get("id")
+        and reads_set_team(
+            src, "documents", str(team["id"]), private=team_private(team.get("visibility"))
+        )
+        for team in teams["nodes"]
+    ):
+        return True
+    info = teams.get("pageInfo")
+    whole = isinstance(info, Mapping) and info.get("hasNextPage") is False
+    return False if whole else None
+
+
 def authors_keyed(items: Sequence[Mapping[str, Any]]) -> Keyed:
     """How many of a tracker source's items key their authors by user id: a team or
     workspace item's issues and their comments do; a project item, and every other data
@@ -766,6 +818,8 @@ __all__ = [
     "project_document",
     "project_document_file",
     "project_update_document",
+    "reads_project",
+    "reads_set_team",
     "reads_team",
     "retires_archived",
     "revision_of",

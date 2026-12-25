@@ -5766,9 +5766,17 @@ projects only. The turn is `source_sync_linear_teams`.
   write records it. A deleted comment shows only to the comment reconcile. An issue in
   the trash, or one the tracker does not find, reads `gone`, as does an archived issue on
   a source set to `retire` them; on one set to `keep` it reads `present` with status
-  `archived`. A shared source's copy in the mirror reads `no_binding`, since the reader
-  reads no access list ([fresh reads](live-broker.md#fresh-reads)). Nothing is written.
-  A build with no issue reader answers `no_binding`.
+  `archived`. A project document reads through its own state, in one request
+  (`read_item_native.linear_document_item`) that also names its project's teams: it is
+  present while one of them is a team the source reads documents through, as the
+  documents stream and the full listing scope them (`kinds.linear.reads_set_team`): a
+  team item that names documents, or any team on a workspace item that does, a private
+  one only on a source that reads private teams outside the mirror. Otherwise it reads
+  `moved`, and the full listing judges the copy; a project with more teams than that
+  request reads, none of those read such a team, reads `unknown`. A shared source's copy in
+  the mirror reads `no_binding`, since the reader reads no access list
+  ([fresh reads](live-broker.md#fresh-reads)). Nothing is written. A build with no issue
+  reader answers `no_binding`.
 - **Private teams.** By default a team whose visibility is anything but public is
   withheld. The add-only `private_teams` option reads them instead: `access: "members"`
   keeps each private team's copies in the namespace's mirror for the team's members, and

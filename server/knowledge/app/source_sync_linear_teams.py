@@ -458,17 +458,15 @@ def _sets_of(src: KnowledgeSource) -> dict[str, tuple[str, ...]]:
 
 
 def _set_teams(t: _Turn, data_set: str) -> list[str]:
-    """The visible teams whose items name `data_set` and whose issues the source shows its
-    readers alike: public ones, and on a source that attested its private teams those
-    too. On a source in the mirror a private team reaches no other data set: those
-    copies admit anyone."""
-    sets = _sets_of(t.src)
+    """The visible teams the turn reads `data_set` through (`kind.reads_set_team`, which a
+    fresh read of a project document shares): of those whose items name it, the public
+    ones, and on a source that attested its private teams those too. On a source in the
+    mirror a private team reaches no other data set: those copies admit anyone."""
     return [
         i
         for i, entry in t.teams.items()
         if entry["status"] in _READ
-        and not (t.mirrored and entry["private"])
-        and data_set in sets.get("*", sets.get(i, ()))
+        and kind.reads_set_team(t.src, data_set, i, private=bool(entry["private"]))
     ]
 
 

@@ -618,6 +618,93 @@ async def test_a_linear_issue_read_sends_nothing_it_cannot_ask(
     assert asked == []
 
 
+# --- a linear project document on a team or workspace source ----------------------------
+
+OTHER_TEAM = "5a6b7c8d-1111-4222-8333-444455556666"
+PUBLIC = (TEAM_ID, "public")
+PRIVATE = (TEAM_ID, "private")
+ELSEWHERE = (OTHER_TEAM, "public")
+DOC_UPDATED = "2026-02-01T10:00:00.000Z"
+DOC_LINK = "https://linear.example.com/acme/document/plan"
+
+
+def _document_state(*teams: tuple[str, str], more: bool = False) -> dict[str, Any]:
+    """A document as its state read answers it, its project reached by `teams` (each an id
+    and a visibility), `more` when the project has teams past those."""
+    nodes = [{"id": team_id, "visibility": visibility} for team_id, visibility in teams]
+    project = {"id": PROJECT, "teams": {"nodes": nodes, "pageInfo": {"hasNextPage": more}}}
+    return {"project": project, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "expected"),
+    [
+        # A project item reads its project's documents, whatever teams reach it.
+        (_document_state(ELSEWHERE), _source("linear"), "present"),
+        # A team item that reads documents by default, or names them, and reaches it.
+        (_document_state(PUBLIC), _team_source(), "present"),
+        (
+            _document_state(ELSEWHERE, PUBLIC),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
+            "present",
+        ),
+        # Any public team on a workspace item that reads documents.
+        (_document_state(ELSEWHERE), _team_source(items=[{"type": "workspace"}]), "present"),
+        # A private team, on a source whose namespace readers a person attested.
+        (_document_state(PRIVATE), _team_source(kind_options=ATTESTED), "present"),
+        # The first page of teams names one the source reads: the rest cannot undo it.
+        (_document_state(PUBLIC, more=True), _team_source(), "present"),
+        # Moved to a project out of the source's teams, or one no team reaches.
+        (_document_state(ELSEWHERE), _team_source(), "moved"),
+        (_document_state(), _team_source(), "moved"),
+        (_document_state(), _team_source(items=[{"type": "workspace"}]), "moved"),
+        # A team or workspace item that does not read documents.
+        (
+            _document_state(PUBLIC),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["issues"]}]),
+            "moved",
+        ),
+        (
+            _document_state(ELSEWHERE),
+            _team_source(items=[{"type": "workspace", "include": ["issues"]}]),
+            "moved",
+        ),
+        # A private team the source withholds, named by a team item or on a workspace.
+        (_document_state(PRIVATE), _team_source(), "moved"),
+        (_document_state(PRIVATE), _team_source(items=[{"type": "workspace"}]), "moved"),
+        # A private team on a source in the mirror, whose document copies admit anyone.
+        (
+            _document_state(PRIVATE),
+            _team_source(
+                access=MIRRORED_ACCESS, kind_options={"private_teams": {"access": "members"}}
+            ),
+            "moved",
+        ),
+        # More teams than were read, none of them one the source reads: no evidence.
+        (_document_state(ELSEWHERE, more=True), _team_source(), "unknown"),
+    ],
+)
+async def test_a_linear_document_is_in_reach_while_a_team_the_source_reads_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], src: KnowledgeSource, expected: str
+) -> None:
+    """A team or workspace source reads a project's documents through the project's teams,
+    as its documents stream does (`kinds.linear.set_filter`); a project item reads its own
+    project's. Nothing but the state is read."""
+    calls = _linear(monkeypatch, state)
+    got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
+    assert isinstance(got, ItemRead) and got.state == expected
+    if expected == "present":
+        assert got == ItemRead(
+            state="present",
+            revision=DOC_UPDATED,
+            source_modified_at=parse_iso_aware(DOC_UPDATED),
+            permalink=DOC_LINK,
+        )
+    else:
+        assert got == ItemRead(state=got.state)  # its state and nothing else
+    assert calls == ["state"]
+
+
 # --- notion ------------------------------------------------------------------------------
 
 

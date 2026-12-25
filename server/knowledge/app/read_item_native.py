@@ -30,12 +30,7 @@ from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailabl
 from server.knowledge.domain import access_list, convert, source_fields
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.kinds import linear as linear_kind
-from server.knowledge.domain.sources import (
-    GDRIVE_MIME_TYPES,
-    KnowledgeSource,
-    item_ids,
-    mirror_synced,
-)
+from server.knowledge.domain.sources import GDRIVE_MIME_TYPES, KnowledgeSource, mirror_synced
 from server.settings import settings
 
 _GONE = ItemRead(state="gone", status="deleted")
@@ -183,10 +178,14 @@ async def linear_issue_item(
 async def linear_document_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
-    """A document's state and, while it is in one of the source's projects, its last
+    """A document's state and, while the source reads its project's documents, its last
     update and link; its text only when asked and its revision differs from the copy's,
-    so an unchanged document costs one request. A document moved to another project
-    reads `moved`, and its sync judges its retirement."""
+    so an unchanged document costs one request. The source reads a project's documents
+    as its turn does (`reads_project`): a project item's own; on a team or workspace
+    source, those of a project that a team it reads documents through reaches. A
+    document moved to a project out of that reach reads `moved`, and its sync judges its
+    retirement; one whose project has more teams than the request reads, none of them
+    such a team, reads `unknown`."""
     document_id, key = opts.upstream_id, opts.credential
     if not linear.valid_id(document_id):
         return _UNKNOWN
@@ -206,8 +205,10 @@ async def linear_document_item(
         return _GONE
     if state.get("archivedAt"):
         return ItemRead(state="gone", status="archived")
-    project = state.get("project")
-    if not isinstance(project, dict) or project.get("id") not in item_ids(src.items, "project"):
+    reached = linear_kind.reads_project(src, state.get("project"))
+    if reached is None:
+        return _UNKNOWN
+    if not reached:
         return ItemRead(state="moved")
     revision = _value(state.get("updatedAt"))
     text = None

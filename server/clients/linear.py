@@ -118,9 +118,21 @@ query SearchDocuments($term: String!, $first: Int!, $projects: [ID!]!) {
 }
 """
 
+# A document's state, and the first page of its project's teams with their visibility,
+# archived ones too, as a turn lists teams: the teams through which a team or workspace
+# source reaches the document.
 _DOCUMENT_STATE = """
 query DocumentState($id: String!) {
-  document(id: $id) { id trashed archivedAt project { id } updatedAt url }
+  document(id: $id) {
+    id trashed archivedAt updatedAt url
+    project {
+      id
+      teams(first: 50, includeArchived: true) {
+        nodes { id visibility }
+        pageInfo { hasNextPage }
+      }
+    }
+  }
 }
 """
 
@@ -811,7 +823,8 @@ async def document_state(
     api_key: Credential, document_id: str, *, max_bytes: int = _PAGE_MAX_BYTES
 ) -> dict[str, Any]:
     """A document's `trashed`, `archivedAt`, `project`, `updatedAt` and `url`, without
-    its content; NotFound when the key cannot see it."""
+    its content, its project with its first 50 teams (each team's id and visibility,
+    and whether more follow); NotFound when the key cannot see it."""
     what = f"document {document_id}"
     data = await graphql(
         api_key,
