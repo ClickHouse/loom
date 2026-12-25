@@ -321,9 +321,14 @@ async def test_merged_pr_body_is_one_read_of_the_pr() -> None:
     with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
         assert await forgejo.merged_pr_body(API, "tok", 2231) == merged["body"]
         assert await forgejo.merged_pr_body(API, "tok", 2277) is None
+        # a PR the server no longer holds is refused with its status
+        with pytest.raises(GitHubError) as gone:
+            await forgejo.merged_pr_body(API, "tok", 9)
+    assert gone.value.status == 404
     assert [c.url.path.removeprefix("/api/v1/repos/acme/widgets") for c in calls] == [
         "/pulls/2231",
         "/pulls/2277",
+        "/pulls/9",
     ]
 
 

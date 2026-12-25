@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import Any, NamedTuple, TypedDict, cast
 
+from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import (
     _branch_predicate,
@@ -61,11 +62,13 @@ _AUTHOR_ROWS = f"""
 
 
 class PrVersion(NamedTuple):
-    """A change's ledger row as the closing links' catch-up reads it."""
+    """A change's ledger row as the closing links' catch-up reads it. `cut`: the row is
+    live and its excerpt holds at least BODY_EXCERPT_CHARS bytes, so the description may
+    run past it (a shorter one of many-byte characters counts too)."""
 
     pr_number: int
     version: int
-    tombstoned: bool
+    cut: bool
 
 
 class PrFacts(TypedDict):
@@ -429,19 +432,19 @@ class PrHistoryMixin(CodeRepoBase):
 
     async def pr_versions(self, org: str, ns: str) -> list[PrVersion]:
         """Every change of the namespace's ledger, tombstoned ones too, by number: its
-        number, its row's version and whether it is tombstoned. About 12 bytes a row."""
+        number, its row's version and whether its excerpt is cut. About 20 bytes a row:
+        the excerpt's length is read from its size alone."""
         rows = await self._ch.query_all(
             """
-            SELECT pr_number, version, tombstoned_at IS NOT NULL AS tombstoned
+            SELECT pr_number, version,
+                   tombstoned_at IS NULL AND length(body_excerpt) >= {cut:UInt32} AS cut
             FROM loom.code_pr_history FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
             ORDER BY pr_number
             """,
-            {"org": org, "ns": ns},
+            {"org": org, "ns": ns, "cut": BODY_EXCERPT_CHARS},
         )
-        return [
-            PrVersion(int(r["pr_number"]), int(r["version"]), bool(r["tombstoned"])) for r in rows
-        ]
+        return [PrVersion(int(r["pr_number"]), int(r["version"]), bool(r["cut"])) for r in rows]
 
     async def bodies_for(
         self, org: str, ns: str, numbers: Sequence[int]

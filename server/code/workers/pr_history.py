@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.code.app import closing, pr_decision_queue, run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
@@ -500,11 +500,27 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
     return None
 
 
+# What a forge answers for a PR it no longer holds (one an admin deleted, say): the
+# catch-up derives that change from its excerpt, as one no longer merged.
+_GONE: Final = frozenset({404, 410})
+
+
 async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
     """The description of the merged PR a ledger row records, from the entry's forge in
-    one read, its files unread. Raises the client's `GitHubError`."""
+    one read, its files unread; None when the forge holds no such merged PR. Raises the
+    client's `GitHubError` for any other failure, a rate limit or a refusal of the
+    token among them, which stops the pass's reads."""
+    from server.clients.github import GitHubError
+
     client, repo = _forge_repo(cfg)
-    body: str | None = await client.merged_pr_body(repo, cfg.github_token, int(row["pr_number"]))
+    try:
+        body: str | None = await client.merged_pr_body(
+            repo, cfg.github_token, int(row["pr_number"])
+        )
+    except GitHubError as e:
+        if e.status in _GONE:
+            return None
+        raise
     return body
 
 

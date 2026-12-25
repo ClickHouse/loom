@@ -29,9 +29,7 @@ class CodeSearchResult:
     # the caller's grant on it: what the section holds (the tracker's records or none) and
     # whether it fits the budget depend on who asked. Set with no tracker linked as well:
     # each replica reads the links from a snapshot that lags a link made on another
-    # (`binding.refresh_overrides`). Set too when the section's PRs carry the issues they
-    # close as read for the caller, whose reach adds a source's links (`closing.attach`).
-    # Never on the wire.
+    # (`binding.refresh_overrides`). Never on the wire.
     history_as_caller: bool = False
     abstain: bool = False
     abstain_code: str = ""

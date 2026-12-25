@@ -195,6 +195,30 @@ async def test_a_description_read_again_is_one_read_of_the_pr() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "gone"), [(404, True), (410, True), (403, False), (502, False)])
+async def test_a_pr_the_forge_no_longer_holds_reads_as_no_description(
+    status: int, gone: bool
+) -> None:
+    """A 404 or 410 for one PR says the forge holds no such PR (an admin deleted it): the
+    catch-up derives that change from its excerpt and reads on. Any other refusal is
+    raised with its status, and stops the pass's reads."""
+    import httpx
+
+    from server.clients import github as gh
+
+    client = AsyncMock()
+    client.get.return_value = httpx.Response(status, text='{"message": "Not Found"}')
+    cfg = repo_config(repo="o/r", git_remote="https://github.com/o/r.git", github_token="tok")
+    with patch.object(gh, "get_client", return_value=client):
+        if gone:
+            assert await w._forge_description(cfg, {"pr_number": 7}) is None
+        else:
+            with pytest.raises(gh.GitHubError) as exc:
+                await w._forge_description(cfg, {"pr_number": 7})
+            assert exc.value.status == status
+
+
+@pytest.mark.asyncio
 async def test_hydrate_reads_author_association() -> None:
     from server.clients import github as gh
 

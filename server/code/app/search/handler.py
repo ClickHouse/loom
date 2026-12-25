@@ -475,9 +475,8 @@ async def _finish_search(
         endpoint_posture.note_quoted(org, res.history_tracker, records="tracker")
     # a failed history read, a failed leg, a failed pick, a literal read its bound cut, a
     # deadline-cut answer and one served from a fallback (`degraded`) are transient: never
-    # replay. Nor is a history read under this caller's tracker grant, records or none, or
-    # whose closure the caller's reach read: the memo is keyed by the namespace and the
-    # request, not by who may read the tracker or a source's links.
+    # replay. Nor is a history read under this caller's tracker grant, records or none:
+    # the memo is keyed by the namespace and the request, not by who may read the tracker.
     if (
         memo_key is not None
         and not res.history_as_caller

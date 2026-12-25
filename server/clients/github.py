@@ -30,7 +30,12 @@ _API = "https://api.github.com"
 
 
 class GitHubError(RuntimeError):
-    pass
+    """A forge read that failed. `status` is the HTTP status of a refused request, 0 when
+    the forge gave none (a timeout, a body that is not the JSON asked for)."""
+
+    def __init__(self, message: str, *, status: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class RateLimited(GitHubError):
@@ -113,7 +118,9 @@ async def _get(url: str, token: str, params: dict[str, Any] | None = None) -> An
             raise RateLimited(f"rate limited ({resp.status_code}); retry after {retry_after}s")
         raise RateLimited(f"rate limited until {resp.headers.get('X-RateLimit-Reset')}")
     if not resp.is_success:
-        raise GitHubError(f"GET {url} -> {resp.status_code}: {resp.text[:200]}")
+        raise GitHubError(
+            f"GET {url} -> {resp.status_code}: {resp.text[:200]}", status=resp.status_code
+        )
     try:
         return resp.json()
     except ValueError as e:

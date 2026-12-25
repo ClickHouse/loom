@@ -12,9 +12,10 @@ from typing import Any
 import pytest
 
 from server.code.domain import pr_links
+from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.pr_history import PrVersion
 from server.knowledge.app import item_links_read, item_links_write
-from server.knowledge.app.item_links_read import Derivation, DerivationTotals
+from server.knowledge.app.item_links_read import Derivation
 from server.knowledge.app.item_links_write import Asserted
 from server.knowledge.domain.source_profile import digest_text
 
@@ -40,11 +41,10 @@ def issue(n: int) -> str:
     return pr_links.issue_address(REPO, n)
 
 
-def totals(records: Mapping[str, Derivation], digest: str) -> DerivationTotals:
-    """`derivation_totals` over `records`: every one, and those under `digest`."""
-    every = [d.revision for d in records.values()]
+def totals(records: Mapping[str, Derivation], digest: str) -> tuple[int, int]:
+    """`derivation_totals` over `records`: the count and sum of those under `digest`."""
     at = [d.revision for d in records.values() if d.digest == digest]
-    return DerivationTotals((len(every), sum(every)), (len(at), sum(at)))
+    return len(at), sum(at)
 
 
 class World:
@@ -73,7 +73,12 @@ class World:
     async def pr_versions(self, org: str, ns: str) -> list[PrVersion]:
         self.reads.append("versions")
         return [
-            PrVersion(n, int(r["version"]), r["tombstoned_at"] is not None)
+            PrVersion(
+                n,
+                int(r["version"]),
+                r["tombstoned_at"] is None
+                and len(str(r["body_excerpt"]).encode()) >= BODY_EXCERPT_CHARS,
+            )
             for n, r in sorted(self.rows.items())
         ]
 
@@ -88,7 +93,7 @@ class World:
 
     async def derivation_totals(
         self, org: str, ns: str, prefix: str, digest: str
-    ) -> DerivationTotals:
+    ) -> tuple[int, int]:
         assert prefix == pr_links.change_prefix(REPO)
         self.reads.append("totals")
         return totals(self.records, digest)

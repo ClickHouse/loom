@@ -120,7 +120,9 @@ fields from them. For a caller they also read the strong `fixes` links a `github
 states for its pull requests
 ([a GitHub source's links](../../guides/source-profiles.md#a-github-sources-links)) in the
 namespaces the caller reads; a link whose pull request the caller cannot read is left out
-and counted nowhere. A PR counts only when the namespace's ledger holds it.
+and counted nowhere. A response whose closure such a link adds to is that caller's: no
+cache keeps it (the `code.search` memo, the `code.ask` answer cache, a `memory.ask`
+precedent). A PR counts only when the namespace's ledger holds it.
 
 A PR whose author an entry keeps out is stored without its text, and its links are read
 from that: it closes nothing.
@@ -133,15 +135,18 @@ the pass reads the full description again, at most 50 per entry and within the p
 time, and the rest wait for the next pass: from the forge with the entry's token, in one
 request for the pull request that reads none of its files, or for an entry read from its
 mirror's history, from the merge commit's message in the mirror on the
-host that runs the pass. An entry Loom cannot read a description from again (a forge entry
-without a token, or a mirror on another host) derives a PR it holds no links for from the
-stored text, and keeps the links of one it already derived when only the rule changed,
-since its stored text may be cut. Until an entry's catch-up completes, an older PR may be
-missing from closure. A pass after which the ledger is unchanged costs one aggregate read
-of it, and one whose new rows the sync already derived costs a second, over the PRs'
-derivation records; otherwise the pass reads every PR's version and record. The ledger's
-`linked_issues` column keeps the same numbers, which an earlier release reads during an
-upgrade.
+host that runs the pass. A PR the forge answers 404 or 410 for, or no longer reports
+merged, is derived from its stored text; any other forge or mirror failure stops the
+reads, and the rest wait. An entry Loom cannot read a description from again (a forge
+entry without a token, or a mirror on another host) derives a PR it holds no links for
+from the stored text, and when only the rule changed, derives a PR whose stored text is
+whole again and keeps the links of one whose stored text was cut. Until an entry's
+catch-up completes, an older PR may be missing from closure. A pass after which the
+ledger is unchanged costs one aggregate read of it, and one whose new rows the sync
+already derived under the current rule costs a second, over the PRs' derivation records;
+otherwise, as for an entry that keeps cut PRs derived under an earlier rule, the pass
+reads every PR's version and record. The ledger's `linked_issues` column keeps the same
+numbers, which an earlier release reads during an upgrade.
 
 ### History stays inside the indexed head
 

@@ -122,26 +122,26 @@ _CLOSERS = {117585: [117590, 117600]}
 
 
 @pytest.fixture(autouse=True)
-def _closure(monkeypatch: pytest.MonkeyPatch) -> list[closing.Reach | None]:
-    """The closing links as `closing` reads them, without a link store; the reach each
-    read was given, in order."""
-    reaches: list[closing.Reach | None] = []
+def _closure(monkeypatch: pytest.MonkeyPatch) -> list[closing.LinkScopes | None]:
+    """The closing links as `closing` reads them, without a link store; the link scopes
+    each read was given, in order."""
+    given: list[closing.LinkScopes | None] = []
 
     async def changes(
-        org: str, ns: str, issues: list[int], *, reach: closing.Reach | None = None
+        org: str, ns: str, issues: list[int], *, scopes: closing.LinkScopes | None = None
     ) -> dict[int, list[int]]:
-        reaches.append(reach)
+        given.append(scopes)
         return {n: _CLOSERS.get(n, []) for n in issues}
 
     async def closed(
-        org: str, ns: str, prs: list[int], *, reach: closing.Reach | None = None
+        org: str, ns: str, prs: list[int], *, scopes: closing.LinkScopes | None = None
     ) -> dict[int, list[int]]:
-        reaches.append(reach)
+        given.append(scopes)
         return {p: [i for i, by in _CLOSERS.items() if p in by] for p in prs}
 
     monkeypatch.setattr(closing, "closing_changes", changes)
     monkeypatch.setattr(closing, "closed_issues", closed)
-    return reaches
+    return given
 
 
 class _Repo:
@@ -271,14 +271,14 @@ def test_number_section_lists_items_then_own_pr_then_closing_prs_newest_first() 
     assert prs[0]["files_total"] == 2
 
 
-def test_the_closure_reads_of_a_number_section_share_one_reach(
-    _closure: list[closing.Reach | None],
+def test_the_closure_reads_of_a_number_section_share_link_scopes(
+    _closure: list[closing.LinkScopes | None],
 ) -> None:
     """The changes closing an issue and the issues each listed change closes are read
-    under one reach: the caller's scope of a source's links is read once a section."""
+    under one `LinkScopes`: the caller's scope of a source's links is read once a section."""
     asyncio.run(ch.history_for_numbers(_Repo(), "o", "n", [117585, 114783], max_prs=3))
     first, second = _closure
-    assert isinstance(first, closing.Reach) and second is first
+    assert isinstance(first, closing.LinkScopes) and second is first
 
 
 def test_a_change_absent_from_the_ledger_is_listed_nowhere() -> None:
@@ -314,7 +314,7 @@ def test_number_section_respects_max_prs_and_unknown_numbers() -> None:
 
 def test_phrase_section_scores_with_the_history_leg_statement_and_pool_n() -> None:
     repo = _Repo()
-    section, as_caller = asyncio.run(
+    section = asyncio.run(
         ch.history_for_phrase(
             repo,
             "o",
@@ -327,7 +327,7 @@ def test_phrase_section_scores_with_the_history_leg_statement_and_pool_n() -> No
     assert repo.calls == ["pr_corpus_stats", "pr_history_search"]
     assert repo.kw["search"]["pool"] == 3 and repo.kw["search"]["before"] == "2026-04-01"
     assert section["prs"][0]["pr_number"] == 9 and section["prs"][0]["score"] == 3.5
-    assert section["prs"][0]["role"] == "matched" and as_caller is False
+    assert section["prs"][0]["role"] == "matched"
 
 
 def test_section_tokens_and_anchor_paths_are_bounded() -> None:

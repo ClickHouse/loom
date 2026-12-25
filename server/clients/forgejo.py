@@ -84,7 +84,9 @@ async def _get(url: str, token: str, params: dict[str, Any]) -> tuple[Any, httpx
     if resp.status_code == 429:
         raise RateLimited(f"rate limited; retry after {resp.headers.get('Retry-After', '?')}s")
     if not resp.is_success:
-        raise GitHubError(f"GET {url} -> {resp.status_code}: {resp.text[:200]}")
+        raise GitHubError(
+            f"GET {url} -> {resp.status_code}: {resp.text[:200]}", status=resp.status_code
+        )
     try:
         return resp.json(), resp
     except ValueError as e:

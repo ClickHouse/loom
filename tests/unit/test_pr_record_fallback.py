@@ -125,3 +125,85 @@ def test_fallback_answers_from_the_pr_record_before_the_items_row(monkeypatch, c
 
 def test_fallback_default_is_on() -> None:
     pass
+
+
+class _OneMergedPr:
+    """A code index whose ledger holds merged PR 119663 and whose items table is empty."""
+
+    async def prs_by_number(self, org: str, ns: str, nums: list[int], **k: Any) -> dict:
+        row = {"pr_number": 119663, "author": "a", "title": "t", "merged_at": datetime(2026, 9, 14)}
+        return {119663: row} if 119663 in nums else {}
+
+    async def items_by_number(self, *a: Any, **k: Any) -> dict[int, Any]:
+        return {}
+
+
+@pytest.mark.parametrize(("theirs", "kept"), [([], True), ([119651], False)])
+def test_a_pr_fact_whose_closure_a_sources_link_adds_to_is_no_precedent(
+    monkeypatch, theirs: list[int], kept: bool
+) -> None:
+    """The code plane's own closing links are the same for every reader of the code
+    namespace, a source's only for the callers who read it: an answer grounded on a PR
+    record whose closed issues a source's link added to is kept out of the precedent
+    store, which replays an answer to every reader of the memory namespace."""
+    from server.code.domain import pr_links
+    from server.knowledge.app import item_links_read
+    from server.observability import degradations
+
+    repository = "acme/widgets"
+
+    async def own(org: str, ns: str, ends: list[str], **k: Any) -> dict[str, Any]:
+        return {}
+
+    async def readable(org: str, ns: str, ends: Any, *a: Any) -> dict[str, list[str]]:
+        return {e: [pr_links.issue_address(repository, n) for n in theirs] for e in ends}
+
+    import server.code.store.index as cr
+
+    monkeypatch.setattr(cr, "CodeRepo", _OneMergedPr)
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda o, n: SimpleNamespace(repo=repository)
+    )
+    monkeypatch.setattr(item_links_read, "owned_ends", own)
+    monkeypatch.setattr(closing, "_readable", readable)
+
+    async def grounded() -> tuple[list[Any], bool]:
+        with degradations.unit():
+            hits = await g._inject_pr_facts(
+                "was PR #119663 merged?",
+                [],
+                SimpleNamespace(),
+                None,
+                code_target=("acme", "code-widgets"),
+            )
+            return hits, degradations.keepable()
+
+    hits, keepable = asyncio.run(grounded())
+    assert len(hits) == 1 and keepable is kept
+    assert ("links issue #119651" in hits[0].content_excerpt) is not kept
+
+
+def test_the_fallback_reads_no_code_namespace_the_caller_may_not_read(monkeypatch) -> None:
+    """The transport authorized the memory namespace alone: the fallback reads the bound
+    code namespace, its records and their closure, only for a caller who may read it."""
+    from server.auth import authz
+    from server.settings import settings
+
+    class _Unread:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"read {name} of a code namespace the caller may not read")
+
+    async def refused(org: str, ns: str, role: Any) -> bool:
+        return False
+
+    import server.code.store.index as cr
+
+    monkeypatch.setattr(cr, "CodeRepo", _Unread)
+    monkeypatch.setattr(g, "_resolve_code_target", lambda si, st: ("acme", "code-widgets"))
+    monkeypatch.setattr(authz, "row_reach", refused)
+    out = asyncio.run(
+        records._gh_items_fallback_answer(
+            "Was PR #119663 merged?", SimpleNamespace(as_of=None), settings, [], "m", None
+        )
+    )
+    assert out is None

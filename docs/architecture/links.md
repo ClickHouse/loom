@@ -1942,12 +1942,13 @@ so removing a source retracts none of them. The record holds the ledger row's ve
 its revision and `closing=<rule digest>` as its digest, written after the rows, so a
 failure between them leaves the change behind for the next pass, whose write states
 nothing new. The worker's catch-up derives every change whose record does not hold the
-row's version, and, where it can read the change's description again, the current
-digest; where it cannot, a change derived at its version keeps its links, since its
-stored excerpt may be cut. It first compares the ledger's row count and sum of versions
-with the count and sum of revisions of the records under the entry's owner prefix
-(`item_links_read.derivation_totals`): when they agree, every row is recorded at its
-version, and no row or record is read one by one.
+row's version and the current digest. The one exception is a live change whose stored
+excerpt was cut while its description cannot be read again: derived at its version, it
+keeps its links, since deriving it from the excerpt would retract a link found past the
+cut. The catch-up first compares the ledger's row count and sum of versions with the
+count and sum of revisions of the records under the entry's owner prefix and the current
+digest (`item_links_read.derivation_totals`): when they agree, every row is recorded at
+its version, and no row or record is read one by one.
 
 The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs
@@ -1956,7 +1957,10 @@ at the same ends through `node_links` with `authority_terms(scope, "strong")` in
 scope of a links read addressed to the code namespace, the ends kept as stored, so a
 `github` source's links count only where the caller reads the item that asserts them.
 An end counts when it is the entry repository's change or issue, and a change only when
-the namespace's ledger holds it.
+the namespace's ledger holds it. A source's link that adds an end calls
+`degradations.unkeepable()`: the code plane's own links are the same for every reader of
+the namespace, a source's only for the callers who read it, so no cache keeps a response
+built on one.
 
 ### Re-deriving after a profile change
 

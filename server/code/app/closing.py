@@ -9,7 +9,8 @@ excerpt, or from the full description read again when the excerpt was cut. The r
 `closing_changes` and `closed_issues`, read the code plane's own strong links at their
 stored authority, and for a caller also the strong `fixes` links a `github` source states
 in the namespaces the caller reads, under the one authority rule; a link whose owner the
-caller cannot read is dropped and counted nowhere. `attach` sets each ledger row's
+caller cannot read is dropped and counted nowhere. A closure a source's link adds to is
+that caller's, and no cache keeps what is built on it. `attach` sets each ledger row's
 `linked_issues` from them, so every reader of that key renders closure from links.
 """
 
@@ -27,6 +28,7 @@ from server.auth.machines import fleet_at_cached
 from server.code.domain import pr_links
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+from server.code.store.index.pr_history import PrVersion
 from server.core.ch import plain_reads, query_step_tag
 from server.core.hashing import sha256_text
 from server.identity.app.namespace_ontology import load_relations
@@ -53,8 +55,8 @@ STATE_KEY: Final = "pr_links:generation"
 _LINKS_READ: Final = 64
 
 # The full description of the change a ledger row (as `bodies_for` reads it) records, read
-# again from where the sync read it; None when that source holds no such merged change.
-# Raises the source's error (`GitHubError`, `GitError`) when it does not answer.
+# again from where the sync read it; None when that source answers it holds no such merged
+# change. Raises the source's error (`GitHubError`, `GitError`) when it does not answer.
 Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 
 
@@ -112,15 +114,17 @@ async def record(cfg: Any, rows: Sequence[Mapping[str, Any]], bodies: Mapping[in
 
 
 def _current(
-    d: item_links_read.Derivation | None, version: int, digest: str, *, rereadable: bool
+    d: item_links_read.Derivation | None, v: PrVersion, digest: str, *, rereadable: bool
 ) -> bool:
-    """Whether a change's record holds the ledger row's version, under this rules digest
-    when the change's description can be read again (`rereadable`). Without that, a row
-    derived at its version keeps its links under the rules it was derived by: its
-    excerpt may be cut, and deriving from it would retract a link found past the cut."""
-    if d is None or d.revision != version:
+    """Whether a change's record holds the ledger row's version under this rules digest.
+    A live change whose excerpt was cut (`PrVersion.cut`), when its description cannot be
+    read again (`rereadable`), keeps the links it was derived with at its version:
+    deriving it from the excerpt would retract a link found past the cut."""
+    if d is None or d.revision != v.version:
         return False
-    return not rereadable or digest_parts(d.digest).get(pr_links.CLOSING_CLASS) == digest
+    if v.cut and not rereadable:
+        return True
+    return digest_parts(d.digest).get(pr_links.CLOSING_CLASS) == digest
 
 
 async def catch_up(
@@ -129,12 +133,13 @@ async def catch_up(
     """Derive the closing links of the entry's changes whose derivation record is not
     current (`_current`), CATCH_UP_ROWS a pass, newest first: those an older build or a
     failed `record` wrote, a rewritten or tombstoned row, and after a rules change every
-    change whose description can be read again. An excerpt cut at BODY_EXCERPT_CHARS is
-    read in full again through `refetch`, at most REFETCH_PER_PASS a pass and while
-    `stop()` holds off, the rest waiting for the next; with no `refetch` the excerpt is
-    all the text there is. Once nothing is left the ledger's generation is kept: an
-    unchanged ledger costs one aggregate read a pass, and one whose every row `record`
-    derived costs a second over the records. How many changes it derived."""
+    change but a cut one whose description cannot be read again. An excerpt cut at
+    BODY_EXCERPT_CHARS is read in full again through `refetch`, at most REFETCH_PER_PASS a
+    pass and while `stop()` holds off, the rest waiting for the next; with no `refetch`
+    the excerpt is all the text there is. Once nothing is left the ledger's generation is
+    kept: an unchanged ledger costs one aggregate read a pass, and one whose every row
+    `record` derived under this rules digest costs a second over the records. How many
+    changes it derived."""
     if not pr_links.closable(cfg.repo):
         return 0
     with query_step_tag("closing_catch_up"):
@@ -150,11 +155,13 @@ async def catch_up(
         if await repo.get_state(org, ns, STATE_KEY) == mark:
             return 0
         prefix = pr_links.change_prefix(cfg.repo)
-        # Every row holds a record at its version: the count and the sum of versions match.
+        # Every row holds a record at its version under this digest: the count and the sum
+        # of versions match. A cut change kept under an older digest fails it, and the
+        # rows are read one by one.
         totals = await item_links_read.derivation_totals(
             org, ns, prefix, digest_text({pr_links.CLOSING_CLASS: digest})
         )
-        if (totals.at_digest if rereadable else totals.every) == tuple(generation):
+        if totals == generation:
             await repo.set_state(org, ns, STATE_KEY, mark)
             return 0
         versions = await repo.pr_versions(org, ns)
@@ -167,7 +174,7 @@ async def catch_up(
         stale = [
             v
             for v in reversed(versions)
-            if not _current(done.get(owner(v.pr_number)), v.version, digest, rereadable=rereadable)
+            if not _current(done.get(owner(v.pr_number)), v, digest, rereadable=rereadable)
         ]
         take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
         stored = await repo.bodies_for(org, ns, take) if take else {}
@@ -233,23 +240,16 @@ async def _full_bodies(
 # ---- reading ------------------------------------------------------------------------
 
 
-def _for_caller() -> bool:
-    """Whether closure is read for a caller, whose reach adds the links a source states
-    (`_readable`): what it answers may differ from one caller to the next. A worker, and
-    a request with auth off, read the code plane's own links alone."""
-    return current_auth() is not None
-
-
 def _unread(e: Exception) -> None:
     degradations.partial("knowledge", "closing_links_dropped", e)
     logger.info("code closure: a source's links unread (%s)", type(e).__name__)
 
 
 async def _scope(org: str, ns: str) -> item_links_read.LinkScope | None:
-    """The scope of the caller's links read addressed to `ns`; None with no caller
-    (`_for_caller`), before every replica reads the link tables, and when the read fails,
-    which is noted."""
-    if not _for_caller() or not await fleet_at_cached(LINK_STORE_MIGRATION):
+    """The scope of the caller's links read addressed to `ns`; None with no caller (a
+    worker, or a request with auth off, reads the code plane's own links alone), before
+    every replica reads the link tables, and when the read fails, which is noted."""
+    if current_auth() is None or not await fleet_at_cached(LINK_STORE_MIGRATION):
         return None
     try:
         with plain_reads():
@@ -259,11 +259,10 @@ async def _scope(org: str, ns: str) -> item_links_read.LinkScope | None:
         return None
 
 
-class Reach:
-    """A request's reach into the links the sources it reads state (`_readable`): the
-    scope of its links read addressed to each namespace, read by the first closure read
-    that needs it and reused by the request's later ones. The caller's: one a request,
-    never kept past it."""
+class LinkScopes:
+    """The scopes of a request's links reads of the sources it reads (`_readable`), one
+    for each namespace addressed, read by the first closure read that needs it and reused
+    by the request's later ones. The caller's: one a request, never kept past it."""
 
     __slots__ = ("_scopes",)
 
@@ -278,14 +277,18 @@ class Reach:
 
 
 async def _readable(
-    org: str, ns: str, addresses: Sequence[str], direction: Literal["out", "in"], reach: Reach
+    org: str,
+    ns: str,
+    addresses: Sequence[str],
+    direction: Literal["out", "in"],
+    scopes: LinkScopes,
 ) -> dict[str, list[str]]:
     """The other end, as stored, of each strong `fixes` link at each of `addresses` in
     `direction` that the caller reads: in the scope of a links read addressed to `ns`,
     under the one authority rule, whose owner the caller may read, the seeds
-    `knowledge_links_traverse_max_seeds` a read. {} with no scope (`Reach.scope`) and
-    when the read fails, which is noted."""
-    if not addresses or (scope := await reach.scope(org, ns)) is None:
+    `knowledge_links_traverse_max_seeds` a read. {} with no scope (`LinkScopes.scope`)
+    and when the read fails, which is noted."""
+    if not addresses or (scope := await scopes.scope(org, ns)) is None:
         return {}
     pairs = ((pr_links.CLOSING_RELATION, direction),)
     try:
@@ -322,13 +325,15 @@ async def _closure(
     ns: str,
     numbers: Sequence[int],
     direction: Literal["out", "in"],
-    reach: Reach | None,
+    scopes: LinkScopes | None,
 ) -> dict[int, list[int]]:
     """number -> the sorted numbers at the other end of the strong `fixes` links at the
     namespace repository's issue `number` (`in`: the changes that close it) or change
     `number` (`out`: the issues it closes): the code plane's own links, and for a caller
     a source's it reads, the two read together. Empty lists for a namespace with no
-    repository."""
+    repository. A source's link that adds a number keeps what the request builds out of
+    every cache (`degradations.unkeepable`): the code plane's own links are the same for
+    every reader of the namespace, a source's only for those who read it."""
     wanted = list(dict.fromkeys(int(n) for n in numbers if int(n) > 0))
     entry = repo_for_namespace(org, ns)
     if not wanted or entry is None or not pr_links.closable(entry.repo):
@@ -346,48 +351,52 @@ async def _closure(
             asserters=pr_links.ASSERTER_CLASS,
             authority=Authority.STRONG,
         ),
-        _readable(org, ns, list(ends), direction, Reach() if reach is None else reach),
+        _readable(org, ns, list(ends), direction, LinkScopes() if scopes is None else scopes),
     )
     out: dict[int, list[int]] = {}
+    added = False
     for end, n in ends.items():
-        others = [e.other_address for e in own.get(end, ())] + theirs.get(end, [])
-        out[n] = sorted(pr_links.numbers_in(others, entry.repo, changes=at_issue))
+        mine = pr_links.numbers_in(
+            (e.other_address for e in own.get(end, ())), entry.repo, changes=at_issue
+        )
+        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.repo, changes=at_issue)
+        added = added or every != mine
+        out[n] = sorted(every)
+    if added:
+        degradations.unkeepable()
     return out
 
 
 async def closing_changes(
-    org: str, ns: str, issues: Sequence[int], *, reach: Reach | None = None
+    org: str, ns: str, issues: Sequence[int], *, scopes: LinkScopes | None = None
 ) -> dict[int, list[int]]:
     """issue -> the numbers of the namespace repository's changes with a strong `fixes`
-    link to it, sorted. `reach` shares the caller's scope with the request's other
+    link to it, sorted. `scopes` shares the caller's scopes with the request's other
     closure reads."""
-    return await _closure(org, ns, issues, "in", reach)
+    return await _closure(org, ns, issues, "in", scopes)
 
 
 async def closed_issues(
-    org: str, ns: str, changes: Sequence[int], *, reach: Reach | None = None
+    org: str, ns: str, changes: Sequence[int], *, scopes: LinkScopes | None = None
 ) -> dict[int, list[int]]:
     """change -> the numbers of the namespace repository's issues it closes by a strong
-    `fixes` link, sorted. `reach` as for `closing_changes`."""
-    return await _closure(org, ns, changes, "out", reach)
+    `fixes` link, sorted. `scopes` as for `closing_changes`."""
+    return await _closure(org, ns, changes, "out", scopes)
 
 
 async def attach(
-    org: str, ns: str, rows: Iterable[dict[str, Any]], *, reach: Reach | None = None
-) -> bool:
+    org: str, ns: str, rows: Iterable[dict[str, Any]], *, scopes: LinkScopes | None = None
+) -> None:
     """Set `linked_issues` on each ledger row of `rows` (by `pr_number`) to the issues it
-    closes (`closed_issues`, under `reach`), in one read for them all. Whether that read
-    was a caller's, whose reach added a source's links (`_for_caller`): a response
-    holding the rows is then that caller's alone, never one to replay to another. A
-    failed read leaves every list empty and is noted."""
+    closes (`closed_issues`, under `scopes`), in one read for them all. A failed read
+    leaves every list empty and is noted."""
     rows = list(rows)
     try:
         numbers = [int(r.get("pr_number") or 0) for r in rows]
-        closed = await closed_issues(org, ns, numbers, reach=reach)
+        closed = await closed_issues(org, ns, numbers, scopes=scopes)
     except Exception as e:  # noqa: BLE001 — closure adds to a ledger row and never gates it
         degradations.partial("code_index", "closure_dropped", e)
         logger.info("code closure: unread (%s)", type(e).__name__)
         closed = {}
     for r in rows:
         r["linked_issues"] = closed.get(int(r.get("pr_number") or 0), [])
-    return bool(rows) and _for_caller()

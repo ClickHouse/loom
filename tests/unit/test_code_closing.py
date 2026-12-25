@@ -24,7 +24,6 @@ from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.app.item_links_read import (
     EVERY_EXTRACTOR,
     Derivation,
-    DerivationTotals,
     LinkScope,
     OwnedEnd,
     StrongOnly,
@@ -196,7 +195,8 @@ async def test_catch_up_logs_only_a_pass_that_derived_or_waits(
         await closing.catch_up(CFG, world)
         assert "1 changes derived" in caplog.text
         caplog.clear()
-        world.records[_owner(9)] = Derivation(109, "", "current")
+        at_digest = digest_text({pr_links.CLOSING_CLASS: pr_links.rules_digest()})
+        world.records[_owner(9)] = Derivation(109, at_digest, "current")
         world.state.clear()
         assert await closing.catch_up(CFG, world) == 0
     assert world.reads[-2:] == ["versions", "records"] and closing.STATE_KEY in world.state
@@ -285,21 +285,25 @@ async def test_a_new_rules_digest_derives_every_row_read_again(
     assert _closes(world.batches[-1][0]) == [issue(12)]
 
 
-async def test_with_no_second_read_a_rules_change_keeps_the_links_derived(
+async def test_with_no_second_read_a_rules_change_keeps_only_a_cut_changes_links(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no way to read a description again, a change derived at its row's version
-    keeps its links after a rules change: its excerpt may be cut, and deriving from it
-    would retract the link `record` found past the cut. The records then count every row,
-    and the new generation is kept with no read of them."""
-    world.rows = {1: ledger_row(1, CUT)}
-    await closing.record(CFG, [world.rows[1]], {1: f"{CUT}\nFixes #12"})
+    """With no way to read a description again, a rules change derives again a change
+    whose excerpt is its whole description, while a change whose excerpt was cut keeps the
+    links it was derived with at its version: deriving it from the excerpt would retract
+    the link `record` found past the cut. The records under the new digest miss the cut
+    change, so the rows are read one by one, and then the generation is kept."""
+    world.rows = {1: ledger_row(1, CUT), 2: ledger_row(2, "Fixes #13")}
+    await closing.record(CFG, list(world.rows.values()), {1: f"{CUT}\nFixes #12"})
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
     world.reads.clear()
-    assert await closing.catch_up(CFG, world) == 0
-    assert world.reads == ["generation", "totals"] and closing.STATE_KEY in world.state
-    assert _closes(world.batches[0][0]) == [issue(12)] and len(world.batches) == 1
-    # once the description can be read again, the change is behind the new rules
+    assert await closing.catch_up(CFG, world) == 1
+    assert world.reads == ["generation", "totals", "versions", "records", ("bodies", [2])]
+    assert world.derived()[-1] == [2] and closing.STATE_KEY in world.state
+    assert _closes(world.batches[0][0]) == [issue(12)]  # the cut change's, from `record`
+    world.reads.clear()
+    assert await closing.catch_up(CFG, world) == 0 and world.reads == ["generation"]
+    # once the description can be read again, the cut change is behind the new rules
     assert await closing.catch_up(CFG, world, _rereads({1: f"{CUT}\nFixes #14"})) == 1
     assert _closes(world.batches[-1][0]) == [issue(14)]
     # a row rewritten since is derived from what the ledger holds
@@ -368,7 +372,7 @@ async def test_a_failed_record_leaves_the_owner_for_the_next_catch_up(
             if r["source_uri"].startswith(prefix)
         }
 
-    async def counted(org: str, ns: str, prefix: str, digest: str) -> DerivationTotals:
+    async def counted(org: str, ns: str, prefix: str, digest: str) -> tuple[int, int]:
         return totals(await derivations(org, ns, prefix), digest)
 
     monkeypatch.setattr(item_links_read, "derivations", derivations)
@@ -404,7 +408,7 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {a: seen["own"].get(a, []) for a in at}
 
     async def readable(
-        org: str, ns: str, at: Sequence[str], direction: str, reach: closing.Reach
+        org: str, ns: str, at: Sequence[str], direction: str, scopes: closing.LinkScopes
     ) -> dict[str, Any]:
         seen["readable"].append((list(at), direction))
         return {a: seen["theirs"][a] for a in at if a in seen["theirs"]}
@@ -492,22 +496,28 @@ async def test_attach_sets_each_rows_issues_and_a_failed_read_sets_none(
     assert any("closure_dropped" in n for n in notes)
 
 
-async def test_attach_says_whether_a_callers_reach_read_the_closure(ends: dict) -> None:
-    """A caller's closure adds the links a source states where the caller reads them: an
-    answer that holds it is that caller's, and a worker's or an empty one is anyone's."""
-    rows = [{"pr_number": 7}]
-    assert await closing.attach(ORG, NS, rows) is False
-    set_current_auth(_reader())
-    try:
-        assert await closing.attach(ORG, NS, rows) is True
-        assert await closing.attach(ORG, NS, []) is False
-    finally:
-        set_current_auth(None)
+async def test_a_closure_a_sources_link_adds_to_is_kept_out_of_every_cache(
+    ends: dict,
+) -> None:
+    """The code plane's own links are the same for every reader of the namespace, a
+    source's only for the callers who read it: a source's link that adds a number keeps
+    what the request builds out of every cache, and one that repeats the own links or
+    names another repository's change does not."""
+    seven = pr_links.change_address(REPO, 7)
+    ends["own"] = {issue(12): [_end(seven)]}
+    ends["theirs"] = {issue(12): [seven, pr_links.change_address("other/repo", 9)]}
+    with degradations.unit():
+        assert await closing.closing_changes(ORG, NS, [12]) == {12: [7]}
+        assert degradations.keepable()
+    ends["theirs"] = {issue(12): [pr_links.change_address(REPO, 9)]}
+    with degradations.unit():
+        assert await closing.closing_changes(ORG, NS, [12]) == {12: [7, 9]}
+        assert not degradations.keepable()
 
 
 async def test_a_worker_reads_no_sources_links() -> None:
-    """With no caller there is no reach to read a source's links by."""
-    assert await closing._readable(ORG, NS, [issue(12)], "in", closing.Reach()) == {}
+    """With no caller there is no scope to read a source's links in."""
+    assert await closing._readable(ORG, NS, [issue(12)], "in", closing.LinkScopes()) == {}
 
 
 async def test_a_callers_read_of_a_sources_links_fails_open(
@@ -524,18 +534,18 @@ async def test_a_callers_read_of_a_sources_links_fails_open(
     set_current_auth(_reader())
     try:
         with degradations.scoped():
-            got = await closing._readable(ORG, NS, [issue(12)], "in", closing.Reach())
+            got = await closing._readable(ORG, NS, [issue(12)], "in", closing.LinkScopes())
             notes = degradations.current()
     finally:
         set_current_auth(None)
     assert got == {} and any("closing_links_dropped" in n for n in notes)
 
 
-async def test_one_reach_reads_the_callers_scope_once_for_a_requests_reads(
+async def test_one_link_scopes_reads_the_callers_scope_once_for_a_requests_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The closure reads of a request under one reach read the caller's scope of a
-    source's links once, on the first read; a read with no reach reads its own."""
+    """The closure reads of a request under one `LinkScopes` read the caller's scope of a
+    source's links once, on the first read; a read with none reads its own."""
     scope = LinkScope(ORG, (NS,), 0, None, (), None, StrongOnly(frozenset()))  # type: ignore[arg-type]
     asked: list[str] = []
 
@@ -563,9 +573,9 @@ async def test_one_reach_reads_the_callers_scope_once_for_a_requests_reads(
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
     set_current_auth(_reader())
     try:
-        reach = closing.Reach()
-        await closing.closing_changes(ORG, NS, [12], reach=reach)
-        await closing.attach(ORG, NS, [{"pr_number": 7}], reach=reach)
+        scopes = closing.LinkScopes()
+        await closing.closing_changes(ORG, NS, [12], scopes=scopes)
+        await closing.attach(ORG, NS, [{"pr_number": 7}], scopes=scopes)
         assert asked == [NS]
         await closing.closed_issues(ORG, NS, [7])
     finally:

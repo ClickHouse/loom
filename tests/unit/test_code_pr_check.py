@@ -385,25 +385,25 @@ async def test_the_merged_issue_leg_reads_the_first_sixteen_issues(stub, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_the_merged_issue_leg_and_the_hydration_share_one_reach(stub, monkeypatch) -> None:
+async def test_the_merged_issue_leg_and_the_hydration_share_link_scopes(stub, monkeypatch) -> None:
     """The caller's scope of a source's links is read once a check: the merged-issue leg
-    and the hydration of the merged candidates read closure under one reach."""
-    reaches: list[Any] = []
+    and the hydration of the merged candidates read closure under one `LinkScopes`."""
+    given: list[Any] = []
     changes, closed = closing.closing_changes, closing.closed_issues
 
     async def leg(org: str, ns: str, issues: list[int], **kw: Any) -> dict[int, list[int]]:
-        reaches.append(kw["reach"])
+        given.append(kw["scopes"])
         return await changes(org, ns, issues, **kw)
 
     async def hydration(org: str, ns: str, prs: list[int], **kw: Any) -> dict[int, list[int]]:
-        reaches.append(kw["reach"])
+        given.append(kw["scopes"])
         return await closed(org, ns, prs, **kw)
 
     monkeypatch.setattr(closing, "closing_changes", leg)
     monkeypatch.setattr(closing, "closed_issues", hydration)
     await h.handle_code_pr_check(_input())
-    first, second = reaches
-    assert isinstance(first, closing.Reach) and second is first
+    first, second = given
+    assert isinstance(first, closing.LinkScopes) and second is first
 
 
 @pytest.mark.asyncio

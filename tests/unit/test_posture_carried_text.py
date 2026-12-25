@@ -1431,14 +1431,17 @@ async def test_a_code_search_that_looked_up_no_number_is_stored_and_replayed(
     assert str(replayed.result["route"]).endswith("+memo") and code_search.rows == []
 
 
-async def test_a_phrase_search_whose_closure_a_callers_reach_read_is_not_replayed(
+async def test_a_phrase_search_whose_closure_a_sources_link_adds_to_is_not_replayed(
     code_search, monkeypatch
 ) -> None:
-    """A phrase's section lists merged pull requests with the issues they close, read for
-    the caller: a source's `fixes` link counts where that caller reads it. The search is
-    not stored, and another caller gets the closure their own reach reads."""
+    """A phrase's section lists merged pull requests with the issues they close: the code
+    plane's own links, the same for every reader, and a source's `fixes` link where the
+    caller reads it. A search a source's link added an issue to is not stored, and
+    another caller gets the closure their own reach reads, which is stored."""
     from server.auth.context import current_auth
     from server.code.app import closing
+    from server.code.domain import pr_links
+    from server.knowledge.app import item_links_read
 
     monkeypatch.setattr(settings, "code_search_history_route", "on")  # phrases too
 
@@ -1454,13 +1457,21 @@ async def test_a_phrase_search_whose_closure_a_callers_reach_read_is_not_replaye
             }
         ]
 
-    async def closed(org: str, ns: str, prs: list[int], **_: Any) -> dict[int, list[int]]:
+    async def no_own_links(org: str, ns: str, ends: list[str], **_: Any) -> dict[str, Any]:
+        return {}
+
+    async def readable(org: str, ns: str, ends: Any, direction: str, scopes: Any) -> dict:
         # the link a source states in a namespace alice reads and bob does not
         auth = current_auth()
-        return {p: [12] if auth is not None and auth.subject == "alice" else [] for p in prs}
+        if auth is None or auth.subject != "alice":
+            return {}
+        return {e: [pr_links.issue_address("acme/uploads", 12)] for e in ends}
 
     monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
-    monkeypatch.setattr(closing, "closed_issues", closed)
+    entry = SimpleNamespace(repo="acme/uploads")
+    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
+    monkeypatch.setattr(item_links_read, "owned_ends", no_own_links)
+    monkeypatch.setattr(closing, "_readable", readable)
     query = "which change touched the upload retry"
     first = await code_search.call("alice", query)
     [pr] = first.result["history"]["prs"]
@@ -1468,6 +1479,7 @@ async def test_a_phrase_search_whose_closure_a_callers_reach_read_is_not_replaye
     second = await code_search.call("bob", query)
     [pr] = second.result["history"]["prs"]
     assert "linked_issues" not in pr and "memo_hit" not in second.result["retrieval_work"]
+    assert len(_CodeIndex.memo) == 1
 
 
 async def test_a_search_memo_row_of_the_previous_version_is_not_served(
