@@ -1832,10 +1832,11 @@ tracker: 5 unresolved of 35 links; 30 to schemes declared unresolvable, counted 
   mentions · legacy · legacy://archive: 0 unresolved, 30 declared unresolvable
 ```
 
-A source with no report prints `not reported`, one with no checked link prints
-`no checked links`, one whose links are still being walked adds `still checking` to its
-line, and a group list the server cut ends with `more groups than shown`. The command
-exits 1 with nothing on standard output when the server did not apply `unresolved`
+A source with no report prints `not reported`. One with no checked link prints
+`no checked links`, or `no links checked yet` while its links are still being walked; a
+source with links adds `still checking` to its line while the walk runs. A group list the
+server cut ends with `more groups than shown`. The command exits 1 with nothing on
+standard output when the server did not apply `unresolved`
 (`not applied by this server: unresolved; try again after the upgrade`) or answered the
 caller no report, which a namespace admin alone reads.
 

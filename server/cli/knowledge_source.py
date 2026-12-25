@@ -1819,15 +1819,14 @@ _UNRESOLVED_TRUNCATED = "more groups than shown: the largest are listed"
 def _cmd_list_unresolved(args: argparse.Namespace) -> int:
     """`list --unresolved`: each source's unresolved references in words on standard
     output, or the answer as JSON with `--json`."""
-    shown = 0
+    failed: list[int] = []
 
     def show(out: dict[str, Any]) -> None:
-        nonlocal shown
-        shown = _show_unresolved(args, out)
+        failed.append(_show_unresolved(args, out))
 
     # whole: `show` prints the notes itself, after the words and never beside the JSON.
     code = _call(args, "knowledge.source.list", {"unresolved": True}, show=show, whole=True)
-    return max(code, shown)
+    return max([code, *failed])
 
 
 def _show_unresolved(args: argparse.Namespace, out: dict[str, Any]) -> int:
@@ -1853,23 +1852,29 @@ def _show_unresolved(args: argparse.Namespace, out: dict[str, Any]) -> int:
     return 0
 
 
+def _count(value: Any) -> int:
+    """A count of the report as served, or 0 for one that is not a non-negative int, so a
+    server string never reaches the terminal in a count's place."""
+    return value if type(value) is int and value >= 0 else 0
+
+
 def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
     """One source's report: a head line, then a line per group in the answer's order with
     its sample addresses beneath, as served. A source answered without a report, one whose
     links are not checked, is `not reported`. While the first walk of the namespace's
     links runs (`complete` false) the head says so, since links not checked yet are in no
-    count. Every server string passes `_one_line`."""
+    count. Every server string passes `_one_line`, and every count `_count`."""
     name = _one_line(str(source.get("name") or ""))
     report = source.get("unresolved")
     if not isinstance(report, Mapping):
         return [f"{name}: not reported"]
     checking = report.get("complete") is not True
-    links = report.get("links")
+    links = _count(report.get("links"))
     if links == 0:
         return [f"{name}: no links checked yet" if checking else f"{name}: no checked links"]
     noun = "link" if links == 1 else "links"
-    head = f"{name}: {report.get('unresolved')} unresolved of {links} {noun}"
-    if apart := report.get("unresolvable"):
+    head = f"{name}: {_count(report.get('unresolved'))} unresolved of {links} {noun}"
+    if apart := _count(report.get("unresolvable")):
         head += f"; {apart} to schemes declared unresolvable, counted apart"
     if checking:
         head += "; still checking, links not checked yet are in no count"
@@ -1882,8 +1887,8 @@ def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
         where = " · ".join(
             _one_line(str(group.get(key) or "")) for key in ("relation", "scheme", "container")
         )
-        line = f"  {where}: {group.get('unresolved')} unresolved"
-        if apart := group.get("unresolvable"):
+        line = f"  {where}: {_count(group.get('unresolved'))} unresolved"
+        if apart := _count(group.get("unresolvable")):
             line += f", {apart} declared unresolvable"
         lines.append(line)
         if isinstance(samples := group.get("samples"), list):
