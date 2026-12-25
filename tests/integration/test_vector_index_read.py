@@ -2,16 +2,18 @@
 and through the server: on a built index a search and the same search by brute force
 return the same rows, a retired, a deleted and a moved-out document never appear, a
 restored one appears in the next search, a filter that keeps most rows is read through
-the index and one that keeps few is not, and a search the index cannot answer says why
-it was ranked by its scan.
+the index and one that keeps few is not, a graph a replica has not loaded since its
+start is not read, and a search the index cannot answer says why it was ranked by its
+scan.
 
 A defect these fail on: a search that does not read a ready index, one whose rows
 differ from the scan's, a retired version, a deleted or a moved-out document served
 from its index row, a restored document the index read leaves out, a fallback where a
 spare key should have answered, a filtered read through the index that returns other
 rows than the exact scan under the same filter or that ClickHouse refuses, a narrow
-filter, a source prefix or a past record time read through the index, and an answer
-that names no method or no reason.
+filter, a source prefix or a past record time read through the index, a graph read
+before every replica has loaded it since its start, and an answer that names no method
+or no reason.
 
 The method row is written through the state module, to the store that holds the state,
 before the first write, so the server's writes carry their index rows; the build's
@@ -239,3 +241,33 @@ async def test_a_filtered_search_reads_the_index_only_where_its_filter_keeps_eno
         assert then["vector_methods"] == ["brute_force"], then
         assert then["vector_index_skipped"] == [{"namespace": NS, "reason": "version_resolved"}]
         assert set(_rows(then)) == herons
+
+
+async def test_a_graph_the_replicas_have_not_loaded_since_their_start_is_scanned_as_cold(
+    control_plane_url: str,
+) -> None:
+    """A ready index whose every warm-up is older than its replica's start, as after a
+    restart: the search reads the scan's rows, names the namespace `cold` in
+    `vector_index_skipped` and in its documents leg's tier, with no `degraded` note, and
+    the status answers `warming` with no replica warm."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as http:
+        ns = _Namespace(http, "idx-cold")
+        await ns.indexed()
+        # Before the org's first search, so the server's state cache holds this row.
+        async with _in_process.stores():
+            await _vector_index.restarted(ns.org, NS)
+        query = _text("herons", "salt marsh")
+
+        cold = await ns.search(query, coverage="full")
+        exact = await ns.search(query, brute_force=True)
+
+        assert cold["vector_methods"] == ["brute_force"], cold.get("degraded")
+        assert cold["vector_index_skipped"] == [{"namespace": NS, "reason": "cold"}]
+        assert "degraded" not in cold
+        (leg,) = [leg for leg in cold["coverage"]["legs"] if leg.get("vector")]
+        assert leg["tier"] == "cold" and [v["skipped"] for v in leg["vector"]] == ["cold"]
+        assert len(_rows(cold)) == 5 and set(_rows(cold)) == set(_rows(exact))
+
+        status = await ns.op("knowledge.vector_search_status")
+        assert (status["serving"], status["reason"]) == (False, "warming"), status
+        assert status["replicas"] and not any(r["warm"] for r in status["replicas"])

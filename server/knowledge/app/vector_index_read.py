@@ -11,8 +11,11 @@ named with the reason:
 - the request asks for brute force (`requested`: every namespace takes the exact scan),
   reads a past record time (`version_resolved`) or hidden chunks (`filtered`);
 - the graph is not built (`building`);
-- no `ready` row vouches for it (`unverified`), a source of the namespace is withheld
-  (`filtered`), or this process saw a read of it fail in the last 30 s (`failed`);
+- no `ready` row vouches for it (`unverified`), a replica of the cluster has not loaded
+  it since that replica started or missed it in its cache since (`cold`, as the build's
+  warm-ups record it: `server/core/vectors/index/warm.py`), a source of the namespace is
+  withheld (`filtered`), or this process saw a read of it fail (`failed`) or pass
+  `vector_index_read_timeout_ms` (`cold`) in the last 30 s;
 - the request needs more candidates than `vector_index_candidate_ceiling` (`page_size`);
 - the label removals the request does not hold leave less than
   `vector_filter_postfilter_min_share` of the graph's rows (`permission`), or the
@@ -54,8 +57,15 @@ filter it). Fewer rows than asked for, and fewer than the builds counted when th
 vouched for the indexes, are no page: the index table loses rows only by a partition
 drop, so such an index is empty or being filled again, and the scan answers.
 
-A process keeps the namespaces it skips in memory and can lose them: the next read of
-a broken index fails again and is answered by the scan.
+Each candidate statement has `vector_index_read_timeout_ms`. A read past it is
+answered by the scan in the same request, with no second wait, and names its namespaces
+`cold`: a graph that slow is being loaded. A process keeps the namespaces it skips in
+memory and can lose them: the next read of a broken index fails again and is answered by
+the scan.
+
+A search one of whose namespaces read cold notes it for the request's ledger row
+(`request_work.note_vector_fallback`), and the coverage of its documents leg says
+`tier: cold` (`leg_tier`).
 """
 
 from __future__ import annotations
@@ -71,11 +81,13 @@ from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
 from server.core import label_scope, request_work
+from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
 from server.core.error_summary import error_summary
+from server.core.errors import BackendTimeoutError
 from server.core.logging_config import log_value
 from server.core.read_envelope import VectorLeg
 from server.core.ttl_cache import TtlCache
-from server.core.vectors.index import budget, methods
+from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import Method, VectorClass
@@ -234,8 +246,9 @@ def with_would_skip(leg: LegPlan, would: str) -> LegPlan:
     return leg if why == leg.would_skip else dataclasses.replace(leg, would_skip=why)
 
 
-# The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
-_skips: TtlCache[tuple[str, str], bool] = TtlCache(
+# The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`, each
+# with why: its read failed, or passed its time limit.
+_skips: TtlCache[tuple[str, str], str] = TtlCache(
     vi.INDEX_SKIP_SECONDS, name="knowledge.index_skips", maxsize=10_000
 )
 # The share of a namespace's index rows the request's filters, or the label removals it
@@ -251,8 +264,9 @@ def reset_skips() -> None:
     _shares.clear()
 
 
-def _skipped(org: str, namespace: str) -> bool:
-    return (org, namespace) in _skips
+def _skipped(org: str, namespace: str) -> str:
+    """Why this process does not read the namespace's index now; '' when it may."""
+    return _skips.get((org, namespace)) or ""
 
 
 def _request_reason(q: search.HybridSearchQuery) -> str:
@@ -393,7 +407,10 @@ async def _refused(
     `scan` with why, and the states of the others."""
     # The term that leaves withheld copies out is a filter the graph cannot count: the
     # namespaces it names are scanned. The leg's WHERE reads the same kept stamps.
-    held = await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+    # A graph is read only once every replica holds it: an unread list holds none.
+    held, reps = await asyncio.gather(
+        copy_freshness.withheld(q.org, q.namespaces, ch=ch), warm.replicas(ch=ch)
+    )
     narrowed = {namespace for namespace, _source in held.pairs} | held.unread
     out: list[LegPlan] = []
     kept: dict[str, vi.IndexState] = {}
@@ -405,8 +422,11 @@ async def _refused(
             why = verified.refusal(ns, model=q.embedding_model, width=len(q.query_vec))
         if not why and ns in narrowed:
             why = vi.SKIP_FILTERED
-        if not why and _skipped(q.org, ns):
-            why = vi.SKIP_FAILED
+        if not why:
+            why = _skipped(q.org, ns)
+        # Last: `cold` names only a scan the graph's warm-up would have spared.
+        if not why and state is not None and not warm.is_warm(state.detail, reps):
+            why = vi.SKIP_COLD
         if state is None or why:
             out.append(LegPlan(ns, scan, why))
         else:
@@ -537,7 +557,10 @@ def record(
     outside `reporting()`. Memory search's fact leg records here too, as the memory
     class's `scope` (`memory_vector_leg.record`): no request runs a document leg and a
     memory leg under one report. Each leg is also noted for the ledger
-    (`request_work.note_vector_leg`), which the threshold watch counts reads from."""
+    (`request_work.note_vector_leg`), which the threshold watch counts reads from, and a
+    namespace that read cold is noted for the request's ledger row."""
+    if any(leg.skipped == vi.SKIP_COLD for leg in plan.legs):
+        request_work.note_vector_fallback(vi.SKIP_COLD)
     for leg in plan.legs:
         request_work.note_vector_leg(
             leg.namespace, cls, scope, leg.method, leg.skipped, leg.would_skip
@@ -570,6 +593,8 @@ class _Read(NamedTuple):
     hits: list[search.ChunkHit] | None
     # The graph returned every candidate asked for.
     full: bool
+    # The graph read passed `vector_index_read_timeout_ms`.
+    timed_out: bool = False
 
 
 @dataclass
@@ -599,6 +624,11 @@ class _Found:
         self.hits += await _keyed(fresh, self.where, self.params, ch)
 
 
+def _timed_out(e: BaseException) -> bool:
+    """Whether a read ended at its time limit: ClickHouse's, or this process's."""
+    return isinstance(e, BackendTimeoutError) or error_code(e) == TIMEOUT_EXCEEDED_CODE
+
+
 async def _whole_page(
     q: search.HybridSearchQuery,
     legs: Sequence[LegPlan],
@@ -607,18 +637,31 @@ async def _whole_page(
     found: _Found,
 ) -> _Read:
     """A graph read of `legs` at `count` candidates: the live chunks among the nearest
-    candidates, with those an earlier read of the group found (`found`), nearest first."""
+    candidates, with those an earlier read of the group found (`found`), nearest first.
+    A graph read that passes its time limit gives no page; any other failure, of it or
+    of the keyed reads of the chunks, is the caller's."""
     limit = int(q.top_k)
-    candidates = await repo.candidates(
-        q.org,
-        tuple(leg.namespace for leg in legs),
-        model=q.embedding_model,
-        vector=q.query_vec,
-        count=count,
-        candidate_list=max(settings.vector_hnsw_ef_search, count),
-        seconds=vi.SEARCH_READ_SECONDS,
-        ch=ch,
-    )
+    try:
+        candidates = await repo.candidates(
+            q.org,
+            tuple(leg.namespace for leg in legs),
+            model=q.embedding_model,
+            vector=q.query_vec,
+            count=count,
+            candidate_list=max(settings.vector_hnsw_ef_search, count),
+            seconds=settings.vector_index_read_timeout_ms / 1000,
+            ch=ch,
+        )
+    except Exception as e:
+        if not _timed_out(e):
+            raise
+        warm.note_read_timeout(DOCUMENT_INDEX.index_name)
+        log.warning(
+            "vector index read timed out for org %s; its namespaces are scanned: %s",
+            log_value(q.org),
+            error_summary(e),
+        )
+        return _Read(None, False, timed_out=True)
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
         return _Read(None, full)  # a partition was dropped since the builds counted the rows
@@ -664,10 +707,11 @@ async def _keyed(
 async def page(q: search.HybridSearchQuery, plan: Plan, ch: search._CHClient) -> GraphPage:
     """The request's page over the plan's graph legs: for each group of legs that ask
     for one count, the top-K live chunks by cosine distance, then by key. A group whose
-    read failed, passed its time limit or gave no whole page falls to its scan: the
-    process then skips those namespaces' indexes for `INDEX_SKIP_SECONDS`. A filtered
-    group whose page stays short at the ceiling, or for which the rescoring bound allows
-    no refill, falls with its legs' `fallback`, and its indexes are read again."""
+    read failed or gave no whole page falls to its scan as `failed`, and one whose graph
+    read passed `vector_index_read_timeout_ms` as `cold`: the process then skips those
+    namespaces' indexes for `INDEX_SKIP_SECONDS`, for the same reason. A filtered group
+    whose page stays short at the ceiling, or for which the rescoring bound allows no
+    refill, falls with its legs' `fallback`, and its indexes are read again."""
     groups: dict[tuple[int, str | None], list[LegPlan]] = {}
     for leg in plan.graph():
         groups.setdefault((leg.count, leg.fallback), []).append(leg)
@@ -704,6 +748,13 @@ async def _group_page(
         return got.hits[: int(q.top_k)]
     if fallback and got.full:
         return fallback
+    why = vi.SKIP_COLD if got.timed_out else vi.SKIP_FAILED
     for leg in legs:
-        _skips.put((q.org, leg.namespace), True)
-    return vi.SKIP_FAILED
+        _skips.put((q.org, leg.namespace), why)
+    return why
+
+
+def leg_tier(legs: Sequence[VectorLeg]) -> str | None:
+    """The `tier` of a documents leg that ranked `legs`: `cold` when a namespace read its
+    scan because its graph was not loaded everywhere or read too slowly; None otherwise."""
+    return vi.SKIP_COLD if any(leg.skipped == vi.SKIP_COLD for leg in legs) else None

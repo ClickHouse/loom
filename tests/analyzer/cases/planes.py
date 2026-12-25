@@ -17,6 +17,7 @@ import math
 import sys
 import types
 import typing
+import uuid
 from dataclasses import replace
 from typing import Any
 
@@ -930,8 +931,8 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the index build: its state read and write, the walk and its
     counts, the fill of the staging table, its parts, the graphs' mutation and its
-    state, the swap, the checks, the reads of a stored vector's candidates, the read
-    that loads the graphs, the fleet read and the delete of a stray `build` row."""
+    state, the swap, the checks, the reads of a stored vector's candidates, the reads
+    that load the graphs, the fleet read and the delete of a stray `build` row."""
     from server.core import instances
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
@@ -972,7 +973,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
-    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.warm(ORG, NS, **read, ch=ch)
     await V.staging_load_probe(ORG, NS, **read, ch=ch)
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
@@ -1054,7 +1055,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     own = ("agent", "a", "-", "-", "k", 1, "value")
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
-    await V.candidates_of_stored(ORG, NS, **read, ch=ch)
+    await V.warm(ORG, NS, **read, ch=ch)
     await V.staging_load_probe(ORG, NS, **read, ch=ch)
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     for leg in ("value", "key"):
@@ -1077,6 +1078,120 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 
 
+def _class_key(base: str) -> str:
+    """An item key of `base`, each part a value of its column's type."""
+    from server.core.vectors.index.classes import BASES, key_text
+
+    values = {"String": "a", "UInt64": 1, "UUID": uuid.UUID(int=1)}
+    return key_text(base, [values[t] for _, t in BASES[base].key])
+
+
+async def _class_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of one class's index (`cls`): the build's walk of each base table
+    with no bound, a lower, an upper or both, its counts, the fill of the graph table and
+    the staging table, the partitions, parts and samples, the recall check's reads, the
+    read that loads the graphs, the orphans and a search's candidates of each base."""
+    from server.core.vectors.index import class_store
+    from server.core.vectors.index.classes import bases_of
+
+    cls = c["cls"]
+    store = class_store.ClassIndexStore(cls, ch=ch)  # type: ignore[arg-type]
+    bases = bases_of(cls)
+    at = [store._cursor(i, _class_key(spec.table)) for i, spec in enumerate(bases)]
+    await store.batch_end(ORG, NS, model="m", after="", rows=10)
+    await store.batch_end(ORG, NS, model="m", after=at[0], rows=10)
+    span: dict[str, Any] = {"model": "m", "dim": 8}
+    for after, upto in [("", at[-1]), *((a, a) for a in at), (at[0], at[-1])]:
+        for staged in (False, True):
+            await store.missing(ORG, NS, **span, after=after, upto=upto, staged=staged)
+            await store.fill(ORG, NS, **span, after=after, upto=upto, rows=10, staged=staged)
+        await store.counts(ORG, NS, model="m", after=after, upto=upto)
+    await store.counts(ORG, NS, model="m", after="", upto=None)
+    await store.counts(ORG, NS, model="m", after=at[0], upto=None)
+    for staged in (False, True):
+        await store.partition_ids(ORG, NS, model="m", staged=staged)
+        await store.stored_key(ORG, NS, model="m", staged=staged)
+    await store.parts(ORG, NS, model="m")
+    await store.staging_sample(ORG, NS, model="m", vectors=30)
+    own = (bases[0].table, "", _class_key(bases[0].table), 1)
+    read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
+    read.update(candidate_list=256, seconds=60)
+    await store.warm(ORG, NS, **read)
+    await store.staging_load_probe(ORG, NS, **read)
+    await store.staging_nearest_keys(ORG, NS, **read, keys=20)
+    await store.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10)
+    await store.staging_held_keys(ORG, NS, model="m", keys=[own])
+    await store.orphans()
+    for spec in bases:
+        await class_store.candidates(
+            cls,
+            spec.table,
+            ORG,
+            NS,
+            scope="",
+            model="m",
+            vector=[0.0] * 8,
+            count=160,
+            candidate_list=256,
+            seconds=1,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+
+async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Each site's vector read over the keys a class graph proposed: the read
+    `class_index.nearest` runs for a scope serving `hnsw` (`AND <key restriction>`)."""
+    from unittest import mock
+
+    from server.code.store.index.repo import CodeRepo
+    from server.core.vectors.index import class_index
+    from server.core.vectors.index.classes import key_values
+    from server.embedding import get_embedder
+    from server.identity.api.models_namespace_catalog import NamespaceSearchCategoriesInput
+    from server.identity.app.namespace_catalog import handle_namespace_search_categories
+    from server.knowledge.app import conversation_search
+    from server.memory.app.retrieval import fetch_entity_summaries, fetch_session_summaries
+    from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
+    from server.tracker.store.embed import TrackerEmbedRepo
+
+    async def nearest(base: str, *args: Any, limit: int, run: Any, **kw: Any) -> Any:
+        return await run(key_values(base, [_class_key(base)]), limit, codes=False)
+
+    with mock.patch.object(class_index, "nearest", nearest):
+        code = CodeRepo(ch)  # type: ignore[arg-type]
+        await code.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC)
+        await code.vector_search_cards(ORG, NS, MODEL, SMALL_VEC, pool=15)
+        await code.nearest_answers(ORG, NS, MODEL, SMALL_VEC, k=5)
+        query = conversation_search.ConversationVectorQuery(
+            org=ORG,
+            namespace=NS,
+            agent=AGENT,
+            embedding_model=MODEL,
+            query_vec=SMALL_VEC,
+            top_k=5,
+            scope=WHOLE_NAMESPACE,
+            reach=mine_only(NS),
+        )
+        await conversation_search.vector_search(query, ch=ch)  # type: ignore[arg-type]
+        summary: dict[str, Any] = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": None}
+        summary.update(query_vec=SMALL_VEC, embedding_model=MODEL)
+        await fetch_session_summaries(ch, **summary)
+        await fetch_entity_summaries(ch, **summary, entity_filter=["nate"])
+        await _ann_entity_boosts(
+            org=ORG,
+            namespaces=[NS],
+            agent=AGENT,
+            user_id=None,
+            query_entities=["nate"],
+            embedder=get_embedder(),
+        )
+        tracker = TrackerEmbedRepo(ch)  # type: ignore[arg-type]
+        await tracker.nearest(ORG, NS, vector=[0.1] * 8, dim=8, limit=50, model=MODEL)
+        await handle_namespace_search_categories(
+            NamespaceSearchCategoriesInput(org=ORG, namespace=NS, query="billing")
+        )
+
+
 # A part of an index table is found, so its declared index is read.
 _BUDGET_ROWS = rows_by_substring({"SELECT rows FROM system.parts": [{"rows": 1}]})
 
@@ -1093,6 +1208,23 @@ async def _vector_index_budget(ch: RecordingCH, c: dict[str, Any]) -> None:
     budget._managed = None
     await budget.part_room("chunk_vectors", 1, ch=ch)
     await budget.service_parts(ch=ch)
+
+
+async def _vector_index_warm(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of whether a graph is loaded on every replica: the replicas' starts,
+    the replicas whose searches missed the vector index cache, the searches of each
+    namespace, and the warm-up read of each index, on every replica or on the one server."""
+    from server.core.vectors.index import warm
+    from server.knowledge.store import vector_index as docs
+    from server.memory.store import vector_index as memory
+
+    warm.reset()
+    await warm.replicas(ch=ch)
+    await warm.evicted_replicas("loom.chunk_vectors", seconds=160, ch=ch)
+    await warm.read_shares([ORG], ch=ch)
+    read: dict[str, Any] = {"model": "m", "count": 160, "candidate_list": 256, "seconds": 60}
+    await docs.warm(ORG, NS, of=("doc://a", 0, 1), **read, ch=ch)
+    await memory.warm(ORG, NS, of=("agent", "a", "-", "-", "k", 1), **read, ch=ch)
 
 
 # The candidate statement finds one index row, so the keyed read renders.
@@ -4280,11 +4412,25 @@ def cases() -> list[Case]:
             _MEMORY_INDEX_ROWS,
         ),
         Case(
+            "class_vector_index",
+            "server.core.vectors.index.class_store",
+            _class_vector_index,
+            {"cls": ("code", "conversations", "entities", "tracker", "other")},
+            _MEMORY_INDEX_ROWS,
+        ),
+        Case("class_graph_reads", "server.core.vectors.index.class_index", _class_graph_reads, {}),
+        Case(
             "vector_index_budget",
             "server.core.vectors.index.budget",
             _vector_index_budget,
             {"ch_cluster": ("", "default")},
             _BUDGET_ROWS,
+        ),
+        Case(
+            "vector_index_warm",
+            "server.core.vectors.index.warm",
+            _vector_index_warm,
+            {"ch_cluster": ("", "default")},
         ),
         Case(
             "vector_index_read",

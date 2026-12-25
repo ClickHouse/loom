@@ -128,6 +128,37 @@ function IndexLine({ status }: { status: VectorSearchStatus }) {
   );
 }
 
+/** Each ClickHouse replica of an index searches can read, and whether it has loaded the
+ *  graphs: searches use them only once every replica has. An answer with no replicas draws
+ *  nothing. */
+function ReplicaLines({ status }: { status: VectorSearchStatus }) {
+  const replicas = status.replicas ?? [];
+  if (replicas.length === 0) return null;
+  return (
+    <ul className="m-0 list-none space-y-0.5 p-0 text-xs text-text-muted" data-testid="vector-search-replicas">
+      {replicas.map((r) => (
+        <li key={r.replica} className="break-words">
+          Replica {r.replica}:{" "}
+          {r.warm ? (
+            <>
+              loaded
+              {parseChTime(r.warmed_at) && (
+                <>
+                  {" "}
+                  <ListTime time={r.warmed_at} />
+                </>
+              )}
+              {typeof r.warmup_seconds === "number" && `, ${fmtInt(Math.round(r.warmup_seconds))} s after a restart`}
+            </>
+          ) : (
+            "not loaded yet, searches use brute force"
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** What the status read answered: null while it is out, "absent" from a server that does
  *  not serve the operation, "failed" when it gave no answer. */
 type Read = VectorSearchStatus | "absent" | "failed" | null;
@@ -135,7 +166,8 @@ type Read = VectorSearchStatus | "absent" | "failed" | null;
 /** A namespace's document vector search method, in the settings dialog: brute force or an
  *  HNSW index, each with what it found and took in the benchmark, and what an index of
  *  this namespace costs. Under the state of a ready index, one line says what it is built
- *  of, when it was built and last verified, its parts and its dead rows. A pick sends
+ *  of, when it was built and last verified, its parts and its dead rows, and one line a
+ *  ClickHouse replica says whether it has loaded the graphs. A pick sends
  *  nothing; the index is built or removed from its own button, never by the dialog's
  *  saves. A namespace with no documents, a server that does not serve the operations and a
  *  caller who may not read the status show `empty`. */
@@ -253,6 +285,7 @@ export function NamespaceVectorSearchControl({
         {stateText(status)}
       </p>
       <IndexLine status={status} />
+      <ReplicaLines status={status} />
       {canSet && pending === "brute_force" && (
         <p className="m-0 text-sm">The index is removed. Searches use brute force within about 30 seconds.</p>
       )}

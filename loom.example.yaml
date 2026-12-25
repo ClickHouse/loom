@@ -61,9 +61,13 @@ settings:
   # names its own: two schemas never share one. [restart]
   # ch_telemetry_database: "loom_telemetry"
 
-  # The cluster `clusterAllReplicas` reads to find a stopped Loom process's queries on
-  # every node (`default` on ClickHouse Cloud). A server without it answers for itself;
-  # '' reads only the connected server. [restart]
+  # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
+  # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
+  # document vector index's graphs before a search reads them. A server without it
+  # answers for itself; '' reads only the connected server. A ClickHouse of more than
+  # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the
+  # server does not know the gate checks only the server each read reaches, and a
+  # cluster with a replica that does not answer leaves every graph cold. [restart]
   # ch_cluster: "default"
 
   # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
@@ -3650,25 +3654,29 @@ settings:
   # scan: a graph is built only for a namespace whose `method` row says `hnsw`. [live]
   # vector_method_default_memory: "codes_first"
 
-  # The default vector search method of a code branch's chunks, summaries and answers:
-  # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
-  # [live]
+  # The default vector search method of a code branch's chunks, file cards and cached
+  # answers: `exact`, `codes_first` (exact on a table without a codec) or `hnsw`. A code
+  # search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a graph
+  # is built only for a namespace whose `method` row says `hnsw`. [live]
   # vector_method_default_code: "codes_first"
 
-  # The default vector search method of conversations and session summaries: `exact` or
-  # `codes_first` (exact on a table without a codec). No search reads it. [live]
+  # The default vector search method of conversation turns and session summaries:
+  # `exact`, `codes_first` (exact on a table without a codec) or `hnsw`, read as the
+  # code default is. [live]
   # vector_method_default_conversations: "codes_first"
 
-  # The default vector search method of entities: `exact` or `codes_first` (exact on a
-  # table without a codec). No search reads it. [live]
+  # The default vector search method of entity vectors and entity summaries: `exact`,
+  # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default
+  # is. [live]
   # vector_method_default_entities: "codes_first"
 
-  # The default vector search method of tracker items: `exact` or `codes_first` (exact
-  # on a table without a codec). No search reads it. [live]
+  # The default vector search method of tracker items: `exact`, `codes_first` (exact on
+  # a table without a codec) or `hnsw`, read as the code default is. [live]
   # vector_method_default_tracker: "codes_first"
 
-  # The default vector search method of categories, query nodes and events: `exact` or
-  # `codes_first` (exact on a table without a codec). No search reads it. [live]
+  # The default vector search method of categories, query nodes and events: `exact`,
+  # `codes_first` (exact on a table without a codec) or `hnsw`, read as the code default
+  # is; query nodes and events are always scanned. [live]
   # vector_method_default_other: "codes_first"
 
   # The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which
@@ -3759,6 +3767,11 @@ settings:
   # more for its page is ranked by the scan; a filtered read asks for at most this many.
   # [live]
   # vector_index_candidate_ceiling: 1000
+
+  # Milliseconds a search's read of an HNSW graph may take, 100 to 5,000; a slower read
+  # is answered by the scan, and that namespace scans for 30 seconds in this process.
+  # [live]
+  # vector_index_read_timeout_ms: 1000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
   # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the

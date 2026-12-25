@@ -100,6 +100,10 @@ says what the request's literal did: `filter` when every hit holds `contains`, `
 the literal leg ran and one of its matches leads the answer, `none` when it ran and none
 leads, and `dropped` when it failed; it is absent when neither applied
 ([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)).
+Its `tier` is `cold` when a namespace's vector index was passed over for its scan because
+a ClickHouse replica had not loaded the index's graphs or a read of them was too slow,
+and absent otherwise
+([warm-up after a restart](../features/document-vector-search.md#warm-up-after-a-restart)).
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |

@@ -931,6 +931,9 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
             for t in n.targets
             if isinstance(t, ast.Name)
         }
+        # A closure reads the names its enclosing function binds; `ast.walk` visits the
+        # enclosing function first.
+        enclosing: dict[int, dict[str, ast.expr]] = {}
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
@@ -941,12 +944,18 @@ def _calls() -> list[tuple[str, str, str, str, str]]:
                 for n in ast.walk(inner)
             }
             locals_ = {
-                t.id: n.value
-                for n in ast.walk(fn)
-                if isinstance(n, ast.Assign)
-                for t in n.targets
-                if isinstance(t, ast.Name)
+                **enclosing.get(id(fn), {}),
+                **{
+                    t.id: n.value
+                    for n in ast.walk(fn)
+                    if isinstance(n, ast.Assign)
+                    for t in n.targets
+                    if isinstance(t, ast.Name)
+                },
             }
+            for inner in ast.walk(fn):
+                if inner is not fn and isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef):
+                    enclosing[id(inner)] = locals_
             for call in ast.walk(fn):
                 if id(call) in nested or not isinstance(call, ast.Call):
                     continue
@@ -1012,8 +1021,8 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     assert "_model_name(vec_embedder)," in leg.split("vector_shortlist_ids(", 1)[1]
     shapes = {
         "fetch_current_state_observation": "OVER (",
-        "fetch_entity_summaries": "LIMIT 1 BY",
-        "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
+        "entity_rows": "LIMIT 1 BY",
+        "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
         "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
         "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",

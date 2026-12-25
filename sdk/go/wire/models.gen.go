@@ -21013,6 +21013,14 @@ type ReplacesOut struct {
 	Live       *bool   `json:"live,omitempty"`
 }
 
+// ReplicaWarmth is a model used by Loom operations.
+type ReplicaWarmth struct {
+	Replica       string            `json:"replica"`
+	Warm          bool              `json:"warm"`
+	WarmedAt      Optional[string]  `json:"warmed_at,omitempty"`
+	WarmupSeconds Optional[float64] `json:"warmup_seconds,omitempty"`
+}
+
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals struct {
 	Repo      string                  `json:"repo"`
@@ -25595,6 +25603,7 @@ type VectorSearchSetOutput struct {
 	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
 	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
 	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	Replicas        *[]ReplicaWarmth                `json:"replicas,omitempty"`
 	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
 	Estimate        VectorSearchEstimate            `json:"estimate"`
 	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
@@ -25647,6 +25656,7 @@ type VectorSearchStatusOutput struct {
 	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
 	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
 	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	Replicas        *[]ReplicaWarmth                `json:"replicas,omitempty"`
 	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
 	Estimate        VectorSearchEstimate            `json:"estimate"`
 	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`

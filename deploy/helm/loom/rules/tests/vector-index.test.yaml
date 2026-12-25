@@ -127,6 +127,40 @@ tests:
       - eval_time: 50m
         alertname: LoomDocumentIndexCacheMisses
         exp_alerts: []
+  - name: a replica cold for 15 minutes fires once, an unread replica list fires, a warm-up that ends in time fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_vector_index_cold_scopes{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",replica="ch-0"}
+        values: 0x5 2x30
+      - series: loom_vector_index_cold_scopes{job="loom/loom.loom",instance="loom-workers-1:7",index="chunk_vectors",replica="ch-0"}
+        values: 0x5 2x30
+      - series: loom_vector_index_cold_scopes{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",replica="unread"}
+        values: 0x8 4x30
+      - series: loom_vector_index_cold_scopes{job="loom/loom.loom",instance="loom-workers-0:7",index="chunk_vectors",replica="ch-1"}
+        values: 1x10 0x25
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LoomVectorIndexCold
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LoomVectorIndexCold
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              replica: ch-0
+            exp_annotations:
+              summary: "ClickHouse replica ch-0 has not loaded 2 vector indexes for 15 minutes"
+              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              replica: unread
+            exp_annotations:
+              summary: "ClickHouse replica unread has not loaded 4 vector indexes for 15 minutes"
+              description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomvectorindexcold
   - name: a scope past the report share fires for its class and method, and resolves below it
     interval: 1m
     input_series:

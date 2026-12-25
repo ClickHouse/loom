@@ -268,6 +268,7 @@ CACHE_NAMES = frozenset(
         "transport.mcp_runs",
         "transport.mcp_startup_recalls",
         "upstream.reported_limits",
+        "vector.replicas",
     }
 )
 # The caches whose `maxsize` is a callable reading a setting of their own, so a

@@ -64713,6 +64713,8 @@ pub enum VectorSearchSetOutputReason {
     Held,
     #[serde(rename = "disabled")]
     Disabled,
+    #[serde(rename = "warming")]
+    Warming,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -64722,6 +64724,17 @@ pub enum VectorSearchSetOutputMemoryCountedBy {
     Observed,
     #[serde(rename = "block_capacity")]
     BlockCapacity,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReplicaWarmth {
+    pub replica: String,
+    pub warm: bool,
+    #[serde(default = "default_replica_warmth_warmed_at")]
+    pub warmed_at: Option<String>,
+    #[serde(default = "default_replica_warmth_warmup_seconds")]
+    pub warmup_seconds: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64881,6 +64894,8 @@ pub struct VectorSearchSetOutput {
     pub memory_bytes: Integer,
     #[serde(default = "default_vector_search_set_output_memory_counted_by")]
     pub memory_counted_by: VectorSearchSetOutputMemoryCountedBy,
+    #[serde(default = "default_vector_search_set_output_replicas")]
+    pub replicas: Vec<ReplicaWarmth>,
     #[serde(default = "default_vector_search_set_output_budget_limit")]
     pub budget_limit: String,
     pub estimate: VectorSearchEstimate,
@@ -65034,6 +65049,8 @@ pub enum VectorSearchStatusOutputReason {
     Held,
     #[serde(rename = "disabled")]
     Disabled,
+    #[serde(rename = "warming")]
+    Warming,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65150,6 +65167,8 @@ pub struct VectorSearchStatusOutput {
     pub memory_bytes: Integer,
     #[serde(default = "default_vector_search_status_output_memory_counted_by")]
     pub memory_counted_by: VectorSearchStatusOutputMemoryCountedBy,
+    #[serde(default = "default_vector_search_status_output_replicas")]
+    pub replicas: Vec<ReplicaWarmth>,
     #[serde(default = "default_vector_search_status_output_budget_limit")]
     pub budget_limit: String,
     pub estimate: VectorSearchEstimate,
@@ -130843,6 +130862,15 @@ fn default_vector_search_set_output_memory_bytes() -> Integer {
 fn default_vector_search_set_output_memory_counted_by() -> VectorSearchSetOutputMemoryCountedBy {
     serde_json::from_str("\"block_capacity\"").expect("schema default")
 }
+fn default_replica_warmth_warmed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_replica_warmth_warmup_seconds() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_replicas() -> Vec<ReplicaWarmth> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_vector_search_set_output_budget_limit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -130935,6 +130963,9 @@ fn default_vector_search_status_output_memory_bytes() -> Integer {
 fn default_vector_search_status_output_memory_counted_by() -> VectorSearchStatusOutputMemoryCountedBy
 {
     serde_json::from_str("\"block_capacity\"").expect("schema default")
+}
+fn default_vector_search_status_output_replicas() -> Vec<ReplicaWarmth> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_status_output_budget_limit() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -172,6 +172,9 @@ ADMITTED_PHASES: Final = frozenset({PHASE_MATERIALIZE, PHASE_VERIFY, PHASE_REPLA
 STAGING: Final = "staging"
 SERVING: Final = "serving"
 GRAPH: Final = "graph"
+# The key of a `build` row's `detail` that holds, per ClickHouse replica, when the build
+# last found the index's graphs loaded there (`server/core/vectors/index/warm.py`).
+WARM: Final = "warm"
 
 # Why an index is built again.
 RESET_ERASURE: Final = "erasure"
@@ -281,14 +284,23 @@ VERIFY_READ_SECONDS: Final = 60
 # The fewest candidates a search's read through an index asks for, whatever its page:
 # `vector_hnsw_rescore_multiplier` per row of the page sets the rest.
 CANDIDATE_FLOOR: Final = 60
-# The time limit of a search's candidate read.
-# not a setting: a search that passes it is answered by the scan.
-SEARCH_READ_SECONDS: Final = 1
+# The longest time limit a search's candidate read can have: the upper bound of
+# `vector_index_read_timeout_ms` (tests/unit/test_vector_index_warm.py checks that the
+# search hold covers the setting's bound).
+# not a setting: every wait for searches to leave an index is derived from it.
+SEARCH_READ_MAX_SECONDS: Final = 5
+# How much longer than ClickHouse's own limit this process waits for a search's
+# candidate read, so the server's timeout, not the client's, ends a slow read.
+# not a setting: a margin over the setting's limit.
+SEARCH_READ_MARGIN_SECONDS: Final = 0.25
 # How long after a state row stops vouching for an index a search may still read it:
 # the search's state can be one cache period old, and its candidate read runs its time
-# limit. A drop of partitions a search may trust waits this long after that row.
-# not a setting: the two bounds it is derived from give it.
-SEARCH_HOLD_SECONDS: Final = STATE_CACHE_SECONDS + SEARCH_READ_SECONDS
+# limit, at most the setting's bound and the margin. A drop of partitions a search may
+# trust waits this long after that row.
+# not a setting: the bounds it is derived from give it.
+SEARCH_HOLD_SECONDS: Final = (
+    STATE_CACHE_SECONDS + SEARCH_READ_MAX_SECONDS + SEARCH_READ_MARGIN_SECONDS
+)
 # How long a process ranks a namespace by brute force after a read of its index failed.
 # not a setting: it bounds the searches a broken index slows.
 INDEX_SKIP_SECONDS: Final = 30.0
@@ -329,6 +341,9 @@ SKIP_VERSION_RESOLVED: Final = "version_resolved"
 # The label removals the request does not hold leave too small a share of the
 # namespace's rows for the graph, or a read under them alone came back short.
 SKIP_PERMISSION: Final = "permission"
+# A replica has not loaded the graph since it started, or missed it in its cache since it
+# was loaded, or a read of the graph passed `vector_index_read_timeout_ms`.
+SKIP_COLD: Final = "cold"
 SKIP_REASONS: Final = (
     SKIP_BUILDING,
     SKIP_MERGING,
@@ -339,6 +354,7 @@ SKIP_REASONS: Final = (
     SKIP_FAILED,
     SKIP_VERSION_RESOLVED,
     SKIP_PERMISSION,
+    SKIP_COLD,
 )
 # The reasons an answer names in `degraded`: the others are how the method works.
 NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
@@ -351,6 +367,34 @@ _DUE_SKEW_MS: Final = 60_000
 # What a walk counts of the index rows of a range: how many, their distinct keys, and
 # the dead rows among them, whose source row is no longer live.
 COUNT_NAMES: Final = ("n", "keys", "dead")
+
+# Every insert into an index table or its staging table: the write waits for its rows,
+# and the graph is left to a merge.
+INDEX_INSERT_SETTINGS: Final[dict[str, Any]] = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "materialize_skip_indexes_on_insert": 0,
+}
+# Every read of a source table under `FINAL`: the row predicate stays after the collapse.
+SOURCE_SETTINGS: Final[dict[str, Any]] = {
+    "optimize_move_to_prewhere_if_final": 0,
+    "use_skip_indexes_if_final": 0,
+}
+
+
+def graph_read_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
+    """What a read through an index's graph of `count` candidates, its `LIMIT`, is sent
+    with: the candidates rescored from the table's own column, and ClickHouse's time
+    limit, past which it throws. ClickHouse reads no graph for a `LIMIT` above
+    `max_limit_for_vector_search_queries` and scans instead, without saying so: each
+    read allows its own."""
+    return {
+        "vector_search_with_rescoring": 1,
+        "hnsw_candidate_list_size_for_search": candidate_list,
+        "max_limit_for_vector_search_queries": count,
+        "max_execution_time": seconds,
+        "timeout_overflow_mode": "throw",
+    }
 
 
 def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
