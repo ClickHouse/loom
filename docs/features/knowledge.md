@@ -2838,9 +2838,10 @@ release that adds them.
   ([find an operation](live-queries.md#find-an-operation)). `description` is the first
   sentence of the card's or the item's; an item a namespace admin sees by name alone
   carries no description and no mode. An operation's hit also holds `probe_state`, what
-  its last golden-parameter probe found, and its `next` calls it through `live.query`. A
-  card, an item or an operation the reader is not shown is no hit, and is counted
-  nowhere. `ref` (`card:` and 24 hex digits) is the same for the card on every search,
+  its last golden-parameter probe found, and its `next` calls it through `live.query`,
+  for the `audience` the search named when it named one. A card, an item or an
+  operation the reader is not shown is no hit, and is counted nowhere. `ref` (`card:`
+  and 24 hex digits) is the same for the card on every search,
   and `exclude` takes it. `matched_by` is `key` for a card the question names exactly,
   else `meaning`, with `words` when its line holds a word of the question. `evidence` is
   `discovery`: a hit says where to look, not what is true.
@@ -3046,8 +3047,9 @@ names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
-that runs it, and a line of the catalogue index, so a `loom_search` for its name finds
-it. Each text is linted again at every read with the phrases and operation names in
+that runs it, which names the `audience` the read of the card named, and a line of the
+catalogue index, so a `loom_search` for its name finds it. Each text is linted again at
+every read with the phrases and operation names in
 force: a description or a parameter's description that a refusing finding holds is left
 out, and so is a parameter's default that holds one. The card and the line serve only to
 readers of its namespace; a card whose namespace grant cannot be verified is left out,
@@ -4202,8 +4204,8 @@ true`, sent alone, and resumes it with `paused: false`; a crawl source takes eit
 its current operator too. Beside another change of a source Loom syncs itself, `paused`
 is refused with 422 `BAD_CONFIG` and `reason: "paused_alone"`, or with the other
 change's own refusal when that change is also one set alone: 422 `VALIDATION_FAILED`
-`screening_alone` beside `secret_policy`, `secret_allow_patterns` or `exclude_authors`,
-and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
+`screening_alone` beside `secret_policy`, `secret_allow_patterns`, `exclude_authors` or
+`bot_threads`, and 422 `BAD_CONFIG` `card_alone` beside a card field, `reads_as_alone` beside
 `reads_as`, `discovery_alone` beside `discover_org_wide`, `recheck_alone` beside
 `recheck_after_s` and `rate_alone` beside `rate_budget`, except on a crawl source, which
 takes no `rate_budget` and answers 422 `BAD_CONFIG` `rate_budget` first. A pause is meant
@@ -9559,7 +9561,8 @@ With `purged`, `purge_cause` names what removed the document (`retention`,
 `store_deleted`, `rule`, `channel_change`, `optout`, `erasure`, as a speaker erasure
 purges a deleted transcript that held the person, `credential_revoked`, as a Slack
 source whose token stayed revoked purges its copies, or `excluded_author`, as a chat
-source removes a thread only authors it leaves out wrote), `purged_at` when it
+source removes a thread only authors it leaves out wrote, or one no person wrote in under
+its bot thread rule), `purged_at` when it
 was purged (when it was removed, while the purge is still to run), and `doc_id` the
 removed document. Restore answers it whether or not the purge has run yet,
 and before `not_found` when no row is left. A removal a legal hold deferred answers

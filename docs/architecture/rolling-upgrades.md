@@ -20245,8 +20245,68 @@ in ClickHouse as before.
      configured window. `tests/integration/test_memory_expiry.py` checks both
      orders of capture and policy changes.
 
-838. **A GitHub entry's pull request history comes from the repository its remote names**
-     (`415_pr_history_source_gate.sql`, no statement;
+838. **A chat source's bot thread rule** (`415_bot_thread_controls.sql`;
+     `source_controls.BOT_THREADS_MIGRATION`): the migration adds `bot_threads_exclude`,
+     `bot_threads_keep_channels` and `bot_threads_keep_authors` to
+     `loom.knowledge_source_controls`, off and empty by default, which N-1 reads past, since
+     its statements name their columns. N writes the rule only once `machines.fleet_at`
+     says every live process runs the migration: before that a `knowledge.source.update`
+     with `bot_threads` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on N,
+     and N-1 names the field in `ignored_args` and stores nothing. N's sync applies a
+     stored rule only while `machines.fleet_at_cached` holds, so while N-1 serves, N copies
+     every thread as N-1 does and the two builds never take turns removing and writing
+     one. N-1 carries no column of the table: each controls row N-1 writes (an update of
+     the source's controls, or a retention or store check change applied) leaves the three
+     to their defaults, which turns the rule off, as rule 613 resets `exclude_authors`;
+     after a rollback and a roll forward an admin sets the rule again. A stored copy N
+     removes under the rule has the cause `excluded_author`, which N-1 knows, with the
+     rule id `bot_thread`; N-1's hold release finds no such entry in the source's
+     `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
+     removes it again, and N's release answers `keep` for such a record until
+     `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
+     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out` or
+     `sync.bot_threads_forgotten`, which clients read as absent and 0. N-1 keeps N's
+     `slack_bot_threads_lists` key and `slack_bot_threads_left_out` map as it keeps any
+     sync state key it does not read (under the Postgres authority it writes the map's
+     entries into the head's `detail`, and N's next write moves them back to
+     `loom.cursor_entries`). An archive import job N counted under the skip reason
+     `bot_thread` shows that code as sent on N-1's dashboard and command line, which have
+     no words for it. A rollback leaves the columns. `tests/unit/test_chat_bot_threads.py`
+     checks the gate on the write and on the sync; the mixed-version gate does not check
+     this rule.
+
+839. **A catalogue card's call of a live operation names the audience its read named** (no
+     migration; no wire field added or removed; no stored form). On a live source's card,
+     N gives each operation's example call the `audience` the request named
+     (`knowledge.catalog`, and `knowledge.get` of the card's `catalog://` address), and so
+     does the call a composite read's card renders. N's search under an audience that
+     narrows the read serves the hit of each operation the card lists, those the audience
+     may call, with that call as its `next`. N-1 names no audience in either call and
+     serves no operation hit under such an audience. While both builds serve, the same
+     search under an audience lists operation hits from N and none from N-1, and a call
+     taken from a card N-1 served reads for the caller alone. A page of such a search that
+     N parked with an operation hit is read on N-1 with that hit counted in
+     `withheld.changed_since_page`, as a card no longer shown. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
+     `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+840. **A grant carries an expiry and a reason** (`416_grant_expiry.sql` and Postgres
+     migration `165_grant_expiry.sql` add `expires_at` and `reason` to
+     `loom.namespace_grants`; wire change: `grants.create` and `grants.invite` take both and
+     answer the grant's `expires_at`, and `grants.list` answers both). N ends a grant at its
+     expiry in every read that decides liveness (`UNENDED_GRANT` in
+     `server/core/grant_sql.py`), and every writer of a grant row names both columns. N-1
+     reads no expiry, so a grant would admit on N-1 past it, and N-1's rewrites of a row (a
+     member's request, an approval, a revoke) leave both columns out, which would make a
+     grant that ends last. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process serves on migration 416. A grant written with no expiry admits on N
+     as on N-1. A rollback is the full stop's restore. No gate holds the rollout.
+     `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+841. **A GitHub entry's pull request history comes from the repository its remote names**
+     (`418_pr_history_source_gate.sql`, no statement;
      `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
      issues and review comments from the repository the entry is named after, so an entry
      named `org/app` over the remote `fork/app` holds `org/app`'s. Before N reads such an

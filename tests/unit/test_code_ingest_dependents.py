@@ -698,6 +698,7 @@ async def test_edges_only_keeps_unchanged_edges_and_retires_the_stale_miss() -> 
             "from_qualified_name": "g",
             "to_qualified_name": "f",
             "confidence": 1.0,
+            "site_ranges": [(_SRC.rindex(b"f()"), _SRC.rindex(b"f()") + 3)],
             "indexed_commit": "a" * 40,
             "created_at": None,
         }
@@ -751,6 +752,7 @@ async def test_edges_only_refreshes_a_stale_verdict_under_the_same_site_key() ->
             "from_qualified_name": "g",
             "to_qualified_name": "f",
             "confidence": 1.0,
+            "site_ranges": [(_SRC.rindex(b"f()"), _SRC.rindex(b"f()") + 3)],
             "indexed_commit": "a" * 40,
             "created_at": None,
         }
@@ -791,7 +793,13 @@ async def test_edges_only_refreshes_a_stale_verdict_under_the_same_site_key() ->
 
     # same verdict as stored -> nothing written for the site
     repo2 = _IngestRepo(existing_edges=existing, table=two)
-    current = dict(stale, disposition="ambiguous", candidates=2)
+    current = dict(
+        stale,
+        disposition="ambiguous",
+        candidates=2,
+        call_text="h",
+        site_ranges=[(_SRC.index(b"h()"), _SRC.index(b"h()") + 3)],
+    )
 
     async def misses2(*_):
         return [current]

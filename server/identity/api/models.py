@@ -23,7 +23,7 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
-from server.identity.api.models_grants import FieldClassName
+from server.identity.api.models_grants import FieldClassName, GrantExpiry, GrantReason
 from server.identity.api.models_labels import (
     DeclassifyReviewField,
     DeclassifyRoleField,
@@ -1081,6 +1081,10 @@ class _SnapshotGrantRow(BaseModel):
     field_classes: list[FieldClassName] = Field(
         default_factory=list, max_length=MAX_GRANT_CLASSES, fail_fast=True
     )
+    # When the grant ends (UTC); None when it never ends. A restore keeps it.
+    expires_at: GrantExpiry = None
+    # Why the grant was given ("" for none). A restore keeps it.
+    reason: GrantReason = ""
 
 
 class _SnapshotAuditRow(BaseModel):
@@ -1174,8 +1178,9 @@ class NamespaceRestoreOutput(BaseModel):
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
     # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
-    # replay, the counts its first restore recorded.
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
+    # `grants_expired`, its grants past their expiry left out; on a replay, the counts its
+    # first restore recorded.
     counts: dict[str, int]
 
 

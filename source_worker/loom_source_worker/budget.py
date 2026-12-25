@@ -4,9 +4,10 @@ A step is one call of the reader: a page of its listing, a fetch, or a removal o
 check. A server that serves budget reservations lists `FEATURE` in its claim's
 `server_features` and answers the turn's exchanges with the share it may spend: `rps`
 upstream calls a second until `ends_in_s` after the answer, and `paused_for_s` when the
-upstream asked every caller of the credential to wait. The pacer counts each step as one
-call, however many requests it sends the upstream: most send one, and a step that sends
-more sends the rest at the reader's own pace
+upstream asked every caller of the credential to wait. A reader that sends a step's
+upstream calls one at a time (`sync_types.CallsPerStep`) waits for a step before each
+call after the first, so the pacer counts every call it sends; any other step counts as
+one call, and sends the rest at the reader's own pace
 (docs/architecture/upstream-budgets.md#remote-holders). It reads those times on its own
 clock when the answer arrives, spaces the reader's steps `1 / rps` apart, never steps
 past the share's end without a renewal, and renews at a random point between RENEW_LOW
