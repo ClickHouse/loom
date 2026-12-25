@@ -1065,6 +1065,7 @@ def test_a_record_keeps_the_text_read_from_its_own_row(search_state, monkeypatch
         source="record",
         source_resource_id="r1",
         memory_type="record",
+        source_class="",  # a record hit names no class
     )
     search_state.hits_by_ns["ns"] = [record]
     out = _search(top_k=1, bodies="unit", render="reader")
