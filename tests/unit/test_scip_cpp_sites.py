@@ -225,6 +225,8 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         "template<class T> struct Outer{Outer(){} struct Inner{Inner(){}};};",
         "void nested(){auto p=sample::make_shared<Outer<int>::Inner>();}",
         "void missing(){auto p=sample::make_shared<Outer<int>::Inner>();}",
+        "struct Plain{struct Item{Item(){}};};",
+        "void qualified(){auto p=sample::make_shared<Plain::Item>();}",
     ]
 
     def occurrence(line, name, descriptor, definition=False):
@@ -240,6 +242,11 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         occurrence(line, "Outer", "Outer#")
         occurrence(line, "make_shared", "sample/make_shared(7b6d47e17887cd24).")
     occurrence(4, "Inner", "Outer#Inner#")
+    occurrence(6, "Item", "Plain#Item#Item(aaa67893).", True)
+    occurrence(7, "qualified", "qualified(49f6e7a06ebc5aa8).", True)
+    occurrence(7, "Plain", "Plain#")
+    occurrence(7, "Item", "Plain#Item#")
+    occurrence(7, "make_shared", "sample/make_shared(7b6d47e17887cd24).")
     for line, name in [(1, "real"), (2, "save")]:
         occurrence(line, name, name + "(49f6e7a06ebc5aa8).", True)
         occurrence(line, "Widget", "Widget#")
@@ -259,3 +266,7 @@ def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
         for e in edges
         if "Outer" in e["to_qualified_name"]
     ] == [("nested", "Outer::Inner::Inner")]
+    assert [e["to_qualified_name"] for e in edges if "Plain" in e["to_qualified_name"]] == [
+        "Plain::Item::Item"
+    ]
+    assert result["stats"]["factory_ctor_edges"] == 3

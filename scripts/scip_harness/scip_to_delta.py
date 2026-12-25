@@ -1780,17 +1780,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
     type_refs: list[tuple[int, int, str]] = []  # TypeScript only
     # TypeScript only: (edge kind, line, column, symbol)
     held_refs: list[tuple[str, int, int, str]] = []
-    # (line, column, class qname) under a factory; the column picks the function the
-    # call is in when several start on its line
-    factory_refs: list[tuple[int, int, str]] = []
+    # A qualified type can have several occurrences for one factory invocation.
+    factory_refs: dict[tuple[int, int], str] = {}
     factory_types: dict[tuple[int, int], str | None] = {}
     seen_defs: set[str] = set()
+    scan_factories = run.is_cxx and (bool(ctors) or not run.ctors_complete)
     factory_lines = (
-        _factory_columns(lines, getattr(doc, "position_encoding", 0))
-        if run.is_cxx and (ctors or not run.ctors_complete)
-        else lines
+        _factory_columns(lines, getattr(doc, "position_encoding", 0)) if scan_factories else lines
     )
-    factory_ends = _factory_ends(doc, factory_lines, bool(ctors) or not run.ctors_complete)
+    factory_ends = _factory_ends(doc, factory_lines, scan_factories)
     for occ in doc.occurrences:
         parsed = _parse_symbol(occ.symbol)
         if parsed is None:
@@ -1798,26 +1796,23 @@ def _convert_document(doc, run: _Run) -> dict | None:
         qname, kind, sig = parsed
         line = _line_of(occ.range)
         if (
-            kind == "class"
+            scan_factories
+            and kind == "class"
             and not occ.symbol_roles & 0x1
             and occ.symbol.rstrip().endswith("#")
-            and (qname in ctors or not run.ctors_complete or (run.is_cxx and ctors))
         ):
-            if run.is_cxx:
-                key = (line, _col_of(occ.range))
-                if factory_types.setdefault(key, qname) != qname:
-                    factory_types[key] = None
+            key = (line, _col_of(occ.range))
+            if factory_types.setdefault(key, qname) != qname:
+                factory_types[key] = None
             if factory_match := _factory_type_ref(factory_lines, occ.range):
-                # `std::make_shared<T>(...)`: the type token is the only trace
-                # of the construction in this TU — a call to T's constructor
-                # The type can have template arguments itself. Bind the factory token.
-                factory_refs.append((line, factory_match.start(), qname))
+                # Start at the factory token even when the type is itself a template.
+                factory_refs[line, factory_match.start()] = qname
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
                 factory = _factory_type_ref_span(factory_lines, occ.range, factory_ends)
                 if factory is not None:
-                    factory_refs.append((factory[0] + 1, factory[1] - 1, qname))
+                    factory_refs[factory[0] + 1, factory[1] - 1] = qname
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
             all_defs.append((line, _col_of(occ.range)))
             if occ.symbol in seen_defs:
@@ -1961,7 +1956,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # no arity), so a class with several constructors gets one edge per
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
-    for line, col, cls in factory_refs:
+    for (line, col), cls in factory_refs.items():
         if cpp_sites is not None:
             # A qualifier can have its own compiler occurrence and constructor.
             target = cpp_sites.factory_type(line, col)
