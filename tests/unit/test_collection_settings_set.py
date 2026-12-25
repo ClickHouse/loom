@@ -232,21 +232,35 @@ async def test_a_person_grouping_change_waits_for_the_fleet_and_is_audited(
 @pytest.fixture
 def label_settings(store: Store, monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], bool]:
     """The org's stored `label_person_writes` by (org, namespace), which `put_settings`
-    changes as the real one does, under the account lock: a value already stored writes
-    nothing."""
+    writes under the account lock once every live build reads label settings."""
     from server.auth import namespace_labels
+    from server.core import label_scope
+    from server.identity.app import label_settings as settings_app
 
     held: dict[tuple[str, str], bool] = {}
 
-    async def put_settings(org: str, ns: str, *, set_by: str = "", **changes: Any) -> bool:
-        assert store.held and set(changes) == {"label_person_writes"}
-        value = bool(changes["label_person_writes"])
-        if held.get((org, ns), False) == value:
-            return False
-        held[(org, ns)] = value
-        return True
+    async def stored_settings(org: str, ns: str) -> namespace_labels.NamespaceLabelFacts:
+        return namespace_labels.NamespaceLabelFacts(label_person_writes=held.get((org, ns), False))
 
+    async def put_settings(
+        org: str, ns: str, new: namespace_labels.NamespaceLabelFacts, *, set_by: str = ""
+    ) -> None:
+        assert store.held
+        held[(org, ns)] = new.label_person_writes
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration in (
+            namespace_lifecycle.LIFECYCLE_MIGRATION,
+            label_scope.LABEL_READER_MIGRATION,
+        )
+
+    async def emit(event: str, **kw: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(namespace_labels, "stored_settings", stored_settings)
     monkeypatch.setattr(namespace_labels, "put_settings", put_settings)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(settings_app.audit, "emit", emit)
     return held
 
 

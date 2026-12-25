@@ -77,6 +77,7 @@ WithheldReason = Literal[
     "acl_stale",
     "audience",
     "label",
+    "labelled_namespace",
     "changed_since_page",
     "unplaceable",
     "recheck_unavailable",
@@ -184,6 +185,7 @@ _WITHHELD_WORDS: Final = {
     "acl_stale": "with a stale access list",
     "audience": "not readable by the audience",
     "label": "labelled for other readers",
+    "labelled_namespace": "namespaces labelled for other readers",
     "changed_since_page": "changed since the page was made",
     "unplaceable": "outside their source's scope",
     "recheck_unavailable": "whose access could not be rechecked live",
@@ -194,7 +196,11 @@ _TRIMMED_WORDS: Final = {
     "no_created_at": "without a creation date",
     "archived": "archived",
 }
-_ONE_WORDS: Final = {"unverified_copy": "unverified copy", "stale_copy": "stale copy"}
+_ONE_WORDS: Final = {
+    "unverified_copy": "unverified copy",
+    "stale_copy": "stale copy",
+    "labelled_namespace": "namespace labelled for other readers",
+}
 # The lead of each source note's clause; the names and their links follow.
 NOTE_WORDS: Final[dict[NoteReason, str]] = {
     "source_withheld": "Withheld until an admin acknowledges what the source exposes",
@@ -591,7 +597,8 @@ def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
 
 
 def coverage_withhold(cov: Coverage, reason: WithheldReason, n: int) -> None:
-    """Count `n` items withheld for `reason`; a count below one changes nothing."""
+    """Count `n` withheld for `reason`: items, but namespaces under `labelled_namespace`;
+    a count below one changes nothing."""
     if n > 0:
         cov.withheld[reason] = cov.withheld.get(reason, 0) + n
 

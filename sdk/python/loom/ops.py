@@ -8758,9 +8758,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "dry_run": "",
         "facet_person_grouping": "",
         "label_person_writes": "label_person_writes",
+        "working_for": "",
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
@@ -8778,6 +8782,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "classification": "classification",
         "clean_up_auto": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -8788,6 +8795,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "memory_protection": "memory_protection",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
+        "working_for": "",
     },
     "namespace.list_mine": {
         "include_review_counts": "",
@@ -9522,7 +9530,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_erasure_export": "erasure.export",
     "loom_erasure_list": "erasure.list",
     "loom_erasure_request": "erasure.request",
-    "loom_erasure_speaker_preview": "erasure.speaker_preview",
     "loom_erasure_suppressions_list": "erasure.suppressions_list",
     "loom_experiment_record": "experiment.record",
     "loom_extraction_policy_get": "extraction_policy.get",
@@ -16219,6 +16226,7 @@ class CollectionEntry(TypedDict, total=False):
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -16226,6 +16234,17 @@ class OptOutEntryOut(TypedDict, total=False):
 
     hint: Required[str]
     added_at: Required[str]  # date-time as ISO-8601 text
+
+
+class LabelSettingsOut(TypedDict, total=False):
+    "The namespace's label settings, as the caller may read them."
+
+    default_label: NotRequired[list[str]]
+    default_label_hidden: NotRequired[int]
+    working_for: NotRequired[list[str]]
+    declassify_role: NotRequired[str]
+    label_person_writes: NotRequired[bool]
+    declassify_review: NotRequired[bool]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -16263,7 +16282,11 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -16279,7 +16302,11 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -16290,6 +16317,8 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
     label_person_writes: NotRequired[Optional[bool]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -16300,6 +16329,20 @@ class AttributionPreview(TypedDict, total=False):
     mirrored: NotRequired[bool]
     added: NotRequired[int]
     removed: NotRequired[int]
+    preview_sha256: NotRequired[str]
+
+
+class LabelPreview(TypedDict, total=False):
+    "What a change of the default label or of the bots it works for does to who reads."
+
+    grant_holders: Required[int]
+    persons_judged: Required[int]
+    persons_losing: Required[int]
+    groups_losing: Required[int]
+    rows_withheld: NotRequired[int]
+    admins_losing: NotRequired[list[str]]
+    admins_losing_total: NotRequired[int]
+    caller_keeps: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -19879,6 +19922,7 @@ class ErasureListOutput(TypedDict, total=False):
     rows: Required[list["ErasureListRow"]]
     next_cursor: NotRequired[Optional[str]]
     truncated: NotRequired[bool]
+    user_erasure_sentence: NotRequired[Optional[str]]
 
 
 class ErasureListRow(TypedDict, total=False):
@@ -20351,6 +20395,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     reached_namespaces: NotRequired[Optional[list[str]]]
     outside_left: NotRequired[Optional[int]]
     outside_line: NotRequired[Optional[str]]
+    user_erasure_sentence: NotRequired[Optional[str]]
 
 
 class SourceWithoutReader(TypedDict, total=False):
@@ -26367,6 +26412,7 @@ class KnowledgeReportDetail(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
+    target_discussion: NotRequired[Literal["", "meeting", "chat", "page"]]
     target_changed: NotRequired[bool]
     problem: Required[str]
     suggested_correction: NotRequired[str]
@@ -26489,6 +26535,7 @@ class KnowledgeReport(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
     remove_what: NotRequired[str]
     resolution_action: NotRequired[Optional["ResolutionActionWire"]]
+    target_discussion: NotRequired[Literal["", "meeting", "chat", "page"]]
 
 
 class KnowledgeReportTarget(TypedDict, total=False):
@@ -26508,7 +26555,7 @@ class KnowledgeReportTarget(TypedDict, total=False):
 
 
 class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
-    "Ask this namespace's admins to remove a meeting or thread, or your words in it. Your"
+    "Ask this namespace's admins to remove a meeting, a thread (a chat, issue, change"
 
     org: Required[str]
     namespace: Required[str]
@@ -26518,14 +26565,14 @@ class KnowledgeReportsRequestRemovalInput(TypedDict, total=False):
 
 
 class RemovalTarget(TypedDict, total=False):
-    "The meeting transcript, chat thread or discussion decision a removal request is"
+    "The meeting transcript, chat, issue, change request or email thread, page, or"
 
     source_uri: NotRequired[str]
     memory_id: NotRequired[str]
 
 
 class KnowledgeReportsRequestRemovalBody(TypedDict, total=False):
-    "Ask this namespace's admins to remove a meeting or thread, or your words in it. Your"
+    "Ask this namespace's admins to remove a meeting, a thread (a chat, issue, change"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -40117,6 +40164,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -40818,7 +40866,11 @@ class NamespaceRegisterInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -40916,7 +40968,11 @@ class NamespaceRegisterBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -40931,6 +40987,8 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     label_person_writes: NotRequired[Optional[bool]]
 
 

@@ -101,7 +101,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "copy_rule_runs": (
             "unlabelled",
             "copies a rule's source rows, read in the source namespace and never in its "
-            "derived shadow, into the rule's namespace with no label",
+            "derived shadow, into the rule's namespace with no label; a source with a default "
+            "label stands restricted and is not read",
         ),
         "keeper_sweep": ("no_content", _SWEEP),
         "org_directory_sync": ("no_content", _DIRECTORY),

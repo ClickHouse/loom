@@ -305,6 +305,9 @@ def _label_settings_export(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> 
         ddl("memory"),
         ddl("documents"),
         ddl("memory_refusals"),
+        # What the refusal of a deletion a legal hold kept back, or of a copy a person
+        # erasure left unjudged, reads.
+        *(ddl(t) for t in ("document_removals", "erasure_hold_waits", "speaker_outside_rows")),
         *rows,
     ]
 

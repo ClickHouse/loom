@@ -19,6 +19,7 @@ import {
   type SettingField,
   type SettingValues,
 } from "./fields";
+import { LabelSettingsPanel } from "./LabelSettingsPanel";
 import type { SettingsSubject } from "./tabs";
 
 export interface FieldControlProps {
@@ -66,6 +67,8 @@ export function FieldControl(props: FieldControlProps) {
     case "allow_deny":
     case "on_off":
       return <ChoiceControl {...props} />;
+    case "labels":
+      return <LabelSettingsPanel {...props} />;
   }
 }
 

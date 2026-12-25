@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import replace
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.background import create_deferred_task
 from server.knowledge.app.hit_documents import any_rolling, stored_at
@@ -77,6 +77,9 @@ from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
+if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
+
 logger = logging.getLogger(__name__)
 
 
@@ -105,11 +108,12 @@ def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
 
 
 async def _fast_precedent(
-    search_input: Any, precedent_key: str, precedent_shape: str, settings: Any
+    run: _AskRun, precedent_key: str, precedent_shape: str
 ) -> MemoryAskResult | None:
-    """The stored answer for this question+shape when nothing it read has
-    moved since; None sends the ask on to retrieval."""
-    _settings = settings
+    """The stored answer for this question+shape when nothing it read, in the namespaces
+    the key read (`run.precedent_scopes`) or the window's, has moved since; None sends
+    the ask on to retrieval."""
+    search_input, _settings = run.search_input, run.settings
     # Fast precedent path: when no plane this namespace reads
     # has been written since the stored answer's window was retrieved, the
     # window IS that window and retrieval is skipped. Misses fall through to
@@ -123,6 +127,7 @@ async def _fast_precedent(
             namespace=getattr(search_input, "namespace", "") or "",
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
+            targets=sorted(run.precedent_scopes or ()),
         )
         if _prior is not None:
             return MemoryAskResult(
@@ -476,6 +481,7 @@ async def ask(
     gh_items_fallback: bool | None = None,
     precedent_key: str = "",
     precedent_shape: str = "",
+    precedent_scopes: Mapping[str, LabelScope] | None = None,
     scratchpad: str = "",
     world_knowledge: str | None = None,
     recent_messages: list[dict[str, Any]] | None = None,
@@ -513,7 +519,8 @@ async def ask(
     this ask. Right before synthesis the stored answer for that key is
     served, without an LLM call, if the synthesis window is byte-identical
     to the evidence it was written from; after a fresh answer that cites,
-    the answer is stored as the new precedent."""
+    the answer is stored as the new precedent, unless its window holds a row that
+    `precedent_scopes`, the label scopes the key was hashed from, leave out."""
     if prepared_knowledge is None:
         prepared_knowledge = await prepare_knowledge(
             search_input, question or search_input.query, enabled=knowledge
@@ -552,9 +559,8 @@ async def ask(
                 set_window=set_window,
                 settings=_settings,
             )
-            _prior_result = await _fast_precedent(
-                run.search_input, precedent_key, precedent_shape, _settings
-            )
+            run.precedent_scopes = precedent_scopes
+            _prior_result = await _fast_precedent(run, precedent_key, precedent_shape)
             if _prior_result is not None:
                 return _prior_result
             inference_note, temporal_derive, chain_note = await _fill_pool(

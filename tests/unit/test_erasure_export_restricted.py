@@ -156,28 +156,38 @@ async def test_a_subject_export_leaves_out_a_repository_an_org_admins_reach_does
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("signed_in", "scope_type", "scope_value"),
+    ("caller", "scope_type", "scope_value", "left_out"),
     [
-        (True, "user_id", "u1"),
-        (True, "namespace_list", f'["{STD}", "payroll"]'),
-        (True, "namespace", "-"),
-        (False, "user_id", "u1"),
-        (False, "namespace_list", f'["{STD}", "payroll"]'),
-        (False, "namespace", "payroll"),
-        (False, "namespace", "-"),
+        ("stranger", "user_id", "u1", True),
+        ("stranger", "namespace_list", f'["{STD}", "payroll"]', True),
+        ("stranger", "namespace", "-", True),
+        ("holder", "user_id", "u1", False),
+        ("holder", "namespace_list", f'["{STD}", "payroll"]', False),
+        ("off", "user_id", "u1", False),
+        ("off", "namespace_list", f'["{STD}", "payroll"]', False),
+        ("off", "namespace", "payroll", False),
+        ("off", "namespace", "-", False),
     ],
 )
-async def test_an_export_leaves_out_a_namespace_with_a_default_label(
-    signed_in: bool, scope_type: str, scope_value: str, exports, monkeypatch
+async def test_an_export_leaves_out_a_namespace_whose_label_the_caller_does_not_hold(
+    caller: str, scope_type: str, scope_value: str, left_out: bool, exports, monkeypatch
 ) -> None:
-    """The gate refuses a namespace whose settings carry a default label to every caller,
-    and only a namespace export signed in names it to the gate: every other export, and
-    every export with auth off, leaves its rows out by name."""
-    from server.auth import namespace_labels
+    """The gate refuses a namespace whose default label the request does not hold, and an
+    export leaves its rows out by name for such a caller: an org admin who does not read
+    `hr`, which the label names. One who reads it, and every export with auth off, which
+    reads every namespace, carries them."""
+    from server.auth import authz, namespace_labels
     from server.core import grant_cache
 
     async def load(org: str) -> namespace_labels._OrgState:
         return namespace_labels._state_of([{"namespace": "payroll", "default_label": ["hr"]}])
+
+    real = authz.claims_reach
+
+    async def claims_reach(auth, org: str, namespace: str, *a):
+        if namespace == "hr":
+            return caller == "holder"
+        return await real(auth, org, namespace, *a)
 
     hidden: list[tuple[str, ...]] = []
 
@@ -189,15 +199,16 @@ async def test_an_export_leaves_out_a_namespace_with_a_default_label(
 
     grant_cache.clear()
     monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
     monkeypatch.setattr(h, "_export_memory", _mem)
-    set_current_auth(_admin("*", role=Role.ORG_ADMIN) if signed_in else None)
+    set_current_auth(None if caller == "off" else _admin("*", role=Role.ORG_ADMIN))
     out = await h.handle_erasure_export(
         ErasureExportInput(
             org=ORG, scope_type=scope_type, scope_value=scope_value, requester="ops@x"
         )
     )
-    assert "payroll" in hidden[0]
-    assert "SECRET" not in str(out.memory.rows)
+    assert ("payroll" in hidden[0]) is left_out
+    assert ("SECRET" in str(out.memory.rows)) is not left_out
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

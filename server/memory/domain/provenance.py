@@ -26,10 +26,10 @@ otherwise dropped before the row.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Final, Literal, NamedTuple, TypeGuard, get_args
+from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
 from server.core.ifc import copied_class
@@ -86,6 +86,11 @@ def strictest_of(own: str, *others: str) -> str:
 # every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,
 # such as `okf:type:<type>` and `okf:verified_by:<actor>`.
 OKF_TRACE_PREFIX: Final = "okf:"
+
+# A source some stored chunks carry from an evidence import of a chunk sent with none;
+# `memory.import_evidence` stores `okf:import` there (`okf_evidence.imported_trace`). It is
+# no `okf:` mark (`is_okf_trace`), but the chunk it names was imported.
+OKF_IMPORT_SOURCE: Final = "okf-import"
 
 # source_trace conventions already in the data → class.
 _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
@@ -346,6 +351,8 @@ def class_from_trace(source_trace: str) -> str:
     trace of a bounded correction is read behind its `amend:` prefix, and that of a
     set-aside version (a moved set-aside decision's) behind memory.set_aside's."""
     s = trace_body(source_trace).strip().removeprefix(AMEND_TRACE).strip()
+    if s == OKF_IMPORT_SOURCE:
+        return "imported"
     for prefix, cls in _TRACE_PREFIXES:
         if s.startswith(prefix):
             return cls
@@ -401,3 +408,18 @@ def repo_from_tags(tags: Iterable[str]) -> str:
         if text.startswith(REPO_TAG_PREFIX) and len(text) > len(REPO_TAG_PREFIX):
             return text[len(REPO_TAG_PREFIX) :]
     return ""
+
+
+def chunk_class(*chunks: Mapping[str, Any]) -> str:
+    """The class the text of verbatim chunks is served under, each chunk a row of a chunk
+    statement: the strictest (`copied_of`) of the classes its parent key's live rows store
+    (`parent_classes`), since a chunk is cut from a memory's value or from the messages its
+    memories were extracted from, and of the class its own trace (`source_url`) implies
+    (`class_from_trace`, such as an OKF import's `okf:<file>`); a trace that implies none
+    adds none. `imported` when the read found no live row of a chunk's parent, so a chunk
+    no readable memory stands behind is fenced as copied text."""
+    parents = [list(c.get("parent_classes") or ()) for c in chunks]
+    if not parents or not all(parents):
+        return "imported"
+    traced = [t for c in chunks if (t := class_from_trace(str(c.get("source_url") or "")))]
+    return copied_of(*(stored for classes in parents for stored in classes), *traced)

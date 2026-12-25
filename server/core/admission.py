@@ -29,11 +29,13 @@ log = logging.getLogger(__name__)
 
 MIB = 1024 * 1024
 # A parsed JSON body holds the cached wire bytes, the Python objects and the validated
-# model at once. Measured with tracemalloc (tests/unit/test_admission.py): about 6x the wire
-# for 200-byte values and over 100x for a list of empty models, which cost up to about 270
-# bytes per JSON value beyond 3x the wire.
+# model at once. Measured with tracemalloc (tests/unit/test_admission.py): about 7x the wire
+# for a memory.import of 200-byte values and over 100x for a list of empty models. Of the
+# shapes measured, a memory.bulk_set of 1,000 short entries costs the most per JSON value,
+# about 380 bytes beyond 3x the wire: each entry's model holds every field it declares,
+# sent or not. 440 reserves about 15% more than that body holds.
 JSON_BYTE_FACTOR = 3  # not a setting: measured
-JSON_VALUE_BYTES = 320  # not a setting: measured
+JSON_VALUE_BYTES = 440  # not a setting: measured
 # An upload's peak memory over its size against a ClickHouse server, measured on the
 # process's resident high-water mark (tests/integration/test_upload_peak_memory.py): the
 # bytes read and the copy that holds them, then the ClickHouse client's block and its

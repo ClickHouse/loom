@@ -37,7 +37,7 @@ from server.core.set_ids import pg_int64
 
 # The migration that adds the columns and the label state tables
 # (schemas/migrations/350_label_state.sql). A default label is written only once every live
-# build reads it: this build's gate refuses a namespace that has one to every caller.
+# build reads it (`namespace_labels.filter_reach`).
 LABEL_READER_MIGRATION: Final = 350
 # The migration that records which namespaces each run read (schemas/migrations/373_run_reads.sql),
 # and the label-write gate: reads are recorded, and a write is labelled from them, only once

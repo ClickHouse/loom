@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from server.core import lease_writes
-from server.core.ch import write_limit_s
+from server.core.ch import write_attempts, write_limit_s
 from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
@@ -50,6 +50,16 @@ async def checked_write(
 
     A failed send retains its Keeper holders until all admitted inserts expire;
     an old process cannot send an insert after another holder starts its check.
+    A write that fails having started no attempt, or with every attempt it started
+    known to have written nothing (`ch.write_attempts`), has no insert that can still
+    land, and releases them at once: an attempt that ended at the driver's read of the
+    column types sent no batch, and one whose batch ClickHouse refused before the
+    statement ran wrote none of it. The count is read when the block fails, so it holds
+    for a block that awaits each statement it sends and starts no task, as this one
+    does: the fence's own send (`refusals.record_clickhouse`) and the one caller's body
+    (`insert_memory_versions`), one insert each. It sees the sends of the client and its
+    driver alone, so nothing between Loom and ClickHouse may send a request again by
+    itself.
     An expected head no row writes is a guard: fenced and checked, not written.
     """
     keys = {identity_key(r) for r in rows}
@@ -104,7 +114,14 @@ async def checked_write(
         with traced("memory.write.refusals"):
             await refusals.check_clickhouse(ch, rows)
         mark(True)
-        if refuse_values:
-            await refusals.record_clickhouse(ch, rows)
-        yield
+        with write_attempts() as attempts:
+            try:
+                if refuse_values:
+                    await refusals.record_clickhouse(ch, rows)
+                yield
+            except BaseException:
+                # Per attempt, read once the body failed: see the docstring.
+                if attempts.none_may_land():
+                    mark(False)
+                raise
         mark(False)
