@@ -21113,6 +21113,30 @@ in ClickHouse as before.
      needs no step. `tests/unit/test_older_notes.py` checks N's side; the mixed-version gate
      does not check this rule.
 
+870. **A Standard Webhooks push setup is written once every process verifies its
+     deliveries** (migration `431_standard_webhooks_gate.sql`, which holds no
+     statement): `knowledge.source.push_configure` with `scheme: standard_webhooks`
+     refuses with `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s: 30`)
+     and writes nothing until every live process runs migration 431
+     (`machines.require_fleet`, `STANDARD_WEBHOOKS_MIGRATION`): N-1 knows no
+     `standard_webhooks` provider and refuses every delivery to such a setup with 403,
+     so a sender's events would be dropped by whichever replica took them. The setup
+     schemes N-1 knows are configured as before. A call with `scheme` that N-1 serves
+     sets up a linear source's provider scheme and names `scheme` in `ignored_args`,
+     which the CLI, the dashboard and every SDK report as not applied
+     (`APPLIED_FIELDS`). The 401 that N answers an unproven Standard Webhooks delivery
+     needs no gate: no sender signs for a setup before it exists. N writes
+     `hint_requested_at` and `hints` in a source's sync state, and N-1 copies keys it
+     does not know when it rewrites a state. `hint_requested_at` holds the stamp of the
+     request a delivery recorded, and N reads a turn as a notification's only while the
+     request it serves has that stamp, so the key a turn N-1 ran leaves behind names no
+     later request. N-1's turns add nothing to `hints`, so while both builds run the
+     hint share counts the turns N runs. A rollback leaves both keys, which nothing
+     reads, and a setup N-1 refuses deliveries to until an admin disables it.
+     `tests/unit/test_source_push.py` checks the gate; the mixed-version gate does not
+     check this rule, since its processes run with source push off and no public HTTPS
+     origin, which every setup and delivery needs.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

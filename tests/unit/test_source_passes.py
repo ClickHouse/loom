@@ -354,10 +354,11 @@ def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> Non
 
 def test_a_mirrored_sources_counts_stay_in_its_mirror() -> None:
     """Fails when the home namespace's record of a mirrored source carries a count."""
-    record = _record()
+    record = _record(hint_first=3, poll_first=1)
     assert passes.copy_records(record, mirrored=False, mirror="") == [record]
     home, mirror = passes.copy_records(record, mirrored=True, mirror="mirror-1")
     assert (home.namespace, home.listed, home.written, home.total_estimate) == (NS, 0, 0, None)
+    assert (home.hint_first, home.poll_first, mirror.hint_first, mirror.poll_first) == (0, 0, 3, 1)
     assert (home.status, home.ended_at) == (record.status, record.ended_at)
     assert (mirror.namespace, mirror.listed, mirror.home_namespace) == ("mirror-1", 9, NS)
     # A turn that did not learn its mirror leaves the home's record alone.
@@ -365,7 +366,7 @@ def test_a_mirrored_sources_counts_stay_in_its_mirror() -> None:
 
 
 # The columns no pass fills yet, each kept at its default.
-_UNFILLED = {"fields_seen", "hint_first", "poll_first"}
+_UNFILLED = {"fields_seen"}
 
 
 def test_the_row_fills_every_column() -> None:

@@ -1116,6 +1116,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_progress:KnowledgeSourceProgress.engine": "enum",
     "server.knowledge.api.models_source_push:PushStatusOutput.challenge_fingerprint": "hash",
     "server.knowledge.api.models_source_push:PushStatusOutput.generation": "version",
+    "server.knowledge.api.models_source_push:PushStatusOutput.scheme": "enum",
     "server.knowledge.api.models_source_push:PushStatusOutput.verification_token": "not_content:a verification token for the push endpoint",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerBatchResult.links_refused": "count",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.group": "not_content:a random probe group name the server makes, no upstream text",

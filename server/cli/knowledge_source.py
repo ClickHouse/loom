@@ -1604,10 +1604,12 @@ def _call(
     notes: Callable[[dict[str, Any]], list[str]] | None = None,
     unserved: str = "",
     whole: bool = False,
+    reported: Sequence[str] = (),
 ) -> int:
     """Call `op` and print its answer: as JSON, followed on stderr by the lines `notes`
     makes of it, or through `show` for a command that words it. After `show`, on stderr:
-    the fields the server did not apply and what the answer is missing (`print_notes`),
+    the fields the server did not apply, but for those of `reported`, which the command
+    reports itself (`refuse_unapplied`), and what the answer is missing (`print_notes`),
     unless `whole` says that `show` printed the answer itself as JSON, which holds both;
     then one line when the answer shown carries the server's mark of private source text
     (the JSON holds the mark itself). A refusal prints one line, or what `refused` makes
@@ -1656,7 +1658,7 @@ def _call(
     else:
         show(out)
         if not whole:
-            print_notes(out)
+            print_notes(out, reported=reported)
         if out.get("mirrored") is True:
             print("This answer holds text from a private source.", file=sys.stderr)
     # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.

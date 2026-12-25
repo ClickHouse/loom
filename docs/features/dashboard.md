@@ -928,8 +928,11 @@ read-only and says why. On a server whose sign-in is off, a stored **People only
 A signed-in person who creates a namespace gets the same rule as a checkbox, ticked: "Only
 people can change pinned and verified memories". While the rule cannot be stored yet, the
 namespace is created without it, and a notice says to turn it on later. A name that
-already exists is not created again: the create dialog changes its settings for a person
-who may change them, and says so; anyone else is refused. In Memories and in the drawer, a
+already exists is not created. Where the create dialog can read the name, a deleted
+namespace's too, nothing is written: it says the name is taken and stays open. Where the
+server refuses the read for want of a role, the dialog sends the create: the server
+refuses a person with no role on that namespace, and for a person it lets update the
+namespace it changes the settings, which a notice says. In Memories and in the drawer, a
 memory the rule covers has a **Protected** badge; a pinned memory without it is one an
 agent may change.
 
@@ -2489,8 +2492,10 @@ id. The place's administrator also sees **Contract**, **Access** (who reads
 its copies, the principals its bot mapping reads them as under **Bots read as**, with a
 person target, and one Loom could not check, marked as admitting nothing, its legal
 holds, its retention and the **Excluded** list), **Content** (the
-files a required regression suite holds) and **Jobs**, and in **Coverage** a Slack
-source's channels with **Read again…** and **Remove from this source**. **Access** also
+files a required regression suite holds) and **Jobs**, in **Coverage** a Slack source's
+channels with **Read again…** and **Remove from this source**, and in **Overview** when
+a change notification last asked for a sync, with the share of written documents those
+syncs wrote ([change notifications](knowledge.md#change-notifications)). **Access** also
 shows to a reader who may change an assigned source's **Excluded** list: the subject that
 assigned it and a platform administrator. A section a
 reader does not see is not drawn, and one with nothing in it yet says so. **Contract**
