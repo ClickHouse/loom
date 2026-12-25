@@ -170,10 +170,8 @@ _READS_AT_ONCE: Final = 8
 CLAMP_SETTING = thresholds.setting("documents")
 PROBES_FIELD = "probes"
 # What the answer's `applied` names a filtered graph read the candidate ceiling capped
-# by: the candidates it wanted and those it asked for, which no input field sets, and the
-# setting that capped them.
+# by: the candidates it wanted and those it asked for, which no input field sets.
 CANDIDATES_FIELD: Final = "candidates"
-CEILING_SETTING: Final = "vector_index_candidate_ceiling"
 # not a setting: one search's clustered reads at once; the ClickHouse pool bounds the total
 NAMESPACES_AT_ONCE: Final = 4
 # The keys one keyed read takes.
@@ -236,7 +234,7 @@ class Report:
                     field=CANDIDATES_FIELD,
                     requested=max(wanted for wanted, _ in self.capped.values()),
                     served=min(asked for _, asked in self.capped.values()),
-                    setting=CEILING_SETTING,
+                    setting="vector_index_candidate_ceiling",
                 )
             )
         return out
