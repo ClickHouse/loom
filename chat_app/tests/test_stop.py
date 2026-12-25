@@ -8,13 +8,14 @@ import asyncio
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from conftest import eventually
 from core.turns import TTL, put, turn
 from fake_loom import FakeLoom
 from loom_chat_app import intake, metrics
-from loom_chat_app.adapters.base import MessageRef, PlatformEvent
+from loom_chat_app.adapters.base import MessageRef, PlatformEvent, Posted
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
@@ -151,6 +152,61 @@ async def test_a_stop_by_anyone_else_is_refused_privately_and_the_answer_goes_on
     done = await turn(store, tid)
     assert (done.state, done.outcome) == ("posted", "ok")
     assert stops == {("button", "refused"): 1, ("platform", "ended"): 1}
+
+
+async def test_a_platform_stop_naming_nobody_changes_nothing(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    stops: Counter[tuple[str, str]],
+) -> None:
+    runner = make_runner()
+    tid, task = await running(store, platform, fake_loom, runner)
+    await runner.progress.stop(session_stopped("m1", by=""))
+    await runner.progress.poll_stops()
+    held = await turn(store, tid)
+    assert (held.state, held.stop_requested_at) == ("running", None)
+    assert tid in fake_loom.open_keys() and not task.done()
+    fake_loom.gate.set()
+    await task
+    done = await turn(store, tid)
+    assert (done.state, done.outcome) == ("posted", "ok")
+    assert fake_loom.disconnects[tid] == 0 and "Stopped." not in texts(platform)
+    assert stops == {("platform", "ended"): 1}
+
+
+async def test_a_stop_once_the_stream_ended_is_ignored_and_the_answer_posts_whole(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = make_runner()
+    tid, task = await running(store, platform, fake_loom, runner)
+    post = runner.post
+    posting, release = asyncio.Event(), asyncio.Event()
+
+    async def held(*args: Any, **kwargs: Any) -> Posted | None:
+        if kwargs.get("part") == "answer":
+            posting.set()
+            await release.wait()
+        return await post(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "post", held)
+    fake_loom.gate.set()
+    # Loom's stream ended; the answer's post is under way.
+    await asyncio.wait_for(posting.wait(), 5)
+    await runner.progress.stop(click(platform, tid))
+    await runner.progress.poll_stops()
+    release.set()
+    await task
+    done = await turn(store, tid)
+    assert (done.state, done.outcome) == ("posted", "ok")
+    assert [p.metadata.get("part") for p in platform.posts] == ["answer"]
+    assert "Stopped." not in texts(platform)
+    assert (fake_loom.completions[tid], fake_loom.disconnects[tid]) == (1, 0)
 
 
 async def test_a_stop_while_the_turn_waits_ends_it_with_no_loom_call(

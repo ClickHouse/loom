@@ -1,6 +1,6 @@
-"""The replica's loops: two pickers, lease renewal, the reaper, the expiry of turns that
-waited too long for a slot, the poll for Stops asked on other replicas, the retention
-sweep and the gauges, until a drain.
+"""The replica's loops: two pickers, lease renewal, the reaper, the clear of the signals
+ended turns left, the expiry of turns that waited too long for a slot, the poll for Stops
+asked on other replicas, the retention sweep and the gauges, until a drain.
 
 The admission picker leases stored turns, up to `inflight_per_replica` at once, and
 takes no slot: a turn's checks and first signals reach the asker while every slot is
@@ -70,6 +70,11 @@ class Scheduler:
         loops: list[Coroutine[Any, Any, None]] = [
             self._every(lambda: self._ttl / 3, self._renew),
             self._every(lambda: self._ttl / 3 * random.uniform(1.0, 1.2), self._runner.maintain),
+            # Apart from the reaper, which a platform slow to clear never delays.
+            self._every(
+                lambda: self._ttl / 3 * random.uniform(1.0, 1.2),
+                self._runner.progress.settle_leftovers,
+            ),
             self._every(lambda: _EXPIRE_EVERY_S, self._expire),
             self._every(lambda: STOP_POLL_S, self._runner.progress.poll_stops),
             self._every(lambda: _SWEEP_EVERY_S, self._sweep, first=True),

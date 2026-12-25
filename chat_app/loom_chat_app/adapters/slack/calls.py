@@ -31,16 +31,19 @@ class Method:
 _CONVERSATIONS_READ: Final = frozenset({"channels:read", "groups:read", "im:read", "mpim:read"})
 _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
 
+# The signals' calls, the marks, the session status and the progress message's update
+# and delete, never wait: the core decides how long a signal may wait, and a clear left
+# undone is retried later.
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
-        # The session status of an answer's thread.
-        "agents.sessions.setStatus": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
+        "agents.sessions.setStatus": Method(
+            "bot", frozenset({"chat:write"}), "POST_JSON", waits=False
+        ),
         "apps.connections.open": Method("app", frozenset()),
         "auth.test": Method("bot", frozenset()),
-        "chat.delete": Method("bot", frozenset({"chat:write"})),
+        "chat.delete": Method("bot", frozenset({"chat:write"}), waits=False),
         "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
         "chat.postMessage": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
-        # Only a progress update, which is dropped when the platform is busy.
         "chat.update": Method("bot", frozenset({"chat:write"}), "POST_JSON", waits=False),
         "conversations.history": Method("bot", frozenset({"im:history"}), "GET"),
         "conversations.info": Method("bot", _CONVERSATIONS_READ, "GET"),
@@ -48,8 +51,8 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
         "conversations.replies": Method(
             "bot", frozenset({"channels:history", "groups:history", "im:history"}), "GET"
         ),
-        "reactions.add": Method("bot", frozenset({"reactions:write"})),
-        "reactions.remove": Method("bot", frozenset({"reactions:write"})),
+        "reactions.add": Method("bot", frozenset({"reactions:write"}), waits=False),
+        "reactions.remove": Method("bot", frozenset({"reactions:write"}), waits=False),
         "users.info": Method("bot", _USERS_READ, "GET"),
         "users.list": Method("bot", _USERS_READ, "GET"),
     }

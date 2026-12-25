@@ -33,8 +33,9 @@ in [chat app operations](../operations/chat-app.md).
   store protocol. `store/postgres.py` (`PostgresStore`) and `store/embedded.py`
   (`EmbeddedStore`) implement it; `store/migrations/<backend>/NNN_*.sql` hold the tables.
 - `chat_app/loom_chat_app/scheduler.py` (`Scheduler`): the two pickers, lease renewal,
-  the reaper, the expiry of turns that waited too long for a slot, the poll for Stops
-  asked on other replicas, the retention sweep, the gauges and the drain.
+  the reaper, the clear of the signals ended turns left, the expiry of turns that waited
+  too long for a slot, the poll for Stops asked on other replicas, the retention sweep,
+  the gauges and the drain.
 - `chat_app/loom_chat_app/progress.py` (`Progress.begin`, `Progress.show`,
   `Progress.settle`, `Progress.settle_leftovers`, `Progress.on_stop`,
   `Progress.poll_stops`): what a turn shows its asker while it is answered, the clear of
@@ -645,10 +646,17 @@ write, so a replica stopped in between never answers the turn twice. A call that
 the post or the reaction already gone counts as done, and one that finds the
 conversation gone or left is given up and logged `settle_gave_up`. Any other refusal is
 tried twice more at once, a rate limit waited out up to 5 seconds a time, then left in
-`marks.open`. Each maintenance pass of every replica retries the ended turns that still
-hold an open signal (`settle_leftovers`), each after 5 × 2^n seconds, at most 600, and
-after 20 tries forgets it, counted as `abandoned`. A drain or a lost lease clears
-nothing: the turn's next holder owns its signals.
+`marks.open`. A sweep on every replica, a loop of its own beside the reaper's, retries
+the ended turns that still hold an open signal (`settle_leftovers`), each after
+5 × 2^n seconds, at most 600, and after 20 tries forgets it, counted as `abandoned`. The
+sweep tries each clear once a pass, its backoff being the retry, and claims no more
+turns once a pass ran 10 seconds. A drain or a lost lease clears nothing: the turn's
+next holder owns its signals.
+
+`chat-app replay` sends a dead turn back with no Stop and no settle attempts. Its
+`marks.open` drops an end mark still to place, since the replay ends with its own, and
+records the `ui.marks.failed` mark the turn's death left as `replayed`: the replay's
+start mark replaces it, so the question shows one end mark once the replay ends.
 
 A Stop is a click on the Stop button (`action` `stop`, its value the turn id) or the
 platform's own stop of the session, whose thread names the turn. Only the asker stops a
@@ -692,8 +700,10 @@ The first chat platform's adapter, `slack`:
   after any other end the next waits 2, 4, 8 … seconds, at most 30, jittered.
 - **Calls** go through `calls.WebApi`, which sends each method of `calls.METHODS` with
   its token. A rate-limited call waits the platform's `Retry-After`, at most 30 seconds,
-  up to three times, except a progress update (`chat.update`), which raises
-  `PlatformRateLimited` with the wait at once. A failure raises `PlatformError` holding
+  up to three times, except the signals' calls (`chat.update`, `chat.delete`,
+  `reactions.add`, `reactions.remove` and `agents.sessions.setStatus`), which raise
+  `PlatformRateLimited` with the wait at once: the core decides how long a signal may
+  wait. A failure raises `PlatformError` holding
   only the platform's error code, retryable for a transient code or a 5xx. `SETTLED`
   names the codes after which a clear is done (`message_not_found`, `no_reaction`,
   `already_reacted`, `thread_not_found`), and `GONE` those after which nothing is left
@@ -974,7 +984,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.audience_map_fallback`                 | counter   | answered turns in a conversation `audience.map` lists, answered under another rule                |
 | `loom.chat_app.audience_mismatch`                     | counter   | answers not posted because Loom did not echo the audience or read outside the set                 |
 | `loom.chat_app.withheld_notes`                        | counter   | notes telling the asker the audience left out sources they may read                               |
-| `loom.chat_app.first_signal{surface}`                 | histogram | seconds from a question's post to its start mark, by `im_top`, `im_thread`, `public` or `private` |
+| `loom.chat_app.first_signal{surface}`                 | histogram | seconds from intake to the question's start mark, by `im_top`, `im_thread`, `public` or `private` |
 | `loom.chat_app.stops{source,result}`                  | counter   | Stops by source (`button`, `platform`) and result (`stopped`, `refused`, `ended`)                 |
 | `loom.chat_app.progress_updates_dropped`              | counter   | progress updates the platform refused or asked the app to wait for                                |
 | `loom.chat_app.unsettled_marks{result}`               | counter   | ended turns the clear sweep tried, by result: `settled`, `retry` or `abandoned`                   |

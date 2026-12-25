@@ -676,7 +676,10 @@ class Runner:
 
     async def _overloaded(self, turn: Turn, act: Requeue, kind: ConversationKind) -> None:
         """Loom had no room: wait again with the attempt not counted, the turn's wait for
-        a slot kept, or `busy` once the retry would end past `limits.queue_wait_s`."""
+        a slot kept, or `busy` once the retry would end past `limits.queue_wait_s`. The
+        progress message says queued first, while this pass leases the turn, so it never
+        overwrites the steps of the replica that picks the turn next."""
+        await self.progress.show_now(turn, QUEUED)
         kept = await self.store.requeue_kept(
             turn.turn_id,
             self.holder,
@@ -687,8 +690,6 @@ class Runner:
         if kept:
             metrics.TURNS.add(1, {"event": "requeued"})
             metrics.REQUEUED.add(1, {"reason": act.reason})
-            self.progress.show(turn, QUEUED)
-            await self.progress.flush(turn.turn_id)
             return
         await self._busy(turn, kind)
 
@@ -817,13 +818,12 @@ class Runner:
 
     async def maintain(self) -> None:
         """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit, whose
-        signals are cleared; then the signals other ended turns left."""
+        signals are cleared."""
         for turn_id, state in await self.store.reap(self.cfg.store.max_attempts):
             if state == "dead":
                 logs.warning("turn_dead", turn_id=turn_id, reason="max_attempts")
                 if (dead := await self.store.turn(turn_id)) is not None:
                     await self._settle(dead, "failed")
-        await self.progress.settle_leftovers()
 
     async def _requeue(
         self,

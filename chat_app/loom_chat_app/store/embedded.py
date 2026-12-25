@@ -292,9 +292,14 @@ WHERE turn_id IN (SELECT turn_id FROM chat_turns
 RETURNING state, {_ORDER_KEY}
 """
 
+# A replay starts afresh, as in the Postgres store.
 _REPLAY = """
 UPDATE chat_turns SET state = 'stored', attempts = 0, reason = :reason, outcome = '',
     next_attempt_at = :now, queued_since = :now, lease_holder = '', lease_until = NULL,
+    stop_requested_at = NULL,
+    marks = json_set(json_remove(marks, '$.open.end'), '$.settle_attempts', 0,
+        '$.open.replayed',
+        json_object('conversation', conversation, 'key', message_key, 'mark', 'failed')),
     updated_at = :now
 WHERE turn_id = :turn_id AND state = 'dead'
 RETURNING turn_id

@@ -26,8 +26,8 @@ EventKind = Literal["mention", "direct", "follow_up", "edit", "automation"]
 Delivery = Literal["thread", "asker"]
 # The platform signals a turn records in `marks.open` before or as it places them: the
 # start mark on the question, the session status, the progress message, and the end mark
-# still to place.
-MarkKey = Literal["start", "status", "progress", "end"]
+# still to place; and the end mark a replayed turn's earlier ending left on the question.
+MarkKey = Literal["start", "status", "progress", "end", "replayed"]
 # The states a turn ends in, whose open signals the settle sweep clears.
 ENDED: tuple[State, ...] = ("posted", "failed", "dead")
 
@@ -260,8 +260,10 @@ class Store(Protocol):
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""
 
     async def replay(self, turn_id: str) -> bool:
-        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`;
-        False when none is dead."""
+        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`, no
+        Stop and no settle attempts; its `marks.open` drops an end mark still to place
+        and records the `failed` mark its death left as `replayed`. False when none is
+        dead."""
 
     async def dead(self, limit: int) -> list[Turn]:
         """Dead turns, newest first."""

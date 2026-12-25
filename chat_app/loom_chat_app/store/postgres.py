@@ -313,9 +313,18 @@ WHERE turn_id IN (SELECT turn_id FROM chat_turns
 RETURNING state, {_ORDER_KEY}
 """
 
+# A replay starts afresh: no Stop, no settle attempts, and the replay's own end mark in
+# place of one the dead turn had still to place. The mark a dead turn ends on, `failed`,
+# is recorded for the replay's start mark to replace.
 _REPLAY = """
 UPDATE chat_turns SET state = 'stored', attempts = 0, reason = $2, outcome = '',
     next_attempt_at = now(), queued_since = now(), lease_holder = '', lease_until = NULL,
+    stop_requested_at = NULL,
+    marks = marks || jsonb_build_object(
+        'settle_attempts', 0,
+        'open', (COALESCE(marks->'open', '{}'::jsonb) - 'end') || jsonb_build_object(
+            'replayed', jsonb_build_object(
+                'conversation', conversation, 'key', message_key, 'mark', 'failed'))),
     updated_at = now()
 WHERE turn_id = $1 AND state = 'dead'
 RETURNING turn_id

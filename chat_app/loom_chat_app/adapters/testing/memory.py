@@ -49,11 +49,6 @@ def render(doc: ir.Document) -> ir.Payload:
     return ir.Payload({"text": text, "buttons": buttons} if buttons else {"text": text}, text)
 
 
-def check_payload(payload: object) -> None:
-    if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-        raise TypeError("post only inventory payloads")
-
-
 DIRECT = ConversationInfo("direct", external=False)
 
 
@@ -181,20 +176,20 @@ class MemoryPlatform:
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        check_payload(payload)
+        inventory.check_payload(payload)
         await self._call("post")
         posted = Posted(target_conversation(target), f"post-{next(self._keys)}")
         self.posts.append(MemoryPost(target, payload, dict(metadata), posted))
         return posted
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
-        check_payload(payload)
+        inventory.check_payload(payload)
         await self._call("post_private")
         posted = Posted(target.conversation, f"private-{next(self._keys)}")
         self.posts.append(MemoryPost(target, payload, {}, posted, private_to=user_id))
 
     async def update(self, posted: Posted, payload: ir.Rendered) -> None:
-        check_payload(payload)
+        inventory.check_payload(payload)
         await self._call("update")
         i = self._shown(posted)
         self.posts[i] = dataclasses.replace(self.posts[i], payload=payload)

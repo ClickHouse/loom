@@ -63,7 +63,9 @@ couldn't check this conversation; please try again.", and each failed lookup log
 scope, such as `channels:history` or `groups:history`, readiness fails
 `missing_scope:<scope>` and every question, a mention in a channel included, gets the
 unavailable note. The earlier build runs on the wider install unchanged, since it only
-acknowledges the events it does not handle.
+acknowledges the events it does not handle. While replicas of the previous build still
+run, a Stop that reaches one of them, or that targets a turn one of them runs, is
+ignored, and the answer posts.
 
 ## Credentials
 
@@ -380,12 +382,13 @@ reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`.
 Only the asker's Stop stops an answer: within 2 seconds the app posts "Stopped." and the
 answer is not posted. Anyone else's click gets "Only the person who asked can stop this
 answer.", which only they see. `loom.chat_app.stops{source,result}` counts the Stops,
-and `loom.chat_app.first_signal{surface}` the seconds from a question to its reaction.
+and `loom.chat_app.first_signal{surface}` the seconds from the app taking a question to
+its reaction.
 
 ### A mark that stays
 
 A reaction, progress message or working status the platform refused to clear is tried
-again by every replica's maintenance pass, with a growing wait, for about two hours;
+again by a sweep on every replica, with a growing wait, for about two hours;
 `loom.chat_app.unsettled_marks{result}` counts each try. `abandoned` counts a turn whose
 signal the app gave up on: the platform kept refusing the call, so remove the reaction
 or the message by hand. A rise in `retry` with the `settle_failed` log lines' `error`

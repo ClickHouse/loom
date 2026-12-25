@@ -123,12 +123,13 @@ AUDIENCE_MAP_FALLBACK = counter("loom.chat_app.audience_map_fallback")
 AUDIENCE_MISMATCH = counter("loom.chat_app.audience_mismatch")
 # Notes telling the asker that sources they may read were left out for the audience.
 WITHHELD_NOTES = counter("loom.chat_app.withheld_notes")
-# Seconds from a turn's event to its start mark, by where the question was asked:
+# Seconds from a question's intake until its start mark is placed, by where it was asked:
 # im_thread, im_top, public or private.
 FIRST_SIGNAL = histogram(
     "loom.chat_app.first_signal", ("surface",), (0.25, 0.5, 1, 2, 3, 5, 10), unit="s"
 )
-# Stops by source (button, platform, remote) and result (stopped, refused, ended).
+# Stops by source (button, platform) and result: stopped; refused, a click by someone
+# other than the asker; ended, no open turn for the Stop to stop.
 STOPS = counter("loom.chat_app.stops", ("source", "result"))
 # Progress updates dropped: the platform refused one, or asked the app to wait.
 PROGRESS_UPDATES_DROPPED = counter("loom.chat_app.progress_updates_dropped")

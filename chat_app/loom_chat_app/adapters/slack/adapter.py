@@ -228,8 +228,7 @@ class SlackAdapter:
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("only an inventory payload is posted")
+        inventory.check_payload(payload)
         if metadata.get("type") != POST_TYPE:
             raise ValueError(f"a post carries {POST_TYPE} metadata")
         # A post to a user id lands in their direct conversation with the app, which the
@@ -245,16 +244,14 @@ class SlackAdapter:
         return Posted(str(resp.get("channel") or body["channel"]), str(resp.get("ts") or ""))
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("only an inventory payload is posted")
+        inventory.check_payload(payload)
         body: dict[str, Any] = {**payload.body, "channel": target.conversation, "user": user_id}
         if target.thread_key:
             body["thread_ts"] = target.thread_key
         await self._web.call("chat.postEphemeral", **body)
 
     async def update(self, posted: Posted, payload: ir.Rendered) -> None:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("only an inventory payload is posted")
+        inventory.check_payload(payload)
         # The metadata a post carries is kept when an update names none.
         await self._web.call(
             "chat.update", **payload.body, channel=posted.conversation, ts=posted.key

@@ -117,8 +117,7 @@ class SecondPlatform:
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
     ) -> Posted:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("post only inventory payloads")
+        inventory.check_payload(payload)
         self._call("post")
         post_id = f"c-{next(self._ids)}"
         conversation = target_conversation(target)
@@ -128,8 +127,7 @@ class SecondPlatform:
         return posted
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("post only inventory payloads")
+        inventory.check_payload(payload)
         self._call("post_private")
         posted = Posted(target.conversation, f"p-{next(self._ids)}")
         self.posts.append(MemoryPost(target, payload, {}, posted, private_to=user_id))
@@ -146,8 +144,7 @@ class SecondPlatform:
         return found[0]
 
     async def update(self, posted: Posted, payload: ir.Rendered) -> None:
-        if not isinstance(payload, ir.Rendered) or payload.entry not in inventory.ids():
-            raise TypeError("post only inventory payloads")
+        inventory.check_payload(payload)
         self._call("update")
         i = self._shown(posted)
         self.posts[i] = dataclasses.replace(self.posts[i], payload=payload)

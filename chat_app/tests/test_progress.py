@@ -184,14 +184,14 @@ async def test_labels_inside_the_interval_go_out_as_one_update_holding_the_newes
     store: Store, platform: MemoryPlatform, make_runner: Callable[..., Runner]
 ) -> None:
     runner = make_runner()
-    tid = await put(store, platform)
+    await put(store, platform)
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.progress.begin(admitting, CONTEXT)
     for n in range(1, 6):
         runner.progress.show(admitting, Label("searching", f"Searching {n}"))
         await asyncio.sleep(0.01)
-    await runner.progress.flush(tid)
+    await eventually(lambda: shown(platform) == ["Searching 5"])
     assert [u.text for u in platform.updates] == ["Searching 1", "Searching 5"]
 
 
@@ -215,10 +215,10 @@ async def test_a_rate_limited_update_holds_the_next_ones_and_is_dropped(
     await runner.progress.begin(admitting, CONTEXT)
     platform.fail["update"] = [PlatformRateLimited(0.3)]
     runner.progress.show(admitting, Label("searching", "Searching 1"))
-    await runner.progress.flush(admitting.turn_id)
+    await eventually(lambda: dropped == [1])
     started = asyncio.get_running_loop().time()
     runner.progress.show(admitting, Label("reading", "Reading 2"))
-    await runner.progress.flush(admitting.turn_id)
+    await eventually(lambda: shown(platform) == ["Reading 2"])
     assert asyncio.get_running_loop().time() - started >= 0.25
     assert [u.text for u in platform.updates] == ["Reading 2"] and dropped == [1]
 
@@ -480,3 +480,114 @@ async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_we
     assert (done.state, done.reason) == ("posted", "found_post")
     assert fake_loom.requests == [] and shown(platform) == []
     assert platform.marks == [(MessageRef("channel-1", "m1"), "white_check_mark")]
+
+
+async def test_a_rate_limited_clear_waits_a_bounded_time_then_is_left_to_the_sweep(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(progress, "SETTLE_RATE_WAIT_MAX_S", 0.2)
+    runner = make_runner()
+    settle = runner.progress.settle
+    took: list[float] = []
+
+    async def timed(*args: Any, **kwargs: Any) -> bool:
+        started = asyncio.get_running_loop().time()
+        try:
+            return await settle(*args, **kwargs)
+        finally:
+            took.append(asyncio.get_running_loop().time() - started)
+
+    monkeypatch.setattr(runner.progress, "settle", timed)
+    platform.fail["unmark"] = [PlatformRateLimited(30.0)] * 3
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    # Two waits of 0.2 s, not of the platform's 30 s, then the sweep's turn.
+    [finishing] = took
+    assert 0.35 <= finishing < 2
+    assert platform.calls.count("unmark") == 3
+    assert list(await opened(store, tid)) == ["start"]
+    assert (MessageRef("dm-1", "m1"), "white_check_mark") in platform.marks
+
+
+async def test_a_status_set_by_the_admission_pass_is_cleared_when_setting_it_again_failed(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    platform.fail["set_status"] = [PlatformError("ratelimited", retryable=True)]
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    assert [s[1] for s in platform.statuses] == ["processing", "idle"]
+    await assert_cleared(store, platform, tid, "white_check_mark")
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["free", "rate_limited"])
+async def test_a_turn_loom_has_no_room_for_says_queued_before_it_is_given_back(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    paused: bool,
+) -> None:
+    row = next(r for r in ROWS if r["code"] == "OVERLOADED" and r["reason"])
+    detail = {"code": row["code"], "reason": row["reason"], "retry_after_s": 1}
+    fake_loom.errors[QUESTION] = (row["status"], detail)
+    requeue = store.requeue_kept
+    seen: list[list[str]] = []
+
+    async def requeue_kept(*args: Any, **kwargs: Any) -> bool:
+        seen.append(shown(platform))
+        return await requeue(*args, **kwargs)
+
+    monkeypatch.setattr(store, "requeue_kept", requeue_kept)
+    runner = make_runner()
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    if paused:  # the answering pass's first update meets a long rate limit
+        platform.fail["update"] = [PlatformRateLimited(60.0)]
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await asyncio.wait_for(runner.run_turn(answering), 5)
+    # Shown while the pass still leased the turn; a held update is dropped, not waited for.
+    assert seen == [[WORKING if paused else QUEUED]]
+    assert (await turn(store, tid)).state == "admitted"
+
+
+async def test_a_replayed_turn_s_question_ends_with_one_end_mark(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner(max_attempts=1)
+    question, events = MessageRef("dm-1", "m1"), fake_loom.events
+    fake_loom.events = events[:8]  # the stream stops after its text, and the turn is dead
+    tid = await put(store, platform)
+    await both_passes(store, runner)
+    assert (await turn(store, tid)).state == "dead"
+    assert platform.marks == [(question, "x")]
+    assert await store.replay(tid)
+    replayed = await turn(store, tid)
+    assert (replayed.stop_requested_at, replayed.marks["settle_attempts"]) == (None, 0)
+    assert await opened(store, tid) == {
+        "replayed": {"conversation": "dm-1", "key": "m1", "mark": "failed"}
+    }
+    fake_loom.events = events
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # The start mark replaced the failed one.
+    assert platform.marks == [(question, "eyes")]
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    await runner.run_turn(answering)
+    assert ((await turn(store, tid)).state, parts(platform)) == ("posted", ["answer"])
+    await assert_cleared(store, platform, tid, "white_check_mark")

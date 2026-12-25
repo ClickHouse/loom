@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
@@ -727,17 +727,30 @@ def test_a_progress_message_with_no_stop_value_has_no_button() -> None:
     assert payload.text == "Searching…"
 
 
-async def test_a_rate_limited_update_is_never_waited_out(monkeypatch: pytest.MonkeyPatch) -> None:
+# Each signal's call, by the platform method it makes.
+SIGNALS: dict[str, Callable[[SlackAdapter], Awaitable[None]]] = {
+    "chat.update": lambda a: a.update(Posted("C1", "171.2"), progress("Reading…")),
+    "chat.delete": lambda a: a.delete(Posted("C1", "171.2")),
+    "reactions.add": lambda a: a.mark(MessageRef("C1", "171.1"), "eyes"),
+    "reactions.remove": lambda a: a.unmark(MessageRef("C1", "171.1"), "eyes"),
+    "agents.sessions.setStatus": lambda a: a.set_status(ThreadRef("C1", "171.1"), "idle"),
+}
+
+
+@pytest.mark.parametrize("method", SIGNALS)
+async def test_a_rate_limited_signal_is_never_waited_out(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
     async def sleep(seconds: float) -> None:
-        raise AssertionError("an update waits for nothing")
+        raise AssertionError("a signal's call waits for nothing")
 
     monkeypatch.setattr(calls.asyncio, "sleep", sleep)
     limited = httpx.Response(429, headers={"Retry-After": "7"})
-    api = Api(**{"chat.update": [limited]})
+    api = Api(**{method: [limited]})
     with pytest.raises(PlatformRateLimited) as caught:
-        await adapter(api).update(Posted("C1", "171.2"), progress("Reading…"))
+        await SIGNALS[method](adapter(api))
     assert (caught.value.retry_after_s, caught.value.retryable) == (7.0, True)
-    assert len(api.requests) == 1
+    assert caught.value.code == "ratelimited" and len(api.requests) == 1
 
 
 async def test_the_session_status_names_its_title_and_asker_only_when_set() -> None:

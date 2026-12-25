@@ -133,6 +133,13 @@ def ids() -> frozenset[str]:
     return frozenset(load())
 
 
+def check_payload(payload: object) -> None:
+    """Refuse anything but a payload the inventory sealed from one of its entries: the
+    check every adapter's posting call makes first."""
+    if not isinstance(payload, ir.Rendered) or payload.entry not in ids():
+        raise TypeError("post only inventory payloads")
+
+
 def _entry(entry_id: str) -> Entry:
     entry = load().get(entry_id)
     if entry is None:
