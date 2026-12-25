@@ -979,6 +979,7 @@ python scripts/codegen/docs_reference.py
 | `loom questions dismiss` | close an open question with no answer | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<ID>`, `--reason` |
 | `loom parity` | Replay a baseline system's recorded queries under read-only tokens and report coverage, recall and identifier parity (`loom parity --help`). |  |
 | `loom parity run` | replay the recording and write the report | `--recording`, `--map`, `--principal-token`, `--k`, `--classes`, `--as-of`, `--op`, `--sample`, `--seed`, `--identifier-gate`, `--show-queries`, `--server`, `--out`, `--json` |
+| `loom scip-upload` | Send a SCIP index or delta built on this host to a code namespace's compiler tier (`loom scip-upload --help`). | `--index`, `--delta`, `--namespace`, `--producer`, `--commit`, `--source-root`, `--part-bytes`, `--wait`, `--org`, `--server`, `--profile` |
 | `loom code` | Code intelligence plane operations. |  |
 | `loom code init` | Create the bare clone + seed state. | `--org`, `--namespace` |
 | `loom code backfill` | Full-tree indexing (resumable). | `--org`, `--namespace`, `--phase`, `--embed`, `--include-poisoned`, `--allow-fake-embedder`, `--no-fetch`, `--limit`, `--commit`, `--paths-file`, `--languages`, `--contract-facets`, `--concurrency`, `--workers`, `--edges-second-pass`, `--no-edges-second-pass`, `--dialect-folder-pass`, `--embedding-model-suffix`, `--context-callees`, `--callers-from` |

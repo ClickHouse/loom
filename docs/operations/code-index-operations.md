@@ -1263,7 +1263,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   part is gone fails naming it, and its producer uploads it again.
 - **Manual and CI producers** live in `scripts/scip_harness/` (`run_delta.sh`,
   `run_typescript_delta.sh`, `run_python_delta.sh`, `run_go_monorepo_delta.sh`,
-  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README).
+  `run_jvm_delta.sh`, `scip_to_delta.py`; see its README). A build host without a Loom
+  checkout sends an index or a delta file with the Python SDK's `loom scip-upload`
+  ([guide](../guides/feed-the-compiler-tier.md)).
 
 ### JVM tier
 

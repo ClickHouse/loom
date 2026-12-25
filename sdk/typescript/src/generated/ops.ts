@@ -21007,6 +21007,7 @@ export interface RecallTurn {
   content?: string;
   truncated?: boolean;
   matched_tokens?: number;
+  source_class?: string;
 }
 
 export interface MemoryRecallOutput {
@@ -21050,6 +21051,7 @@ export interface MemoryRecordConflictRow {
   incoming_memory_id?: string;
   detected_at?: string | null;
   resolved_at?: string | null;
+  source_class?: string;
 }
 
 export interface MemoryRecordConflictsOutput {
@@ -21086,6 +21088,7 @@ export interface MemoryRecordRow {
   valid_basis?: "stated" | "first_write" | null;
   since?: "current" | "changed" | "deleted" | null;
   superseded_at?: string | null;
+  source_class?: string;
 }
 
 export interface MemoryRecordHistoryOutput {
@@ -21148,6 +21151,7 @@ export interface MemoryRecordWriteInput {
   valid_at?: string | null;
   valid_to?: string | null;
   if_record_version?: string | null;
+  source_class?: "derived" | "external" | "imported" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -21167,6 +21171,7 @@ export interface MemoryRecordWriteOutput {
   superseded_record_id?: string;
   conflicts?: number;
   finding?: FindingLink | null;
+  source_class?: string;
 }
 
 export interface MemoryRedactInput {
