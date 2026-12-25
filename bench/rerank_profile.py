@@ -6,21 +6,23 @@ The protocol: each query of `--queries` is searched once through `knowledge.sear
 namespace the token reads, at the largest head: unreranked (`rerank: "none"`, so a
 deployment default reranker does not run during the fetch), before sections collapse (the
 reranker reads chunks) and with no literal pass (`literal: "off"`). A page of the head
-asks the legs for the rows a search reranking that head asks for (`page_rows`), so the
-fetch reads the vector index wherever that search does. The head is the served order,
-which can differ from a search's by two kinds of hit: it moves noise sections below the
-last close hit, which a search's head does not, and it keeps the identifier matches that
-a `search.query` section's literal pass pins ahead of its head and never sends. Either is
-a passage of the namespace, cut as any other. Each hit becomes an excerpt by the search's
-own function (`rerank_excerpt`), from what the hit serves: the title and section
-breadcrumb as its context, then its text, cut at `--excerpt-chars`; a hit serves no
-document description, so the excerpt leaves that out. Then, per head, every query with
-at least that many hits sends its first `head` excerpts straight to the endpoint in the
-common shape's body (`common_shape_body`), shortest first as the search sends them, after
-`--warm` calls that are not counted. A row is the head's p50 and p95 by nearest rank over
-the measured calls, the pairs a second (head × calls ÷ wall seconds), the timeout the
-page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s`
-allows at that rate.
+asks the legs for no more rows than a search reranking that head (`page_rows`), so the
+fetch reads the vector index wherever that search does. From a head of 15 the rows are
+the same; below it a search folding sections asks for three times the default `top_k`, 15
+rows, so the fetch's legs read smaller pools than that search's. The head is the served
+order, which can differ from a search's by two kinds of hit: it moves noise sections
+below the last close hit, which a search's head does not, and it keeps the identifier
+matches that a `search.query` section's literal pass pins ahead of its head and never
+sends. Either is a passage of the namespace, cut as any other. Each hit becomes an
+excerpt by the search's own function (`rerank_excerpt`), from what the hit serves: the
+title and section breadcrumb as its context, then its text, cut at `--excerpt-chars`; a
+hit serves no document description, so the excerpt leaves that out. Then, per head, every
+query with at least that many hits sends its first `head` excerpts straight to the
+endpoint in the common shape's body (`common_shape_body`), shortest first as the search
+sends them, after `--warm` calls that are not counted. A row is the head's p50 and p95 by
+nearest rank over the measured calls, the pairs a second (head × calls ÷ wall seconds),
+the timeout the page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head
+`--budget-s` allows at that rate.
 
     export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
     PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \\
@@ -172,7 +174,7 @@ def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
     serves: its title and breadcrumb, then its text."""
     return [
         rerank_excerpt(
-            chunk_context(h.get("title", ""), "", SEPARATOR.join(h.get("section_path", []))),
+            chunk_context(h["title"], "", SEPARATOR.join(h["section_path"])),
             h["content"],
             chars,
         )
@@ -185,9 +187,10 @@ def fetch_heads(
 ) -> list[list[str]]:
     """Each query's first `head` served hits as rerank excerpts: unreranked, before
     sections collapse and with no literal pass, so no literal match leads the page. A page
-    of `head` asks the legs for the rows a search reranking that head asks for, so the
-    vector leg stays on the index read wherever that search's does. SystemExit when a
-    server ignored a field, so the fetch did not run as sent."""
+    of `head` asks the legs for no more rows than a search reranking that head, and as
+    many from a head of 15, so the vector leg stays on the index read wherever that
+    search's does. SystemExit when a server ignored a field, so the fetch did not run as
+    sent."""
     out = []
     for query in queries:
         answer = post(
@@ -222,7 +225,7 @@ async def _ok(client: httpx.AsyncClient, url: str, body: dict[str, Any]) -> bool
 async def time_head(
     client: httpx.AsyncClient,
     url: str,
-    heads: Sequence[tuple[str, list[str]]],
+    batches: Sequence[tuple[str, list[str]]],
     head: int,
     *,
     concurrency: int,
@@ -231,11 +234,11 @@ async def time_head(
     skipped: int,
     clock: Callable[[], float] = time.monotonic,
 ) -> HeadRow:
-    """One row: each of `heads` (a query and its excerpts, `head` of them) posted once,
+    """One row: each of `batches` (a query and its `head` excerpts) posted once,
     `concurrency` at a time, after the first `warm` are posted one at a time and not
     counted; `skipped` is the queries left out for too few hits. SystemExit when a call
     failed."""
-    bodies = [common_shape_body(query, docs)[0] for query, docs in heads]
+    bodies = [common_shape_body(query, docs)[0] for query, docs in batches]
     failed = 0
     for body in bodies[:warm]:
         failed += not await _ok(client, url, body)
@@ -338,18 +341,18 @@ async def _time_heads(
         headers=headers, timeout=_ENDPOINT_TIMEOUT, follow_redirects=False
     ) as client:
         for head in args.heads:
-            usable = [(q, ex[:head]) for q, ex in fetched if len(ex) >= head]
-            print(f"head {head}: {len(usable)} queries", file=sys.stderr)
+            batches = [(q, ex[:head]) for q, ex in fetched if len(ex) >= head]
+            print(f"head {head}: {len(batches)} queries", file=sys.stderr)
             rows.append(
                 await time_head(
                     client,
                     url,
-                    usable,
+                    batches,
                     head,
                     concurrency=args.concurrency,
                     warm=args.warm,
                     budget_s=args.budget_s,
-                    skipped=len(fetched) - len(usable),
+                    skipped=len(fetched) - len(batches),
                 )
             )
     return rows

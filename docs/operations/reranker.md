@@ -35,10 +35,11 @@ takes `{"query", "documents", "top_n"}` and answers
 | multilingual cross-encoder                        | 280M       | int8      | 8     | dedicated | 30   | 1           |         |        |        |         |           |
 | large multilingual cross-encoder                  | 570M       | int8      | 16    | dedicated | 30   | 1           |         |        |        |         |           |
 
-Cores is the endpoint's CPU limit. Placement `dedicated` means the node ran nothing else;
-`shared` means it ran beside ClickHouse under search load. Concurrency is the calls in
-flight at once. Pairs/s is the head times the calls, over the wall seconds of the measured
-calls. Timeout s is 1.5 × p95, rounded up to 10 ms.
+Cores is the endpoint's CPU limit. Placement `dedicated` means no other load ran on the
+endpoint's node during the measured calls; `shared` means it ran beside ClickHouse under
+search load. Concurrency is the calls in flight at once. Pairs/s is the head times the
+calls, over the wall seconds of the measured calls. Timeout s is 1.5 × p95, rounded up to
+10 ms.
 
 Each row comes from a `bench/rerank_profile.py` run on a Loom server node, which prints a
 row per head: the endpoint held to the row's cores by its container's CPU limit, each

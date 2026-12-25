@@ -98,14 +98,14 @@ def _endpoint(
 
 
 def _time(transport: httpx.MockTransport, clock: ManualClock, head: int, warm: int) -> rp.HeadRow:
-    heads = [(f"{QUERY} {i}", rp.excerpts(_hits(head), 4000)) for i in range(100)]
+    batches = [(f"{QUERY} {i}", rp.excerpts(_hits(head), 4000)) for i in range(100)]
 
     async def go() -> rp.HeadRow:
         async with httpx.AsyncClient(transport=transport) as client:
             return await rp.time_head(
                 client,
                 ENDPOINT,
-                heads,
+                batches,
                 head,
                 concurrency=1,
                 warm=warm,
@@ -211,8 +211,10 @@ def test_a_run_fetches_unreranked_heads_and_records_timings_only(
     fetch = {"rerank": "none", "collapse_sections": False, "literal": "off", "top_k": 40}
     fetch |= {"org": "acme", "namespace": "docs", "namespace_scope": "this"}
     assert all(body.items() >= fetch.items() for body in wires.searches)
-    # the rows the fetch asks its legs for keep the vector leg on its index read
+    # the fetch asks its legs for the rows a search reranking the largest head asks for,
+    # which keep the vector leg on its index read
     asked = page_rows(KnowledgeSearchInput.model_validate(wires.searches[0]), 0)
+    assert asked == page_rows(KnowledgeSearchInput(org="acme", namespace="docs", query=QUERY), 40)
     assert vi.candidate_count(fused_rows(asked)) <= vi.CANDIDATE_CEILING
     # each head: five warm-up calls, then each query once
     assert [len(json.loads(r.content)["documents"]) for r in wires.ranked[::105]] == [20, 30, 40]

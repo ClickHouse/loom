@@ -9,8 +9,8 @@ output model. `loom settings set` and `loom rechunk` hold the deployment's store
 themselves: here the settings store is a dict and the re-chunk's counts are given. A
 field renamed or dropped by an op the journey crosses fails here; so does a backfill
 setting that no longer changes live, a CLI line a step reads that changed, the page's
-endpoint entry refused by the settings, or a load report row or verdict the load harness
-no longer names."""
+endpoint entry refused by the settings, or a load report row, segment field or verdict the
+load harness no longer names."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from loom import Agent
 
 from bench import documents_scale_load
 from bench._gate import VERDICTS
+from bench.scale_load import LoopResult
 from server.auth import machines
 from server.cli import app as cli_app
 from server.cli import knowledge_source, ops, settings_cmd
@@ -316,8 +317,16 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
     rows = report["rows"]
     assert set(rows) == set(documents_scale_load.RUN_ROWS)
     assert {row["verdict"] for row in rows.values()} <= set(VERDICTS)
-    [backfill] = [s for s in rows["rate"]["segments"] if s["segment"] == "backfill"]
-    per_hour = backfill["achieved_rate"] * documents_scale_load.BACKFILL_BATCH * 3600
-    assert per_hour >= BACKFILL_PER_HOUR
+    # The backfill segment is the load harness's report of a backfill that started the
+    # calls for BACKFILL_PER_HOUR documents within the hour: a renamed field or a rate in
+    # another unit fails here.
+    calls = -(-BACKFILL_PER_HOUR // documents_scale_load.BACKFILL_BATCH)
+    kept = LoopResult(
+        scheduled=calls, started=calls, skipped=0, span_s=3600.0, took_s=3600.0, lag_p99_ms=6.0
+    )
+    [reported] = documents_scale_load.rate_row([], {"backfill": kept})["segments"]
+    segments = rows["rate"]["segments"]
+    assert all(s.keys() == reported.keys() for s in segments)
+    assert [s for s in segments if s["segment"] == "backfill"] == [reported]
     assert rows["refusals"]["verdict"] == "pass" and rows["refusals"]["by_tier"] == {}
     assert report["verdict"]["verdict"] == "pass"
