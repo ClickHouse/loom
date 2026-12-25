@@ -277,3 +277,34 @@ def test_a_grants_only_bot_is_answered_with_the_flags_bots_list_shows(
     listing = _admin(base, "/v1/admin/bots.list", {}, roles=["platform_admin"]).json()["bots"]
     [listed] = [b for b in listing if b["name"] == name]
     assert (listed["flags"], listed["label"]) == (answer["flags"], answer["label"])
+
+
+def test_a_public_client_off_the_allowlist_is_refused_and_saves_nothing(
+    base: str, ch_client: Any
+) -> None:
+    """Fails when a public client whose metadata document's host the operator never listed
+    is registered, or when the refusal leaves a bot behind: the server would then fetch
+    from wherever an admin points it."""
+    org, ns, name = unique_org("bots"), f"bot-{uuid.uuid4().hex[:6]}", f"p{uuid.uuid4().hex[:6]}"
+    _namespace(ch_client, org, ns)
+    body = {
+        "name": name,
+        "org": org,
+        "namespace_roles": [f"{ns}=viewer"],
+        "public_client": True,
+        "client_id_url": "https://unlisted.example.com/oauth/client.json",
+    }
+    refused = _admin(base, "/v1/admin/bots.create", body, roles=["platform_admin"])
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("CLIENT_METADATA_REFUSED", "host_not_allowlisted")
+    assert "outbound_hosts_allowlist" in detail["message"]
+    keyed = _admin(
+        base,
+        "/v1/admin/bots.create",
+        {**body, "generate_key": True},
+        roles=["platform_admin"],
+    )
+    assert keyed.status_code == 422 and "holds no key" in keyed.text
+    listing = _admin(base, "/v1/admin/bots.list", {}, roles=["platform_admin"]).json()["bots"]
+    assert name not in [b["name"] for b in listing]
