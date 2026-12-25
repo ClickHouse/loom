@@ -47,7 +47,9 @@ reconcile pass installs it, so the target's server must be running with
 nothing of the content written, and a rerun resumes. The CLI on chDB, the only process
 on its store, installs it itself, and stops unless its retention settings are the ones
 the server last installed: run it with the server's settings file (for Loom Lite,
-`LOOM_ENV_FILE=<data>/loom.env`). Imported memories and documents carry
+`LOOM_ENV_FILE=<data>/loom.env` and
+[the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server)).
+Imported memories and documents carry
 `source_class=imported` and the importing command (`process:cli:instance`), or the
 platform admin who asked the server for the import, as `actor`. A
 document lands with its text and original, and its `ingested_at` is the import's time;

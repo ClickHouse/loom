@@ -23,12 +23,13 @@ From a checkout, `loom lite` needs chdb-core at or above the release `server.cor
 
 The operations, store modules, migrations and workers are the full server's. Lite changes the transport, not the statements, and MCP clients connect over HTTP and MCP as they do to that server. The analyst SQL operation is the exception: chDB runs every statement as its one user, so `insights.query` answers `ANALYSIS_UNAVAILABLE`.
 
-A team runs the full server, with Docker or on Kubernetes. With `LOOM_STORAGE=chdb` the settings refuse a Postgres memory authority, a cell, and a replica count above 1. Live memories, and documents with their originals, move while this daemon is stopped. Run the export under this directory's settings:
+A team runs the full server, with Docker or on Kubernetes. With `LOOM_STORAGE=chdb` the settings refuse a Postgres memory authority, a cell, and a replica count above 1. Live memories, and documents with their originals, move while this daemon is stopped. Run the export under this directory's settings and the sealing root Lite starts with, which opens the model settings saved in the dashboard: the `LOOM_SEALING_SECRET` Lite is given, in `loom.env` or its environment, or with sign-in off and none given, its signing root (`LOOM_JWT_SECRET`, else the directory's `loom.key`). The export stops when they do not open:
 
 ```bash
 export LOOM_STORAGE=chdb
 export LOOM_CHDB_PATH=~/.loom/lite
 export LOOM_ENV_FILE=~/.loom/lite/loom.env
+export LOOM_SEALING_SECRET="$(cat ~/.loom/lite/loom.key)"  # only with sign-in off and none given
 loom instance export --org <org> --out ./loom-bundle
 ```
 
@@ -85,7 +86,7 @@ ClickHouse Loom. `loom lite` starts one process with the ClickHouse engine insid
 
 ### Can I migrate from Loom Lite to the full ClickHouse Loom team server later?
 
-Yes. Stop the local process and export its orgs with `loom instance export` under that directory's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, `LOOM_ENV_FILE`). The full ClickHouse Loom server imports the bundle. Live memories and documents move. The code index stays behind, and the full server indexes the repositories again. [Moving orgs](../operations/consolidation.md).
+Yes. Stop the local process and export its orgs with `loom instance export` under that directory's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, `LOOM_ENV_FILE`) and the sealing root Lite starts with. The full ClickHouse Loom server imports the bundle. Live memories and documents move. The code index stays behind, and the full server indexes the repositories again. [Moving orgs](../operations/consolidation.md).
 
 <script type="application/ld+json">
 {
@@ -105,7 +106,7 @@ Yes. Stop the local process and export its orgs with `loom instance export` unde
       "name": "Can I migrate from Loom Lite to the full ClickHouse Loom team server later?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Stop the local process and export its orgs with loom instance export under that directory's settings (LOOM_STORAGE=chdb, LOOM_CHDB_PATH, LOOM_ENV_FILE). The full ClickHouse Loom server imports the bundle. Live memories and documents move. The code index stays behind, and the full server indexes the repositories again."
+        "text": "Yes. Stop the local process and export its orgs with loom instance export under that directory's settings (LOOM_STORAGE=chdb, LOOM_CHDB_PATH, LOOM_ENV_FILE) and the sealing root Lite starts with. The full ClickHouse Loom server imports the bundle. Live memories and documents move. The code index stays behind, and the full server indexes the repositories again."
       }
     }
   ]
