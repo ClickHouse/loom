@@ -5694,6 +5694,7 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
     from server.core import pg
     from server.memory.api.models_apply import ApplyDemote, ApplyLabel
     from server.memory.app import apply
+    from server.memory.app.expiry import FailedMirrors
     from server.memory.store import pg_memory, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -5704,11 +5705,12 @@ async def test_a_label_or_a_demote_read_before_a_lock_answers_contended(
         {"namespace": ns, "agent": "a", "memory_key": "k", "mode": "no_delete", "reason": "audit"},
     )
     assert locked.json()["locked"] is True, locked.text
+    failed = FailedMirrors("memory.apply")
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
-            await apply._label(read, ApplyLabel(tags=["reviewed"]), reason="")
+            await apply._label(read, ApplyLabel(tags=["reviewed"]), reason="", failed=failed)
         with pytest.raises(pg_memory.AdmissionContendedError):
-            await apply._demote(read, ApplyDemote(confidence_factor=0.5), reason="")
+            await apply._demote(read, ApplyDemote(confidence_factor=0.5), reason="", failed=failed)
     finally:
         await pg.close_pool()
     head = await _head_row(pg_conn, org, ns)
