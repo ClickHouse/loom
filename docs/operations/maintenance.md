@@ -126,7 +126,9 @@ before ClickHouse applies it; watch `system.mutations`.
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
   `~/.loom/token`). The source is only read, so you can compare the two namespaces before
-  switching readers. `--dry-run` lists the sessions; `--limit-sessions N` replays a
+  switching readers. The replay declares no `source_class`: a transcript whose request
+  declared `imported` or `external` is replayed as an undeclared one, and the target
+  serves its text unfenced ([provenance](../features/provenance.md)). `--dry-run` lists the sessions; `--limit-sessions N` replays a
   sample. After its report it prints, on standard error, one line for each distinct list
   of fields the server did not apply and one for each part an answer could not read, with
   the number of calls that carried it:

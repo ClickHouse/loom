@@ -19345,7 +19345,8 @@ in ClickHouse as before.
      `loom.memory_record_conflicts` and `loom.memory_evidence`, and to the Postgres
      `records` heads. N stores the class of each write there. N-1 knows no such column
      and leaves it '' on every row it writes or copies (a record, its superseded and
-     restamped versions, a head, a conflict, a turn), which N reads as `imported`, as it
+     restamped versions in ClickHouse, a head, a conflict, a turn), which N reads as
+     `imported`, as it
      reads a row written before the column: N fences such a record's `record`, both
      values of such a conflict, a write's `fold` over such a record and such a turn's
      `content`, and a write on N that keeps such a record's values stores it `imported`.
@@ -19354,9 +19355,10 @@ in ClickHouse as before.
      them: N-1 reads the rows alone and publishes N's rows without the column, which N
      reads as `imported`, and N publishes N-1's rows with '', so the class gives the
      rows of one batch different columns only beside a restamp of each build: N-1's
-     restamp copies ClickHouse's row whole, its class included, so N-1's publisher
-     refuses it in a batch with N's restamp rows and retries the batch, which an N
-     publisher sends, keeping the class N-1's row holds. N's answers of
+     restamp writes an open job's entry from ClickHouse's row whole, its class
+     included, so N-1's publisher refuses that entry in a batch with N's restamp rows
+     and retries the batch, which an N publisher sends, each row with its record's
+     class. N's answers of
      `memory.record.query`, `memory.record.history`, `memory.record.conflicts`,
      `memory.record.write` and `memory.recall`, and a finding's record node in a links
      read's `graph`, name a `source_class`; N-1's name none, which a client reads as
