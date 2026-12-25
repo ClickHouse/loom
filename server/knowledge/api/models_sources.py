@@ -48,6 +48,12 @@ from server.knowledge.api.models_facets import FacetFieldDeclared
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
+from server.knowledge.api.models_source_progress import (
+    LAST_GOOD_DESCRIPTION,
+    PROGRESS_DESCRIPTION,
+    KnowledgeSourcePass,
+    KnowledgeSourceProgress,
+)
 from server.knowledge.api.models_worker_setup import WorkerSpecSummary
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
@@ -1784,9 +1790,14 @@ class KnowledgeSourceSync(BaseModel):
     )
     last_full_at: str = Field(
         default="",
-        description="Only for a source assigned to a worker subject: when a sync pass that "
-        "lists every document last completed its listing, ISO UTC; empty when none has, and "
-        "while such a listing has started and not completed.",
+        description="When a sync pass that lists every document last completed its listing, "
+        "ISO UTC; empty when none has, and for a source assigned to a worker subject while "
+        "such a listing has started and not completed.",
+    )
+    first_full_at: str = Field(
+        default="",
+        description="When the source's first complete listing ended, ISO UTC: set once and "
+        "never changed; empty until then.",
     )
     absent_held: int = Field(
         default=0,
@@ -2978,6 +2989,10 @@ class KnowledgeSourceEntry(BaseModel):
         default=None, description=_TABLE_CONTRACT
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
     withheld_n1: int | None = Field(default=None, description=_WITHHELD_N1)
@@ -4364,6 +4379,10 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         "an admin who owns it; absent otherwise.",
     )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
+    progress: KnowledgeSourceProgress | None = Field(default=None, description=PROGRESS_DESCRIPTION)
+    last_good_pass: list[KnowledgeSourcePass] = Field(
+        default_factory=list, description=LAST_GOOD_DESCRIPTION
+    )
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="Up to five of a chat source's archive import jobs, newest first: its "

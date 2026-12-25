@@ -2224,3 +2224,25 @@ def test_over_mcp_a_page_sent_whole_keeps_every_card_the_transport_sends(
         assert payload["next"]["tool"] == LOOM_OP_TOOL_NAME
         payload = sent(payload["next"]["arguments"]["arguments"]["cursor"])
     assert served == sorted(f"events{n}" for n in range(40))
+
+
+def test_a_card_carries_its_progress_only_when_fields_names_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call that does not name `progress` reads the pass records or fills a
+    card's progress, or one that names it is not answered it, under the card's engine."""
+    from server.knowledge.api.models_source_progress import KnowledgeSourceProgress
+    from server.knowledge.app.source_passes import Coverage
+
+    read: list[str] = []
+
+    async def coverage(org: str, namespace: str, srcs: Any, details: Any, **_: Any) -> Any:
+        read.append(namespace)
+        progress = KnowledgeSourceProgress.model_validate({"engine": "worker", "documents_done": 9})
+        return {s.name: Coverage(progress) for s in srcs}
+
+    monkeypatch.setattr("server.knowledge.app.source_passes.coverage", coverage)
+    assert [c.progress for c in _ask().sources] == [None, None] and read == []
+    card = _card(_ask(fields=["progress"]), "chat")
+    assert card.progress is not None and read == [NS]
+    assert (card.progress.engine, card.progress.documents_done) == (card.engine, 9)

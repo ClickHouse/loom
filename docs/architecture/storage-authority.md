@@ -3129,15 +3129,19 @@ list, answers the same and deletes and records nothing, until
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
 that repeats after a fresh read of the source is a head not yet published: the caller
 does not retry it. A privacy removal (`document_removals.privacy_remove`) whose call
-holds such a source (one it was given, or the live summary a recording's transcript takes
-with it) is refused with the same 409 before it writes a removal record, a tombstone or
-an audit row for any address of the call; `knowledge.source.set_rules`
+holds such a source (one it was given, or the summary's address of a recording's
+transcript it was given) is refused with the same 409 before it writes a removal record,
+a tombstone or an audit row for any address of the call; `knowledge.source.set_rules`
 answers it for a `document` rule's copy with the rule stored, and a pass, a turn or an
-erasure step that removes for privacy fails where it called. A user or namespace erasure
-deletes such a head; a speaker erasure
-fails its `speaker.rewrite` step while a document it lists has one, and completes once
-the head is published or, for a document whose privacy removal is purged, deleted by the
-reconcile of a Postgres restore. The step fails before it records such a document as
+erasure step that removes for privacy fails where it called. The hold release leg fails
+with the same 409 before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, at one: those records and entries stay as they were. A user or
+namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
+while a document it lists has one, and completes once the head is published or, for a
+document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
+The step fails before it records such a document as
 gone or for
 removal, whether the read answers no row of it, an older deleted row or an older live
 row without the person's turns; a rewrite of an older live row that holds them is

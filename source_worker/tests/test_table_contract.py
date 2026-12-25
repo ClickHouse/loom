@@ -361,6 +361,8 @@ async def test_a_snapshot_listing_is_complete_only_while_its_count_holds(
     table = Table(_rows(5, apart_ms=100_000))
     pages = await _listed(table.reader(profile(password, page_rows=1)))
     assert pages[-1].complete and len(_ids(pages)) == 5
+    # Every page carries the count its first page read: the listing's estimate.
+    assert {page.total_estimate for page in pages} == {5}
     # The walk, then the listing by change after its first row.
     assert table.kinds() == ["readonly", *["walk"] * 6, "listing", "count"]
     listings = [statement for kind, statement, _ in table.sent if kind in ("walk", "listing")]
@@ -462,8 +464,40 @@ async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
     assert table.of("unique") == [{"id_bytes": bound}]
 
 
+async def test_a_column_listing_from_the_start_estimates_the_rows_it_names(password: Path) -> None:
+    """Fails when a column table's listing from its start sends no estimate, counts other
+    than every row of the scope, a removed one too, reads the count other than on its own
+    before its first page, fails or stops for a count its ClickHouse does not answer, or
+    when a listing that goes on from a checkpoint sends one."""
+    rows = _rows(5)
+    rows[2].deleted = 1  # named by the listing as removed, so counted
+    table = Table(rows)
+    column = profile(password, "deleted", deletion_mode="column", page_rows=2)
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {5} and pages[-1].complete
+    assert table.kinds() == ["readonly", "count", *["walk"] * 3, "listing"]
+    counted = [kind for kind, _, _ in table.sent].index("count")
+    assert all(" AS total" not in statement for _, statement, _ in table.sent[counted + 1 :])
+
+    # A count past the statement's limit: the listing goes on, with no estimate.
+    del table.sent[:]
+    table.instead[("count", 1)] = httpx.Response(500, content=b"TIMEOUT_EXCEEDED")
+    pages = await _listed(table.reader(column))
+    assert {page.total_estimate for page in pages} == {None} and pages[-1].complete
+    assert table.kinds() == ["readonly", "count", *["walk"] * 3, "listing"]
+
+    one_row = profile(password, "deleted", deletion_mode="column", page_rows=1)
+    reader = table.reader(one_row, pages_per_call=1)
+    (first,) = await _pages(reader)
+    assert first.total_estimate == 5
+    del table.sent[:]
+    pages = await _pages(reader, first.checkpoint)
+    assert pages and all(page.total_estimate is None for page in pages)
+    assert "count" not in table.kinds()
+
+
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
-    """Fails when a column table reads a count, retires the copy of a row it no longer
+    """Fails when a column table reads an end count, retires the copy of a row it no longer
     holds, sends an absence observation, keeps the copy of a row it marks deleted, says
     its listing judged every copy while one it did not name is left, or not once none
     is, or does not say on each turn's last commit that its absence retires nothing, so
@@ -476,7 +510,9 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
     report = await _turn(loom, table, held)
     assert (report.error, report.listing, report.counts["absent"]) == ("", "complete", 0)
     assert loom.retired == [] and "row-7" in loom.copies
-    assert "count" not in table.kinds()
+    # Only the estimate's count, before the first page: none after the last.
+    kinds = [kind for kind in table.kinds() if kind in ("count", "listing")]
+    assert kinds.count("count") == 1 and kinds[0] == "count"
     commits = loom.sent("commit")
     assert all(seen["kind"] != "absent" for c in commits for seen in c["observations"])
     assert not commits[-1].get("absence_checked")
