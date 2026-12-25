@@ -571,9 +571,14 @@ For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
 nodes. The innermost callable must have a compiler identity and the invocation
 must be in its body and inside any compiler bounds. This separates adjacent
 methods on one line and prevents a callback body from leaking into its caller.
-In `register(handler)`, only `register` is invoked. Missing source, unmappable
-positions and conflicting targets leave gaps in call coverage. When embedded
-source disagrees with checkout bytes the converter skips the document.
+In `register(handler)`, only `register` is invoked. Unmappable positions and
+conflicting targets leave gaps in call coverage. When embedded source disagrees
+with checkout bytes the converter skips the document. A file with a callable
+definition and references to bind also needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter lists the file in
+`skipped_files`. The apply keeps the earlier rows and marks the file stale.
+An explicit `--source-root ''` permits a conversion without source that can
+replace calls with an empty list.
 
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.

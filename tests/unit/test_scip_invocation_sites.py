@@ -173,12 +173,75 @@ def test_missing_mismatched_and_embedded_source(tmp_path: Path):
     path = tmp_path / doc.relative_path
     path.unlink()
     unavailable = _delta(tmp_path, idx)
-    assert unavailable["files"][0]["edges"] == []
+    assert unavailable["files"] == []
+    assert unavailable["skipped_files"] == ["main.py"]
+    assert unavailable["delta_version"] == 2
     assert unavailable["stats"]["documents_without_source"] == 1
+    assert unavailable["stats"]["unmapped_references"] == 1
+    assert unavailable["stats"]["skipped_failed"] == 1
     doc.text = source
     assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 2, ["target()"])]
     path.write_text(source.replace("target()", "change()"))
     assert _delta(tmp_path, idx)["skipped_files"] == ["main.py"]
+
+
+@pytest.mark.parametrize("ext", sorted(_BODIES))
+def test_missing_checkout_skips_only_files_with_an_edge_to_bind(tmp_path: Path, ext: str) -> None:
+    idx = _index(tmp_path, ext, _BODIES[ext] + "target()")
+    idx.metadata.project_root = tmp_path.as_uri()
+    doc = idx.documents[0]
+    (tmp_path / doc.relative_path).unlink()
+    # Declaration and module-level reference files need no callable owner lookup.
+    declarations = idx.documents.add(relative_path="api." + ext)
+    declarations.occurrences.add(
+        symbol=_HEAD[ext] + "exported().", symbol_roles=pb.SymbolRole.Definition, range=[0, 0, 8]
+    )
+    references = idx.documents.add(relative_path="values." + ext)
+    references.occurrences.add().CopyFrom(doc.occurrences[-1])
+    path = tmp_path / "index.scip"
+    path.write_bytes(idx.SerializeToString())
+    version = 3 if ext in {"java", "kt", "scala"} else 1
+    delta = converter.convert(
+        str(path), None, [], "a" * 40, "", path_prefix="pkg", delta_version=version
+    )
+    assert delta["skipped_files"] == ["pkg/main." + ext]
+    assert delta["delta_version"] == max(version, 2)
+    assert [f["path"] for f in delta["files"]] == ["pkg/api." + ext, "pkg/values." + ext]
+    assert delta["files"][0]["symbols"]
+    window = converter.convert(
+        str(path), {"api." + ext}, [], "b" * 40, "a" * 40, delta_version=version
+    )
+    assert window["skipped_files"] == []
+    assert window["delta_version"] == version
+    with pytest.raises(ValueError, match="missing source"):
+        converter.convert(str(path), None, [], "a" * 40, "", stop_on_failed_document=True)
+
+
+def test_explicit_source_free_conversion_keeps_symbol_rows(tmp_path: Path) -> None:
+    idx = _index(tmp_path, "py", "def target(): pass\ndef run(): target()\n")
+    path = tmp_path / "index.scip"
+    path.write_bytes(idx.SerializeToString())
+    assert converter.convert(str(path), None, [], "a" * 40, "")["skipped_files"] == ["main.py"]
+    idx.metadata.project_root = tmp_path.as_uri()
+    path.write_bytes(idx.SerializeToString())
+    delta = converter.convert(str(path), None, [], "a" * 40, "", source_root="")
+    assert delta["delta_version"] == 1
+    assert delta["skipped_files"] == []
+    (entry,) = delta["files"]
+    assert [s["name"] for s in entry["symbols"]] == ["target", "run"]
+    assert entry["edges"] == []
+
+
+def test_unaligned_embedded_source_skips_binding_even_without_a_checkout(tmp_path: Path) -> None:
+    source = "def target(): pass\ndef run(): target()\n"
+    idx = _index(tmp_path, "py", source)
+    idx.documents[0].text = "# comment\r" + source
+    (tmp_path / "main.py").unlink()
+    delta = _delta(tmp_path, idx)
+    assert delta["files"] == []
+    assert delta["skipped_files"] == ["main.py"]
+    assert delta["stats"]["documents_without_source"] == 0
+    assert delta["stats"]["unmapped_references"] == 1
 
 
 def test_conflicting_bindings_and_inexact_token_ends_emit_no_call(tmp_path: Path):

@@ -1523,6 +1523,7 @@ class _Run:
         ancestors: dict[str, set[str]],
         exclude_generated: bool,
         *,
+        source_disabled: bool = False,
         is_python: bool = False,
         clang_symbols: bool = False,
         ctors_complete: bool = True,
@@ -1530,6 +1531,7 @@ class _Run:
         is_jvm: bool = False,
     ) -> None:
         self.src = src
+        self.source_disabled = source_disabled
         self.is_ts = is_ts
         self.is_cxx = is_cxx
         # Only the cxx scheme makes a claim about factory constructions.
@@ -1613,6 +1615,7 @@ def _prepare(
         ctors,
         ancestors,
         exclude_generated,
+        source_disabled=source_root == "",
         is_python=scheme == "scip-python",
         clang_symbols=(scheme, manager) == ("scip-clang", "cxx"),
         ctors_complete=ctors_complete,
@@ -1670,11 +1673,16 @@ def _source_edges(doc, run: _Run, lines, definitions, references) -> tuple[list[
     """Use the compiler for identity and the matching syntax for ownership and role."""
     rel = doc.relative_path
     language = _source_language(rel, run)
-    if not language or lines is None or rel in run.src.unaligned:
-        run.unmapped_references += len(references)
-        return [], []
     if not references or not definitions:
         return [], []
+    if not language or lines is None or rel in run.src.unaligned:
+        run.unmapped_references += len(references)
+        if not language or (lines is None and run.source_disabled):
+            return [], []
+        # Applying an empty edge list would retire the last verified calls.
+        if lines is None:
+            raise ValueError("missing source for compiler references")
+        raise ValueError("cannot align source lines to the index")
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
     try:
@@ -2111,7 +2119,8 @@ def convert(
     for caller ownership, invocation syntax and C++ factory construction.
     None = the index's own project_root; "" = none (the delta then carries no factory
     constructor edges and does not claim the feature). Python, JS/TS, Go and JVM
-    documents need checkout or embedded source for call edges. `full`:
+    documents with references to bind are skipped on missing source unless
+    checkout reads were explicitly disabled. `full`:
     this delta covers the whole namespace (the harness's --full run lists every
     tracked file as changed, so `changed is None` alone cannot tell).
     `path_prefix`: the module's directory, prefixed onto every emitted path."""
@@ -2334,8 +2343,9 @@ def main() -> int:
         "read for caller ownership, calls and C++ factory constructions. For one "
         "module's scip-java index converted with --path-prefix, the module directory; for "
         "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
-        "the index's project_root. An empty value reads none. Python, JS/TS, Go and JVM "
-        "documents need checkout or embedded source for call edges",
+        "the index's project_root. Missing source skips Python, JS/TS, Go and JVM "
+        "documents with references to bind. An empty value disables checkout reads "
+        "and replaces calls with an empty list when embedded text is absent",
     )
     ap.add_argument(
         "--source-root-is-checkout",

@@ -91,8 +91,15 @@ symbols at one call token produce no edge. Direct recursion keeps its edge.
 
 The source comes from the checkout at `--commit` or the document's embedded
 text. When both are present they must match exactly. A mismatch or a file
-over the 4 MiB parser limit skips that document. Without either source the
-converter keeps symbols and relationships and omits calls. The delta's
+over the 4 MiB parser limit skips that document. A file with both a callable
+definition and references to bind needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter skips the file.
+The server keeps its rows and marks it stale. Files without a binding to
+check can still supply symbols and relationships.
+
+An explicit `--source-root ''` disables checkout reads. Without embedded
+text this writes symbol and relationship rows only, even for a file with
+references. Applying that file removes any calls it held. The delta's
 `stats` count documents without source, unmapped reference occurrences and
 conflicting bindings as `documents_without_source`, `unmapped_references` and
 `binding_conflicts`. These counts describe the converter's inputs. They
@@ -659,9 +666,9 @@ source of every document to bound its call edges, under `--source-root`, else
 the index's `project_root`: the directory at `--commit` that the index's
 document paths are relative to. For one module's scip-java index converted
 with `--path-prefix`, that is the module directory; for an index
-`semanticdb_to_scip.py --prefix` merged, the repository checkout. A document
-whose source the root does not hold carries no call edges, and the converter
-prints one warning with their count and the root it read.
+`semanticdb_to_scip.py --prefix` merged, the repository checkout. The converter
+warns with the count of documents missing source and the root it read. A
+document that needs that source to bind references is skipped.
 The path lists are NUL-separated, as every harness's are (`git_paths`).
 
 A root whose build fails (scip-java or Maven nonzero, or no index) does not stop the
