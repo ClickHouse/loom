@@ -257,8 +257,8 @@ the `/mcp` URL is ignored and the request is unauthenticated: request lines land
 and access logs, where a URL token would be written in the clear.
 
 A bearer that verifies but fails required cell provisioning is refused in every mode;
-an unavailable provisioning read answers retryable 503. Neither becomes an anonymous
-caller. See [cell provisioning](../architecture/cells.md#scim-and-sign-in-across-cells).
+one whose account state cannot be read answers a retryable 503. Neither becomes an
+anonymous caller. See [cell provisioning](../architecture/cells.md#scim-and-sign-in-across-cells).
 
 ### OAuth
 
