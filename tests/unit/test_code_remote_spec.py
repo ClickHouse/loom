@@ -557,6 +557,7 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("[2001:db8::0.0.0.1%eth0?team]/team/api", "/srv/m.git") == "[2001/team/api"
     assert repo_key("[2001:db8::0.0.0.1%eth0#team]/team/api", "/srv/m.git") == "[2001/team/api"
     assert repo_key("[2001:db8::0.0.0.1%eth0%40team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0%23team]/team/api", "/srv/m.git") == "[2001/team/api"
     assert repo_key("[2001:db8::0.0.0.1%25eth0%3Fteam]/team/api", "/srv/m.git") == "[2001/team/api"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
