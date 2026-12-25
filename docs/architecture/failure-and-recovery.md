@@ -1006,11 +1006,11 @@ raise it with `retry_after`. Health checks take nothing.
   stream past the pool gets 429.
 - **A JSON body reserves its parsed size.** The parsed objects and the validated model
   outweigh the wire for small values (over 100x for a list of empty items), so before
-  parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
+  parsing the transport tops the reservation up to 3x the wire plus 440 bytes per JSON
   value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
   by `tests/unit/test_admission.py`. A body whose reservation exceeds the pool less its
   [tenant reserve](#tenant-reserve) gets 413 `PAYLOAD_TOO_LARGE`: at the defaults, a body
-  with more than about 600,000 values.
+  with more than about 450,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
   A `credentials.list` or `delegation.list` cursor has no length bound, and its base64
