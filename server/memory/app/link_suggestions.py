@@ -1079,6 +1079,18 @@ async def scrub_redacted(
     return len(dropped)
 
 
+async def redacted_held(
+    org: str, namespace: str, memory_key: str, memory_id: str, sha256: str
+) -> bool:
+    """Whether `scrub_redacted` of the same revision finds a suggestion to drop or a
+    version that holds its text, read as it reads them, and writes nothing."""
+    with own_write_reads():
+        if await store.pending_naming(org, namespace, memory_key, memory_id, sha256):
+            return True
+    args = (org, namespace, memory_key, memory_id, sha256)
+    return bool(await store.purge_redacted_text(*args, apply=False))
+
+
 # The suggestion pass: a coding capture's job (`enqueue_after_capture`), then one model call
 # per job in the worker (`run_job`, server/memory/workers/link_suggestions.py).
 

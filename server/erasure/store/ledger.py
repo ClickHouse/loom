@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any, NamedTuple, cast
 
 from server.core import org_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
@@ -35,10 +35,17 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.store.rows import (
     CheckpointRow,
+    FailedRow,
     LedgerRow,
     RequestStatusRow,
     ResumeRow,
 )
+from server.memory.domain.provenance import cli_actor
+
+# `loom restore-carry apply` writes a record's ledger rows as this and the record's export
+# time: a second apply of the same record trusts them, and a resumer that finishes one
+# writes it on.
+APPLY_ACTOR_PREFIX = cli_actor("restore-carry") + "/"
 
 # The ledger rows a read may act on: the table's TTL drops a saga's rows part by part 90
 # days after `requested_at` (a session saga's after 7), which every checkpoint of the saga
@@ -173,10 +180,10 @@ async def list_failed_requests(
     *,
     org: str | None = None,
     ch: _CHClient | None = None,
-) -> list[LedgerRow]:
+) -> list[FailedRow]:
     """Every saga the ledger holds as `failed`, attempts budget spent or not,
-    with its last reason and verify columns — what `loom erasure-re-verify`
-    reads. The recovery worker stops at `max_attempts`; an
+    with its last reason, verify columns and checkpoint time — what `loom
+    erasure-re-verify` reads. The recovery worker stops at `max_attempts`; an
     operator does not."""
     ch = ch or _default_client()
     where = "status = 'failed' AND " + LIVE_LEDGER
@@ -189,14 +196,14 @@ async def list_failed_requests(
         SELECT id, org, scope_type, scope_value, requester, actor, urgency, purge, mirror_marked,
                reference, detail,
                attempts, steps_completed, requested_at, failure_reason, completed_at,
-               residue_count, residue, verified_at, census
+               residue_count, residue, verified_at, census, last_checkpoint_at
         FROM loom.erasure_requests FINAL
         WHERE {where}
         ORDER BY requested_at
         """,
         params=params,
     )
-    return cast("list[LedgerRow]", rows)
+    return cast("list[FailedRow]", rows)
 
 
 async def list_completed_requests(
@@ -498,9 +505,17 @@ async def open_session_sagas(
     session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
-    another replica just registered."""
+    another replica just registered. A decision statement: it decides whether a delete of
+    the session opens a saga of its own. Left out: an `in_progress` row under
+    `APPLY_ACTOR_PREFIX` that names every session step of the ClickHouse authority, which
+    the apply runs under, whichever authority reads it since. `saga.complete_session_carried`
+    writes one for a saga the apply completes with no step run, whose run from it deletes
+    nothing, and an apply's run of the saga leaves one between its last step and its
+    census. A delete of the session beside either opens a saga of its own."""
+    from server.erasure.store.census import step_owners  # census imports this module
+
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         return await ch.query_all(
             "SELECT toString(id) AS erasure_id, requester, toString(status) AS state, "
             "JSONExtractString(scope_value, 'namespace') AS namespace, "
@@ -509,6 +524,8 @@ async def open_session_sagas(
             "WHERE org = {org:String} AND scope_type = 'session' AND " + LIVE_LEDGER + " "
             "AND status IN ('queued', 'in_progress', 'failed') "
             "AND NOT startsWith(failure_reason, {abandoned:String}) "
+            "AND NOT (status = 'in_progress' AND startsWith(actor, {applier:String}) "
+            "AND hasAll(steps_completed, {steps:Array(String)})) "
             "AND (requester = {req:String} "
             "OR (JSONExtractString(scope_value, 'namespace') = {ns:String} "
             "AND JSONExtractString(scope_value, 'session_id') = {sid:String})) "
@@ -519,8 +536,57 @@ async def open_session_sagas(
                 "sid": session_id,
                 "req": requester,
                 "abandoned": ABANDONED_REASON_PREFIX,
+                "applier": APPLY_ACTOR_PREFIX,
+                "steps": sorted(step_owners("session", clickhouse=True)),
             },
         )
+
+
+# The saga's latest ledger row, its times as text (a census time '' for none).
+_HEAD_ROW = (
+    "SELECT toString(status) AS status, actor, toString(requested_at, 'UTC') AS requested_at, "
+    "ifNull(toString(verified_at, 'UTC'), '') AS verified_at "
+    "FROM loom.erasure_requests WHERE org = {org:String} AND id = {id:UUID} "
+    "ORDER BY version DESC LIMIT 1"
+)
+
+
+class CarriedHead(NamedTuple):
+    """A session saga's latest ledger row `loom restore-carry apply` wrote: its census
+    time, actor and request time, and whether it is the completed row."""
+
+    verified_at: datetime
+    actor: str
+    requested_at: datetime
+    completed: bool
+
+
+async def carried_head(
+    org: str, erasure_id: str, *, ch: _CHClient | None = None
+) -> CarriedHead | None:
+    """The saga's latest ledger row, under `APPLY_ACTOR_PREFIX`: the `in_progress`
+    checkpoint `loom restore-carry apply` writes for a session saga it completes with no
+    step run (`saga.complete_session_carried`), with a `verified_at` no run of a saga
+    writes before its terminal row, or any completed row of an apply, which a run listed
+    before it reads. None otherwise, a failed row too. Read with sequential consistency:
+    the apply may have written it through another replica. A decision statement: it
+    decides whether a session's steps run again."""
+    ch = ch or _default_client()
+    with sequential_reads(), decision_reads():
+        row = await ch.query_one(_HEAD_ROW, params={"org": org, "id": erasure_id})
+    if (
+        row is None
+        or row["status"] not in ("in_progress", "completed")
+        or not str(row["actor"]).startswith(APPLY_ACTOR_PREFIX)
+        or not row["verified_at"]
+    ):
+        return None
+    return CarriedHead(
+        verified_at=datetime.fromisoformat(str(row["verified_at"])),
+        actor=str(row["actor"]),
+        requested_at=datetime.fromisoformat(str(row["requested_at"])),
+        completed=row["status"] == "completed",
+    )
 
 
 _LEDGER_ROW = (
@@ -739,9 +805,12 @@ async def trusted_row(
     tables one after another from its start, so a step checkpointed after it may be in
     the restored ledger without its deletes in a table copied earlier. Its status
     ("completed", "abandoned" for the recovery worker's terminal row, else the stored
-    one), `completed_at`, and `done`: the steps it names less those whose tables its
-    last census found rows in (`census.steps_to_reopen`). None for no such row, which a
-    merge that kept only a later version also leaves: every step then runs again."""
+    one), `completed_at`, `verified_at` (its last census's time, to the second), and
+    `done`: the steps it names less those whose tables its last census found rows in
+    (`census.steps_to_reopen`). None for no such row, which a
+    merge that kept only a later version also leaves: every step then runs again, but
+    for a session saga whose census is before the point, which a copy that holds a row
+    of the session does not carry (`restore_carry._ledger_unproven`)."""
     from server.erasure.store.census import steps_to_reopen
 
     ch = ch or _default_client()
@@ -753,7 +822,8 @@ async def trusted_row(
         # Not aliased `scope_type`: LIVE_LEDGER's WHERE reads the column of that name.
         "argMax(residue, version) AS residue, any(scope_type) AS saga_scope, "
         "max(mirror_marked) AS mirror_marked, "
-        "argMax(reference, version) AS reference, argMax(detail, version) AS detail "
+        "argMax(reference, version) AS reference, argMax(detail, version) AS detail, "
+        "argMax(verified_at, version) AS verified_at "
         "FROM loom.erasure_requests WHERE id = {id:UUID} AND org = {org:String} "
         "AND (last_checkpoint_at < {before:DateTime} OR actor = {actor:String}) AND "
         + LIVE_LEDGER
@@ -780,6 +850,7 @@ async def trusted_row(
         "mirror_marked": bool(row.get("mirror_marked")),
         "reference": str(row.get("reference") or ""),
         "detail": str(row.get("detail") or ""),
+        "verified_at": row.get("verified_at"),
     }
 
 

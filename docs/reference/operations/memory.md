@@ -702,6 +702,8 @@ Bulk-tombstone memories in one scope.
 | `rows_affected` | `dict[str, int]` | {table_name: rows_tombstoned} |
 | `total` | `int` | sum across all tables |
 | `locked_skipped` | `int` | Live rows in scope that carried a lock in force and were left alone. |
+| `tombstoned_at` | `datetime \| None` | The UTC time, to the second, each tombstone it wrote carries: when it read the scope. |
+| `version` | `int` | The version of its tombstones, each at it or one above: it tombstoned only the heads below it. 0 under the Postgres authority, where each page draws its own. |
 | `skipped_protected` | `int` | Live rows in scope that were left because a person pinned or verified them and the namespace's `memory_protection` lets only a person's own call delete one. |
 
 ## `memory.consolidate`
@@ -1047,6 +1049,8 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | --- | --- | --- |
 | `tombstoned` | `bool` | True when a live row was found and a tombstone version written over it. |
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
+| `removed_agent` | `str` | The agent of the row it tombstoned: the call's own, or another of the user's when the call's agent and session held no live row of the key; "" when nothing was deleted. |
+| `removed_session_id` | `str` | The session of the row it tombstoned, as for `removed_agent`; "" when nothing was deleted. |
 | `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
 | `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
 | `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
@@ -2291,7 +2295,7 @@ WHAT: Save a standing fact and protect it.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one that starts with a marker only the server writes or holds a line `moved:` is refused… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -3103,7 +3107,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The (subject, relation, object) facts the value states, written to the fact graph and linked to the row as a `memory.bulk_set` entry's are: a single-valued fact closes the older one it replaces and, under `newest_wins`, retires the rows… |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:` and… |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and one that starts with a marker only the server writes or holds a line `moved:` is refused… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |

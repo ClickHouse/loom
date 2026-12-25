@@ -347,6 +347,16 @@ fn memory_delete() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["removed_agent"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.delete:removed_agent"
+    );
+    assert_eq!(
+        encoded["removed_session_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.delete:removed_session_id"
+    );
+    assert_eq!(
         encoded["found"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "memory.delete:found"
@@ -690,6 +700,16 @@ fn memory_clear() {
         encoded["locked_skipped"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.clear:locked_skipped"
+    );
+    assert_eq!(
+        encoded["tombstoned_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clear:tombstoned_at"
+    );
+    assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.clear:version"
     );
     assert_eq!(
         encoded["skipped_protected"],

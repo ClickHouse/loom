@@ -33,7 +33,6 @@ counted under `locked_skipped`.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -52,7 +51,7 @@ from server.memory.domain import protection
 from server.memory.domain.expire_reasons import (
     ANONYMIZED_REASON,
     ANONYMIZED_SHA,
-    ANONYMIZED_VALUE,
+    ANONYMIZED_STORED,
     is_anonymized,
 )
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, row_field
@@ -165,7 +164,7 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
         }
     # anonymize
     return {
-        "value": json.dumps(ANONYMIZED_VALUE),
+        "value": ANONYMIZED_STORED,
         "value_json": "{}",
         "content_sha256": ANONYMIZED_SHA,
         "entities": [],

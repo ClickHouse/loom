@@ -7,16 +7,21 @@ import argparse
 import json
 import sys
 from collections.abc import Collection, Mapping, Sequence
-from datetime import UTC, datetime
-from typing import Any, Final
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
 from server.core import pg, pg_mirrors, pg_registry
+from server.core.ch import decision_reads, sequential_reads
+from server.core.datetimes import as_aware_utc, end_of_second
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
+
+if TYPE_CHECKING:
+    from server.erasure.store.rows import LedgerRow
 
 
 def _bucket_client_installed() -> bool:
@@ -1324,6 +1329,42 @@ async def _late_read_receipts_left(
     return left
 
 
+# When the saga's last `erasure.failed` audit row was written, under the session's namespace
+# (`saga.audit_namespace`): the export closes a failed run's start by that row's time
+# (`restore_carry._SESSIONS_OPEN`).
+_LAST_FAILED_AUDIT = (
+    "SELECT max(ts) AS at FROM loom.audit_log WHERE org = {org:String} AND namespace = "
+    "{ns:String} AND event_type = 'erasure.failed' "
+    "AND JSONExtractString(subject, 'erasure_id') = {id:String}"
+)
+
+
+async def _session_resume_from(ch: Any, row: Mapping[str, Any]) -> datetime | None:
+    """When a resume of the failed session saga `row` may start, or None when it may now.
+    The export closes the failed run's start only once a receipt's census is later than
+    the run's `erasure.failed` audit row by more than the erasure ledger's clock bound
+    (`restore_carry._SESSIONS_OPEN`). The saga writes that row after its failed ledger row,
+    in that second or a later one, so the wait runs from the later of the two: the row's
+    checkpoint, stored to the second and read as its end, and the audit row's time. This
+    process takes the resume's census, so its clock is read against both. The audit row's
+    read is a decision statement, with sequential consistency: the saga may have written
+    the row through another replica."""
+    from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
+    from server.erasure.app.saga import audit_namespace
+
+    if row["scope_type"] != "session":
+        return None
+    after = end_of_second(as_aware_utc(row["last_checkpoint_at"]))
+    namespace = audit_namespace("session", str(row["scope_value"]))
+    params = {"org": str(row["org"]), "ns": namespace, "id": str(row["id"])}
+    with sequential_reads(), decision_reads():
+        failed = await ch.query_one(_LAST_FAILED_AUDIT, params=params) or {}
+    if (failed_at := as_aware_utc(failed.get("at"))) is not None:
+        after = max(after, failed_at)
+    at = after + timedelta(seconds=CENSUS_AFTER_START_S)
+    return at if at > datetime.now(UTC) else None
+
+
 async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     """A failed speaker saga: its residue now (its own census, never the evidence
     census), and with `resume` a run again of the steps that census or the last one
@@ -1390,6 +1431,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
     from server.erasure.store import stamped
 
     rc = 0
+    rows: Sequence[LedgerRow]
     # --completed-since and --purge take the completed sagas instead of the failed ones.
     completed = bool(args.completed_since) or args.purge
     if completed and args.skip_external:
@@ -1468,6 +1510,15 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 input_obj = _re_verify_input(row, skip_external=bool(args.skip_external))
             except ValueError as e:
                 print(f"    not resumed: {e}", file=sys.stderr)
+                rc = 1
+                continue
+            if (resume_from := await _session_resume_from(ch, row)) is not None:
+                print(
+                    "    not resumed: the export reads a failed session run as finished only "
+                    "by a census more than a minute after it (`loom restore-carry export`): "
+                    f"run it again from {resume_from.isoformat()}",
+                    file=sys.stderr,
+                )
                 rc = 1
                 continue
             # The owners of every table the fresh census, or the ledger's for a store it

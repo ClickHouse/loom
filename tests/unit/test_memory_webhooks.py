@@ -31,6 +31,7 @@ from server.core.ch import sequential_reads_var
 from server.core.errors import OverloadedError, ValidationError
 from server.memory.api.models_webhook import WebhookRegisterInput
 from server.memory.app import webhooks as app
+from server.memory.domain.delete_marks import Removed
 from server.memory.domain.webhook_events import (
     ERASURE_NOTICE,
     EVENT_TYPES,
@@ -795,6 +796,151 @@ async def test_a_finished_delete_version_is_announced_with_its_tombstone(
 
 
 @pytest.mark.asyncio
+async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announced(
+    monkeypatch: pytest.MonkeyPatch, announced: list[Any]
+) -> None:
+    """`loom restore-carry` writes a delete again in a restored copy without an event:
+    the store announced it when it was made."""
+    from server.memory.app import handlers
+
+    written: list[dict[str, Any]] = []
+    retired: list[tuple[int, bool]] = []
+
+    async def write(existing: Any, **kwargs: Any) -> None:
+        written.append(kwargs)
+
+    async def retire(existing: Any, *, version: int, strict: bool, **_: Any) -> tuple[int, int]:
+        retired.append((version, strict))
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "_write_tombstone_row", write)
+    monkeypatch.setattr(handlers, "_retire_derived", retire)
+    deleted = datetime(2026, 1, 2)
+    semantic = {"semantic": Removed(10, deleted)}
+    await handlers.carry_tombstone(
+        _memory_row("k"), expire_reason="", trace="t", before=deleted, types=semantic
+    )
+    (kwargs,) = written
+    version = kwargs.pop("version")
+    assert kwargs == {"trace": "t", "expire_reason": ""} and version > 10
+    # Finishing a tombstone retires at its own version, strictly, too.
+    await handlers.retire_tombstoned(
+        _memory_row("k", version=version), before=deleted, types=semantic
+    )
+    assert retired == [(version, True), (version, True)] and announced == []
+
+
+@pytest.mark.asyncio
+async def test_a_carried_delete_retires_by_the_types_it_removed_under_a_head_of_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom restore-carry` carries the deletes of a procedure, then of a decision, at a
+    key over the copy's older semantic head: the deleted writer's records below the
+    decision's delete and the procedure's runs recorded by the procedure's delete go, as
+    those deletes removed them. A run another writer's procedure recorded after the first
+    delete stays: the delete of the decision removed no procedure."""
+    from server.memory.app import handlers, set_chunks
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    closed: list[tuple[str, int]] = []
+    runs: list[datetime] = []
+
+    async def close(*a: Any, schema: str, version: int, **_: Any) -> int:
+        closed.append((schema, version))
+        return 1
+
+    async def ran(org: str, ns: str, key: str, before: datetime, **_: Any) -> int:
+        runs.append(before)
+        return 1
+
+    async def done(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def no_dependents(*a: Any, **k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    monkeypatch.setattr(memory_repo, "tombstone_embeddings_for_key", done)
+    monkeypatch.setattr(memory_repo, "tombstone_kind_records", None)  # never called
+    monkeypatch.setattr(memory_repo, "close_writer_records", close)
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_before", ran)
+    monkeypatch.setattr(memory_repo, "delete_procedure_runs_by_key", None)  # never called
+    monkeypatch.setattr(memory_repo, "downgrade_consolidated_dependents", no_dependents)
+    monkeypatch.setattr(set_chunks, "tombstone_set_chunks", done)
+    monkeypatch.setattr(set_chunks, "tombstone_row_chunks", done)
+    monkeypatch.setattr(set_chunks, "copy_heads_chunks", done)
+    first, deleted = datetime(2026, 1, 1), datetime(2026, 1, 2)
+    types = {"procedural": Removed(20, first), "decision": Removed(30, deleted)}
+    trace = restore_carry_trace("2026-01-03T00:00:00+00:00", 30, None, 10, types)
+    head = _memory_row("k", version=31, memory_type="semantic", source_trace=trace)
+    await handlers.retire_tombstoned(head, before=deleted, types=types)
+    assert closed == [("decision", 30)] and runs == [first]
+    # Over a copy's head of a procedure the deletes did not remove, a delete of a note: the
+    # key's runs, whoever recorded them, stay.
+    closed.clear()
+    runs.clear()
+    note = {"semantic": Removed(30, deleted)}
+    trace = restore_carry_trace("2026-01-03T00:00:00+00:00", 30, None, 10, note)
+    head = _memory_row("k", version=31, memory_type="procedural", source_trace=trace)
+    await handlers.retire_tombstoned(head, before=deleted, types=note)
+    assert closed == [] and runs == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(
+    ("fails", "memory_type"),
+    [
+        ("tombstone_embeddings_for_key", "semantic"),
+        ("chunks", "semantic"),
+        ("delete_procedure_runs_by_key", "procedural"),
+        ("tombstone_kind_records", "decision"),
+        ("downgrade_consolidated_dependents", "semantic"),
+    ],
+)
+async def test_a_failed_retire_write_is_logged_or_raised_when_strict(
+    monkeypatch: pytest.MonkeyPatch, strict: bool, fails: str, memory_type: str
+) -> None:
+    """A delete's tombstone is its record, and a failed retire write is logged; `loom
+    restore-carry` retires strictly, so its entry fails and its next run finishes it."""
+    from server.memory.app import handlers, set_chunks
+
+    async def refused(*a: Any, **k: Any) -> Any:
+        raise RuntimeError(f"the {fails} write failed")
+
+    async def done(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def no_dependents(*a: Any, **k: Any) -> tuple[int, int]:
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "get_client", lambda: None)
+    for name in (
+        "tombstone_embeddings_for_key",
+        "delete_procedure_runs_by_key",
+        "tombstone_kind_records",
+    ):
+        monkeypatch.setattr(memory_repo, name, refused if name == fails else done)
+    monkeypatch.setattr(
+        memory_repo,
+        "downgrade_consolidated_dependents",
+        refused if fails == "downgrade_consolidated_dependents" else no_dependents,
+    )
+    # The set-level chunk retire, under both forms: the fail-open one logs what it raises.
+    monkeypatch.setattr(set_chunks, "tombstone_set_chunks", refused if fails == "chunks" else done)
+    row = _memory_row("k", memory_type=memory_type)
+    if strict:
+        with pytest.raises(RuntimeError, match=f"the {fails} write failed"):
+            await handlers.retire_tombstoned(
+                row,
+                before=datetime(2026, 1, 2),
+                types={memory_type: Removed(11, datetime(2026, 1, 2))},
+            )
+    else:
+        assert await handlers._retire_derived(row, version=11, op="memory.delete") == (0, 0)
+
+
+@pytest.mark.asyncio
 async def test_a_delete_version_whose_key_moved_on_is_not_announced(
     monkeypatch: pytest.MonkeyPatch, announced: list[Any]
 ) -> None:
@@ -1203,6 +1349,7 @@ async def _run_saga(monkeypatch: pytest.MonkeyPatch, *, scope_type: str, value: 
     monkeypatch.setattr(saga, "checkpoint", checkpoint)
     monkeypatch.setattr(saga, "_census_tail", noop)
     monkeypatch.setattr(saga.audit, "emit", noop)
+    monkeypatch.setattr(saga.audit, "emit_strict", noop)  # the receipt
     monkeypatch.setattr(app, "announce_erasure", erased)
     await saga.run_saga(
         input=ErasureRequestInput(

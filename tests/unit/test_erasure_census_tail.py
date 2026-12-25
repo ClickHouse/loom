@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -109,6 +109,7 @@ async def _run(
     monkeypatch.setattr(h, "_saga_namespace", fake_saga)
     monkeypatch.setattr(h, "checkpoint", fake_checkpoint)
     monkeypatch.setattr(h.audit, "emit", fake_emit)
+    monkeypatch.setattr(h.audit, "emit_strict", fake_emit)  # the receipt
     monkeypatch.setattr(erasure_census, "residue_census", fake_census)
     monkeypatch.setattr(erasure_census, "table_residue", fake_census)
     inp = ErasureRequestInput(
@@ -1019,6 +1020,135 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         ["memory.tombstone"],
         False,
     )  # past the worker's budget, loom-only
+
+
+async def test_a_failed_session_saga_resumes_a_minute_after_its_failure(
+    monkeypatch, capsys
+) -> None:
+    """The export closes a failed session run's start only by a census more than the
+    clocks' bound after the run's `erasure.failed` audit row, which follows the failed
+    row's checkpoint: a resume waits that long after the later of the two, the checkpoint
+    stored to the second and read as its end, and says until when. A namespace saga's
+    resume does not wait."""
+    from contextlib import asynccontextmanager
+
+    from server.cli import hygiene
+    from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
+
+    resumed: list[str] = []
+    checkpointed = _now().replace(microsecond=0)
+    session = _ledger_row(
+        id="e-s",
+        scope_type="session",
+        scope_value=json.dumps({"namespace": "n", "session_id": "s1"}),
+        steps_completed=[],
+        last_checkpoint_at=checkpointed,
+    )
+    namespace = _ledger_row(id="e-n", last_checkpoint_at=checkpointed)
+    rows = [session, namespace]
+
+    async def fake_list(*, org=None, ch=None):
+        return rows
+
+    async def no_spellings(row, scope_type, scope_value):
+        return ()
+
+    @asynccontextmanager
+    async def as_named(org, scope_type, scope_value, *, ch=None):
+        yield scope_value
+
+    async def nothing_left(
+        org, scope_type, scope, *, ch=None, spellings=(), named=None, contact_keys=()
+    ):
+        return {}, {}
+
+    async def fake_counts(*, ch=None):
+        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
+
+    async def fake_run_saga(*, erasure_id, **kw):
+        resumed.append(erasure_id)
+        return SimpleNamespace(
+            status="completed", steps=[], residue_count=0, residue={}, failure_reason=""
+        )
+
+    monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
+    monkeypatch.setattr(hygiene, "_spellings_or_none", no_spellings)
+    monkeypatch.setattr(saga_steps, "erased_scope", as_named)
+    monkeypatch.setattr(erasure_census, "evidence_census", nothing_left)
+    monkeypatch.setattr(erasure_health, "integrity_counts", fake_counts)
+    monkeypatch.setattr(h, "run_saga", fake_run_saga)
+    args = argparse.Namespace(
+        org="o",
+        id=None,
+        resume=True,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="t",
+        purge=False,
+        completed_since=None,
+    )
+    failures: dict[str, datetime] = {}
+
+    class Audit:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert "event_type = 'erasure.failed'" in sql
+            assert (params["org"], params["ns"]) == ("o", "n")
+            return {"at": failures.get(params["id"], datetime(1970, 1, 1))}
+
+    assert await hygiene._re_verify_run(Audit(), args) == 1
+    assert resumed == ["e-n"]
+    bound = timedelta(seconds=CENSUS_AFTER_START_S + 1, microseconds=-1)
+    until = (checkpointed + bound).replace(tzinfo=h.UTC).isoformat()
+    assert f"run it again from {until}" in capsys.readouterr().err
+
+    # Its audit row landed in a later second than the checkpoint.
+    resumed.clear()
+    failures["e-s"] = checkpointed + timedelta(seconds=2, milliseconds=300)
+    assert await hygiene._re_verify_run(Audit(), args) == 1
+    assert resumed == ["e-n"]
+    later = failures["e-s"] + timedelta(seconds=CENSUS_AFTER_START_S)
+    assert f"run it again from {later.replace(tzinfo=h.UTC).isoformat()}" in (
+        capsys.readouterr().err
+    )
+
+    resumed.clear()
+    session["last_checkpoint_at"] = checkpointed - bound
+    failures["e-s"] = checkpointed - bound
+    assert await hygiene._re_verify_run(Audit(), args) == 0
+    assert resumed == ["e-s", "e-n"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_resume_reads_the_saga_s_last_failed_audit_row() -> None:
+    """On clickhouse-local, against audit_log as schema.sql has it: the latest
+    `erasure.failed` row of the saga in its org and its session's namespace, and 1970 when
+    it has none."""
+    from server.cli import hygiene
+
+    def failed(
+        org: str, erasure_id: str, ts: str, event: str = "erasure.failed", ns: str = "n"
+    ) -> str:
+        return (
+            "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject) VALUES "
+            f"('{ts}', '{event}', '{org}', '{ns}', 'a', '{json.dumps({'erasure_id': erasure_id})}')"
+        )
+
+    setup = [
+        ddl("audit_log"),
+        failed("o", "e-1", "2026-01-01 00:00:01.250"),
+        failed("o", "e-1", "2026-01-01 00:00:03.500"),
+        failed("o", "e-1", "2026-01-01 00:00:09.000", event="erasure.completed"),
+        failed("p", "e-1", "2026-01-01 00:00:07.000"),
+        failed("o", "e-1", "2026-01-01 00:00:08.000", ns="m"),
+        failed("o", "e-2", "2026-01-01 00:00:08.000"),
+    ]
+    sql = hygiene._LAST_FAILED_AUDIT
+    named = {"org": "o", "ns": "n"}
+    assert run(setup, sql, named | {"id": "e-1"}) == [{"at": "2026-01-01 00:00:03.500"}]
+    assert run(setup, sql, named | {"id": "e-3"}) == [{"at": "1970-01-01 00:00:00.000"}]
 
 
 async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, capsys) -> None:

@@ -10,8 +10,9 @@ from __future__ import annotations
 import json
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
+from server.core.ch_params import none_of
 from server.core.ch_writes import committed_insert_settings
 from server.core.hashing import canonical_json, hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -260,16 +261,98 @@ async def texts(
     }
 
 
+# A request or decision row `loom restore-carry` names as one its store holds, which a copy
+# keeps (`KeptAsks`): its memory id, fingerprint, requester and the hash of the text it
+# holds (`ROW_TEXT_SHA`).
+HeldRow = tuple[str, str, str, str]
+# The hash of what a row holds that may quote a text, its suggested value and its reason:
+# a copy's row is kept only where the store's holds the same.
+ROW_TEXT_SHA = (
+    "lower(hex(SHA256(concat(toString(length(suggested_value)), ':', suggested_value, reason))))"
+)
+
+
+class KeptAsks(NamedTuple):
+    """The rows a store holds on the keys a `loom restore-carry` purge covers, by each key
+    in the namespace (`HeldRow`), and the time past which a copy's row of one is kept: an
+    ask replaces the row of the same change and requester, so a copy's earlier ask of it
+    with the same text, after the store's redaction, was the store's too until it did."""
+
+    rows: Mapping[KeyInNamespace, Collection[HeldRow]]
+    after: datetime
+
+
+async def held_on_keys(
+    org: str,
+    namespace: str,
+    keys: Collection[KeyInNamespace],
+    *,
+    through: datetime,
+    kept: KeptAsks | None = None,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Whether a request or a decision on the memories at `keys` asked by `through` is
+    stored, which `purge_keys` with that bound deletes."""
+    where, params = _keys_where(org, namespace, keys, through, kept)
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT 1 AS held FROM loom.memory_change_requests WHERE {where} LIMIT 1", params=params
+    )
+    return bool(rows)
+
+
 async def purge_keys(
-    org: str, namespace: str, keys: Collection[KeyInNamespace], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: Collection[KeyInNamespace],
+    *,
+    through: datetime | None = None,
+    kept: KeptAsks | None = None,
+    ch: _CHClient | None = None,
 ) -> None:
     """Delete every request and decision on the memories at `keys`, waited for on every
     replica: a request may quote the text that was removed. By key and not by id: a key
-    written again after a delete takes a new id."""
-    await (ch or _default_client()).execute(
-        f"DELETE FROM loom.memory_change_requests WHERE {_NS}"
-        " AND (agent, user_id, session_id, memory_key)"
-        " IN {keys:Array(Tuple(String, String, String, String))}"
-        " SETTINGS lightweight_deletes_sync = 2",
-        params={"org": org, "ns": namespace, "keys": sorted(keys)},
+    written again after a delete takes a new id. With `through`, those asked by then alone
+    (a decision is dated by its change's last ask), less the `kept` rows: `loom
+    restore-carry` deletes what a redaction deleted, and the store keeps a request asked
+    since, within the clocks' bound too. With kept rows the parameters ride the body, in
+    form fields."""
+    where, params = _keys_where(org, namespace, keys, through, kept)
+    sql = (
+        f"DELETE FROM loom.memory_change_requests WHERE {where}"
+        " SETTINGS lightweight_deletes_sync = 2"
     )
+    if "kept_after" in params:  # the kept rows of the keys are bound
+        await (ch or _default_client()).execute(sql, params=params, form_params=True)
+    else:
+        await (ch or _default_client()).execute(sql, params=params)
+
+
+def _keys_where(
+    org: str,
+    namespace: str,
+    keys: Collection[KeyInNamespace],
+    through: datetime | None,
+    kept: KeptAsks | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """The rows on the memories at `keys`, asked by `through` when given, but those `kept`
+    names of the keys, with the same text, asked after its time."""
+    where = (
+        f"{_NS} AND (agent, user_id, session_id, memory_key)"
+        " IN {keys:Array(Tuple(String, String, String, String))}"
+    )
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": sorted(keys)}
+    if through is not None:
+        where += " AND asked_at <= {through:DateTime64(3)}"
+        params["through"] = through
+    rows = sorted({r for k in keys for r in (kept.rows.get(k, ()) if kept else ())})
+    if kept is not None and rows:
+        # Cut to fit the form fields: a key can hold many requests.
+        held, bound = none_of(
+            f"(toString(memory_id), toString(fingerprint), requester, {ROW_TEXT_SHA})",
+            rows,
+            "kept",
+            of="Tuple(String, String, String, String)",
+        )
+        where += f" AND ({held} OR asked_at <= {{kept_after:DateTime64(3)}})"
+        params |= bound | {"kept_after": kept.after}
+    return where, params

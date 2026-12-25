@@ -192,6 +192,9 @@ DELETE_SITES: dict[str, str] = {
     "server.memory.store.event_refs:insert": "erasure.fence",
     "server.memory.store.instructions:_drop_refs_of_erased": "erasure.fence",
     "server.memory.store.learnings:delete_candidate_through": "store.settled",
+    # `loom restore-carry`'s carry of a delete whose key the copy holds no row of: the runs
+    # the delete removed (`handlers.retire_headless`).
+    "server.memory.store.lifecycle:delete_procedure_runs_before": "memory.delete",
     "server.memory.store.lifecycle:delete_procedure_runs_by_key": "memory.delete",
     "server.memory.store.link_suggestions:purge_redacted_text": "memory.redact",
     "server.memory.store.pg_conflict_allowlist:remove": "conflict.unallow",

@@ -93,6 +93,8 @@ class _TraceCH:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
             return {"stored": 0, "elsewhere": 0}
+        if "AS verified_at FROM loom.erasure_requests" in sql:  # no apply wrote the head
+            return None
         if " AS v" in sql and "count()" not in sql:  # a step's cut, the server's clock
             return {"v": 1}
         if "count()" not in sql:
@@ -231,6 +233,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", _noop)
     monkeypatch.setattr("server.observability.audit.emit", _noop)
+    monkeypatch.setattr("server.observability.audit.emit_strict", _noop)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", _noop)
     monkeypatch.setattr(erasure_census, "residue_census", _clean)
 
@@ -261,6 +264,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
             erasure_id=erasure_id,
             requested_at=now,
             previously_completed=set(),
+            started=True,
         )
         assert out.status == "completed", out.failure_reason
         assert [s.step for s in out.steps] == order

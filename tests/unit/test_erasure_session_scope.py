@@ -8,7 +8,7 @@ namespace's open session saga keeps in use. CH-free but for the clickhouse-local
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from server.cli import hygiene, instance_export
 from server.core.ch import driver_params
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, GovernanceOutboxUnavailable
 from server.core.errors import ValidationError as LoomValidationError
 from server.erasure.api.erasure import ErasureExportInput, ErasureRequestInput
 from server.erasure.app import handlers, ledger_reads, replay, saga
@@ -269,6 +269,57 @@ async def test_a_finished_session_saga_stops_fencing(tmp_path: Path) -> None:
     await refusals.check_clickhouse(ch, [_policy_row("s1")])
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_delete_of_the_session_reuses_no_checkpoint_the_apply_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The checkpoint of every step `loom restore-carry apply` writes before its receipt
+    stands for a run that deletes nothing, so a delete of the session does not take it as
+    its saga, under the Postgres authority too, which a deployment may move to after the
+    apply and whose sagas run steps of its own; an apply's checkpoint naming fewer steps,
+    a failed run of the apply's, and a checkpoint of every step by another actor are sagas
+    that still delete."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}2026-01-09T12:00:00+00:00"
+
+    async def saga_row(
+        erasure_id: str, actor: str, steps: list[str], status: str = "in_progress"
+    ) -> None:
+        await ch.execute(
+            "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, requester,"
+            " actor, status, steps_completed, requested_at) VALUES (toUUID({id:String}),"
+            " {org:String}, 'session', {v:String}, 'r', {actor:String}, {status:String},"
+            " {steps:Array(String)}, now())",
+            {
+                "id": erasure_id,
+                "org": ORG,
+                "v": _scope(),
+                "actor": actor,
+                "steps": steps,
+                "status": status,
+            },
+        )
+
+    async def open_ids() -> set[str]:
+        rows = await erasure_ledger.open_session_sagas(ORG, NS, "s1", requester="r", ch=ch)
+        return {str(r["erasure_id"]) for r in rows}
+
+    carried = "00000000-0000-0000-0000-00000000000a"
+    await saga_row(carried, applier, STEP_NAMES)
+    assert await open_ids() == set()
+    fewer = "00000000-0000-0000-0000-00000000000b"
+    every = "00000000-0000-0000-0000-00000000000c"
+    failed = "00000000-0000-0000-0000-00000000000d"
+    await saga_row(fewer, applier, STEP_NAMES[:1])
+    await saga_row(every, "human:admin", STEP_NAMES)
+    await saga_row(failed, applier, STEP_NAMES, status="failed")
+    assert await open_ids() == {fewer, every, failed}
+
+
 class _PgLedger:
     """A Postgres connection whose ledger read lists the given unfinished erasures, as its
     statement would, and whose refusal table matches nothing."""
@@ -490,6 +541,740 @@ async def test_session_saga_announces_nothing(monkeypatch: pytest.MonkeyPatch) -
     assert announced == [] and bumped == []
 
 
+async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger drops a session saga's rows 7 days after its request, and then its
+    receipt is its only record: written before the completed row, and one not written
+    fails the run, which the recovery worker runs again. It names the time the census
+    found the session empty, as the completed row does: a turn written after it stays.
+    Each run's start, receipt and failed row name that run: the request's id for the run
+    after `begin_erasure`, a fresh one for the recovery worker's run again, so the first
+    run's rows close its own start and not the later run's
+    (`restore_carry._SESSIONS_OPEN`)."""
+    saga_runner(monkeypatch)
+    written: list[str] = []
+    receipts: list[dict[str, Any]] = []
+    runs: list[tuple[str, str]] = []  # each start's and receipt's run, failed ones too
+    completed: list[Any] = []
+    down = [True]
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+        if row["status"] == "completed":
+            completed.append(row)
+
+    async def receipt(event_type: str, **kw: Any) -> str:
+        runs.append((event_type, kw["subject"]["run"]))
+        if down[0] and event_type == "erasure.completed":
+            raise BackendUnavailableError("audit log unavailable")
+        written.append(event_type)
+        if event_type == "erasure.completed":
+            receipts.append(kw["subject"])
+        return ""
+
+    failed_runs: list[str] = []
+
+    async def best_effort(event_type: str, **kw: Any) -> str:
+        if event_type == "erasure.failed":
+            failed_runs.append(kw["subject"]["run"])
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", receipt)
+    monkeypatch.setattr(saga.audit, "emit", best_effort)
+    input, row, erasure_id, now = await saga.begin_erasure(_request(_scope(), purge=True))
+    out = await saga.run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        started=True,
+    )
+    assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
+    assert "completed" not in written and written[-1] == "failed"
+    assert failed_runs == [erasure_id]
+    assert written[:2] == ["erasure.started", "in_progress"]
+    down[0] = False
+    written.clear()
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(
+        row=_ledger_row(erasure_id, now, steps_completed=out.steps_completed),
+        cfg=recovery.RecoveryConfig(),
+        result=result,
+    )
+    assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
+    (first, failed, again, done_run) = runs
+    assert first == ("erasure.started", erasure_id) and failed == ("erasure.completed", erasure_id)
+    assert again[0] == "erasure.started" and again[1] not in ("", erasure_id)
+    assert done_run == ("erasure.completed", again[1])
+    # It names the request's time, which the ledger's rows take with them.
+    assert [r["requested_at"] for r in receipts] == [now.replace(tzinfo=UTC).isoformat()]
+    (done,) = completed
+    assert done["verified_at"] is not None
+    assert [r["verified_at"] for r in receipts] == [
+        done["verified_at"].replace(tzinfo=UTC).isoformat()
+    ]
+
+
+async def test_a_session_saga_s_run_again_checkpoints_after_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run again writes its start, then an `in_progress` checkpoint, before any step:
+    a run stopped in its first step leaves a last checkpoint after its start, which the
+    recovery worker waits out. A checkpoint not written fails the run before any step,
+    and its failed row follows the start."""
+    saga_runner(monkeypatch)
+    events: list[tuple[str, ...]] = []
+    down = [True]
+
+    def record(name: str, fn: Any) -> tuple[str, Any]:
+        async def step(*args: Any) -> int:
+            events.append(("step", name))
+            return await fn(*args)
+
+        return name, step
+
+    async def checkpoint_row(row: Any) -> None:
+        if down[0] and row["status"] == "in_progress":
+            down[0] = False
+            raise BackendUnavailableError("ledger unavailable")
+        reason = str(row["failure_reason"]).split(":")[0]
+        events.append(("checkpoint", str(row["status"]), reason))
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        events.append((event_type, kw["subject"]["run"]))
+        return ""
+
+    monkeypatch.setattr(saga, "SESSION_STEPS", tuple(record(n, f) for n, f in SESSION_STEPS))
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", emit)
+    requested = datetime(2026, 1, 2, 3, 4, 5)
+    for _ in range(2):
+        await recovery._resume_one(
+            row=_ledger_row("e-again", requested, steps_completed=[]),
+            cfg=recovery.RecoveryConfig(),
+            result=recovery.RecoveryResult(),
+        )
+    starts = [i for i, e in enumerate(events) if e[0] == "erasure.started"]
+    assert len(starts) == 2 and all(events[i][1] not in ("", "e-again") for i in starts)
+    refused, ran = events[starts[0] : starts[1]], events[starts[1] :]
+    assert refused[1:] == [("checkpoint", "failed", "checkpoint")]
+    assert ran[1] == ("checkpoint", "in_progress", "") and ran[2][0] == "step"
+
+
+async def test_a_carried_session_saga_completes_with_no_step_after_its_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`loom restore-carry apply` on a copy later than the saga's last census: no step,
+    and no census, which would count the turns written since and reopen the steps. A
+    checkpoint of every step under the apply's actor, with the census's time, comes first,
+    then the receipt, which names that time; one not written raises, and no completed row
+    follows. Written in the apply's own process, the receipt says so (`restore_carry`),
+    and a run of the saga from that checkpoint elsewhere does not."""
+    ran = _recorded_steps(monkeypatch)
+    written: list[tuple[str, Any]] = []
+    down = [True]
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append((str(row["status"]), row))
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        if down[0]:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append((event_type, kw["subject"]))
+        return ""
+
+    async def journalled(change: Any, **_: Any) -> list[str]:
+        if refused[0]:
+            raise GovernanceOutboxUnavailable()
+        written.append((change.kind, change.body))
+        return [change.record_id]
+
+    refused = [False]
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    monkeypatch.setattr(saga.governance_journal, "record", journalled)
+    input = _request(_scope(), purge=True)
+    asked = datetime(2026, 1, 9, 12, 0, 0)
+    row = saga.request_row_template(
+        erasure_id="e-carried",
+        input=input,
+        actor=f"{erasure_ledger.APPLY_ACTOR_PREFIX}x",
+        requested_at=asked,
+        attempts=1,
+        reference="",
+        detail="",
+    )
+    verified = datetime(2026, 1, 2, 3, 4, 5, 678000)
+    # The governance receipt goes first: one refused stops the rest.
+    refused[0] = True
+    with pytest.raises(GovernanceOutboxUnavailable):
+        await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert [kind for kind, _ in written] == ["in_progress"]
+    refused[0] = False
+    written.clear()
+    with pytest.raises(BackendUnavailableError):
+        await saga.complete_session_carried(input, row, "e-carried", verified)
+    (kind, running), (journal, _) = written
+    assert kind == "in_progress" and running["verified_at"] == verified
+    assert journal == "erasure.receipt"
+    down[0] = False
+    written.clear()
+    await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert "restore_carry" not in written[2][1]
+    written.clear()
+    with saga.restore_carry_apply():
+        await saga.complete_session_carried(input, row, "e-carried", verified)
+    assert written[2][1]["restore_carry"] is True
+    kinds = [kind for kind, _ in written]
+    assert ran == [] and kinds == [
+        "in_progress",
+        "erasure.receipt",
+        "erasure.completed",
+        "completed",
+    ]
+    (_, running), (_, record), (_, receipt), (_, done) = written
+    assert record["erasure_id"] == "e-carried" and record["residue"] is None
+    assert record["steps_completed"] == done["steps_completed"]
+    assert record["completed_at"].startswith(done["completed_at"].isoformat()[:19])
+    assert running["steps_completed"] == sorted(STEP_NAMES) and running["verified_at"] == verified
+    assert running["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    assert receipt["verified_at"] == "2026-01-02T03:04:05.678000+00:00"
+    assert receipt["requested_at"] == "2026-01-09T12:00:00+00:00" and receipt["steps"] == []
+    assert receipt["run"] == ""  # it ran no step and wrote no start
+    names = [*STEP_NAMES, "verify.residue"]
+    assert done["steps_completed"] == sorted(names) and done["current_step"] == 99
+    assert done["verified_at"] == verified and done["residue_count"] == 0
+    assert (
+        done["actor"] == f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+        and done["completed_at"] is not None
+    )
+
+
+@pytest.mark.parametrize(
+    ("authority", "fails"),
+    [("clickhouse", "erasure.completed"), ("clickhouse", "completed"), ("postgres", "completed")],
+)
+async def test_recovery_from_the_apply_s_checkpoint_writes_its_receipt_and_runs_no_step(
+    monkeypatch: pytest.MonkeyPatch, authority: str, fails: str
+) -> None:
+    """The apply checkpoints every step with the census time it carries, and its receipt
+    or its completed row does not land. A census of the copy counts the turns written
+    since that census. The recovery worker's run from the apply's checkpoint runs no step,
+    no census and no start, nor does a run given such a census: while the write
+    still fails it writes no row and notes the failure on its pass, so its next pass runs
+    from the checkpoint again; then the
+    receipt and the completed row, with the checkpoint's census time, so the turns stay,
+    and under the Postgres authority, as after `loom authority migrate` of such a copy,
+    the Postgres ledger row recorded and completed. A run listed with the checkpoint
+    before that completed row writes nothing, and one that listed the backup's checkpoint
+    before the apply wrote its own writes the apply's rows. A run from another checkpoint,
+    the saga's latest row, runs its steps: the backup's own, one whose census found rows,
+    one naming fewer steps, another saga's of the session, and the apply's own run."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    pg_rows: list[tuple[str, str]] = []
+    if authority == "postgres":
+
+        async def verified() -> None:
+            return None
+
+        async def record(row: Any) -> None:
+            pg_rows.append(("record", str(row["id"])))
+
+        async def complete(org: str, erasure_id: str, completed_at: datetime) -> None:
+            pg_rows.append(("complete", erasure_id))
+
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+        monkeypatch.setattr(pg, "verify_deployment", verified)
+        monkeypatch.setattr(pg_ledger, "record", record)
+        monkeypatch.setattr(pg_ledger, "complete", complete)
+    rows: list[dict[str, Any]] = []  # the ledger, oldest first
+    events: list[str] = []
+    receipts: list[dict[str, Any]] = []
+    failing = {fails}
+
+    async def checkpoint_row(row: Any) -> None:
+        if str(row["status"]) in failing:
+            raise BackendUnavailableError("erasure ledger unavailable")
+        rows.append(dict(row))
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        events.append(event_type)
+        if event_type in failing:
+            raise BackendUnavailableError("audit log unavailable")
+        if event_type == "erasure.completed":
+            receipts.append(kw["subject"])
+        return ""
+
+    class Ledger:
+        """The saga's latest row, as `carried_head` reads it."""
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            assert sql == erasure_ledger._HEAD_ROW
+            held = [r for r in rows if str(r["id"]) == params["id"]]
+            if not held:
+                return None
+            census = held[-1].get("verified_at")
+            text = census.isoformat(sep=" ") if census else ""
+            asked = held[-1]["requested_at"].replace(microsecond=0).isoformat(sep=" ")
+            return {"status": "in_progress", **held[-1], "verified_at": text, "requested_at": asked}
+
+    noted: list[str] = []
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(erasure_ledger, "_default_client", Ledger)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    monkeypatch.setattr(saga.pass_context, "note_failure", lambda e, what: noted.append(what))
+    erasure_id = "00000000-0000-0000-0000-000000000003"
+    asked = datetime.now(UTC).replace(tzinfo=None)
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    input = _request(_scope(), purge=True)
+    row = saga.request_row_template(
+        erasure_id=erasure_id,
+        input=input,
+        actor=applier,
+        requested_at=asked,
+        attempts=1,
+        reference="",
+        detail="",
+    )
+    verified = datetime(2026, 1, 2, 3, 4, 5)
+    with pytest.raises(BackendUnavailableError):
+        await saga.complete_session_carried(input, row, erasure_id, verified)
+    ((status, steps, actor, census),) = [
+        (r["status"], r["steps_completed"], r["actor"], r["verified_at"]) for r in rows
+    ]
+    assert status == "in_progress" and steps == sorted(STEP_NAMES) and actor == applier
+    assert census == verified
+    applied = {**_ledger_row(erasure_id, asked, steps_completed=STEP_NAMES), "actor": applier}
+    result = recovery.RecoveryResult()
+    # The write still fails: the pass writes no row, and no census reopens a step.
+    events.clear()
+    await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
+    assert result.completed == 0 and not result.errors and noted == ["erasure.carried"]
+    # A run given a census of the session, which counts the turns the apply kept: no
+    # step either, no start.
+    events.clear()
+    resumed = await saga.run_saga(
+        input=input,
+        row={**row, "attempts": 2},
+        erasure_id=erasure_id,
+        requested_at=asked,
+        previously_completed=set(STEP_NAMES),
+        residue={"loom.memory_evidence": 2},
+    )
+    assert ran == [] and events == ["erasure.completed"] and len(rows) == 1
+    assert resumed.status == "in_progress"
+    failing.clear()
+    # The next pass, which listed the backup's own checkpoint before the apply wrote its
+    # own: the apply's receipt and completed row, at the apply's request time.
+    backup = _ledger_row(erasure_id, asked - timedelta(days=3), steps_completed=STEP_NAMES)
+    events.clear()
+    await recovery._resume_one(row=backup, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and events == ["erasure.completed"] and result.completed == 1
+    (receipt,) = receipts[-1:]
+    assert receipt["verified_at"] == "2026-01-02T03:04:05+00:00" and receipt["steps"] == []
+    assert receipt["requested_at"] == asked.replace(microsecond=0, tzinfo=UTC).isoformat()
+    done = rows[-1]
+    assert len(rows) == 2 and done["status"] == "completed" and done["actor"] == applier
+    assert done["requested_at"] == asked.replace(microsecond=0)
+    assert done["verified_at"] == verified and done["residue_count"] == 0
+    assert done["steps_completed"] == sorted([*STEP_NAMES, "verify.residue"])
+    assert done["current_step"] == 99
+    # One listed with the apply's checkpoint before that completed row writes nothing.
+    events.clear()
+    await recovery._resume_one(row=applied, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and events == [] and len(rows) == 2 and result.completed == 1
+    if authority == "postgres":
+        record, complete = ("record", erasure_id), ("complete", erasure_id)
+        assert pg_rows == [record, record, record, complete, record]
+        return
+    found = json.dumps({"loom.memory_evidence": 1})
+    other = "00000000-0000-0000-0000-000000000004"
+    runs = [
+        # The backup's own: no step left to run, but a start and a census.
+        (_ledger_row(erasure_id, asked, steps_completed=STEP_NAMES), []),
+        ({**applied, "residue": found}, ["raw_evidence.delete"]),
+        ({**applied, "steps_completed": STEP_NAMES[:1]}, STEP_NAMES[1:]),
+        ({**applied, "id": other, "residue": found}, ["raw_evidence.delete"]),
+    ]
+    for resumed, steps_run in runs:
+        rows.append(resumed)  # the row the worker read: the saga's latest
+        ran.clear()
+        events.clear()
+        await recovery._resume_one(row=resumed, cfg=recovery.RecoveryConfig(), result=result)
+        assert events[0] == "erasure.started", (resumed, events)
+        assert ran == steps_run, (resumed, ran)
+    assert result.completed == 1 + len(runs)
+    ran.clear()
+    # The apply's own run reads no carried row: the saga's latest is a completed row
+    # under the apply's actor now.
+    with saga.restore_carry_apply():
+        out = await saga.run_saga(
+            input=input,
+            row={**row, "attempts": 2},
+            erasure_id=erasure_id,
+            requested_at=asked,
+            previously_completed=set(),
+        )
+    assert out.status == "completed" and ran == STEP_NAMES
+
+
+@pytest.mark.parametrize("completed", [True, False], ids=["completed row", "checkpoint"])
+async def test_a_resume_listed_before_the_apply_s_rows_runs_no_step(
+    monkeypatch: pytest.MonkeyPatch, completed: bool
+) -> None:
+    """The recovery worker lists stuck checkpoints without sequential consistency, so a
+    lagging replica can list one that the apply's rows follow, naming no step. Its run
+    reads the saga's latest row before any step: after the apply's completed row it runs
+    no step and writes nothing; after the apply's checkpoint, whose receipt did not land,
+    it writes the receipt and the completed row and runs no step either."""
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    erasure_id = "00000000-0000-0000-0000-000000000005"
+    asked = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    verified = datetime(2026, 1, 2, 3, 4, 5)
+    listed = _ledger_row(erasure_id, asked - timedelta(days=1), steps_completed=[])
+    carried = {**_ledger_row(erasure_id, asked, steps_completed=STEP_NAMES), "actor": applier}
+    rows = [{**carried, "status": "in_progress", "verified_at": verified}]
+    if completed:
+        rows.append({**rows[0], "status": "completed"})
+    written: list[str] = []
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    class Ledger:
+        """The saga's latest row, as `carried_head` reads it."""
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            assert sql == erasure_ledger._HEAD_ROW and params["id"] == erasure_id
+            last = rows[-1]
+            census = last["verified_at"].isoformat(sep=" ")
+            return {**last, "verified_at": census, "requested_at": asked.isoformat(sep=" ")}
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(erasure_ledger, "_default_client", Ledger)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(row=listed, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == []
+    if completed:
+        assert written == [] and result.completed == 0
+    else:
+        assert written == ["erasure.completed", "completed"] and result.completed == 1
+
+
+@pytest.mark.parametrize("read", ["read", "fails"])
+@pytest.mark.parametrize("listed", ["exhausted", "fifth attempt"])
+async def test_an_abandon_leaves_the_apply_s_checkpoint_in_place(
+    monkeypatch: pytest.MonkeyPatch, listed: str, read: str
+) -> None:
+    """A recovery pass abandons a session saga whose attempts it spent: a listing behind
+    the apply's checkpoint at five attempts, or a fifth attempt whose read of the saga's
+    latest row timed out. Its abandon reads that row before it writes: while it is the
+    apply's checkpoint it writes no `erasure.abandoned` row and no failed checkpoint, which
+    `carried_head` does not take, so a later resume would run every step and delete the
+    turns the copy kept. A read that fails writes neither, and the pass notes it."""
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    erasure_id = "00000000-0000-0000-0000-000000000006"
+    asked = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    verified = datetime(2026, 1, 2, 3, 4, 5)
+    carried = {**_ledger_row(erasure_id, asked, steps_completed=STEP_NAMES), "actor": applier}
+    head = {**carried, "status": "in_progress", "verified_at": verified.isoformat(sep=" ")}
+    stale = _ledger_row(erasure_id, asked, steps_completed=STEP_NAMES[:1])
+    stale["attempts"] = 5 if listed == "exhausted" else 4
+    reads: list[str] = []
+    written: list[str] = []
+
+    class Ledger:
+        """The saga's latest row, as `carried_head` reads it: the apply's checkpoint. The
+        run's own read times out; the abandon's read with it when `read` fails."""
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            assert sql == erasure_ledger._HEAD_ROW and params["id"] == erasure_id
+            reads.append(sql)
+            if read == "fails" or (listed == "fifth attempt" and len(reads) == 1):
+                raise TimeoutError("the head read timed out")
+            return {**head, "requested_at": asked.isoformat(sep=" ")}
+
+    def listing(rows: list[dict[str, Any]]) -> Any:
+        async def lists(**_: Any) -> list[dict[str, Any]]:
+            return [dict(r) for r in rows]
+
+        return lists
+
+    async def completed(open_: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def emitted(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    exhausted = [stale] if listed == "exhausted" else []
+    stuck = [stale] if listed == "fifth attempt" else []
+    monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", listing(stuck))
+    monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", listing(exhausted))
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(erasure_ledger, "_default_client", Ledger)
+    monkeypatch.setattr(erasure_ledger, "saga_states", listing([]))  # the pass's gauges
+    # And the completed erasures whose owner notices the pass settles: none.
+    monkeypatch.setattr(erasure_ledger, "completed_detail_with", completed)
+    monkeypatch.setattr(recovery.audit, "emit", emitted)
+    monkeypatch.setattr(saga.audit, "emit_strict", emitted)
+    noted: list[str] = []
+    monkeypatch.setattr(recovery.pass_context, "note_failure", lambda e, what: noted.append(what))
+    result = await recovery.run_pass()
+    assert ran == [] and written == [] and result.failed_permanently == 0
+    assert len(reads) == (1 if listed == "exhausted" else 2)
+    assert (noted == ["erasure.abandon"]) is (read == "fails")
+    # The fifth attempt's run counts its own failed read; a failed abandon counts too.
+    errors = (listed == "fifth attempt") + (read == "fails")
+    assert [e["erasure_id"] for e in result.errors] == [erasure_id] * errors
+
+
+@needs_clickhouse
+async def test_the_carried_head_is_the_saga_s_latest_row_an_apply_wrote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`carried_head` reads the saga's latest ledger row when an apply wrote it, in
+    progress or completed, with a census time: none when a run's row follows it,
+    for an apply's run of the saga, whose checkpoints carry no census time, for one that is
+    not an apply's, a failed one, or a saga with no row."""
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    monkeypatch.setattr(erasure_ledger, "_default_client", lambda: ch)
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    verified = datetime(2026, 1, 2, 3, 4, 5)
+    asked = datetime.now(UTC).replace(tzinfo=None)  # a session row's TTL is 7 days
+    input = _request(_scope(), purge=True)
+    ids = {name: f"00000000-0000-0000-0000-00000000000{n}" for n, name in enumerate("abcdefg")}
+
+    async def write(name: str, status: str, census: datetime | None, actor: str = applier) -> None:
+        row = saga.request_row_template(
+            erasure_id=ids[name],
+            input=input,
+            actor=actor,
+            requested_at=asked,
+            attempts=1,
+            reference="",
+            detail="",
+        )
+        extra = {"verified_at": census} if census else None
+        steps = sorted(STEP_NAMES)
+        await saga.checkpoint(
+            row=row, status=status, steps_completed=steps, current_step=len(steps), extra=extra
+        )
+
+    await write("a", "in_progress", verified)
+    await write("b", "in_progress", verified)
+    await write("b", "in_progress", None)  # a run of the saga after it
+    await write("c", "in_progress", verified)
+    await write("c", "completed", verified)  # a run from it, which another run follows
+    await write("d", "in_progress", None)  # an apply's run, between its steps and census
+    await write("e", "in_progress", verified)
+    await write("e", "failed", verified)
+    await write("f", "in_progress", verified, actor="human:admin")
+
+    async def census(name: str) -> erasure_ledger.CarriedHead | None:
+        return await erasure_ledger.carried_head(ORG, ids[name], ch=ch)
+
+    asked_s = asked.replace(microsecond=0)
+    assert await census("a") == (verified, applier, asked_s, False)
+    assert await census("c") == (verified, applier, asked_s, True)
+    assert [await census(n) for n in "bdefg"] == [None] * 5
+
+
+async def test_a_session_saga_run_again_writes_its_start_before_any_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed row that fails after the receipt leaves the saga to the recovery
+    worker, whose run deletes the turns written to the session since and writes another
+    receipt. Its start row, before any step, tells `loom restore-carry export` that it may
+    delete past the first receipt: one not written fails the run before any step, and the
+    worker runs it again from the row it wrote, which leaves out the steps the census
+    reopened. The run that follows the request writes no second one."""
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    written: list[str] = []
+    rows: list[dict[str, Any]] = []
+    failing = {"completed"}
+
+    async def checkpoint_row(row: Any) -> None:
+        if (status := str(row["status"])) in failing:
+            failing.discard(status)
+            raise BackendUnavailableError("erasure ledger unavailable")
+        written.append(status)
+        rows.append(dict(row))
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        if event_type in failing:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append(event_type)
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    input, row, erasure_id, now = await saga.begin_erasure(_request(_scope(), purge=True))
+    with pytest.raises(BackendUnavailableError):
+        await saga.run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+            started=True,
+        )
+    assert written[:2] == ["erasure.started", "in_progress"]
+    assert written.count("erasure.started") == 1 and written[-1] == "erasure.completed"
+    assert ran == STEP_NAMES
+    # The turns written since, which the census finds: their owner step runs again.
+    since = _ledger_row(
+        erasure_id,
+        now,
+        steps_completed=[*STEP_NAMES, "verify.residue"],
+        residue=json.dumps({"loom.memory_evidence": 1}),
+    )
+    failing.add("erasure.started")
+    written.clear()
+    ran.clear()
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(row=since, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and written == ["failed"] and result.completed == 0
+    failed = rows[-1]
+    assert str(failed["failure_reason"]).startswith("audit.started: ")
+    assert "raw_evidence.delete" not in failed["steps_completed"]
+    failing.clear()
+    written.clear()
+    await recovery._resume_one(row=failed, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == ["raw_evidence.delete"] and result.completed == 1
+    assert written[0] == "erasure.started"
+    assert written[-2:] == ["erasure.completed", "completed"]
+
+
+@pytest.mark.parametrize("entry", ["request", "session delete"])
+async def test_a_session_request_writes_one_start(
+    monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """`begin_erasure` writes the request's start row before its checkpoint, and the run
+    that follows writes no second one after it, which could fail a registered request."""
+    from server.auth.context import set_current_auth
+
+    saga_runner(monkeypatch)
+    written: list[str] = []
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    async def rolled_out() -> None:
+        return None
+
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    monkeypatch.setattr(handlers, "require_session_rollout", rolled_out)
+    if entry == "request":
+        set_current_auth(None)  # auth off: the admin gate is skipped
+        out = await handlers.handle_erasure_request(_request(_scope(), purge=True))
+    else:
+        out = await handlers.erase_session(ORG, NS, "s1", requester="r")
+    assert out.status == "completed", out.failure_reason
+    assert written.count("erasure.started") == 1 and written[-1] == "erasure.completed"
+
+
+@pytest.mark.parametrize("scope_type", ["session", "user_id"])
+async def test_a_session_saga_writes_its_started_row_before_its_in_progress_row(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str
+) -> None:
+    """A session saga's `erasure.started` row outlives its ledger rows, and
+    `loom restore-carry export` refuses a session it names that no receipt closes: it is
+    written before the in_progress row, and a request whose row is not written fails
+    with no ledger row to run. Another scope's row stays on the fail-open writer, after
+    the in_progress row: the strict one refusing does not stop it."""
+    saga_runner(monkeypatch)
+    written: list[str] = []
+    down = [True]
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def started(event_type: str, **kw: Any) -> str:
+        if down[0]:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append(f"{event_type} strict")
+        return ""
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", started)
+    monkeypatch.setattr(saga.audit, "emit", emit)
+    scope = _scope() if scope_type == "session" else "u1"
+    request = ErasureRequestInput(
+        org=ORG, scope_type=scope_type, scope_value=scope, requester="r", purge=True
+    )
+    if scope_type != "session":
+        await saga.begin_erasure(request)
+        assert written == ["in_progress", "erasure.started"]
+        return
+    with pytest.raises(BackendUnavailableError):
+        await saga.begin_erasure(request)
+    assert written == []
+    down[0] = False
+    await saga.begin_erasure(request)
+    assert written == ["erasure.started strict", "in_progress"]
+
+
+async def test_a_session_request_whose_start_row_fails_closes_its_postgres_ledger_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority its ledger row is recorded first: a start row not
+    written fails the request before the checkpoint, and the row goes, as after a failed
+    checkpoint, so a reconcile after a ClickHouse restore does not run it."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    saga_runner(monkeypatch)
+    calls: list[str] = []
+
+    async def record(row: Any) -> None:
+        calls.append("record")
+
+    async def forget(org: str, erasure_id: str) -> None:
+        calls.append("forget")
+
+    async def checkpoint(**kw: Any) -> None:
+        calls.append("checkpoint")
+
+    async def started(event_type: str, **kw: Any) -> str:
+        raise BackendUnavailableError("audit log unavailable")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_ledger, "record", record)
+    monkeypatch.setattr(pg_ledger, "forget", forget)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.audit, "emit_strict", started)
+    with pytest.raises(BackendUnavailableError):
+        await saga.begin_erasure(_request(_scope(), purge=True))
+    assert calls == ["record", "forget"]
+
+
 async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     """A step that fails ends the saga `failed` with the steps before it checkpointed; the
     recovery worker runs the rest and the census."""
@@ -498,7 +1283,12 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     input = _request(_scope())
     input, row, erasure_id, now = await saga.begin_erasure(input)
     out = await saga.run_saga(
-        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        started=True,
     )
     assert out.status == "failed" and out.steps_completed == ["conversations.tombstone"]
     ran.clear()
@@ -595,12 +1385,16 @@ async def test_a_stored_scope_spelling_a_lone_surrogate_ends_abandoned(
     result = recovery.RecoveryResult()
     await recovery._resume_one(row=row, cfg=recovery.RecoveryConfig(), result=result)
     assert result.failed_permanently == 1
+    # A session saga's run again checkpoints after its start, before its steps.
+    running = [("in_progress", 5, [])] if scope_type == "session" else []
     assert [(c["status"], c["attempts"], c["steps_completed"]) for c in written] == [
+        *running,
         ("failed", 5, []),
         ("failed", 5, []),
     ]
-    assert "VALIDATION_FAILED" in written[0]["failure_reason"]
-    assert written[1]["failure_reason"].startswith(ABANDONED_REASON_PREFIX)
+    failed, abandoned = written[-2:]
+    assert "VALIDATION_FAILED" in failed["failure_reason"]
+    assert abandoned["failure_reason"].startswith(ABANDONED_REASON_PREFIX)
     assert not may_cover_intake(scope_type, scope_value, *unfenced)
 
 
@@ -652,3 +1446,37 @@ async def test_open_session_saga_keeps_name_in_use(tmp_path: Path) -> None:
     assert not await in_use("failed", days_ago=6 + 1 / 24)
     assert not await in_use("completed", days_ago=1)
     assert not await in_use("failed", days_ago=1, namespace="other")
+
+
+def test_the_receipts_migration_constant_names_its_file() -> None:
+    """The heartbeats tell a build that writes the receipts strictly by this number: a
+    renumbered file must take the constant with it, and so must every mention of it in
+    the docs, the file's name and the migration's number, and each mention of the last
+    build before it, the number less one."""
+    import re
+
+    from server.core.paths import MIGRATIONS_DIR, REPO_ROOT
+
+    this, before = str(saga.RECEIPTS_MIGRATION), str(saga.RECEIPTS_MIGRATION - 1)
+    assert (MIGRATIONS_DIR / f"{this:0>3}_erasure_receipts.sql").exists()
+    # Each doc's mentions, by a pattern its other rules' numbers do not match.
+    mentions = {
+        "docs/architecture/rolling-upgrades.md": (
+            [r"(\d+)_erasure_receipts\.sql", r"applied migration (\d+) when"],
+            [r"`205_session_erasure\.sql`[^.`]*? to (\d+)"],
+        ),
+        "docs/features/memory/retention-and-erasure.md": (
+            [r"(\d+)_erasure_receipts\.sql"],
+            [r"`205_session_erasure\.sql`[^.`]*? to (\d+)"],
+        ),
+        "docs/operations/backup-and-recovery.md": (
+            [r"(\d+)_erasure_receipts\.sql", r"build before migration (\d+) wrote"],
+            [r"`205_session_erasure\.sql`[^.`]*? to (\d+)", r"(?:every|any) build to (\d+)"],
+        ),
+    }
+    for doc, (of_this, of_before) in mentions.items():
+        text = re.sub(r"\s+", " ", (REPO_ROOT / doc).read_text())
+        for patterns, want in ((of_this, this), (of_before, before)):
+            for pattern in patterns:
+                named = re.findall(pattern, text)
+                assert named and set(named) == {want}, (doc, pattern, named)

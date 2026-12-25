@@ -268,7 +268,12 @@ that organization's old vectors. Run `memory.reindex` with `force=true`, passing
 call's `next_cursor` back until it is null, to rebuild such vectors from the complete
 authoritative values.
 
-Permanent refusal also applies to `memory.restore` and snapshot restoration. Automatic
+Permanent refusal also applies to `memory.restore` and snapshot restoration. A restore of
+a whole store from a backup older than the deletion brings back a copy without the
+refusal: on a ClickHouse-only deployment with no governance journal store or a Loom Lite
+directory, `loom restore-carry` writes it into the copy again, and with a journal store
+`loom reconcile` lists the delete to issue again ([backup and
+recovery](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)). Automatic
 retirement, and a withdrawal by `memory.delete_version`, can still be undone when the
 content has not been refused. Keeping the
 historical row for inspection does not grant permission to publish it again.

@@ -313,6 +313,23 @@ def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
     assert "has(arrayConcat(window_keys, cited_keys), {key:String})" in ch.commands[0][0]
 
 
+def test_a_count_by_key_leaves_the_rows_of_keys_counted_before() -> None:
+    """`loom restore-carry apply`'s dry run: a row that also holds a key an earlier entry
+    counted is counted there, by the same array the delete reads; nothing is deleted."""
+    for delete, keys in (
+        (memory_repo.delete_llm_response_cache_by_key, "window_keys"),
+        (memory_repo.delete_code_answers_by_key, "memory_keys"),
+        (memory_repo.delete_ask_precedents_by_key, "arrayConcat(window_keys, cited_keys)"),
+    ):
+        ch = _RecCH(count=1)
+        assert asyncio.run(delete("o", "b", apply=False, besides=["a"], ch=ch)) == 1
+        ((sql, params),) = ch.queries
+        assert sql.endswith(
+            f"has({keys}, {{key:String}}) AND NOT hasAny({keys}, {{besides:Array(String)}})"
+        )
+        assert params["besides"] == ["a"] and ch.commands == []
+
+
 _MEMORY = "11111111-1111-1111-1111-111111111111"
 
 
@@ -437,7 +454,8 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     monkeypatch.setattr("server.memory.app.link_suggestions.scrub_redacted", _no_suggestions)
     purged: list[tuple[str, str, list[tuple[str, str, str, str]]]] = []
 
-    async def _purge_requests(org, namespace, keys, *, ch=None):
+    async def _purge_requests(org, namespace, keys, *, through=None, kept=None, ch=None):
+        assert through is None and kept is None  # the store's own redaction: every request
         purged.append((org, namespace, list(keys)))
 
     monkeypatch.setattr("server.memory.store.change_requests.purge_keys", _purge_requests)

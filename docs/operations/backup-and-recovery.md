@@ -615,10 +615,13 @@ deployment with a governance journal store, `loom reconcile` runs the cleanup be
 `loom restore-cleanup` does, before it makes the journal's changes again, and a cleanup
 failure fails the run.
 
-For a ClickHouse-only deployment, record the removals to issue again while the current
-store still serves, before the stop above, as [step 1 of restoring Lite](#restoring-lite)
-does. Then restore the configured stores and run the following (Loom Lite runs it as
-`loom lite --restore-cleanup`, [below](#loom-lite)):
+For a ClickHouse-only deployment with no governance journal store, after the stop and
+before the restore, record the removals the restore would lose, with the current store
+still in place:
+`loom restore-carry export --out <file>`, under the deployment's normal configuration
+([a backup from before a delete](#a-backup-from-before-a-delete)). Then restore the
+configured stores and run the following (Loom Lite runs it as `loom lite --restore-cleanup`,
+[below](#loom-lite)):
 
 ```bash
 loom restore-cleanup
@@ -705,13 +708,19 @@ remains required before serving mirrored content.
 `loom restore-cleanup` ends restored connections and crawl sources. A `memory.delete`
 or `memory.clear` made after the backup is not in the copy: the value is served again
 and its refusal is absent. A `blacklist.add`, an erasure or a `grants.revoke` made
-after the backup is absent from the copy too. After the cleanup, start the server with its
-workers off (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for,
-and issue each recorded removal again as [step 4 of restoring Lite](#restoring-lite)
-does: the same delete, an `erasure.request` with the same scope, a `blacklist.add` with
-the same pattern, a `grants.revoke`. With the workers off, none acts on a restored row
-before that removal is issued. Stop the process and start the deployment as usual once
-they are issued.
+after the backup is absent from the copy too. After the cleanup, with every server and
+worker still stopped, issue the recorded removals again in the copy, a dry run first:
+
+```bash
+loom restore-carry apply --file <file> --point <the time the backup started> --backup-end <the time it finished>
+loom restore-carry apply --file <file> --point <the time the backup started> --backup-end <the time it finished> --apply
+```
+
+No worker acts on a restored row before its removal is issued again. Start the deployment
+as usual once the apply exits 0, or exits 3 with nothing failed, each erasure it names
+sent again (one whose user the copy ties other spellings only after
+[its own steps](#when-the-copy-ties-a-user-other-spellings)), each key it leaves deleted where its writer deleted it, and each grant it
+names ended or given an expiry ([below](#a-backup-from-before-a-delete)).
 
 Token revocations, bots and signing keys live in ClickHouse under ClickHouse-only, and in
 Postgres under the Postgres authority, beside the sessions' refresh grants and owed
@@ -720,7 +729,7 @@ restore, a point-in-time restore included) loses those written after the backup:
 token, an ended session, a disabled or replaced bot and a retired key work again, and so do
 the tokens a subject cutoff (an SSO adopt, an admin revoke, an org admin removal) or a SCIM
 deactivation ended. With sign-in on, once every process has stopped and before the restore,
-record them with the deployment's configuration as [step 2 of restoring
+record them with the deployment's configuration as [step 1 of restoring
 Lite](#restoring-lite) does: `loom revoke-token --list --json`, `loom bot list` and
 `loom signing-key list`. After the restore, before the deployment serves, issue each again
 by its `kind`, as steps 3 and 4 there do: `loom revoke-token`, `loom bot disable` or the
@@ -1643,7 +1652,7 @@ by id. The deployment serves nothing from step 1 to step 4. With an asynchronous
 
 | Situation                                                | Recoverable?                     | How                                                                                                                                                                                                                                                                                             |
 | -------------------------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear` | no, while the refusal remains    | `memory.restore`, `namespace.restore` and a reimport of the value stay refused. A backup from before the delete restores the value ([below](#a-backup-from-before-a-delete))                                                                                                                    |
+| A memory tombstoned by `memory.delete` or `memory.clear` | no, while the refusal remains    | `memory.restore`, `namespace.restore` and a reimport stay refused; after a full restore from before the delete, once it is issued again ([below](#a-backup-from-before-a-delete))                                                                                                               |
 | A memory overwritten by a later version                  | yes                              | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                                                                                                                        |
 | An erasure, or an erased bench namespace                 | no, while the ledger row remains | the erasure deleted the stored content; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete)                                                                                                                         |
 | A newer build's schema, after rolling back the image     | not needed                       | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                                                                                                                                                                                         |
@@ -1677,19 +1686,710 @@ ClickHouse again. A Postgres restore to before the delete holds neither that rev
 nor its refusal. `loom reconcile` runs again the erasures and redactions the other
 store records, and a point deletion is not among them: issue the delete again.
 
-On Loom Lite, issue the removal again in [step 4 of restoring Lite](#restoring-lite).
-
 On a ClickHouse-only server with a governance journal store, `loom reconcile` makes the
 journal's removals again ([replaying the governance journal](#replaying-the-governance-journal))
-and lists those it cannot. Without one, issue deletes, refusals and erasures again by hand,
-the same way as that step
-([connected-account authority after a restore](#connected-account-authority-after-a-restore)).
+and lists those it cannot. `loom restore-carry` refuses there: an erasure the replay runs
+again is a checkpoint after the backup to its apply, which then refuses the copy.
 
 An erasure's ledger row and its refusal sit in the stores the erasure wrote. Under the
 Postgres authority `loom reconcile` runs again an erasure the other store records as
 completed after the point, and after a Postgres restore copies its refusals back from
-ClickHouse first. On a ClickHouse-only server and on Lite, a backup from before the erasure
-brings the scope back until `erasure.request` is sent again with the same scope.
+ClickHouse first.
+
+On a ClickHouse-only server with no governance journal store and on Loom Lite, `loom
+restore-carry` records the removals before the restore and issues them again after it,
+with every server and worker stopped ([connected-account authority after a
+restore](#connected-account-authority-after-a-restore), [restoring Lite](#restoring-lite)):
+
+- `loom restore-carry export --out <file>` reads the current store and writes a new file,
+  readable by its owner only. It refuses while a worker reported a pass within two lease
+  terms or a process's heartbeat is live (a server with its workers off reports no pass),
+  as the apply does, and while an erasure has not completed, an abandoned one included:
+  start the deployment until the recovery worker completes a queued or running one, run a
+  failed one with `loom erasure-re-verify --resume` until it completes, then stop the
+  deployment and export again. On a deployment that ever ran a build before migration
+  `435_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  the last `loom` command of such a build stopped, or its last server when no such command
+  ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
+  file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
+  sweep, an earlier apply's included at the version of the last delete of its key it
+  carried, and for a `memory.delete_version` the version it checked: the apply removes no
+  later version, since a write that call did not see was written again above its
+  tombstone. A withdrawal (`withdraw_version`) refuses no text and `memory.restore` can
+  undo it: the file holds none, and the copy serves a version withdrawn after the backup
+  again. List them before stopping the deployment (Lite: before step 1 of [restoring
+  Lite](#restoring-lite)): `audit.list` with `event_type` `memory.delete_version` and
+  `since` the backup's start names each call, and a row that sets `withdraw_version` a
+  withdrawal; `memory.get` of each such key says whether the store serves its value
+  again. Once the deployment serves, withdraw again each listed version whose value the
+  store's head did not hold; one withdrawn after that read is not listed. It also names each erasure but a
+  session's that the store completed and whose request is older than the ledger it
+  reads, with its scope and its latest completion, by its
+  `erasure.completed` receipt, which a saga writes before its completed row (a build
+  before migration 435 wrote it best effort after), or by its ledger row in the day before
+  the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
+  and a refusal names no key: an expiry or a supersession of a key keeps a value its
+  identity deleted under another key, and no time tells them apart (a `memory.clear`
+  stamps all its tombstones with its start and records each page's refusals as it writes
+  them). A tombstone a sweep, a `memory.delete_version` or an apply wrote names its own
+  removal. Any other is a delete when the store's audit log holds a call that asked for
+  it, from the tombstone's second on: a `memory.delete` naming its namespace, the target
+  of a derived shadow for a tombstone in the shadow, its user and key, or a
+  `memory.clear` of its namespace whose user and agent, where it names them, are
+  the tombstone's, and whose audit row names the tombstone's second and its version, or
+  the one below. A clear tombstones only the heads it read at its start, each at its own
+  version or one above, and with its start's second: a tombstone of a value written after
+  it started, an expiry while it ran among them, is no tombstone of its own, and a clear's
+  row an older build wrote, which names neither, proves none. A clear tombstones the rows
+  and their search rows alone: a tombstone only a clear proves is carried so, and a
+  procedure's runs, which are its key's, another writer's too, stay. A blacklist sweep
+  tombstones its rows and their search rows and closes a kind's records, and retires
+  nothing else derived from them: its tombstone is carried as a clear's that also closes
+  the records of the kind it swept, below its version, so a procedure's runs, the key's
+  chunks and the summaries built from it stay, and the apply's tombstone names that kind
+  apart from a delete's types, so a later export of the copy carries no wider sweep. A clear that failed partway
+  writes no row, and its retry's row names the retry's own second and version: the
+  tombstones the failed attempt wrote are unproven. A delete call removes one row at
+  most, its own identity's or, failing that, one of the user's, and its audit row names the version, agent and session of the
+  tombstone it wrote, or that it wrote none: it counts for that tombstone alone, its own
+  identity's included (an expiry of a later version may land before the row, and after a
+  clear, writes under the clocks' skew can give two identities' tombstones of a key one
+  version). A row an older build wrote names none of them: that call counts under its own
+  agent and session, and for no other identity's tombstone, since a delete records its
+  call after it retires what was derived from the row, so an expiry may land between its
+  tombstone and that row, and a token whose read scope is its own session reads only that
+  session. Without one its entry says `unproven`: the apply leaves the copy's head of its
+  key, names the line of the file that holds the entry, and exits 3; delete the key if its
+  writer did. When the copy holds no live row of the key, and rows a backup copied before
+  the delete hold its value, it leaves them, names the line and exits 3 too, unless a
+  delete of the key the file proves is as late and retires every row it removed, by its
+  types, chunk rule and time; write the key again and delete it if its
+  writer did, which retires them. Under a later head of the key it leaves those of the
+  value it removed beside that head, names the line and exits 3 too. It counts only what
+  its own delete removed past the file's proven deletes of the key, which their carry
+  retires. The live search rows of a summary built from the key that the copy holds
+  tombstoned go either way, as that tombstone removed the summary. A delete no op call
+  made (the extraction's forget, a procedure's supersession), or older than the audit log
+  keeps, is unproven too. A delete of a row stored with no hash is told by the hash of its
+  value; once a redaction replaced that value, any such tombstone in a scope with a point
+  refusal is matched, and needs a call as above. So is a delete of an object whose stored
+  hash no refusal holds (the store serves it without its null fields, and the delete
+  refused the value it served), by the hash of the value it serves. Once a redaction
+  replaced the value of such a tombstone, it is a delete only when the audit row of a
+  `memory.delete` call names its version, agent and session; a `memory.clear`, or a call
+  of an older build whose row names no answer, does not, and the export names such a
+  tombstone on standard error and leaves it out of the file: delete its key in the copy if
+  its writer did. None of these holds for the tombstone `memory.move` wrote of the key it
+  moved, whose row names the row it moved to (`duplicate_of`) where the version below it
+  names none or another, when that row, followed through each later move under the
+  identity it moved in (or, when no row of it holds the row a merge or a duplicate's write
+  named, the one other identity that does), leads to a live head the store still serves:
+  the writer deleted no value of that key, and a copy from before the move keeps the key,
+  whatever value it holds there. A delete of a duplicate, or of the redirect a move left,
+  whatever its status since, keeps the row's `duplicate_of` on both versions and is
+  matched as a delete; nothing stored tells the two apart, so a move whose row was deleted
+  so is followed on only to a live head that serves the deleted row's own value, by its
+  hash. A row a fresh row took the key of since, after it moved on, is read from its last
+  version in the history. A move whose row leads to no such head, deleted or gone, is
+  matched, and needs a call naming its own key as any other. A redaction of a version
+  whose key moved, its last version there a move's tombstone, compares the copy's head
+  with the live head the move leads to. It holds each redaction, the live blacklist
+  patterns, the completed erasures of the ledger's last 89 days and the grant revocations,
+  each with its time. In a copy an earlier apply wrote to, it also holds as a redaction
+  each head that apply kept with what it cleared beside the value (below), from that
+  apply's `memory.redact` row: its reason reads `restore-carry`, since the row holds the
+  caller's as a digest. A session's erasure is read from the audit row of its completion
+  once the ledger, which keeps a session saga's rows for 6 days, no longer holds it, as
+  long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS` as the server
+  installed it, for good at 0): a session saga writes that row before its completed row,
+  and fails when the write fails ([one
+  session](../features/memory/retention-and-erasure.md#one-session)). A run again of the
+  saga, as after a completed row that failed, writes another, and the file holds the last:
+  that run deleted the turns written to the session since the one before. Each names the
+  time the run's census found the session empty, and the file carries the latest of them
+  as the erasure's `verified_at`, for one the ledger holds too: a run the recovery worker
+  took over may write its receipt last, and the ledger keeps one row of a saga once its
+  parts merge. A receipt an older build wrote names none, and the erasure then has none.
+  Each also names its run, whose `erasure.started` row the run wrote before its steps: the
+  file carries the latest start of a run a receipt names as the erasure's `run_from`, as
+  that run deleted from then on, and none when no receipt names a run whose start the
+  audit log holds (an older build's receipt, or an apply's). Its time in the file is its
+  last receipt's when that is later than its completed ledger row: that receipt follows
+  the last run's census. The export also refuses a session saga that wrote its
+  `erasure.started` row and that nothing closes: one whose receipt failed until the
+  recovery worker abandoned it, one the ledger dropped unfinished, a request that failed
+  after the row, or a run again of a completed saga that stopped before its first
+  checkpoint, as long as the audit log keeps the row. Each run of the saga writes a start
+  row before its steps, a resumed one too, and one not written fails the run before any
+  delete, and each start must be closed. A resumed run writes its `in_progress` row after
+  its start. Only a row that shows what the run deleted is carried closes its start: the
+  `erasure.completed` row of the run that wrote it, which names the run; its
+  `erasure.failed` row, after which it deletes no more, once a receipt of the saga names a
+  census more than the erasure ledger's 60-second clock bound and its second after that
+  row; or a receipt `loom restore-carry apply` wrote in its own process after it, since
+  the apply runs with every other process stopped. Another run's receipt or completed
+  ledger row does not, whatever its census: a run paused after its start may delete after
+  it. A run stopped before its failed row, such as a process killed or a run handed off at
+  its call's deadline, leaves its start open, and so does a failed run no such receipt
+  follows. A start an older build wrote names no run: a receipt that names none closes it
+  no later than its census, or its own time when it names none, and so does a receipt or
+  the completed ledger row of the saga whose census is later than the start by more than
+  the erasure ledger's 60-second clock bound and its second. Another request's receipt of
+  the session closes it from 7 days after the start on, once the saga deletes no more: one
+  before then may be followed by the saga's resumed deletes. A request for it again also
+  removes the turns written to the session since. It names each, with its org's state when
+  the org is suspended and the time from which a receipt closes it: start the deployment,
+  resume a suspended org, send `erasure.request` for the session until it completes from
+  that time on, then stop the deployment and export again. A session saga deletes for up
+  to 7 days after its request, so the file holds session erasures from 7 days after the
+  audit log's retention bound (`sessions_from`): one whose start row the retention dropped
+  may have deleted until then. The retention is the one the audit log's TTL carries, and
+  the reconcile pass records each change of it in `retention.audit_log_ttl` audit rows. A
+  part keeps the expiry recorded when it was written, so after it was lengthened the bound
+  is no earlier than the time the longer one landed, or the export less the shortest
+  retention the TTL carried before when that is earlier, until the export less the longer
+  one passes it: a 7-day retention raised to 30 holds the rows of the 7 days before the
+  export at first, and from the landing once 7 days have passed. A change with no `landed`
+  row yet counts as landing at the export, and one the rows do not explain, such as a TTL
+  set by hand, from the time a pass or the export found it. The rows leave with the log's
+  TTL too, and its parts merge away in no fixed order, so the export trusts the record
+  only while its newest `landed` or `seen` row is younger than a day, the least time a row
+  is kept: none written after it can have left. A pass writes a `landed` row again every
+  12 hours, so export within 12 hours of stopping the deployment. With no such row, as
+  after a day with no pass, the bound is the export, and the refusal of open session
+  starts reads every start the log holds. The next pass proves the TTL again knowing
+  nothing before its rows, a `seen` row, or a `landed` row after an `issued` row, and the
+  bound is that row. A deployment's first pass writes one too, so for 7 days after it, and
+  after a day with no pass, the apply refuses every point unless `--past-erasure-window`
+  is passed. The export refuses an audit log TTL Loom does not compose. At a retention of
+  7 days or less, and for 7 days after one of 7 days or less was lengthened,
+  `sessions_from` is at or after the export: the apply refuses every point unless
+  `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
+  sessions, and an org a restore brings back is deleted again (the table above). A build
+  from migration `205_session_erasure.sql` to 434 wrote both audit rows after the ledger's
+  and passed a failed write, so a session it erased may have neither once the ledger drops
+  the saga, and every build to 434 wrote any other saga's receipt the same way, so an
+  erasure it completed whose request is older than the ledger the export reads may have no
+  receipt once the ledger drops its row. The file holds erasures from the last beat of a
+  process of any build to 434 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `435_erasure_receipts.sql` was
+  applied when that is later (`receipts_from`): this build's recovery worker writes the
+  start row of a session saga it requested before running it again, and the receipt of
+  each saga it completes before its completed row. A `loom` command of such a build beats
+  into no row, and `loom erasure-re-verify --resume` runs its saga in its own process, so
+  once a process of such a build beat into the store the export refuses without
+  `--older-commands-stopped <time>`, when the last such command stopped; the file holds
+  erasures from that time when it is later. Any other erasure requested before those 89
+  days is not in it: restore a backup younger than that less the longest an erasure runs.
+  It holds no memory value, but it holds unsalted SHA-256 digests of the deleted and
+  redacted values, of the value the head of a redacted version's key, or the live head a
+  move of that key leads to, serves when the version's row or the head has no hash, and of
+  the evidence, rejection reason, set-aside note and extracted terms that head holds when
+  it may serve the version's value, which give away a short or guessable value to anyone
+  who hashes the candidates, and in clear the keys, the writer (`actor`), the class
+  (`source_class`) and the label entries and removals the removed rows carry, the ids of the typed records the store holds of such a key or of a redacted version's key that a typed record may copy, with
+  that key's versions and their content hashes, the keys and versions of the shared copies
+  promoted from a redacted key, user ids, erasure scopes with the namespaces a namespace
+  erasure's plan reaches, the reference (ticket id) a request named, blacklist patterns,
+  grant subjects, the actors and requesters of the removals and the reasons given for
+  redactions and patterns: keep it as you keep the blacklist, off the machine with the
+  backup.
+- `loom restore-carry apply --file <file> --point <time> --backup-end <time>` issues again
+  in the restored copy each entry the copy lacks, a dry run unless `--apply`. Every entry
+  but an erasure is checked against the copy whatever its time: a write lands a while
+  after it draws its time, and a step writes only what the copy does not hold. A carried
+  delete, redaction or erasure writes under its op's governed path. An erasure is run
+  again when it completed from four times the write limit
+  (`LOOM_CH_TIMEOUT_WRITE_S`) and 60 seconds, the bound on two clocks' skew, before
+  `--point` on, to the second: its completion is stamped on the clock of the process that
+  ran it, before its governance and audit receipts and its completed row are written. `--point` is the time the
+  backup started, in UTC when it carries no offset; an earlier time runs again an erasure
+  that completed in between, which deletes what its user wrote after it, and a later one
+  is refused when the copy holds no completed row of an erasure it would skip. Take it
+  from the backup's own record: the backup tool's, or for a ClickHouse `BACKUP`,
+  `system.backup_log` where that log is on (`system.backups` lists only the operations
+  since the server last started). `--backup-end` is the time the backup finished, from the
+  same record (`end_time`); a `dev/backup_loom.py` dump's `backup_at` in its manifest is
+  stamped after its last table, its end; the dump records no start, so its `--point` is a
+  time noted before starting it. When the record gives no exact end, pass a time no
+  earlier: an end too early runs every step of a session erasure whose last run overlapped
+  the backup, or of another erasure that completed while it ran, which deletes what was
+  written since, and one too late leaves more of them to the operator. An end before `--point` or after the file's export is refused.
+  `SELECT formatDateTime(start_time, '%FT%TZ', 'UTC'), formatDateTime(end_time, '%FT%TZ', 'UTC') FROM system.backup_log WHERE id = '<backup id>' AND status = 'BACKUP_CREATED'`
+  prints both in UTC: the columns read in the server's time zone, with no offset. The
+  apply and its dry run refuse a copy that holds a checkpoint of a carried erasure later
+  than the point, and name each: a store that is not a restored copy, or a point earlier
+  than the backup's start, shows one, and run again the erasure would delete what its user
+  wrote after it. With `--point` the backup's start time, a checkpoint at or before the
+  backup's end (`end_time` in `system.backup_log`) and the clocks' skew after it is one
+  the backup copied after a saga's later steps: pass `--checkpoints-after-point`. An erasure other than a session's runs
+  again past the steps a checkpoint shows done more than 60 seconds, the bound on two
+  clocks' skew, before `--point`'s whole second: a step's checkpoint is stamped on the
+  clock of the process that ran it, so one that landed while the backup ran may read up to
+  that much earlier. Its saga fences its scope's writes while it runs, but for a speaker's,
+  and its scope writes again once it completed: one that first completed before 61 seconds
+  after `--backup-end`'s whole second (the backup's own time may follow it by up to a
+  second) may leave a table the backup copied after it holding what its scope wrote since,
+  which the store kept, and no time in every table tells those rows from the ones it
+  deleted. The file's `first_at` is the erasure's earliest receipt, or its ledger row's
+  completion when that is earlier: the ledger keeps a
+  saga's latest row, and a later run of it, as below, may have run only some steps again.
+  A user's erasure runs and counts its scope by the person hashes its saga pinned, the
+  file's `person_hashes`: those of the emails the store's directory tied to the user as
+  verified when the saga first ran. The copy's directory may be older and tie none of an
+  email verified after the backup, whose person records the saga deleted. A line that
+  names none, from a saga of an older build that pinned none, runs by the copy's directory.
+  An `erasure.request` sent again in the copy, and a run the recovery worker resumes from
+  a checkpoint that pins none, key those records by the copy's directory too: the line of
+  such an erasure that is not carried says how many of the pinned emails the copy's
+  directory does not tie to the user as verified. The file holds only their hashes: ask
+  the user which emails they verified after the backup, and verify those for the user
+  again before either runs, on a server with its workers off
+  (`LOOM_BACKGROUND_WORKERS=off`) at an address no other client is configured for. The
+  saga's steps and its census read the user's other spellings from the copy's directory, as
+  they do in the store: the file's `spelling_hashes` are the hashes of every spelling the store's directory tied to
+  the user when the saga first ran, the user id and an email the account only claims
+  among them, pinned before any step that unties them in the directory
+  (`personal.retire`). When the copy's directory does not tie one of them to the user, such as an
+  email linked to the user's login handle after the backup, a run in the copy would leave
+  what the saga deleted under it, a search miss filed under the email, and its census
+  would count none of it. When the copy's directory ties one the file does not name, such
+  as the email the user's account held before the store replaced it after the backup, a run
+  in the copy would delete the rows filed under it, which the store kept. Either way the entry is not carried, dry run
+  included, whatever the copy holds under those spellings: the apply runs no step, writes
+  nothing for it and exits 3, and its line says how many spellings the copy's directory
+  does not tie and how many only it ties, naming none. Put the copy's directory right by
+  [the steps below](#when-the-copy-ties-a-user-other-spellings) and run the apply again,
+  before any `erasure.request` for that user. A line not carried for another reason says how many spellings of each kind a run in the copy misses or deletes by. A
+  line that names none, from a saga of an older build that pinned none, or one an older
+  build began and this build resumed after its `personal.retire` ran, when the directory
+  no longer tied those spellings, runs by the copy's directory as it is: it may leave what
+  the saga deleted under a spelling tied after the backup, and delete what the store kept
+  under one untied since. Where that directory ties the user more than the user id, the
+  line of the dry run and of the apply says how many more. The line of an erasure whose request is older than the file's
+  window (below) carries no pin and says none. A namespace erasure also deletes the rows other namespaces hold labelled with
+  the erased name, those its request found its requester may delete: the line's
+  `label_reach` is that plan (`org` for every such row, else the namespaces with the label
+  set ids), and the apply's run deletes the copy's rows by it, found through the copy's own
+  label sets: a row whose set the backup copied too early to hold stays, served at most to
+  its writer and to a reader of every namespace its label names. A line whose `label_reach` is null deletes none of them, as its saga did: one
+  of an older build, or a repository's removal, which plans none. After an older build's,
+  send `erasure.request` again for the namespace to delete them. The apply's run tells no
+  owner of a table or push source: the store's run did, and its receipt in the copy lists
+  no notice. An `erasure.request` sent again and a saga the recovery worker resumes tell
+  them, as any run of a server does.
+  When the copy holds a row of its scope, as its census counts them, the entry is not
+  carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
+  sent again for the scope the record's line of that erasure names deletes every row of it
+  the copy holds, those written since too, a speaker's with the selection
+  `erasure.speaker_preview` previews again, as below, and so does the recovery worker once
+  the deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
+  write, so one requested before that time is not carried in such a copy either. A copy
+  that holds none may still hold rows no census counts that a step changes, such as a
+  grant made since, which `grants.revoke` would remove: the entry is not carried either,
+  and its line names those steps, unless a checkpoint the apply trusts, as above, shows
+  each of them done. Otherwise it runs again. A completed row of the saga that the copy
+  holds stands for the erasure only when it completed at the file's time for it, both
+  stamped to the second by the same run: the recovery worker can run a saga again that it
+  listed failed before a resume completed it, and that later run ran again the steps the
+  listed row lacked, which deleted what the scope wrote to their tables since the
+  completion. The copy shows none of that run's steps, and a step may reach rows no
+  census counts, such as a grant made since: the entry is not carried in any copy, and no
+  step runs. A checkpoint later than `--backup-end`'s whole second and those 60 seconds is
+  in no copy of that backup: the apply and its dry run refuse it, with
+  `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
+  is not that backup's copy. A session's saga runs every step again: it fences no write,
+  so the copy holds the turns written after a step ran, which its last run deleted. One
+  whose latest census, the file's `verified_at`, found the session empty more than 60
+  seconds, the bound on two clocks' skew, before `--point`'s whole second runs no step:
+  the copy holds the saga's deletes and the turns written to the session since, which it
+  kept. Each step checkpoints before the census, so while the copy's ledger can hold the
+  saga's rows, 6 days from its request, the copy must also hold a checkpoint from before
+  `--point` naming every step; past them `--point` alone decides. A later census or no
+  `verified_at` runs every step again, which deletes a turn written since that the copy
+  holds. A copy without that checkpoint is one from before the census, when `--point` is
+  later than the backup's start, or one whose ledger a merge left with a later row of the
+  saga alone, such as its completed row in `--point`'s second, which is neither before
+  `--point` nor later than it, and then the copy holds the turns written since the census:
+  it is not carried when it holds a row of the session, as during the backup below, and
+  runs every step again when it holds none. A completed row of the saga that the copy
+  holds from before `--point` is trusted only when that census, or with no `verified_at`
+  the erasure's time in the file, is as far before `--point`: the recovery worker can
+  resume a saga it listed before a run completed it, and that later run deleted the turns
+  written since. The last run deleted from its start, the file's `run_from`, or the
+  erasure's request when it names none, to its census, which reads one table after another
+  until its `verified_at`, so a turn written behind a table it read stays. When that span
+  overlaps the time from those 60 seconds before `--point`'s whole second to 61 seconds after
+  `--backup-end`'s (the backup's own times may follow them by up to a second), the backup
+  ran while that run did: it copies its tables one after another, so no clock tells
+  whether it copied the session's turns before or after the run deleted them, with a turn
+  written since, and a completed row that names that census shows only that the backup
+  copied the ledger after it. When the copy holds a row of the session, a turn that run deleted or one
+  written since, the entry is not carried: the apply runs no step, writes nothing for it
+  and exits 3. An `erasure.request` sent again for the session the record's line of that
+  erasure names deletes every row of it the copy holds, a turn written since too, and so
+  does the recovery worker once the deployment runs when the copy holds the saga
+  unfinished. When the backup copied that run's start and not its receipt, a later export
+  refuses the session as it refuses one the backup caught mid-run (below). In a copy that
+  holds no row of the session every step runs again and finds nothing to delete, and the
+  apply's receipt closes such a start. Where it runs no step for a census before that
+  window, the apply writes its receipt and completed row in the copy, so the recovery
+  worker resumes no checkpoint the backup copied, whose census would count those turns and
+  run the steps again. When the receipt or the completed row is not written, the apply
+  fails the entry: run it again before starting the deployment. A receipt the recovery
+  worker writes from the apply's checkpoint once the deployment runs is not the apply's
+  own: it closes a start the backup copied only as another run's receipt would, so a later
+  export refuses a session the backup caught mid-run until a request of it completes 7
+  days after that start. The apply writes a checkpoint of every step that carries the
+  census time before the receipt, so a run of the saga from that checkpoint while it is
+  the saga's latest row, as the recovery worker's once the deployment starts, writes the
+  receipt and the completed row and runs no step, whatever a census of the session counts,
+  and one that reads a completed row of the apply writes nothing; while the receipt cannot
+  be written, the worker writes nothing, notes the failure on its pass and tries again on
+  its next, for the 6 days it reads a session saga's rows. Nor does it abandon the saga at
+  its attempts budget after a stale listing or a failed read: it reads the saga's latest
+  row first and writes no failed row over the apply's. A saga still without a receipt then
+  leaves the ledger, and a later export refuses on its start. A restore of a backup taken
+  before the apply replaces the checkpoint: the saga's runs there count the session again
+  and run the steps its census reopens. A delete of the session while the checkpoint is
+  open opens a saga of its own. A Lite copy of a stopped directory shows no checkpoint
+  after the point. One an apply of the file completed is not counted. The dry run does not
+  run the erasures, so it lists an entry a carried erasure removes as it would issue it;
+  the apply runs the erasures first and skips it. The apply refuses a file of another
+  deployment, one cut off or unread, a point later than the export, and a run while a
+  worker reported a pass within two lease terms (a minute by default) or a process's
+  heartbeat is live. A point older than the erasures the file holds, than the session
+  erasures the file holds (7 days after the audit log's bound), or than the last run of
+  such an older build, is refused too; `--past-erasure-window` carries every other kind
+  and the session erasures the ledger or a receipt still held, and says the others are not
+  carried. The apply names each erasure whose refusals the file holds from the point on
+  and which it does not carry, one requested before the file's window, by the line of the
+  file that holds its user or namespace, and each erasure the store completed from the
+  point on whose request is older still, by its own line, unless a line of its
+  refusals named it: its deletes are not carried. It then exits 3 once
+  nothing failed: start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) on
+  an address no client is configured for, send `erasure.request` for the user, namespace
+  or session of each one named, stop it, and start the deployment as usual. One whose user
+  the copy ties other spellings takes
+  [its own steps](#when-the-copy-ties-a-user-other-spellings) first. A copy taken
+  before its deployment recorded an id records none, or another once a start records one:
+  check it is this deployment's and pass `--other-deployment`.
+
+The apply runs an erasure again under its own id, tombstones a key the copy still serves
+at a version older than its delete or sweep, over a lock the copy holds (the delete came
+after its unlock, which the restore lost) and over a person's pin or verification the
+namespace's `memory_protection` keeps from agents (the store admitted the delete),
+retiring what was derived from the value as the delete retired it, below its version and
+by its time (a backup that copied the derived tables after a later write of the key holds
+that write's rows, which stay), first writing
+that head's history row where the copy lacks it (a redaction of its version, or of a
+version it copies, then reaches the row and the tombstone, which copies its text and names
+that head's version in its trace, so the redaction scrubs it on every run, past a later
+version of other text the copy's history holds when the backup copied it after the head,
+and under a placeholder hash), finishes a tombstone an earlier apply of the file wrote and
+stopped after (it retires the rows derived from the value and writes the audit row),
+retires what a backup holds derived from a deleted key when the copy holds no live row of
+it, one that copied `loom.memory` before the key was written or the derived tables before
+the delete and `loom.memory` after it, which holds the store's tombstone, as the file's
+deletes of the key retired it and no later write's (its search rows below the tombstone of
+the one that removed the newest version, the active records of a kind its writer wrote
+below the last delete that removed a row of that kind, its `memory.set` chunks that no
+live head of the copy writes, made by the last delete (a clear retires no chunk: the rule is
+that of the newest other delete, so a `memory.delete_version` before a clear keeps every live
+head's, and a `memory.delete` before a `memory.delete_version` still takes every chunk of the
+key made by its time; the apply's tombstone names that rule, which a later export of the copy
+carries), and a procedure's runs, made by the
+last delete that removed a procedure (another writer's procedure may record a run at the
+key after it and before a later delete of another type, and that run stays), each to its
+second, a later write's in that second too, and the live search rows of a summary built
+from the key that the copy holds tombstoned; the dry run counts them; before it retires
+any, it writes the tombstone of the file's newest delete of the key into the copy's
+history alone, with no value, with the writer, the class and the label entries and
+removals the removed row carried, with a sweep's marker for a sweep's and with the bound its
+trace names, at the delete's version, or the one above where the history holds the
+store's tombstone, which no call in a copy's audit log may prove, so a later export of
+the copy carries the delete and a restore of the same backup again retires them again),
+retires so, within
+the delete's own version and time, what a backup that copied the derived tables before a
+delete and `loom.memory` after a later write of the key holds of the deleted value,
+keeping the delete's tombstone in the copy's history below that head as above, and
+keeps that later head and its chunks (a `memory.delete_version` removed no write after its
+check, which is put back above its tombstone: under a head between the two, the bound is
+that head's version, and the kept tombstone goes at the highest free version below the head
+above the one it checked, its trace naming its own; when none is free, the line says the
+tombstone is not kept, an export of the copy does not carry the delete, and the apply
+exits 3: keep the record for another restore of that backup), retires with a
+`memory.delete_version` it carries over a head older
+than the version it checked, and with a `memory.delete`, whose head may be of a type that
+writes no chunks, the key's `memory.set` chunks no live head of the copy writes, created
+by the delete's time, which a backup that copied `loom.memory` before the removed value
+was written and the chunks after holds, and scrubs again a version the
+copy holds unredacted, or holds scrubbed by a redaction that may not have reached its
+derived rows and no apply has ended since, in place when it is the copy's head (the write
+that replaced it was lost with the restore), read by the head's own mark when the copy
+lacks its history row, which a backup that copied the tables apart can leave, unless the
+store's head still serves its text, which a redaction leaves: that head keeps its value,
+and loses its evidence, rejection reason and set-aside note, and its extracted terms, each
+where the store's head holds others, since equal values need not share them, and the typed
+records of the version (a decision's, requirement's, hypothesis's or experiment's) the
+store's redaction did not keep, since equal text need not name the same maker. The shared
+copies of its key the store's redaction scrubbed, as the file names them, are scrubbed
+too, whatever that head keeps, and no other copy of the text: one promoted after the
+redaction holds it. The cached answers and precedents of its key, and of those copies'
+keys, and the change requests on its key, go whether or not any of those differ, as the
+store's redaction deleted them, and a later export carries that head, and the copies, by the apply's audit row,
+with what its version holds as its history row keeps it, so a restore of the same backup
+again clears them again after a later write replaced the head. A head the copy holds
+without its history row gets one, as the head holds it once cleared. A record a pin copied
+forward with the store's head is the head's, which the store keeps. Of a redacted version
+the copy does not hold, a backup that copied other tables after the memory tables can hold
+rows of its text: what the store's redaction takes by the key or by the text, rather than
+by the version's rows, is scrubbed by the key and hash the record holds of the version,
+against the copy's head, on every apply, and the dry run counts it. That is the key's
+search, chunk and code-link rows that hold text the copy's heads do not, or the version's
+(a search row of the head's text that names an entity or concept the head does not, or
+carries a set-aside note it does not, a later version's, which a backup that copied the
+search rows after the memory tables holds, takes the head's entities and concepts, loses
+that note and stays, as it does under a version the copy holds), a `memory.set` chunk
+judged by the values of the copy's heads of the key rather than by
+the chunks it holds live, which may be a later write's; the shared copies of the text
+promoted from the key, with their search rows, and those the store's redaction scrubbed,
+which the file names by key and version, where the copy holds no row of them (a backup
+that copied the shared tables before the promotion), but not a copy of the text the store
+holds unscrubbed, which the file names too, nor one it names neither way that is above every
+copy of its key the file names or was promoted past the redaction's second and the clocks'
+bound: a promotion since the redaction, which the store kept; and the link and kind
+suggestions
+bound to it; the typed records of the version, told by the key's versions in the store that
+the file holds, as the store's redaction tells them, less those it kept; and the cached
+answers and precedents of the key and of those copies' keys. When the copy's head holds the
+same text, the head stays, and so do the suggestions and the shared copies of that text,
+but those the file names, which go. Every path takes the change requests on the key that
+the store's redactions of it deleted: those asked by the end of the file's last redaction
+of the key, within a minute's bound on the clocks' skew. The store keeps a request asked
+since, and so does the copy, and the file names every request the store holds on each
+redacted key, by its change and requester, which the apply leaves when the copy's row of it
+was asked after the end of that last redaction less the bound, within the bound too, and
+on the profile keys built from the memory as well: a later ask of the same change by the
+same requester replaces its row. An apply's own `memory.redact` row names that end, so a file
+exported from the copy bounds them by it, not by the apply's time. Before it scrubs them,
+the apply writes the version's history row as the redaction leaves it, with the version's
+hash, the writer and class the store's row names, so a read of it fences its text as the
+store does, the label entries and removals that row carries, which its `memory.redact` row
+takes too, the redaction's time and the store's mark as it is (its `memory.redact` row names
+the reason and the actor, split by the actor the store's row names, the row of the same
+call for a profile version the call marked; two calls that redacted versions of one memory
+in one second mark them with one time, and each version takes the row of its own call. When
+that call stopped before it wrote one, it takes that of another call that named the version,
+or that redacted the same value for the same reason as the same actor, in that second, or
+none; a mark whose call the audit log no longer holds
+is split at its one separator, or kept whole as the reason when it
+holds more, with no actor), naming in its trace the record schemas of the
+version's typed records and the shared copies of its key the file names, with the store's
+next shared version of each, and once it scrubbed them its `memory.redact` row: a later export of the copy carries the
+redaction and those copies from it, so a restore of the same backup again scrubs them
+again, and a later apply of the file finds the version redacted, or scrubs again when the
+last stopped before that row. Of a version the copy holds, the apply's `memory.redact`
+row names those shared copies and the key they were promoted from, which a later export
+reads beside the copy's shared tables: a backup that copied them before the promotion
+holds no row of a copy the redaction call scrubbed. The audit log keeps that row for its
+retention (`LOOM_RETENTION_AUDIT_LOG_DAYS`): an export of the copy after then names only
+the shared copies the copy's tables hold, so keep the first record for a restore of that
+backup again. A shared copy goes up to the earliest
+next version known of its key, the file's or a later one the copy's shared tables hold, a
+promotion of fresh text at the key since among them. Of a version that the copy's
+`loom.shared` lacks while it holds an earlier one of the key, every search row from that
+version on goes and those below it stay: the copy serves the earlier one. Where it holds no
+version of the key, those below go too: the copy serves none. Where a merge had already
+replaced the earlier version's search row in the backup, none is left to stay: the copy
+still serves that version by its key, and a search finds it again once `memory.promote` runs
+again on its source, if that still holds the text. A scrubbed shared copy holds the redaction marker, `[REDACTED]`,
+and so does a promotion of that text as its key's own. No version or time tells them apart
+within the clocks' skew, so the file names both and their search rows decide: where the
+copy's `loom.shared` holds that version or a later one, a row that holds the marker alone is
+the promotion's and stays, and every other goes. A search row's text ends with its source's
+key, and is cut before it to fit 1,200 characters: from a key of 1,185 characters on it
+holds only the start of the marker, and from 1,196 on none of it. Such a row stays too. The corrections and drafts made from the version are not
+reached: the store's redaction finds them through the version's own row,
+which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
+redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or
+of the version on its key whose call gave it the same mark, else by its time; or when a
+failed apply's call marked it. The apply also writes each refusal fingerprint the copy
+does not hold for the identity that recorded it, adds a pattern the copy does not hold
+under its own id and author, and revokes a grant the copy holds live, skipping one an
+earlier entry's revoke of the same account took, which the dry run lists as it would issue
+it. The erasure runs past the steps the copy's ledger shows done more than the clocks'
+skew before the point, with the counts they saved, and leaves out the external backends
+and a pre-copy of `loom authority migrate`, which the restore did not bring back. An
+erasure the copy holds unfinished and the file does not carry is named: one requested
+before the file's erasures, which no command runs again. The store may have finished it
+after the backup copied its ledger, an abandoned one with `loom erasure-re-verify
+--resume`, so the copy may hold rows of its scope that a later step deleted: the apply
+exits 3 and names it by its own line, as above, and by its row here until the copy's
+ledger drops it with its TTL, 90 days after its request, a day after the export at most.
+Its request is older than the ledger `erasure.status` reads, and that row holds the scope;
+a speaker's in its stored form, which `erasure.request` refuses: run
+`erasure.speaker_preview` for the speaker again, and send `erasure.request` with the
+selection it previews and its `preview_sha256`. A carried delete in its scope fails until
+the ledger's TTL drops it: run the apply again then. An abandoned one, a session's and a
+speaker's fence no write, which the refusal check leaves out. A session saga's row older
+than 6 days is left out, as every reader of the ledger leaves it. A session's erasure the
+apply runs again writes its ledger rows at the apply's time, which a later apply of the
+file reads until the ledger's TTL drops them, 7 days after the apply: one later than that
+runs it again, which removes the turns written to the session in between.
+
+The apply is a command, no person's own call. In a namespace whose `memory_protection` is
+on, a summary a person pinned or verified that was built only from a key whose delete it
+carries is flagged `conflicted` with the tag `stale-source:<key>` and left, as an agent's
+delete leaves it. The file holds no tombstone of the summary itself, so where the store
+removed it (a person's own delete, a delete while the rule was off, or one after its pin
+or verification was lifted), the copy keeps it. Once the deployment serves, a person lists
+them with `memory.list` (`conflicted_only` and `tags` `["stale-source:<key>"]`) and
+deletes each one the store no longer served.
+
+A key has one current version across a namespace and its derived shadow
+([labels](../architecture/labels.md#one-current-version-per-key)), and a backup taken while
+both names held a live version, as a rollback can leave them, holds both. A
+`memory.delete` tombstoned the version it was served under either name and the same
+identity's version under the other name with it, which records no refusal and so has no
+entry in the file. The apply tombstones the copy's live version of the key under the
+other name below the newest such delete's version, before the key's own, retiring what
+was derived from it as the carry of a delete retires it, with a trace a later export of
+the copy reads as a delete of that key of its own. A version written there since, above
+the delete's version, stays. Where the copy holds no row of that version, the store's
+tombstone of it, or such a later version, the search rows and `memory.set` chunks of it
+that a backup copied before the delete are retired within the delete's version and
+time, as the delete retired them, and a later version keeps its own. A version the file
+proves a `memory.delete` of its own key removed is left to that entry, unless an earlier
+apply tombstoned it for this key's delete and stopped, which the apply finishes, and each
+version takes one tombstone in a run. A delete of a row stored under the shadow retires what was
+derived from it where the store's delete did: its kind's record and its procedure's runs
+under the target, which a write under either name keeps them under, and the summaries
+built from the key under both names. A blacklist sweep closes the records of a swept
+row's kind under the name the row is stored under, and so does its carry: a swept row
+under the shadow leaves the record under the target, as the store's sweep left it. A
+`memory.delete` that served the caller no version tombstoned each one it did not serve,
+with neither a refusal nor a call that names it: the file holds none of them, and the
+copy serves such a version again to a reader of its label. List those deletes before
+stopping the deployment: `audit.list` with `event_type` `memory.delete` and `since` the
+backup's start names each call, and a row whose `tombstoned` is false one that served
+none; once the deployment serves, delete each such key again with a token that reads its
+labelled version.
+
+A revocation that would leave a namespace no admin whose grant does not expire is refused
+when its other lasting admin was granted after the backup: start the server with its
+workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant
+one again with `grants.create`, `replace` true and no `expires_at` (without `replace` a
+live grant keeps its expiry), stop it, and run the apply again. A
+grant the store ended by its expiry is not revoked: the expiry ended that grant alone, and
+a revoke takes the account's grants under every spelling. Where the copy holds it live,
+from before the expiry was set, the apply names it and exits 3: on such a server, end it
+with `grants.revoke`, or grant it again with an `expires_at`. The apply writes an audit row with
+`restore_carry: true` for what it issues: one `memory.delete` row for each key it
+tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for each
+namespace a pattern's sweep reached, its derived shadow included, once each of its
+tombstones stands, and the row of
+`memory.redact`, `blacklist.add`, `erasure.request` or `grants.revoke` for each of those.
+A later apply of the file trusts a tombstone by its row written since. A failed write of
+the rows derived from a deleted value (its vectors, chunks, run ledger, decision record or
+summaries), which `memory.delete` logs and passes, fails the entry, and the next run
+finishes it, the vectors of a summary the delete tombstoned included. A search row a build
+before content hashes wrote, which a redaction rewrites with its head's terms (a later
+version's of the head's text, or one beside a value the store's head keeps), is that head's
+text when its excerpt is the one the head's value builds, whole, and takes the head's hash
+too, since the write refuses a search row without it. One whose excerpt proves no text,
+another build's or a clipped one, fails the entry (`SearchRowUnproven`) and keeps what the
+redaction removed: run `memory.reindex` with `force:=true` on its namespace, which rebuilds
+the key's search rows from its head, then the apply again. While an entry of a
+sweep fails, each run finishes the sweep's other tombstones again, and lists each as
+issued. Its deletes and redactions announce no webhook event: receivers heard of each when
+the store made it. A completed erasure run again announces `memory.erased` under its first
+event id, which a receiver drops as a repeat. A version an earlier entry's redaction in
+the same run scrubbed, a copy on its key or a profile version built from its memory, gets
+its own `memory.redact` row too; one marked otherwise, by a failed call or on one stored
+row beside an unmarked one, is scrubbed by its own entry. It prints one line per entry
+from four times the write limit and the clocks' skew before the point, and one for each
+earlier entry it issues, does not carry or that fails, with a count of the rest; a pattern is
+named by its id, never its text. It exits 1 when one failed, after running the rest; run
+again, it issues only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census
+of the restored copy.
+
+The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
+removals, the lower role or the expiry to come of a grant changed since, copy rules and webhooks removed since, token revocations, signing keys or bots,
+and nothing written after the backup: the restore loses those writes, and they are not
+carried.
+
+A file exported from a restored copy holds what the copy holds. A delete the apply
+skipped, the copy holding no such key or holding it deleted already, is not in it, and
+neither is an erasure the copy's ledger no longer keeps, but for a session's, whose
+completion the apply's run wrote to the copy's audit log. To restore a backup from before
+an earlier restore, apply the earlier restore's file first, then the later one.
+
+### When the copy ties a user other spellings
+
+The apply does not carry a user's erasure when the copy's directory ties the user other
+spellings than the store's did when the saga ran. Its line counts the spellings only the
+store tied and those only the copy ties, and names none: the file holds their hashes
+alone. An `erasure.request` sent for the user has no such check. It deletes by the
+spellings the copy ties when it runs, so while the copy ties one more, it deletes rows the
+store kept. First run the apply with `--apply`: it carries every other entry by the
+directory as it is, another erasure of the same user that pinned those spellings among
+them, and revokes the grants whose live rows would refuse the link below. Then, with every
+server and worker still stopped:
+
+1. Find the account that differs. A user's spellings are the user id and, of each active
+   account whose owner or email is that id, the owner and the email, verified or not. A
+   person's verified alias is not one. This lists them in the copy; compare it with the
+   store, or ask the user which email the account had:
+
+   ```sql
+   SELECT namespace, owner_email, contact_email FROM loom.namespaces FINAL
+   WHERE org = '<org>' AND ifNull(active, true)
+     AND (lower(owner_email) = lower('<user id>') OR lower(contact_email) = lower('<user id>'))
+   ```
+
+2. Make the store's change to that account in the copy. When the store had given it the
+   email it tied, in place of the copy's or of none, link that one, without `--apply`
+   first for a dry run. The command takes an active password account, with single sign-on
+   on in its settings (`LOOM_OAUTH_LOGIN_PROVIDER=oidc`):
+
+   ```bash
+   loom sso link --email <the email the store tied> --org <org> --namespace <namespace> --apply
+   ```
+
+   When the store had released the account or deleted its namespace, release it:
+
+   ```bash
+   loom claim-release --org <org> --namespace <namespace>
+   ```
+
+   `loom sso unlink` does not untie an email: it ends the address's sign-ins, and the
+   account keeps it.
+
+3. Run the apply again. Once both tie the same spellings it carries the erasure, or its
+   line gives another reason that it does not and what to send.
+
+4. When the line counts only spellings the copy does not tie, and the copy holds no
+   account to tie them to, as when the account was made after the backup, the apply cannot
+   carry the erasure. Send it again in the copy, by a request for the user and one for each
+   missing spelling as its `user_id`. Each deletes every row of its scope that the copy
+   holds, those written since the erasure too, and one for a spelling reaches further than
+   the store's erasure did:
+   - It takes the memories and records filed under the spelling itself as a user id, which
+     the store's erasure of the user left. When those must stay, do not send it: the rows
+     of the user under that spelling, such as search misses, then stay too.
+   - It takes the rows of any other account the copy ties the spelling to. Run step 1's
+     query with the spelling as `<user id>`, and release each account it lists that the
+     store had released. When it lists one the store kept, do not send the request.
+
+   Start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) at an address no
+   client is configured for, send the requests, and stop it. The apply still names the
+   erasure when it is run again.
+
+A record that pins no spellings, from an older build's saga, is carried by the copy's
+directory as it is, and its line counts the spellings the copy ties beside the user id. Take
+steps 1 and 2 before `--apply` when the store tied others. For a user's erasure the apply
+names since its request is older than the file's, take them before its `erasure.request`.
 
 ## Governance journal store
 
@@ -2228,15 +2928,18 @@ fetches it again.
    running. Stop any process it lists and check again. `loom lite --path <dir>` is not
    that check: it waits for a start in progress, and on a free directory it starts Lite,
    which writes to it.
-3. Copy the whole directory and its settings to private storage off the machine.
-   Preserve links to the table directories under `store/`. On Linux and macOS use
+3. Copy the whole directory and its settings to private storage off the machine,
+   naming the copy with the UTC time it was taken at. Preserve links to the table
+   directories under `store/`. On Linux and macOS use
 
    ```bash
-   cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   cp -a ~/.loom/lite ~/loom-lite-backup-$(date -u +%Y-%m-%dT%H-%M-%SZ)
    ```
 
    On Windows, prepare an empty destination that only your account, administrators
-   and the system can access. Copy the links themselves with
+   and the system can access, named with the UTC time as well, for example
+   `"loom-lite-backup-" + (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH-mm-ss'Z'")`.
+   Copy the links themselves with
    [Robocopy](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy).
    In PowerShell, with `$backup` set to that directory, run
 
@@ -2244,6 +2947,13 @@ fetches it again.
    robocopy "$HOME/.loom/lite" $backup /E /SL /SJ /R:1 /W:1
    if ($LASTEXITCODE -ne 1) { throw "Check the backup before using it" }
    ```
+
+   The UTC time in the copy's name is its point for a restore
+   (`loom restore-carry apply --point`, [below](#restoring-lite)), with colons in its
+   time: `T09-15-00Z` is `T09:15:00Z`. Lite writes nothing from its stop to the end of the
+   copy, so any instant in between is exact. For a copy named by its date alone, the
+   newest modification time of its files is exact too: `cp -a` and Robocopy keep them,
+   and Lite wrote nothing after it.
 
    `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
    `lite.json` that names no running server and empties `tmp/`. `var/code_repos` is a
@@ -2260,27 +2970,18 @@ A copy holds the state of its time. Restored, it brings back what was deleted, e
 refused or revoked after it was taken, and the connections and crawl sources an owner
 removed since. The restore ends both before any client reaches it:
 
-1. While the current directory still starts, record what to issue again. For each org it
-   holds (the sign-up org, `LOOM_SELF_SIGNUP_ORG`, `dev` by default, and any org an
-   import brought in), list its namespaces (`namespace.list`, every page) and read in
-   each the refusals (`blacklist.list`) and the grants (`grants.list`, every page); then
-   read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
-   with `since`, every page). Read as the caller that sees the whole org: with sign-in
-   off, any caller; with it on, an org admin of the org signed in itself, or with a namespace claim of `*`. Another
-   member sees only its own namespaces. A restricted namespace is listed to an org
-   admin only when the token names it and its subject holds a direct grant there, so a
-   token whose claim is `*` lists none: its own admin reads it by name. The audit names
-   the memories and documents an op removed, but it keeps a refusal's pattern and an
-   erasure's scope value only as digests, and its rows are written best effort, so the
-   values come from the current state and from the writer's own record of what it
-   removed; the audit is a cross-check. When the current directory is lost, the writer's
-   record is all there is.
-2. Stop Lite and check that no process holds the directory, as for a backup. With sign-in
-   on, record the token revocations, the signing keys and the bots too:
+1. List the withdrawals made since the backup, which the record does not hold
+   ([above](#a-backup-from-before-a-delete)). Stop Lite and check that no process holds
+   the directory, as for a backup. Then record
+   on the directory what the restore would lose, with the settings file Lite reads (a
+   `LOOM_ENV_FILE` you set in place of `loom.env`), into a file outside the directory:
+   the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant
+   revocations made since the backup
+   ([a backup from before a delete](#a-backup-from-before-a-delete)). With sign-in on,
+   record the token revocations, the signing keys and the bots too:
    `loom revoke-token --list --json` prints every unexpired revocation,
    `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
-   active or disabled, run on the directory with the settings file Lite reads (a
-   `LOOM_ENV_FILE` you set in place of `loom.env`) and the sealing root Lite is given,
+   active or disabled. Run those three with the sealing root Lite is given too,
    `LOOM_SEALING_SECRET` or a key manager's `LOOM_SEALING_KMS_KEY` with its
    `LOOM_SEALING_KMS_COMMAND`, in that file or Lite's environment. Each first opens the
    model settings saved in the dashboard, and stops when they do not open. None needs the
@@ -2298,12 +2999,22 @@ removed since. The restore ends both before any client reaches it:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
+   loom restore-carry export --out ~/loom-lite-carry.jsonl
    loom revoke-token --list --json
    loom signing-key list
    loom bot list
    ```
 
-   Move the directory aside. On Linux and macOS, copy the backup to its path with
+   Just after a stop the export refuses while a worker's last pass is within two lease
+   terms (a minute by default): run it again. A directory that ever ran a build before
+   the erasure receipts' migration also needs `--older-commands-stopped <time>`
+   ([above](#a-backup-from-before-a-delete)). The record holds no memory value, but it
+   holds digests of the deleted and redacted values and, in clear, keys, labels, user ids,
+   erasure scopes, blacklist patterns, grant subjects, actors and reasons
+   ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing
+   records what was removed since the backup.
+
+2. Move the directory aside. On Linux and macOS, copy the backup to its path with
    `cp -a`. On Windows create a private destination with access limited to your account,
    administrators and the system. Use the same Robocopy command with the backup as
    the source and the empty directory as the destination. Include the key and
@@ -2332,7 +3043,7 @@ removed since. The restore ends both before any client reaches it:
    Admin › Models, then upgrade. A Lite that turned mirrored sources on follows the [mirror restore
    procedure](../architecture/document-sources.md#rolling-upgrades) before serving.
 
-   Then, with sign-in on, issue again under the same settings each revocation step 2
+   Then, with sign-in on, issue again under the same settings each revocation step 1
    recorded whose `revoked_at` is later than the backup (the list also holds the rows
    the copy has), each by its `kind` ([revoke and
    rotate](../guides/tokens-and-grants.md#revoke-and-rotate)):
@@ -2345,7 +3056,7 @@ removed since. The restore ends both before any client reaches it:
    - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up to
      an instant, as its `reason` says. Never issue it with `loom revoke-token`, which writes
      the subject's own row and would replace it. The copy holds each bot as it was at the
-     backup: compare its `loom bot list` with the one step 2 recorded. For a `sa:<name>` row
+     backup: compare its `loom bot list` with the one step 1 recorded. For a `sa:<name>` row
      with reason `bot disabled`, run `loom bot disable --name <name>` when the copy holds
      that bot; a bot it does not hold needs no disable. With reason `bot replaced`, run
      again, from your own record, the exact `loom bot create` command that last saved the
@@ -2366,7 +3077,7 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. Besides step 2's settings it needs the signing root. Lite's environment
+   verifies again. Besides step 1's settings it needs the signing root. Lite's environment
    takes precedence over the settings file: pass the `LOOM_JWT_SECRET` it gives. When it
    gives none, the file's applies, and when neither sets one, pass
    `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the copy
@@ -2375,37 +3086,47 @@ removed since. The restore ends both before any client reaches it:
    the backup is not in the copy: the tokens it signed stop verifying, and their holders
    get new ones.
 
-4. Start the copy with its workers off, on a port no client is configured for, and issue
-   again every delete, erasure, refusal and grant revocation recorded in step 1: the same
-   delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
-   pattern, a `grants.revoke`. A platform admin [every org
-   admits](sso.md#deprovisioning-without-scim), a handle in `LOOM_PLATFORM_ADMINS` or a
-   token from `loom mint-token --platform-admin` ([platform
-   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
-   `POST /v1/admin/revoke_subject`, its subject, `org` the row's `org` (for a row that
-   names none, each org the subject signs in to), and `issued_before` six seconds before
-   the recorded one: the route adds six seconds for clock skew, so this writes the recorded
-   cutoff beside the subject's own row. For each `scim` row it sends the same route with
-   its subject, `org` each org the user signs in to, and `issued_before` set to now, which
-   ends every token the user holds on a cutoff that a later SCIM reactivation does not
-   lift. For each `org_admin` row it reads the org's
-   `version` with `org.get`, then calls `org.update` with that `version` and the same
-   `remove_org_admin`.
+4. With Lite still stopped, issue again on the directory the removals step 1 recorded, a
+   dry run first, under the same settings. `--point` is the UTC time in the backup's name
+   ([backing up Lite](#backing-up-lite), step 3), and so is `--backup-end`: the copy is
+   of a stopped directory, so it ends where it starts. When the settings set no
+   `LOOM_JWT_SECRET`, pass
+   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, as for a key retire:
+
+   ```bash
+   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started> --backup-end <the same time>
+   loom restore-carry apply --file ~/loom-lite-carry.jsonl --point <the time the backup started> --backup-end <the same time> --apply
+   ```
+
+   It refuses just after a stop while a worker's last pass is within two lease terms (a
+   minute by default): run it again. Run the release that wrote the backup or a newer one;
+   step 3 migrated the copy. With sign-in on, a platform admin then sends the rest of step
+   1's revocations again on the copy, started with its workers off on a port no client is
+   configured for:
 
    ```bash
    LOOM_BACKGROUND_WORKERS=off clickhouse-loom-lite --path ~/.loom/lite --port 7799
    ```
 
-   With the workers off, none acts on a restored row before its removal is issued again
-   (a scheduled copy rule would copy a memory deleted after the backup); an erasure runs
-   within its request. Keep stopped any application that starts Lite with
-   `loom.lite.start` on this directory: it returns the server `lite.json` names,
-   whatever its port. Run the release that wrote the backup or a newer one, which
-   migrates the copy; with no down-migrations, the directory keeps the newer schema. The
-   refusal and erasure rows of the [table above](#what-is-and-is-not-recoverable) hold
-   for a restored copy only once its removals are issued again.
+   A platform admin [every org admits](sso.md#deprovisioning-without-scim), a handle in
+   `LOOM_PLATFORM_ADMINS` or a token from `loom mint-token --platform-admin` ([platform
+   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 1 again with
+   `POST /v1/admin/revoke_subject`, its subject, `org` the row's `org` (for a row that
+   names none, each org the subject signs in to), and `issued_before` six seconds before
+   the recorded one: the route adds six seconds for clock skew, so this writes the
+   recorded cutoff beside the subject's own row. For each `scim` row it sends the same
+   route with its subject, `org` each org the user signs in to, and `issued_before` set to
+   now, which ends every token the user holds on a cutoff that a later SCIM reactivation
+   does not lift. For each `org_admin` row it reads the org's `version` with `org.get`,
+   then calls `org.update` with that `version` and the same `remove_org_admin`.
 
-5. Stop it as for a backup, and start Lite as usual.
+   With the workers off, none acts on the copy before these are sent again. Keep stopped any
+   application that starts Lite with `loom.lite.start` on this directory: it returns the
+   server `lite.json` names, whatever its port. The refusal and erasure rows of the
+   [table above](#what-is-and-is-not-recoverable) hold for a restored copy only once the
+   apply has run.
+
+5. Stop the copy if step 4 started it, as for a backup, and start Lite as usual.
 
 Loom never reaches a copy outside its directory: an erasure's
 [receipt](../features/memory/retention-and-erasure.md#the-receipt) does not cover

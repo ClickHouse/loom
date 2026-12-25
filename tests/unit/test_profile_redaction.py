@@ -129,6 +129,10 @@ class _Head:
     lock_until = None
     redacted_at = None
     content_sha256 = "d" * 64
+    status = "active"
+    entities: tuple[str, ...] = ()
+    concepts: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -479,6 +483,110 @@ async def test_redact_announces_the_memory_and_each_profile_key_it_scrubbed(monk
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
+async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatch) -> None:
+    """`loom restore-carry` scrubs a version again in a restored copy without an event:
+    receivers heard of the redaction when it was made."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation, webhooks
+    from server.memory.store import change_requests
+    from server.memory.store import webhooks as webhook_store
+    from tests.unit.ch_fake import RecordingCH
+
+    _redact_setup(monkeypatch)
+
+    async def no_requests(*_: Any, **__: Any) -> None:
+        return None  # the redaction's purge of the key's change requests
+
+    monkeypatch.setattr(change_requests, "purge_keys", no_requests)
+    outbox = RecordingCH()
+    monkeypatch.setattr(webhook_store, "_default_client", lambda: outbox)
+    hooks = {("o", "n"): (webhooks.Subscription("wh1", frozenset({"memory.redacted"})),)}
+    webhooks._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=float("inf"))
+    try:
+        target = await memory_repo.find_history_target("o", _SECRET, 1)
+        assert target is not None
+        out, _ = await curation.redact_version_with_copies(
+            "o",
+            target,
+            1,
+            memory_id=_SECRET,
+            reason="pii",
+            redacted_by="human:erin",
+            gated=False,
+            announce=False,
+        )
+    finally:
+        webhooks._registry._reset_for_tests(None, read_age_s=None, due_in_s=0.0)
+
+    assert out.redacted
+    assert outbox.inserted("memory_webhook_outbox") == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkeypatch) -> None:
+    """`loom restore-carry`'s call of a version the copy holds scrubs a shared copy an
+    earlier entry took, which the copy holds scrubbed with no later promotion, under the
+    store's next shared version, and the copy it takes that the copy lacks as one
+    scrubbed, each with the version of its key the copy serves."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+    from server.memory.domain.redaction_lineage import REDACTED_VALUE
+    from server.memory.store import change_requests
+    from server.memory.store.redaction import SharedCopy
+
+    _redact_setup(monkeypatch)
+
+    async def no_requests(*_: Any, **__: Any) -> None:
+        return None  # the redaction's purge of the key's change requests
+
+    monkeypatch.setattr(change_requests, "purge_keys", no_requests)
+    scrubbed: list[list[SharedCopy]] = []
+
+    async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
+        return [SharedCopy("s1", 3, 0, REDACTED_VALUE)]
+
+    async def newest(org: str, namespace: str, keys: Any) -> dict[str, int]:
+        return {"s1": 3}
+
+    async def scrub(
+        org: str, namespace: str, source: str, copies: Any, *, apply: bool
+    ) -> dict[str, int]:
+        scrubbed.append(list(copies))
+        return {"loom.memory_embeddings": 0}
+
+    async def no_chunks(key: Any, head: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    monkeypatch.setattr(memory_repo, "newest_shared_versions", newest)
+    monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub)
+    monkeypatch.setattr(curation, "_copy_set_chunks", no_chunks)
+    target = await memory_repo.find_history_target("o", _SECRET, 1)
+    assert target is not None
+    await curation.redact_version_with_copies(
+        "o",
+        target,
+        1,
+        memory_id=_SECRET,
+        reason="pii",
+        redacted_by="human:erin",
+        gated=False,
+        announce=False,
+        restored=True,
+        shared_carried=[("s2", 2, 0)],
+        shared_bounds=[("s1", 3, 5), ("s2", 2, 0)],
+    )
+    assert scrubbed == [
+        [
+            SharedCopy("s1", 3, 5, REDACTED_VALUE, newest=3),
+            SharedCopy("s2", 2, 0, REDACTED_VALUE, newest=0),
+        ]
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
 @pytest.mark.authority_copy
 async def test_a_redaction_reaches_a_pre_copy_after_its_announcement(monkeypatch) -> None:
     """While a `loom authority migrate` pre-copy exists, the redaction removes the
@@ -666,6 +774,47 @@ async def test_the_later_copies_of_a_redacted_version_are_scrubbed(
         assert [(r["namespace"], r["agent"], int(r["version"])) for r in rows] == [
             ("n", "a", v) for v in [1, *copies]
         ], table
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trace_over", [1, 2])
+async def test_an_apply_s_tombstone_over_the_version_is_scrubbed_and_other_text_between_kept(
+    trace_over: int,
+) -> None:
+    """A backup that copied loom.memory while v1 was the head and the history once v2, of
+    other text, had landed holds the tombstone an apply wrote over v1 at v3, which copies
+    v1's text past v2: the redaction of v1 scrubs it by its own version, and v2, which the
+    store never redacted, keeps its text. A tombstone over v2 is no copy of v1's text."""
+    from server.memory.domain.delete_marks import restore_carry_trace
+    from server.memory.store import redaction
+
+    trace = restore_carry_trace("2026-01-01T00:00:00+00:00", 3, None, trace_over, {})
+    ch = _StatefulLocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _version("memory_versions", 1, "A"),
+        _version("memory_versions", 2, "B"),
+        _version("memory_versions", 3, "A", deleted=True),
+        f"ALTER TABLE loom.memory_versions UPDATE source_trace = '{trace}' WHERE version = 3 "
+        "SETTINGS mutations_sync = 2",
+    )
+    scrubbed = await redaction.redact_versions(
+        ("o", "n", "a", "u1", "-", "k"),
+        _SECRET,
+        1,
+        when=datetime(2026, 1, 2),
+        reason_blob="pii|t",
+        head=None,
+        profiles=[],
+        ch=ch,
+    )
+    carried = [3] if trace_over == 1 else []
+    assert scrubbed == carried
+    rows = await ch.query_all(
+        "SELECT version FROM loom.memory_versions WHERE value = '\"[REDACTED]\"' ORDER BY version"
+    )
+    assert [int(r["version"]) for r in rows] == [1, *carried]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

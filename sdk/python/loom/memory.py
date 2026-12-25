@@ -1966,9 +1966,10 @@ class MemoryClient:
         both are set) — defense against accidental clears.
 
         Returns `{cleared_at, rows_affected: {table: count}, total, locked_skipped,
-        skipped_protected}`; locked rows stay and are counted in `locked_skipped`, and so
-        do those only a person may change (`skipped_protected`), but on a person's own
-        call.
+        tombstoned_at, version, skipped_protected}`; locked rows stay and are counted in
+        `locked_skipped`, and so do those only a person may change (`skipped_protected`),
+        but on a person's own call. Under the ClickHouse authority `tombstoned_at` is the
+        time each tombstone carries, and each tombstone is at `version` or the one above.
         History remains, but restoration and re-writing refused content are
         blocked. For physical erasure across stores use `erasure.request_user_id` or
         `erasure.request_namespace`.

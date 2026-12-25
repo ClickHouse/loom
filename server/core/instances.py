@@ -18,7 +18,8 @@ workers lease, `leader.read_holder`).
 Under ClickHouse-only the table is KeeperMap, one key per process, and the beat and its
 live read take the ClickHouse heartbeat slot, which no request takes. The leader sweeps a
 key an hour after its process stops beating, except the newest key of each schema version,
-kept for good so `read_below` can tell when an older build last ran.
+kept for good so `read_below`, and `loom restore-carry export`
+(`restore_carry._BEST_EFFORT_BEAT`), can tell when an older build last ran.
 
 Under the Postgres authority the row is in the Postgres table of the same name
 (`server.core.pg_instances`), judged on Postgres's clock, which the upgrade's one-time step
@@ -485,9 +486,10 @@ def live_hosts() -> int | None:
 
 async def _prune(ch: Any, term: Term) -> None:
     """Drop the rows of processes gone an hour, but the newest of each schema version:
-    `read_below` tells from it when an older build last ran, however long ago that was.
-    Under the Postgres authority the cell rows an hour old go too, and both sweeps are
-    fenced by the leader's `term`. Leader only."""
+    `read_below`, and under ClickHouse-only `restore_carry._BEST_EFFORT_BEAT`, tell from it
+    when an older build last ran, however long ago that was. Under the Postgres authority
+    the cell rows an hour old go too, and both sweeps are fenced by the leader's `term`.
+    Leader only."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return

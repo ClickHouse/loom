@@ -12,11 +12,11 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
@@ -101,10 +101,13 @@ from server.memory.domain.webhook_events import memory_change
 from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
+
+if TYPE_CHECKING:
+    from server.memory.store.change_requests import KeptAsks
 
 _CURATED_KEY_SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -471,6 +474,9 @@ async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) 
 # The most versions one further reading of a history page takes.
 # not a setting: it is the largest `limit` the wire model admits for one page.
 _HISTORY_READ_MAX = 500
+# The characters of a redaction's actor its mark keeps, after the reason's (`reason|actor`).
+# not a setting: `loom restore-carry` splits a mark by it, which a change would misread
+REDACTED_BY_MAX = 128
 
 
 def _history_cursor_scope(input: MemoryHistoryInput) -> list[str]:
@@ -916,15 +922,31 @@ def redaction_removal(
     `memory_id` at `target`: one record, written before the block's first write, that
     names the target's namespace, agent, user and session and the writing principal,
     then the block's writes as quorum writes."""
+    who = (target.namespace, target.agent, target.user_id, target.session_id)
+    return redaction_removal_of(org, *who, memory_id, version)
+
+
+def redaction_removal_of(
+    org: str,
+    namespace: str,
+    agent: str,
+    user_id: str,
+    session_id: str,
+    memory_id: str,
+    version: int,
+) -> AbstractAsyncContextManager[list[str]]:
+    """`redaction_removal` of a version named by its identity, for `loom restore-carry`'s
+    scrub of a version a restored copy lacks, which holds no row of it to read a target
+    from."""
     return governance_journal.removal(
         "memory.redact",
         org=org,
-        namespace=target.namespace,
+        namespace=namespace,
         body={"ids": [memory_id], "version": version},
         actor=writer_actor(),
-        agent=target.agent,
-        user_id=target.user_id,
-        session_id=target.session_id,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
     )
 
 
@@ -938,12 +960,68 @@ async def redact_version(
     redacted_by: str,
     gated: bool = True,
 ) -> MemoryRedactOutput:
+    """`redact_version_with_copies`, its answer alone."""
+    out, _ = await redact_version_with_copies(
+        org,
+        target,
+        version,
+        memory_id=memory_id,
+        reason=reason,
+        redacted_by=redacted_by,
+        gated=gated,
+    )
+    return out
+
+
+async def redact_version_with_copies(
+    org: str,
+    target: HistoryTarget,
+    version: int,
+    *,
+    memory_id: str,
+    reason: str,
+    redacted_by: str,
+    gated: bool = True,
+    scrub_head: bool = False,
+    announce: bool = True,
+    restored: bool = False,
+    shared_carried: Sequence[tuple[str, int, int]] = (),
+    shared_bounds: Sequence[tuple[str, int, int]] = (),
+    kept_records: Collection[str] = (),
+    shared_used: set[tuple[str, int]] | None = None,
+    requests_through: datetime | None = None,
+    requests_kept: KeptAsks | None = None,
+    shared_promoted_by: int | None = None,
+    shared_kept: Collection[tuple[str, int]] | None = None,
+    reason_mark: str = "",
+) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, the link and kind suggestions bound to its text, what agents asked to change on
     the memory, and the caches and precedents quoting them. With `gated` False (`loom
     reconcile` running a recorded redaction again) no lock refuses it: the redaction was
-    allowed when it was made. The live head is refused either way."""
+    allowed when it was made. The live head is refused, unless `scrub_head`: `loom
+    restore-carry` in a restored copy whose head is the redacted version again, the write
+    that replaced it lost with the restore, scrubs it in place with its derived rows. With
+    `announce` False (`loom restore-carry` for every
+    redaction it carries) receivers hear of nothing: they heard of the redaction when it
+    was made. With `restored` (`loom restore-carry` again) the key's memory.set chunks are
+    judged by the copy's heads, not by the chunks it holds live, which a backup that copied
+    the chunk table after the memory tables holds of a later write (`_copy_set_chunks`),
+    `shared_carried` names shared copies of the key the copy may hold no row of and
+    `shared_bounds` every scrubbed copy of the key the record names, with the store's bound,
+    `shared_kept` the copies the store holds unscrubbed, which stay, and
+    `shared_promoted_by` the version stamp past which a copy of the text the record names
+    neither way is a later promotion, which stays too (`_scrub_shared_copies`, which puts
+    in `shared_used` those it takes), and
+    `kept_records` the typed records of the key the store's redaction kept, though the
+    copy's history may lack the version they were written with (`_purge_kind_records`),
+    `reason_mark` the store's mark, `reason|actor` as it holds it, written in place of the
+    one `reason` and `redacted_by` join, and `requests_through` bounds the change requests
+    deleted to those asked by then, less
+    the rows the store holds on each key the call purges (`requests_kept`).
+    Returns the answer and the later versions of the key scrubbed with the named one,
+    which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -967,8 +1045,8 @@ async def redact_version(
         fresh=True,  # the head must be seen
         strong=True,  # ... and so must its latest version
     )
-    if head is not None and head.version == version:
-        return MemoryRedactOutput(redacted=False, refused_head=True)
+    if head is not None and head.version == version and not scrub_head:
+        return MemoryRedactOutput(redacted=False, refused_head=True), ()
     if head is not None and gated:
         # Scrubbing a historical version of a locked key is a deletion of its
         # evidence: both lock modes refuse it.
@@ -999,6 +1077,17 @@ async def redact_version(
                 through=through,
                 reason=reason,
                 redacted_by=redacted_by,
+                announce=announce,
+                restored=restored,
+                shared_carried=shared_carried,
+                shared_bounds=shared_bounds,
+                kept_records=kept_records,
+                shared_used=shared_used,
+                requests_through=requests_through,
+                requests_kept=requests_kept,
+                shared_promoted_by=shared_promoted_by,
+                shared_kept=shared_kept,
+                reason_mark=reason_mark,
             )
 
 
@@ -1014,29 +1103,41 @@ async def _scrub_version(
     through: int,
     reason: str,
     redacted_by: str,
-) -> MemoryRedactOutput:
-    """`redact_version`'s writes, once nothing refuses it."""
+    announce: bool,
+    restored: bool,
+    shared_carried: Sequence[tuple[str, int, int]],
+    shared_bounds: Sequence[tuple[str, int, int]],
+    kept_records: Collection[str],
+    shared_used: set[tuple[str, int]] | None,
+    requests_through: datetime | None,
+    requests_kept: KeptAsks | None,
+    shared_promoted_by: int | None,
+    shared_kept: Collection[tuple[str, int]] | None,
+    reason_mark: str,
+) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
+    """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
 
     now = naive_utc_now()
-    reason_blob = reason[:512]
-    by_blob = redacted_by[:128]
+    # A carried redaction writes the store's mark as it is, whatever its separators.
+    mark = reason_mark or f"{reason[:512]}|{redacted_by[:REDACTED_BY_MAX]}"
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.
+    target_key = (
+        org,
+        target.namespace,
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.memory_key,
+    )
     copies = await memory_repo.redact_versions(
-        (
-            org,
-            target.namespace,
-            target.agent,
-            target.user_id,
-            target.session_id,
-            target.memory_key,
-        ),
+        target_key,
         memory_id,
         version,
         when=now,
-        reason_blob=f"{reason_blob}|{by_blob}",
+        reason_blob=mark,
         head=(str(head.memory_id), head.version) if head is not None else None,
         profiles=[(p.session_id, p.memory_key) for p in profiles],
     )
@@ -1048,7 +1149,9 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
-    records = await _purge_kind_records(org, target, [version, *copies], head_now)
+    records = await _purge_kind_records(
+        org, target, [version, *copies], head_now, kept=kept_records
+    )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,
@@ -1061,12 +1164,28 @@ async def _scrub_version(
         through=through,
         redacted_sha=target.content_sha256,
         live_sha=_live_sha(head_now),
-        set_chunks_kept=await _kept_set_chunks(
-            org, target.namespace, target.agent, target.user_id, target.memory_key
+        set_chunks_kept=(
+            await _copy_set_chunks(target_key, head_now)
+            if restored
+            else await _kept_set_chunks(
+                org, target.namespace, target.agent, target.user_id, target.memory_key
+            )
         ),
     )
     await memory_repo.run_scrubs(scrubs, apply=True)
-    shared_keys = await _scrub_shared_copies(org, target, head_now)
+    if restored:  # a later version's search row of the head's text names what it named
+        await memory_repo.reemit_head_terms(target_key, head_now, apply=True)
+    _, shared_keys = await _scrub_shared_copies(
+        target_key,
+        target.content_sha256,
+        head_now,
+        restored=restored,
+        carried=shared_carried,
+        bounds=shared_bounds,
+        used=shared_used,
+        promoted_by=shared_promoted_by,
+        kept=shared_kept,
+    )
     from server.memory.app.definition_review import redact_candidates
 
     await redact_candidates(org, target, head_now, copies)
@@ -1086,7 +1205,9 @@ async def _scrub_version(
         (target.agent, target.user_id, target.session_id, target.memory_key),
         *((p.agent, target.user_id, p.session_id, p.memory_key) for p in profiles),
     ]
-    await change_requests.purge_keys(org, target.namespace, asked_about)
+    await change_requests.purge_keys(
+        org, target.namespace, asked_about, through=requests_through, kept=requests_kept
+    )
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
     # shown, so the text leaves with the row it quoted. A failure here is reported, not
@@ -1102,10 +1223,11 @@ async def _scrub_version(
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
-    await webhooks.announce(
-        [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
-        + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
-    )
+    if announce:
+        await webhooks.announce(
+            [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
+            + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
+        )
     # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
     # to be copied again, redacted, by the next pass. The profiles and the shared copies
     # share the namespace. After the announcement, as it alone needs the copy's Postgres:
@@ -1114,38 +1236,51 @@ async def _scrub_version(
 
     if (copy := await authority_copy.marker()) is not None:
         await authority_copy.forget(copy, org, [target.namespace])
-    return MemoryRedactOutput(
+    out = MemoryRedactOutput(
         redacted=True,
         redacted_at=now,
         cache_rows_deleted=cache_rows,
         precedent_rows_deleted=precedent_rows,
         records_deleted=records,
     )
+    return out, tuple(copies)
 
 
-def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
-    """The record schemas a version of `target` may have a copy in: its kind's; a
-    decision's for a row tagged one; every kind's for a journal revision whose payload was
-    cleared, which names no type; none for any other memory."""
-    if target.memory_type is None:
+def record_schemas(target: HistoryTarget) -> tuple[str, ...]:
+    """The record schemas a version of `target` may have a copy in (`schemas_of`)."""
+    return schemas_of(target.memory_type, target.tags)
+
+
+def schemas_of(memory_type: str | None, tags: Sequence[str]) -> tuple[str, ...]:
+    """The record schemas a version of a memory typed `memory_type` and tagged `tags` may
+    have a copy in: its kind's; a decision's for a row tagged one; every kind's for a
+    journal revision whose payload was cleared, which names no type (None); none for any
+    other memory."""
+    if memory_type is None:
         return tuple(sorted(spec.schema for spec in KINDS.values()))
-    if (spec := KINDS.get(target.memory_type)) is not None:
+    if (spec := KINDS.get(memory_type)) is not None:
         return (spec.schema,)
-    return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
+    return (SCHEMA_NAME,) if is_decision(memory_type, tags) else ()
 
 
 async def _purge_kind_records(
-    org: str, target: HistoryTarget, redacted: list[int], head_now: MemoryRow | None
+    org: str,
+    target: HistoryTarget,
+    redacted: list[int],
+    head_now: MemoryRow | None,
+    *,
+    kept: Collection[str] = (),
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
     requirement, hypothesis or experiment), the named version and its later copies
-    (`redaction_lineage.records_of_versions`); returns how many records. A version of any
+    (`redaction_lineage.records_of_versions`), but those `kept` names; returns how many
+    records. A version of any
     other memory reads no record table, and a key with no record of its writer reads
     nothing more. A failed read or purge raises: the redaction is not reported as made
     with a record left."""
     import server.memory.store as memory_repo
 
-    schemas = _record_schemas(target)
+    schemas = record_schemas(target)
     if not schemas:
         return 0
     key = (
@@ -1164,7 +1299,8 @@ async def _purge_kind_records(
     if head_now is not None:
         memory_ids.add(str(head_now.memory_id))  # a key written again takes a new id
     history = await memory_repo.key_versions(key, sorted(memory_ids))
-    record_ids = records_of_versions(history, redacted, records, live=live)
+    tied = records_of_versions(history, redacted, records, live=live)
+    record_ids = [r for r in tied if r not in kept]
     if not record_ids:
         return 0
     await memory_repo.purge_kind_records(
@@ -1286,28 +1422,273 @@ async def _scrub_profile_derivatives(
 
 
 async def _scrub_shared_copies(
-    org: str, target: HistoryTarget, head_now: MemoryRow | None
-) -> set[str]:
-    """Scrub the shared copies promoted from the key that hold the redacted text, or that
-    an earlier run scrubbed, and their search rows; return the copies' keys."""
+    key: IdentityKey,
+    content_sha256: str,
+    head_now: MemoryRow | None,
+    *,
+    apply: bool = True,
+    restored: bool = False,
+    carried: Sequence[tuple[str, int, int]] = (),
+    bounds: Sequence[tuple[str, int, int]] = (),
+    used: set[tuple[str, int]] | None = None,
+    named_only: bool = False,
+    promoted_by: int | None = None,
+    kept: Collection[tuple[str, int]] | None = None,
+) -> tuple[bool, set[str]]:
+    """Scrub the shared copies promoted from `key` that hold the redacted text, hashed
+    `content_sha256`, or that an earlier run scrubbed, and their search rows; return
+    whether any of those rows held text, and the copies' keys. Without `apply`, counted and
+    left. The namespace's write mark moves once copies are matched, or with `restored`
+    (`loom restore-carry` in a restored copy, which serves no answer yet) only when a row
+    held text: a second apply writes nothing. `carried` names, by key, version and next
+    shared version, the copies the store scrubbed, which a backup that copied the shared
+    tables before their promotion holds no row of, and their search rows it may hold: each
+    the copy holds no row of is taken as one scrubbed. A copy that `carried` or `bounds`
+    (every scrubbed copy of the key the record names, those an earlier call took included)
+    names is bounded by the earlier of the store's next version, which a later promotion
+    the copy lacks moved, and the copy's, a promotion since the record was written. A copy
+    of the text they do not name is left when they name a copy of its key and it is above
+    every one, or its version stamp is above `promoted_by` (the redaction's time and the
+    clocks' bound, as `next_version` stamps it), and whatever its version when `kept`
+    names it, a copy the store holds unscrubbed: one promoted since the store's redaction,
+    which it did not scrub. A copy on a key they name no copy of is judged by its stamp
+    alone. Every copy that holds the scrubbed value is taken, a promotion of that value as
+    a key's own text too: it holds nothing to scrub, and `scrub_shared_copies` leaves the
+    search row that serves that value alone. A restored copy may serve an earlier version
+    of a copy's key (`newest_shared_versions`), whose search rows stay. `used` gets the
+    (key, version) of each copy of `carried` it takes either way.
+    With `named_only`, or when `head_now` holds the text, only the copies `carried` names:
+    the head stays, and the store's redaction scrubbed those copies whatever a restored
+    copy's head holds."""
     import server.memory.store as memory_repo
+    from server.memory.store.redaction import SharedCopy, earliest_next_shared, next_shared_after
 
-    if head_now is not None and head_now.content_sha256 == target.content_sha256:
-        return set()
-    source = promotion_source(
-        org, target.namespace, target.agent, target.user_id, target.session_id, target.memory_key
-    )
+    if head_now is not None and head_now.content_sha256 == content_sha256:
+        if not carried:
+            return False, set()
+        named_only = True
+    org, namespace, source = key[0], key[1], promotion_source(*key)
+    copies = await memory_repo.shared_copies(org, namespace, source)
+    bound = {(k, v): after for k, v, after in (*bounds, *carried)}
+    named = {(k, v) for k, v, _ in carried}
+    newest_named: dict[str, int] = {}
+    for k, v in bound:
+        newest_named[k] = max(newest_named.get(k, 0), v)
+
+    def selected(c: SharedCopy) -> bool:
+        if c.value == REDACTED_VALUE:
+            return True
+        if _content_sha256_of_stored(c.value) != content_sha256:
+            return False
+        if (c.memory_key, c.version) in bound:
+            return True
+        if kept is not None and (c.memory_key, c.version) in kept:
+            return False  # the store holds it unscrubbed
+        # Of the text and not named: a promotion since the store's redaction, which left it,
+        # when it is above every copy of its key named or promoted past the redaction. A
+        # key with no copy named has none for it to be above.
+        newest = newest_named.get(c.memory_key)
+        later = newest is not None and c.version > newest
+        return not later and (promoted_by is None or c.version <= promoted_by)
+
     shared = [
-        c
-        for c in await memory_repo.shared_copies(org, target.namespace, source)
-        if c.value == REDACTED_VALUE or _content_sha256_of_stored(c.value) == target.content_sha256
+        c._replace(
+            next_shared_version=earliest_next_shared(
+                c.next_shared_version, bound.get((c.memory_key, c.version), 0)
+            )
+        )
+        for c in copies
+        if selected(c) and (not named_only or (c.memory_key, c.version) in named)
     ]
+    in_copy = {(c.memory_key, c.version) for c in copies}
+    if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
+        known = await memory_repo.shared_key_versions(org, {(namespace, k) for k, _, _ in absent})
+        for k, v, after in absent:
+            after = earliest_next_shared(after, next_shared_after(known.get((namespace, k), []), v))
+            shared.append(SharedCopy(k, v, after, REDACTED_VALUE))
+    if restored and shared:
+        serves = await memory_repo.newest_shared_versions(
+            org, namespace, {c.memory_key for c in shared}
+        )
+        shared = [c._replace(newest=serves.get(c.memory_key, 0)) for c in shared]
+    if used is not None:
+        used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in named)
     if not shared:
-        return set()
-    await memory_repo.scrub_shared_copies(org, target.namespace, source, shared)
-    # A mutation moves no write mark: an answer from before the scrub is not reused.
-    await namespace_write_marks.bump(org, target.namespace, "memory")
-    return {c.memory_key for c in shared}
+        return False, set()
+    held = await memory_repo.scrub_shared_copies(org, namespace, source, shared, apply=apply)
+    if apply and (any(held.values()) or not restored):
+        # A mutation moves no write mark: an answer from before the scrub is not reused.
+        await namespace_write_marks.bump(org, namespace, "memory")
+    return any(held.values()), {c.memory_key for c in shared}
+
+
+async def scrub_recorded_shared(
+    key: IdentityKey,
+    content_sha256: str,
+    *,
+    apply: bool,
+    carried: Sequence[tuple[str, int, int]],
+    bounds: Sequence[tuple[str, int, int]] = (),
+    used: set[tuple[str, int]] | None = None,
+) -> tuple[bool, set[str]]:
+    """For `loom restore-carry`, of a redaction whose version the copy keeps as its head
+    while the store's head serves the same text: the shared copies of `key` the record
+    names as the store's redaction scrubbed (`carried`), scrubbed under the store's bound
+    (`bounds`) whatever the head holds; whether any of their rows held text, and the
+    copies' keys, whose cached answers the redaction deleted too. A copy of the text the
+    record does not name is left: one promoted after the redaction holds it. Without
+    `apply`, counted and left (`_scrub_shared_copies`)."""
+    return await _scrub_shared_copies(
+        key,
+        content_sha256,
+        None,
+        apply=apply,
+        restored=True,
+        carried=carried,
+        bounds=bounds,
+        used=used,
+        named_only=True,
+    )
+
+
+async def scrub_absent_version(
+    key: IdentityKey,
+    memory_id: str,
+    content_sha256: str,
+    *,
+    apply: bool,
+    derived: bool = True,
+    shared: bool = True,
+    suggestions: bool = True,
+    shared_carried: Sequence[tuple[str, int, int]] = (),
+    shared_bounds: Sequence[tuple[str, int, int]] = (),
+    shared_used: set[tuple[str, int]] | None = None,
+    shared_promoted_by: int | None = None,
+    shared_kept: Collection[tuple[str, int]] | None = None,
+) -> tuple[bool, set[str]]:
+    """What `memory.redact` scrubs of a version of `key` by the key or by its text, hashed
+    `content_sha256`, rather than by its rows: `loom restore-carry apply` runs it for a
+    version a restored copy does not hold, whose backup may have copied other tables after
+    the memory tables. Against the key's live head, read again as the redaction reads it:
+    with `derived`, the key's search, chunk and code-link rows that hold text that head does
+    not, or the version's (`key_derivative_scrubs`), a search row of the head's text that
+    names an entity or concept the head does not re-emitted with the head's
+    (`reemit_head_terms`), a memory.set chunk judged by the copy's heads
+    (`_copy_set_chunks`); with `shared`, the shared copies
+    promoted from the key that hold the version's text, and their search rows, those the
+    store scrubbed (`shared_carried`, those taken put in `shared_used`) included, each
+    under the store's bound (`shared_bounds`), and one promoted past `shared_promoted_by`,
+    or one the store holds unscrubbed (`shared_kept`), left, as `_scrub_shared_copies`
+    scrubs them; with
+    `suggestions`, the link and kind suggestions bound to the version's text. Of a text
+    the head holds too, the suggestions stay, and the shared copies but those the record
+    names (`named_only`). Without `apply`, counted and left. Returns whether any held
+    text, and the keys of the shared copies matched, whose cached answers and precedents the caller
+    deletes with the key's own."""
+    import server.memory.store as memory_repo
+    from server.code.domain.index.repos import require_registry_read
+    from server.memory.app import link_suggestions
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    require_registry_read()  # the live head's link inputs read it
+    head = await memory_repo.get_by_key_for_write(
+        Identity(org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id),
+        memory_key,
+        fresh=True,
+        strong=True,
+    )
+    if head is not None and head.redacted_at is not None:
+        head = None
+    found = False
+    if derived:
+        scrubs = await memory_repo.key_derivative_scrubs(
+            org,
+            namespace,
+            agent,
+            user_id,
+            session_id,
+            memory_key,
+            head_live=head is not None,
+            live_link_inputs=await _live_link_inputs(org, head),
+            through=memory_repo.next_version(),
+            redacted_sha=content_sha256,
+            live_sha=_live_sha(head),
+            set_chunks_kept=await _copy_set_chunks(key, head),
+        )
+        found = any((await memory_repo.run_scrubs(scrubs, apply=apply)).values())
+        found = await memory_repo.reemit_head_terms(key, head, apply=apply) or found
+    keys: set[str] = set()
+    if shared:
+        held, keys = await _scrub_shared_copies(
+            key,
+            content_sha256,
+            head,
+            apply=apply,
+            restored=True,
+            carried=shared_carried,
+            bounds=shared_bounds,
+            used=shared_used,
+            promoted_by=shared_promoted_by,
+            kept=shared_kept,
+        )
+        found = found or held
+    if suggestions and content_sha256 != _live_sha(head):
+        args = (org, namespace, memory_key, memory_id, content_sha256)
+        if await link_suggestions.redacted_held(*args):
+            found = True
+            if apply:
+                await link_suggestions.scrub_redacted(*args)
+    return found, keys
+
+
+async def purge_change_requests(
+    key: IdentityKey,
+    *,
+    apply: bool,
+    through: datetime,
+    kept: KeptAsks | None = None,
+    ch: Any = None,
+) -> bool:
+    """For `loom restore-carry`, of a redaction of a version of `key` it carries in a
+    restored copy that holds no such version, or keeps it as its head: what agents asked to
+    change on the memory at `key` by `through`, which `memory.redact` deleted by the key, as
+    a request may quote the removed text (`change_requests.purge_keys`), less the rows the
+    store holds on it (`kept`, by key). Returns whether any is held. Without `apply`,
+    counted and left."""
+    from server.memory.store import change_requests
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    asked = [(agent, user_id, session_id, memory_key)]
+    bound = {"through": through, "kept": kept, "ch": ch}
+    held = await change_requests.held_on_keys(org, namespace, asked, **bound)
+    if held and apply:
+        await change_requests.purge_keys(org, namespace, asked, **bound)
+    return held
+
+
+async def carried_shared_taken(
+    key: IdentityKey,
+    content_sha256: str,
+    head: MemoryRow | None,
+    carried: Sequence[tuple[str, int, int]],
+) -> set[tuple[str, int]]:
+    """For `loom restore-carry`'s dry run: the (key, version) of each copy of `carried`
+    that a redaction call of a version of `key` under the head it leaves (`head`) would
+    take (`_scrub_shared_copies`, counted and left)."""
+    used: set[tuple[str, int]] = set()
+    await _scrub_shared_copies(
+        key, content_sha256, head, apply=False, restored=True, carried=carried, used=used
+    )
+    return used
+
+
+async def _copy_set_chunks(key: IdentityKey, head: MemoryRow | None) -> list[str]:
+    """The chunk hashes a restored copy's live heads of the memory key write
+    (`set_chunks.copy_heads_chunks`): a memory.set chunk is judged by the heads, as
+    `_kept_set_chunks` judges one under Postgres."""
+    from server.memory.app.set_chunks import copy_heads_chunks
+
+    return sorted({sha for _, sha in await copy_heads_chunks(key, head)})
 
 
 def _live_sha(head: MemoryRow | None) -> str:

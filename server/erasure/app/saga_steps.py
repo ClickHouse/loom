@@ -55,7 +55,7 @@ from server.erasure.app import label_reach
 from server.erasure.domain import receipts
 from server.erasure.domain.failure_reason import NONCURRENT_UNEXPIRED_REASON
 from server.erasure.domain.held_scope import DocFilter, HeldScope
-from server.erasure.domain.person_hash import person_hash
+from server.erasure.domain.person_hash import normalize_form, person_hash
 from server.erasure.domain.receipts import NONCURRENT_RESIDUE
 from server.erasure.domain.scopes import ERASURE_ACTOR
 from server.erasure.domain.step_claims import StepClaimBusy
@@ -726,36 +726,60 @@ def _dependents(
     )
 
 
-# The key of a user saga's ledger row `detail` that pins the person hashes of the user's
-# verified emails (`pin_person_hashes`).
+# The keys of a user saga's ledger row `detail` that pin the person hashes of the user's
+# verified emails and the hashes of the user's spellings (`pin_person_hashes`).
 PINNED_PERSON_HASHES: Final = "person_hashes"
+PINNED_SPELLING_HASHES: Final = "spelling_hashes"
 # The ledger row of the user saga whose steps or census run (`pinning_in`); None outside one.
 _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
     "loom_erasure_pin_row", default=None
 )
 
 
-async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
-    """Pin in user saga `row`, once, the person hashes of the emails the directory ties to
-    the user as verified, which `personal.retire` unties later in the saga: in the row's
-    `detail`, which each checkpoint writes, and under Postgres in the saga's Postgres ledger
-    row too, which keeps the first pin and which a replay after a ClickHouse restore reads.
-    Each run writes the pin there again. Raises when the directory cannot be read."""
+# The user steps that untie the user's spellings in the directory: a run after one of them
+# reads fewer than the saga's first run did.
+UNTYING_STEPS: Final = frozenset({"pg_personal.retire", "personal.retire"})
+
+
+async def pin_person_hashes(
+    org: str, user_id: str, row: RequestRow, completed: Collection[str] = ()
+) -> None:
+    """Pin in user saga `row`, once each, the person hashes of the emails the directory
+    ties to the user as verified, which `personal.retire` unties later in the saga, and the
+    hashes of the user's spellings (`folded_spelling_hashes`), which its steps read from the
+    directory as they run: in the row's `detail`, which each checkpoint writes. The
+    spellings are pinned only while the steps `completed` hold none of `UNTYING_STEPS`, as
+    on the saga's first run: a row an older build began pins none once such a step ran,
+    since the directory no longer ties the user's other spellings then, and it reads as an
+    older build's saga's. Under Postgres the person hashes go in the saga's Postgres ledger
+    row too, which keeps the first pin and which a replay after a ClickHouse restore reads;
+    each run writes them there again. Raises when the directory cannot be read."""
     hashes = pinned_person_hashes(row)
     if hashes is None:
-        hashes = await _verified_person_hashes(org, user_id)
+        hashes = await verified_person_hashes(org, user_id)
         row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
+    if pinned_spelling_hashes(row) is None and not UNTYING_STEPS & set(completed):
+        spelled = await folded_spelling_hashes(org, user_id)
+        row["detail"] = pin_detail(None, str(row.get("detail") or ""), spelling_hashes=spelled)
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
 
 
-def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
-    """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
-    `detail` kept (`receipts.with_key`), such as a run's record of the copies it reached;
-    `detail` as it is for None, no pin, and for one that is no JSON object."""
-    if hashes is None:
-        return detail
-    return receipts.with_key(detail, PINNED_PERSON_HASHES, list(hashes))
+def pin_detail(
+    hashes: Sequence[str] | None,
+    detail: str = "",
+    *,
+    spelling_hashes: Sequence[str] | None = None,
+) -> str:
+    """The ledger row `detail` of a user saga that pins `hashes` and `spelling_hashes`,
+    with every other key of `detail` kept (`receipts.with_key`), such as a run's record of
+    the copies it reached; each None pins nothing, and `detail` stays as it is for one
+    that is no JSON object."""
+    if hashes is not None:
+        detail = receipts.with_key(detail, PINNED_PERSON_HASHES, list(hashes))
+    if spelling_hashes is not None:
+        detail = receipts.with_key(detail, PINNED_SPELLING_HASHES, list(spelling_hashes))
+    return detail
 
 
 @contextmanager
@@ -776,6 +800,26 @@ def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
     return [str(h) for h in hashes] if isinstance(hashes, list) else None
 
 
+def pinned_spelling_hashes(row: Mapping[str, Any]) -> list[str] | None:
+    """The hashes of the user's spellings a user saga's ledger row pins in its `detail`;
+    None while it pins none, as a row an older build wrote."""
+    hashes = receipts.key_of(str(row.get("detail") or ""), PINNED_SPELLING_HASHES)
+    return [str(h) for h in hashes] if isinstance(hashes, list) else None
+
+
+async def folded_spelling_hashes(org: str, user_id: str) -> list[str]:
+    """The `form` person hashes of the spellings the directory ties to the user
+    (`folded_spellings`), sorted and distinct: what a user saga pins of the spellings its
+    steps key, so a run over a restored copy can tell whether the copy's directory ties
+    each (`loom restore-carry apply`), with no spelling kept in clear. `normalize_form`
+    leaves a folded spelling as it is (an email lower-cased again, a login as written)
+    unless it has blanks around it or starts with `@`, which it folds onto the spelling
+    without them or the mention's words: two such spellings share a hash. One that folds
+    to nothing is left out. Raises when the directory cannot be read."""
+    found = (s for s in await folded_spellings(org, user_id) if normalize_form(s))
+    return sorted({person_hash(org, "form", s) for s in found})
+
+
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     """The entity person keys of the user's verified emails (`aliases.verified_spellings`):
     an address the account only claims reaches no one's entity rows, since a tie to
@@ -788,14 +832,14 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     row = _PIN_ROW.get()
     hashes = None if row is None else pinned_person_hashes(row)
     if hashes is None:
-        hashes = await _verified_person_hashes(org, user_id)
+        hashes = await verified_person_hashes(org, user_id)
     if not hashes:
         return []
     await entity_key.ensure()
     return keyed_hash.contact_keys(hashes)
 
 
-async def _verified_person_hashes(org: str, user_id: str) -> list[str]:
+async def verified_person_hashes(org: str, user_id: str) -> list[str]:
     """The person hashes of the emails the directory ties to the user as verified."""
     from server.auth.aliases import verified_spellings
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -38,7 +38,7 @@ from server.core.ch import (
     get_client,
     query_step_tag,
 )
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import as_aware_utc, naive_utc_now, parse_iso_dt
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
@@ -112,7 +112,7 @@ from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
-from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.delete_marks import Removed, delete_version_trace
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.labels import Pair
@@ -125,7 +125,7 @@ from server.memory.domain.search_types import NotesRead
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
-from server.memory.store import key_write_lock, pg_delete_checks, protection_gate
+from server.memory.store import key_write_lock, pg_delete_checks, protection_gate, written_value
 from server.memory.store.delete_checks import (
     WITHDRAWAL_MIGRATION,
     checked_state_sha256,
@@ -1267,6 +1267,23 @@ def note_webhook_shape() -> None:
     note_budget_shape("webhook_kinds" if kinds else "webhook")
 
 
+def delete_audit_subject(input: MemoryDeleteInput, response: Any) -> dict[str, Any]:
+    """What a memory.delete's audit row records: the input as the default subject shapes
+    it, and whether the call tombstoned a row, that tombstone's version, as decimal text,
+    and the agent and session of the row it removed, which `loom restore-carry export`
+    ties the call to (`restore_carry._called`). The input alone when the answer is not
+    one."""
+    from server.observability import audit
+
+    subject = audit.input_subject(input)
+    if isinstance(response, Mapping) and isinstance(response.get("tombstoned"), bool):
+        subject["tombstoned"] = response["tombstoned"]
+        subject["version"] = str(int(response["version"]))
+        subject["removed_agent"] = str(response.get("removed_agent", ""))
+        subject["removed_session_id"] = str(response.get("removed_session_id", ""))
+    return subject
+
+
 def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
     """The governance removal of `row`'s key on `path`, filed under the identity of `row`
     (a stored row, or the identity a key was looked up under) and its target, the name the
@@ -1384,9 +1401,366 @@ async def handle_memory_delete(
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
+        removed_agent=existing.agent,
+        removed_session_id=existing.session_id,
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
+
+
+async def carry_tombstone(
+    existing: Any,
+    *,
+    expire_reason: str,
+    trace: str,
+    before: datetime,
+    types: Mapping[str, Removed],
+    cleared: bool = False,
+    own_type: bool = True,
+    summaries: bool = True,
+    swept: Mapping[str, Removed] | None = None,
+) -> None:
+    """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
+    delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
+    for a sweep's, what was derived from it retired strictly, as the delete retired it
+    (`_carried_retire`, where the delete's time `before` bounds the chunks of a version
+    the copy lacks, and `types`, those of the rows its deletes removed, each with its last
+    delete, the records and runs, and `swept`, the kinds whose records its sweeps retired,
+    those records; with `cleared`, clears' and sweeps', its search rows and those records
+    alone, and without `own_type`, when a clear or a sweep was the first of them to remove
+    `existing`, those but its own type's records, and without `summaries`, when only clears
+    and sweeps removed it or a later row, those but the summaries built from the key), and
+    no announcement:
+    receivers heard of the delete when it was made. The refusal is the apply's to write.
+    The namespace's protection judged the delete when the store made it, so the apply, no
+    person's own call, writes the tombstone past it; it judges the summaries built from the
+    key as an agent's delete, which flags a protected one and leaves it."""
+    version = version_over(existing)
+    with protection.exempt("restore"):
+        await _write_tombstone_row(
+            existing, version=version, trace=trace, expire_reason=expire_reason
+        )
+    await _carried_retire(
+        existing,
+        version=version,
+        trace=trace,
+        before=before,
+        types=types,
+        cleared=cleared,
+        own_type=own_type,
+        summaries=summaries,
+        swept=swept,
+    )
+
+
+async def retire_tombstoned(
+    tombstone: Any,
+    *,
+    before: datetime,
+    types: Mapping[str, Removed],
+    cleared: bool = False,
+    own_type: bool = True,
+    summaries: bool = True,
+    swept: Mapping[str, Removed] | None = None,
+) -> None:
+    """Retire what was derived from the row `tombstone` removed, the tombstone holding its
+    columns, strictly and as its trace's delete retired it (`_carried_retire`, where the
+    delete's time `before` bounds the chunks of a version the copy lacks, `types` the
+    records and runs, `swept` the records its sweeps retired, `cleared` keeps all but its
+    search rows and those, and without `own_type` its own type's records and its summaries
+    stay): `loom restore-carry` finishes a tombstone an earlier apply wrote and stopped
+    after."""
+    await _carried_retire(
+        tombstone,
+        version=tombstone.version,
+        trace=tombstone.source_trace,
+        before=before,
+        types=types,
+        cleared=cleared,
+        own_type=own_type,
+        summaries=summaries,
+        swept=swept,
+    )
+
+
+async def retire_headless(
+    key: tuple[str, str, str, str, str, str],
+    memory_types: Mapping[str, Removed],
+    *,
+    version: int,
+    before: datetime,
+    checked: bool,
+    apply: bool,
+    head: Any = None,
+    summaries: bool,
+    cleared: bool = False,
+    whole_by: datetime | None = None,
+    swept: Mapping[str, Removed] | None = None,
+) -> int:
+    """What the deletes of `key` retired, the last of them tombstoning it at `version` and
+    `before` (naive UTC, to the second), a memory.delete_version when `checked` (the
+    newest of them that retired chunks: a clear retired none), and a memory.delete by
+    `whole_by`, which retired every chunk of its user's key then, when a
+    restored copy holds no live row of the value they removed: a backup that copied
+    loom.memory before the key was written and the derived tables after, or the derived
+    tables before a delete and loom.memory after it, holds rows of a value the copy lacks,
+    which search serves without a head, and so does one whose loom.memory holds a later
+    write of the key, its live `head`, which keeps its own. As `_retire_derived` retires
+    them, strictly, and none a later write made but in the last delete's own second, which
+    its time names no closer: the key's search rows below `version`; its user's memory.set
+    chunks created by `before` that no live head of the copy writes
+    (`retire_unheaded_chunks`); by the deleted rows' `memory_types`, each bounded by the
+    last delete that removed a row of it, a kind's active records its writer wrote below
+    that delete's version and a procedure's runs recorded by its time, and so a kind's
+    records below the last of its sweeps that retired them (`swept`); and, with
+    `summaries`, the live search rows of the summaries built from the key that
+    the copy holds tombstoned, as the delete tombstoned them
+    (`retire_tombstoned_dependents`). Deletes that were all clears and sweeps (`cleared`)
+    retired the search rows alone, as `memory.clear` does (`bulk_tombstone_scope`), and the
+    records those sweeps did, as a sweep's tombstones do (`tombstone_cascade_by_ids`).
+    Without `apply`, counted and left. Returns how many rows the copy held. `loom
+    restore-carry` runs it on the ClickHouse authority only."""
+    import server.memory.store as memory_repo
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    ch = get_client()
+    live = await memory_repo.live_rows_for_keys([key], ch=ch, sequential=True, columns=("version",))
+    vectors = sum(int(r.get("version") or 0) < version for r in live)
+    if vectors and apply:
+        ts = datetime.now(UTC).replace(tzinfo=None)
+        await memory_repo.tombstone_embeddings_for_key(*key, ts=ts, version=version, ch=ch)
+    held = 0
+    if summaries:
+        held = await memory_repo.retire_tombstoned_dependents(
+            org, namespace, memory_key, ch=ch, apply=apply
+        )
+    chunks = 0
+    if not cleared:
+        chunks = await retire_unheaded_chunks(
+            key, before=before, checked=checked, apply=apply, head=head
+        )
+    if not cleared and checked and whole_by is not None:
+        chunks += await retire_unheaded_chunks(
+            key, before=whole_by, checked=False, apply=apply, head=head
+        )
+        if not apply:  # counted once: what both select, no live head's by the earlier time
+            chunks -= await retire_unheaded_chunks(
+                key, before=min(before, whole_by), checked=True, apply=False, head=head
+            )
+    target = naming.target_of(namespace)  # the key's records and runs are under its target
+    # A sweep closed its kind's records under the row's own name (`_record_bounds`).
+    if naming.is_shadow(namespace):
+        bounds = [(target, s, b) for s, b in sorted(_schema_bounds(memory_types).items())]
+        bounds += [(namespace, s, b) for s, b in sorted(_schema_bounds(swept or {}).items())]
+    else:
+        bounds = [
+            (target, s, b) for s, b in sorted(_schema_bounds(memory_types, swept or {}).items())
+        ]
+    for name, schema, below in bounds:
+        held += await memory_repo.close_writer_records(
+            org,
+            name,
+            memory_key,
+            (agent, user_id, session_id),
+            schema=schema,
+            version=below,
+            apply=apply,
+            ch=ch,
+        )
+    if (procedure := memory_types.get("procedural")) is not None:
+        held += await memory_repo.delete_procedure_runs_before(
+            org, target, memory_key, procedure.at, apply=apply, ch=ch
+        )
+    return int(vectors) + chunks + held
+
+
+def _schema_bounds(*types: Mapping[str, Removed]) -> dict[str, int]:
+    """The record schema of each kind among `types`, with the version its records close
+    below: that of the last delete or sweep that removed a row of a kind of it."""
+    bounds: dict[str, int] = {}
+    for t, removed in (item for each in types for item in each.items()):
+        if t in KIND_TYPES:
+            schema = KINDS[t].schema
+            bounds[schema] = max(bounds.get(schema, 0), removed.version)
+    return bounds
+
+
+def _record_bounds(
+    row: Any,
+    own: Collection[str],
+    below: int,
+    types: Mapping[str, Removed],
+    swept: Mapping[str, Removed],
+) -> list[tuple[str, int, bool]]:
+    """Each record schema a carried delete of `row` closes, with the version it closes
+    below and whether under the name the row is stored under (`_retire_records`): of a kind
+    the deletes removed (`types`) or the sweeps did (`swept`) below its own last one, of the
+    row's own type (`own`, empty or that type) below `below`. A delete closed its records
+    under the key's target and a sweep under the row's own name (`tombstone_cascade_by_ids`),
+    so for a row under a derived shadow each closes by its own, the deletes' under the
+    target and the sweeps' under the shadow."""
+    kinds = (set(own) | set(types) | set(swept)) & KIND_TYPES
+    if not naming.is_shadow(row.namespace):
+        bounds = {KINDS[t].schema: below for t in kinds} | _schema_bounds(types, swept)
+        return [(schema, bound, False) for schema, bound in sorted(bounds.items())]
+    deleted = {KINDS[t].schema: below for t in kinds - set(swept) | (set(own) & kinds)}
+    deleted |= _schema_bounds(types)
+    by_sweep = _schema_bounds(swept)
+    return [(s, b, False) for s, b in sorted(deleted.items())] + [
+        (s, b, True) for s, b in sorted(by_sweep.items())
+    ]
+
+
+async def retire_unheaded_chunks(
+    key: tuple[str, str, str, str, str, str],
+    *,
+    before: datetime,
+    checked: bool,
+    apply: bool,
+    head: Any = None,
+) -> int:
+    """The memory.set chunks of `key`'s user, and those of none, created by `before`
+    (naive UTC, to the second) that no live head of a restored copy writes
+    (`copy_heads_chunks`, `head` the copy's live head of `key` when it holds a later
+    one), retired strictly: those of a value of the key the copy lacks,
+    which a backup that copied loom.memory before the value was written and the chunk
+    table after holds, and a delete of the key by `before` retired. A memory.delete
+    retired every chunk of the key's user, and its carry keeps those search serves; a
+    memory.delete_version (`checked`) retired only the removed value's, and its carry
+    keeps those of every live head, served or not. Without `apply`, counted and left.
+    Returns how many."""
+    from server.memory.app import set_chunks as _set_chunks
+
+    org, namespace, _agent, user_id, _session_id, memory_key = key
+    return await _set_chunks.tombstone_set_chunks(
+        org=org,
+        namespace=namespace,
+        memory_key=memory_key,
+        user_id=str(user_id or "-"),
+        keep=await _set_chunks.copy_heads_chunks(key, head, unserved=checked),
+        ch=get_client(),
+        strong=True,
+        apply=apply,
+        before=before,
+    )
+
+
+async def _retire_records(
+    row: Any,
+    *,
+    schema: str,
+    version: int,
+    carried: tuple[int, datetime] | None,
+    stored: bool = False,
+) -> None:
+    """The records of `schema` at the key of `row`, under its target whichever name the row
+    is stored under, which a delete removed: each one whose writer has no live row of the
+    kind there, or, for a delete `loom restore-carry` carries (`carried`), the row's
+    writer's below the delete's `version`, as a delete of its row then closed them
+    (`close_writer_records`). A copy whose derived tables a backup read after a later
+    write of the key holds that write's record, which the delete never closed, and its row
+    only in the history. With `stored`, a carried sweep's, under the name the row is stored
+    under, as a sweep closes them (`tombstone_cascade_by_ids`)."""
+    import server.memory.store as memory_repo
+
+    ch = get_client()
+    target = row.namespace if stored else naming.target_of(row.namespace)
+    if carried is None:
+        await memory_repo.tombstone_kind_records(
+            row.org, target, [row.memory_key], schema=schema, version=version, ch=ch
+        )
+        return
+    writer = (row.agent, row.user_id, row.session_id)
+    await memory_repo.close_writer_records(
+        row.org,
+        target,
+        row.memory_key,
+        writer,
+        schema=schema,
+        version=version,
+        apply=True,
+        ch=ch,
+    )
+
+
+async def _carried_retire(
+    row: Any,
+    *,
+    version: int,
+    trace: str | None,
+    before: datetime,
+    types: Mapping[str, Removed],
+    cleared: bool = False,
+    own_type: bool = True,
+    summaries: bool = True,
+    swept: Mapping[str, Removed] | None = None,
+) -> None:
+    """`_retire_derived` of a delete `loom restore-carry` carries, strict, bounded as the
+    delete was by its version, which its trace names, and its time `before`: a backup that
+    copied the derived tables after a later write of the key holds that write's rows live.
+    The records go by `types`, those of the rows its deletes removed, each by its own last
+    delete, as well as the copy's head's: a head older than the delete may be of another
+    type. The runs go only by the last delete that removed a procedure (`_retire_followers`).
+    One whose trace names the version a memory.delete_version checked retires only the
+    chunks of the removed value, as that op does, so another row's value of the key keeps
+    its own. A copy's head older than the checked version is not that value: a backup that
+    copied loom.memory before the version was written and the chunk table after holds its
+    chunks, which the head's passages do not name, so those of the key no live head of the
+    copy writes, created by `before`, go too (`retire_unheaded_chunks`). A memory.delete
+    retired every chunk of its user's key, which a head of a type that writes none does
+    not reach: its carry retires them so too, an earlier one's by its time under a later
+    memory.delete_version. The chunk rule is that of the deletes the trace names
+    (`restore_carry_chunks`), a later clear's none. A key only clears and sweeps removed
+    (`cleared`) keeps all but its search rows below the version, as `memory.clear` leaves
+    them (`bulk_tombstone_scope`): a procedure's runs are the key's, another writer's too.
+    A blacklist sweep retires a kind's records beside them (`tombstone_cascade_by_ids`),
+    which `swept` names, each below the last sweep that did, whoever removed the key."""
+    import server.memory.store as memory_repo
+    from server.memory.domain.delete_marks import (
+        restore_carry_chunks,
+        restore_carry_copied,
+        restore_carry_delete,
+    )
+    from server.memory.store.rows import identity_key
+
+    carried = restore_carry_delete(trace)
+    if cleared:
+        ts = datetime.now(UTC).replace(tzinfo=None)
+        below = version if carried is None else carried[0]
+        await memory_repo.tombstone_embeddings_for_key(
+            *identity_key(row), ts=ts, version=below, ch=get_client()
+        )
+        for schema, bound in sorted(_schema_bounds(swept or {}).items()):
+            await _retire_records(
+                row, schema=schema, version=bound, carried=(below, before), stored=True
+            )
+        return
+    # The chunks go as the deletes retired them, which the trace names: a later clear
+    # retired none.
+    rule = restore_carry_chunks(trace)
+    checked = None if carried is None else carried[1]
+    if rule is not None:
+        checked = rule.checked
+    op = "memory.delete_version" if checked is not None else "memory.delete"
+    await _retire_derived(
+        row,
+        version=version,
+        op=op,
+        only_its_chunks=checked is not None,
+        strict=True,
+        carried=None if carried is None else (carried[0], before),
+        types=types,
+        own_type=own_type,
+        summaries=summaries,
+        swept=swept,
+    )
+    key = identity_key(row)
+    copied = restore_carry_copied(trace)
+    if copied is not None and (checked is None or copied < checked):
+        await retire_unheaded_chunks(key, before=before, checked=checked is not None, apply=True)
+    if checked is not None and rule is not None and rule.whole_by is not None:
+        # An earlier memory.delete retired every chunk of the key then.
+        await retire_unheaded_chunks(key, before=rule.whole_by, checked=False, apply=True)
 
 
 async def _retire_other_names(existing: Any, pair: Pair[Any]) -> tuple[int, int]:
@@ -1512,7 +1886,7 @@ async def tombstone_unannounced(
                 continue
             done.append(row)
             if superseded or row.memory_type in retired:
-                await _retire_searched(row, version=version)
+                await _retire_searched(row, version=version, op=op)
             else:
                 retired.add(row.memory_type)
                 await _retire_followers(row, version=version, op=op)
@@ -1975,8 +2349,71 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
     return all(mine[c] == theirs[c] for c in mine if c not in skip)
 
 
+async def _retire_chunks(
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_own: bool,
+    strict: bool,
+    before: datetime | None,
+) -> None:
+    """The memory.set chunks of the key of `existing`, which a tombstone at `version`
+    removed, retired (`_retire_searched`). A delete held to one version (`only_its_own`)
+    removes that version: a newer value's chunks stay, and it names the chunks as far as
+    the key's rows reach, since a higher cap may have written them (`_chunk_reach`)."""
+    from server.memory.app import set_chunks as _set_chunks
+
+    ch = get_client()
+    reach = await _chunk_reach(existing, op=op, strict=strict) if only_its_own else 0
+    if strict:
+        await _set_chunks.tombstone_row_chunks(
+            existing, ch=ch, only_its_own=only_its_own, before=before, reach=reach
+        )
+    else:
+        await _set_chunks.tombstone_row_chunks_fail_open(
+            existing, ch=ch, only_its_own=only_its_own, reach=reach
+        )
+    if only_its_own:
+        await _restore_newer_chunks(
+            existing, tombstone=version, op=op, scope=request_scope(), strict=strict, reach=reach
+        )
+
+
+async def _chunk_reach(existing: Any, *, op: str, strict: bool) -> int:
+    """How far a plan of the value of `existing` reaches to name every chunk row of the
+    key it can hold: 0 when today's cap chunks all of it, else one past the highest index
+    of the key's rows a removal reads (`set_chunk_count` of any writer), since a higher
+    cap may have written them. Unread, 0, logged, unless `strict`: it raises."""
+    import server.memory.store as memory_repo
+    from server.memory.app import set_chunks as _set_chunks
+
+    if not _set_chunks.passages_cut(written_value(existing), existing.memory_type):
+        return 0
+    try:
+        return await memory_repo.set_chunk_count(
+            existing.org,
+            existing.namespace,
+            existing.agent,
+            str(existing.user_id or "-"),
+            existing.memory_key,
+            any_writer=True,
+        )
+    except Exception as e:  # today's cap names the passages
+        if strict:
+            raise
+        log.warning("%s: chunks of %s unread: %s", op, existing.memory_key, error_summary(e))
+        return 0
+
+
 async def _restore_newer_chunks(
-    existing: Any, *, tombstone: int, op: str, scope: ReadFilters
+    existing: Any,
+    *,
+    tombstone: int,
+    op: str,
+    scope: ReadFilters,
+    strict: bool = False,
+    reach: int = 0,
 ) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
     serves: the key's newest value after it, and every other row of the key `scope` may
@@ -1988,10 +2425,15 @@ async def _restore_newer_chunks(
     first write's row may follow its chunks, so the values are read from the authority's
     heads (`served_key_rows`), the deleter's own newer head included. The values are read
     again after the restore: a delete, or a write the chunks no longer serve, that found
-    them retired and left them has them retired again."""
+    them retired and left them has them retired again. Each failure is logged and passed,
+    unless `strict` (`loom restore-carry`, which fails the entry and finishes the delete on
+    its next run, putting them back then): it raises. Each value's passages are named as
+    far as `reach`, the key's chunk rows, go."""
     from server.memory.app import set_chunks as _set_chunks
 
-    removed = _set_chunks.passage_identities(existing.value, existing.memory_type)
+    removed = _set_chunks.passage_identities(
+        written_value(existing), existing.memory_type, at_least=reach
+    )
     if not removed:
         return  # a value of no searchable type wrote no chunks
     ch = get_client()
@@ -2002,33 +2444,44 @@ async def _restore_newer_chunks(
         "user_id": str(existing.user_id or "-"),
     }
     try:
-        shared = removed & await _served_chunks(existing, tombstone=tombstone, scope=scope)
+        shared = removed & await _served_chunks(
+            existing, tombstone=tombstone, scope=scope, reach=reach
+        )
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
-    except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
+    except Exception as e:  # the newer row stands; its chunks only aid search
+        if strict:
+            raise
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
-        stale = shared - await _served_chunks(existing, tombstone=tombstone, scope=scope)
-    except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
+        stale = shared - await _served_chunks(
+            existing, tombstone=tombstone, scope=scope, reach=reach
+        )
+    except Exception as e:  # unread, the restored chunks retire again
+        if strict:
+            raise
         log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
         stale = shared
     if not stale:
         return
     try:
         await _set_chunks.tombstone_set_chunks(only=stale, strong=True, ch=ch, **key_chunks)
-    except Exception as e:  # noqa: BLE001 — the delete stands; the chunks only aid search
+    except Exception as e:  # the delete stands; the chunks only aid search
+        if strict:
+            raise
         log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
 
 
 async def _served_chunks(
-    existing: Any, *, tombstone: int, scope: ReadFilters
+    existing: Any, *, tombstone: int, scope: ReadFilters, reach: int = 0
 ) -> frozenset[tuple[int, str]]:
     """The chunk identities search still serves under the key of `existing`: those of its
     own newest value after it (other than the delete's own `tombstone`), and those of every
     other row of the key that `scope` may read and search serves. A row counts when it is
     embedded too (a high row's chunks stay retired). Under Postgres the authority's heads
-    hold the own newest value as well (`served_key_rows`), so no history is read."""
+    hold the own newest value as well (`served_key_rows`), so no history is read. Each
+    value's passages are named as far as `reach` goes (`_chunk_reach`)."""
     import server.memory.store as memory_repo
     from server.memory.app import set_chunks as _set_chunks
 
@@ -2044,16 +2497,19 @@ async def _served_chunks(
     ):
         value = memory_repo.parse_memory_value(str(r["value"]))
         served |= _set_chunks.set_chunk_identities(
-            value, str(r["memory_type"]), existing.memory_key
+            value, str(r["memory_type"]), existing.memory_key, at_least=reach
         )
     if pg.enabled():
         return frozenset(served)
-    return frozenset(served | await _own_newer_chunks(existing, tombstone=tombstone))
+    return frozenset(served | await _own_newer_chunks(existing, tombstone=tombstone, reach=reach))
 
 
-async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple[int, str]]:
+async def _own_newer_chunks(
+    existing: Any, *, tombstone: int, reach: int = 0
+) -> frozenset[tuple[int, str]]:
     """The chunk identities of the key's newest value after `existing` under its own
-    identity (other than the delete's own `tombstone`) when search serves it."""
+    identity (other than the delete's own `tombstone`) when search serves it, as far as
+    `reach` goes."""
     from server.memory.app import set_chunks as _set_chunks
 
     # Either choice's tombstone of the version is the same removal to a chunk read.
@@ -2067,7 +2523,9 @@ async def _own_newer_chunks(existing: Any, *, tombstone: int) -> frozenset[tuple
         return frozenset()
     if not is_embedded(newer.memory_type, newer.sensitivity):
         return frozenset()
-    return _set_chunks.set_chunk_identities(newer.value, newer.memory_type, newer.memory_key)
+    return _set_chunks.set_chunk_identities(
+        newer.value, newer.memory_type, newer.memory_key, at_least=reach
+    )
 
 
 async def _after_checked(
@@ -2200,10 +2658,12 @@ async def _write_tombstone_row(
     trace: str = "",
     refuse_value: bool = False,
     exact: bool = False,
+    expire_reason: str = "",
     moved_to: str = "",
     owed: dict[str, Any] | None = None,
 ) -> None:
-    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
+    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace,
+    and `expire_reason` in place of the reason the row carries when one is given;
     `moved_to` names the row memory.move wrote in its place (`duplicate_of`). `owed`, given
     under Postgres only: the memory.delete_version check whose job the tombstone's commit
     inserts (`pg_delete_checks.job`)."""
@@ -2220,6 +2680,7 @@ async def _write_tombstone_row(
         tombstoned_at=now,
         source_trace=trace,
         expires_at=None,
+        **({"expire_reason": expire_reason} if expire_reason else {}),
         **({"duplicate_of": moved_to} if moved_to else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
@@ -2240,17 +2701,36 @@ async def _retire_derived(
     version: int,
     op: str,
     only_its_chunks: bool = False,
+    strict: bool = False,
+    carried: tuple[int, datetime] | None = None,
+    types: Mapping[str, Removed] | None = None,
     keep_runs: bool = False,
+    own_type: bool = True,
+    summaries: bool = True,
+    swept: Mapping[str, Removed] | None = None,
     served: Callable[[Any], bool] | None = None,
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed
-    (`_retire_followers`) and judge the summaries built from its key
-    (`_retire_summaries`, which counts those `served` keeps). Returns how many
-    consolidated summaries it tombstoned and downgraded."""
+    (`_retire_followers`, which `strict`, `carried`, `types`, `own_type` and `swept` bound
+    as `loom restore-carry` carries a delete) and judge the summaries built from its key
+    (`_retire_summaries`, which counts those `served` keeps). Without `summaries` the
+    summaries are left: no delete but a clear's or a sweep's removed the row or a later
+    one. Returns how many consolidated summaries it tombstoned and downgraded."""
     await _retire_followers(
-        existing, version=version, op=op, only_its_chunks=only_its_chunks, keep_runs=keep_runs
+        existing,
+        version=version,
+        op=op,
+        only_its_chunks=only_its_chunks,
+        strict=strict,
+        carried=carried,
+        types=types,
+        keep_runs=keep_runs,
+        own_type=own_type,
+        swept=swept,
     )
-    return await _retire_summaries(existing, op=op, served=served)
+    if not summaries:
+        return 0, 0
+    return await _retire_summaries(existing, op=op, served=served, strict=strict)
 
 
 async def _retire_followers(
@@ -2259,30 +2739,70 @@ async def _retire_followers(
     version: int,
     op: str,
     only_its_chunks: bool = False,
+    strict: bool = False,
+    carried: tuple[int, datetime] | None = None,
+    types: Mapping[str, Removed] | None = None,
     keep_runs: bool = False,
+    own_type: bool = True,
+    swept: Mapping[str, Removed] | None = None,
 ) -> None:
     """Retire what follows the row a tombstone at `version` removed, the summaries of its
-    key aside: its vectors, its chunks, a procedure's run ledger at its key (unless
-    `keep_runs`: a caller that may keep another row at the key leaves the ledger to its
-    purge, which takes the procedure's own runs) and a decision's record. The ledger and
-    the record are the key's, written under its target whichever name the row is stored
-    under."""
+    key aside: its vectors, its chunks (`_retire_searched`), a procedure's run ledger at
+    its key (unless `keep_runs`: a caller that may keep another row at the key leaves the
+    ledger to its purge, which takes the procedure's own runs) and a decision's record.
+    The ledger and the record are the key's, written under its target whichever name the
+    row is stored under. Each write is best effort, logged and passed, unless `strict`
+    (`loom restore-carry`, which fails the entry and finishes the delete on its next run):
+    the first failure raises. `carried`, the version and time (naive UTC, to the second)
+    of the delete `loom restore-carry` carries, bound it as they bound that delete:
+    vectors and records below the version, chunks by the time. A backup that copied the
+    derived tables after a later write holds that write's rows, which the delete never
+    removed. Its records are the row's writer's, and they go by the row's type and by
+    `types`, those of the rows the delete removed, each bounded by the last delete that
+    removed a row of it: a copy's head older than it may be of another type. A procedure's
+    runs, which are the key's, whoever recorded them, go only when a delete removed a
+    procedure, by the time of the last that did: another writer's procedure may record a
+    run at the key after a delete of one and before a later delete of another type, and a
+    copy's head of a procedure the deletes did not remove left them. Without `own_type`
+    the row's own type's records are left: a carried clear's tombstone of it removed no
+    type, and they stay as the store keeps them, while what `types` names goes, and so do
+    the records of each kind `swept` names, which a blacklist sweep retired, below the last
+    sweep that did."""
     import server.memory.store as memory_repo
 
-    await _retire_searched(existing, version=version, only_its_chunks=only_its_chunks)
-    if only_its_chunks and is_searchable_type(existing.memory_type):
-        await _restore_newer_chunks(existing, tombstone=version, op=op, scope=request_scope())
-
+    below, before = (version, None) if carried is None else carried
+    types = types or {}
+    swept = swept or {}
+    await _retire_searched(
+        existing,
+        version=version,
+        op=op,
+        only_its_chunks=only_its_chunks,
+        strict=strict,
+        carried=carried,
+    )
     target = naming.target_of(existing.namespace)
     # A procedure's run ledger goes with it, unless the caller leaves it to its purge of
-    # the key (`keep_runs`). Best-effort: the tombstone above is the erasure of record; a
-    # ledger failure is logged, not raised, and namespace erasure sweeps it anyway.
-    if existing.memory_type == "procedural" and not keep_runs:
+    # the key (`keep_runs`). Best-effort unless strict: the tombstone above is the erasure
+    # of record; a ledger failure is logged, not raised, and namespace erasure sweeps it
+    # anyway.
+    # A carried delete's go by the last delete that removed a procedure, if any did: a
+    # copy's head of a procedure older than it was no procedure the deletes removed.
+    procedure = types.get("procedural")
+    ran = existing.memory_type == "procedural" if before is None else procedure is not None
+    if ran and not keep_runs:
         try:
-            await memory_repo.delete_procedure_runs_by_key(
-                existing.org, target, existing.memory_key
-            )
-        except Exception as e:  # noqa: BLE001 — the tombstone stands
+            if before is None or procedure is None:
+                await memory_repo.delete_procedure_runs_by_key(
+                    existing.org, target, existing.memory_key
+                )
+            else:
+                await memory_repo.delete_procedure_runs_before(
+                    existing.org, target, existing.memory_key, procedure.at, apply=True
+                )
+        except Exception as e:  # the tombstone stands
+            if strict:
+                raise
             log.warning(
                 "%s: procedure_runs cascade failed for %s: %s",
                 op,
@@ -2292,17 +2812,18 @@ async def _retire_followers(
     # A kind's record is retired once its writer's row is gone, or reads of the record
     # (a run's decisions on run.get) keep serving the text the writer deleted; under
     # Postgres the tombstone's publication retires it (`pg_publish.retire_kind_records`).
-    if existing.memory_type in KIND_TYPES and not pg.enabled():
+    kinds = ({existing.memory_type} if own_type else set()) | set(types) | set(swept)
+    kinds &= KIND_TYPES
+    if kinds and not pg.enabled():
         try:
-            await memory_repo.tombstone_kind_records(
-                existing.org,
-                target,
-                [existing.memory_key],
-                schema=KINDS[existing.memory_type].schema,
-                version=version,
-                ch=get_client(),
-            )
-        except Exception as e:  # noqa: BLE001 — the tombstone stands
+            own = {existing.memory_type} if own_type else set()
+            for schema, bound, stored in _record_bounds(existing, own, below, types, swept):
+                await _retire_records(
+                    existing, schema=schema, version=bound, carried=carried, stored=stored
+                )
+        except Exception as e:  # the tombstone stands
+            if strict:
+                raise
             log.warning(
                 "%s: %s record not retired for %s: %s",
                 op,
@@ -2318,6 +2839,7 @@ async def _retire_summaries(
     op: str,
     served: Callable[[Any], bool] | None = None,
     leave_served: bool = False,
+    strict: bool = False,
 ) -> tuple[int, int]:
     """Judge the summaries built from `existing`'s key, read under its target and the
     target's derived shadow, once the key's versions are tombstoned: one none of whose
@@ -2326,8 +2848,8 @@ async def _retire_summaries(
     queue) with a `stale-source:<key>` tag. `served`, the request's label condition
     (`label_scope.admits`), picks the summaries counted; with `leave_served` those are
     left as they are (`downgrade_consolidated_dependents`). Best effort, as the delete
-    never fails on it: returns how many it tombstoned and downgraded, none when it
-    failed."""
+    never fails on it, unless `strict` (`loom restore-carry`): returns how many it
+    tombstoned and downgraded, none when it failed."""
     import server.memory.store as memory_repo
 
     try:
@@ -2338,8 +2860,11 @@ async def _retire_summaries(
             ch=get_client(),
             served=served,
             leave_served=leave_served,
+            strict=strict,
         )
-    except Exception as e:  # noqa: BLE001 — the tombstone stands
+    except Exception as e:  # the tombstone stands
+        if strict:
+            raise
         log.warning(
             "%s: dependent summaries not downgraded for %s: %s",
             op,
@@ -2349,13 +2874,23 @@ async def _retire_summaries(
         return 0, 0
 
 
-async def _retire_searched(existing: Any, *, version: int, only_its_chunks: bool = False) -> None:
+async def _retire_searched(
+    existing: Any,
+    *,
+    version: int,
+    op: str,
+    only_its_chunks: bool = False,
+    strict: bool = False,
+    carried: tuple[int, datetime] | None = None,
+) -> None:
     """Retire what search serves of the row a tombstone at `version` removed: its vectors
-    and, for a searchable type, its verbatim chunks (`only_its_chunks`: those of its own
-    value, not a newer one's)."""
+    and, for a searchable type, its verbatim chunks (`_retire_chunks`, `only_its_chunks`:
+    those of its own value, not a newer one's), best effort unless `strict`, and for a
+    delete `loom restore-carry` carries (`carried`) the vectors below its version and the
+    chunks by its time."""
     import server.memory.store as memory_repo
 
-    ch = get_client()
+    below, before = (version, None) if carried is None else carried
     # Propagate the tombstone to memory_embeddings — search reads that table, so without it
     # soft-deleted memories keep surfacing. Each live row of the key (one per scope and
     # embedding model) is re-emitted with every column and its vectors carried, so it
@@ -2371,20 +2906,24 @@ async def _retire_searched(existing: Any, *, version: int, only_its_chunks: bool
             existing.session_id,
             existing.memory_key,
             ts=naive_utc_now(),
-            version=version,
-            ch=ch,
+            version=below,
+            ch=get_client(),
         )
-    except Exception as e:  # noqa: BLE001 — the memory row tombstone already landed; mirror is best-effort
+    except Exception as e:  # the memory row tombstone already landed; best effort unless strict
+        if strict:
+            raise
         log.warning("memory_embeddings tombstone write failed (non-fatal): %s", error_summary(e))
 
     # The verbatim chunks a long value wrote under this key go with it, or search keeps
     # lifting a deleted fact through its own body.
     if is_searchable_type(existing.memory_type):
-        from server.memory.app import set_chunks as _set_chunks
-
-        # A delete held to one version removes that version: a newer value's chunks stay.
-        await _set_chunks.tombstone_row_chunks_fail_open(
-            existing, ch=ch, only_its_own=only_its_chunks
+        await _retire_chunks(
+            existing,
+            version=version,
+            op=op,
+            only_its_own=only_its_chunks,
+            strict=strict,
+            before=before,
         )
 
 
@@ -2449,6 +2988,7 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         "session_id": "*",
         "before": naive_utc_now().isoformat(),
     }
+    cutoff: list[tuple[datetime, int]] = []
     async with governance_journal.removal(
         "memory.clear",
         org=input.org,
@@ -2466,16 +3006,38 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
             user_id=user_id,
             agent=agent,
             on_tombstoned=announce_page if subscribed else None,
+            on_cutoff=lambda at, version: cutoff.append((at, version)),
         )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
+    at, version = cutoff[0] if cutoff else (None, 0)
     skipped_protected = int(counts.pop("skipped_protected", 0) or 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),
         rows_affected=counts,
         total=sum(counts.values()),
         locked_skipped=locked_skipped,
+        tombstoned_at=at,
+        version=version,
         skipped_protected=skipped_protected,
     )
+
+
+def clear_audit_subject(input: MemoryClearInput, response: Any) -> dict[str, Any]:
+    """What a memory.clear's audit row records: the input as the default subject shapes
+    it, and, under the ClickHouse authority, the second each of its tombstones carries, in
+    Unix seconds, and their version, each as decimal text: `loom restore-carry export`
+    proves a tombstone the clear wrote by them (`restore_carry._cleared`), and none it did
+    not, such as an expiry while it ran. The input alone when the answer names neither."""
+    from server.observability import audit
+
+    subject = audit.input_subject(input)
+    if not isinstance(response, Mapping) or not response.get("version"):
+        return subject
+    at = response.get("tombstoned_at")
+    if (when := as_aware_utc(at if isinstance(at, datetime) else parse_iso_dt(at))) is not None:
+        subject["tombstoned_at"] = str(int(when.timestamp()))
+        subject["version"] = str(int(response["version"]))
+    return subject
 
 
 def _touch_rows(

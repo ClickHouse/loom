@@ -530,6 +530,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
         "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
         "server/core/instances.py:copy_step": "copy",
+        # `loom restore-carry`'s older-build beat: the command refuses under Postgres.
+        "server/cli/restore_carry.py:<module>": "ch_only",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",

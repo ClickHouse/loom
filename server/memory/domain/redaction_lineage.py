@@ -26,6 +26,9 @@ from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import row_text
 
 REDACTED_VALUE = '"[REDACTED]"'  # a JSON string, as memory.set stores a string value
+# The content hash of a memory that holds that text as its own, and of its copies: a
+# redacted row keeps the hash of the text it held.
+REDACTED_SHA256 = sha256_value(json.loads(REDACTED_VALUE))
 
 
 class Version(NamedTuple):

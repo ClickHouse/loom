@@ -41,7 +41,8 @@ the text of a version, and what this module scrubs:
     for the newest, are deleted, unless the live head holds the text too
     (`shared_copies`, `scrub_shared_copies`). A version a merge of loom.shared folded
     away is found in loom.shared_versions. A copy an earlier redact scrubbed is reached
-    again. Writes
+    again, and so is a promotion of the scrubbed value as a key's own text, whose search
+    row holds nothing else and stays. Writes
     racing the redaction are listed on docs/features/memory/history-and-provenance.md.
   loom.memory_records, loom.memory_record_versions, loom.memory_record_fields and
     loom.memory_record_conflicts, the typed record of a decision, requirement,
@@ -107,11 +108,19 @@ Out of scope, with the reason:
 The version rows are rewritten with ALTER UPDATE (mutations_sync = 2). Each
 derived-row purge has a count twin over the same predicate, so
 a second run finds nothing.
+
+`scrub_beside_value` clears on one version what the scrub clears beside its value and
+keeps the value: `loom restore-carry apply` runs it on a restored copy whose head is a
+version the store redacted while the store's own head serves the same value, as a
+redaction leaves the live head, and only the part, quotes or terms, that differs from what
+the store's head holds. The key's search rows serve that value and keep it; the terms
+they copy from the head are re-emitted empty when the head's are cleared.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import itertools
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -119,13 +128,21 @@ from uuid import UUID
 
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
+from server.core.ch_params import has_one_of
 from server.core.hashing import hash_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
-from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.delete_marks import (
+    RESTORE_CARRY_TRACE,
+    TRACE_BODY_SQL,
+    restore_carry_copied,
+)
+from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.excerpt import EXCERPT_LIMIT, cut_openings
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
+    REDACTED_SHA256,
     REDACTED_VALUE,
     RecordStamp,
     Version,
@@ -136,11 +153,12 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey, stored_value_text
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
-_NOTE_DROPPED = f"tags = arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+_WITHOUT_NOTE = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+_NOTE_DROPPED = f"tags = {_WITHOUT_NOTE}"
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
@@ -148,6 +166,26 @@ _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
 _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
     entities = [], concepts = [], {_NOTE_DROPPED}"""
+# What those clear beside the value, for a version whose value stays (`scrub_beside_value`),
+# in two parts: its quotes (the evidence, a reviewer's rejection reason and a set-aside
+# note, which may quote another text than the value) and the terms extracted with it. Each
+# part is cleared when its flag is set, on a row that still holds some of it; with the
+# digest of each part, which equal values need not share.
+_MEMORY_BESIDE_SCRUB = f"""ALTER TABLE loom.memory UPDATE
+    evidence = if({{quotes:Bool}}, '', evidence),
+    rejection_reason = if({{quotes:Bool}}, '', rejection_reason),
+    tags = if({{quotes:Bool}}, {_WITHOUT_NOTE}, tags),
+    entities = if({{terms:Bool}}, [], entities), concepts = if({{terms:Bool}}, [], concepts)"""
+_VERSIONS_BESIDE_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
+    evidence = if({{quotes:Bool}}, '', evidence),
+    rejection_reason = if({{quotes:Bool}}, '', rejection_reason),
+    tags = if({{quotes:Bool}}, {_WITHOUT_NOTE}, tags),
+    entities = if({{terms:Bool}}, [], entities), concepts = if({{terms:Bool}}, [], concepts)"""
+_NOTES = f"arrayFilter(t -> startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+HOLDS_QUOTES = f"(evidence != '' OR rejection_reason != '' OR notEmpty({_NOTES}))"
+HOLDS_TERMS = "(notEmpty(entities) OR notEmpty(concepts))"
+QUOTES_DIGEST = f"lower(hex(SHA256(toJSONString((evidence, rejection_reason, {_NOTES})))))"
+TERMS_DIGEST = "lower(hex(SHA256(toJSONString((entities, concepts)))))"
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same
@@ -217,6 +255,17 @@ _REDACTED_ROWS = (
     " OR (version > {v:UInt64} AND version <= {last:UInt64} AND " + _UNSCRUBBED + ")))"
     " OR (" + _UNSCRUBBED + " AND " + _BUILT_FROM + "))"
 )
+# And, under the ClickHouse authority, the tombstones `loom restore-carry apply` wrote over
+# the version or a copy, each by its own version (`_carried_over`).
+_CARRIED_ROWS = (
+    "("
+    + _REDACTED_ROWS
+    + ")\n  OR (org = {org:String} AND "
+    + _KEY
+    + " AND has({carried:Array(UInt64)}, version) AND "
+    + _UNSCRUBBED
+    + ")"
+)
 
 
 @dataclass(frozen=True)
@@ -261,43 +310,69 @@ async def run_scrubs(
 
 
 async def delete_by_key(
-    table: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    table: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    apply: bool = True,
+    ch: _CHClient | None = None,
 ) -> int:
     """Delete `table`'s rows matching `where`; the number deleted (none: no
-    mutation is issued)."""
+    mutation is issued). Without `apply`, the number it would delete."""
     counts = await run_scrubs(
-        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params)], apply=True, ch=ch
+        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params)], apply=apply, ch=ch
     )
     return counts[table]
 
 
+def _by_key(
+    org: str, memory_key: str, keys: str, besides: Sequence[str]
+) -> tuple[str, dict[str, Any]]:
+    """The rows whose `keys` hold `memory_key`, but those that also hold one of
+    `besides`, a list bound in as many parameters as it takes (`has_one_of`)."""
+    where = f"org = {{org:String}} AND has({keys}, {{key:String}})"
+    params: dict[str, Any] = {"org": org, "key": memory_key}
+    if besides:
+        held, bound = has_one_of(keys, besides, "besides")
+        where += f" AND NOT {held}"
+        params |= bound
+    return where, params
+
+
 async def delete_llm_response_cache_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str,
+    memory_key: str,
+    *,
+    apply: bool = True,
+    besides: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """`memory.redact`: every cached answer whose window held the redacted
-    key leaves with the value it quoted."""
-    return await delete_by_key(
-        "loom.llm_response_cache",
-        "org = {org:String} AND has(window_keys, {key:String})",
-        {"org": org, "key": memory_key},
-        ch=ch,
-    )
+    key leaves with the value it quoted (without `apply`, counted). `besides`: keys whose
+    answers a delete before this one took, or would, so the answers that also hold one of
+    them are not counted again."""
+    where, params = _by_key(org, memory_key, "window_keys", besides)
+    return await delete_by_key("loom.llm_response_cache", where, params, apply=apply, ch=ch)
 
 
 async def delete_code_answers_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str,
+    memory_key: str,
+    *,
+    apply: bool = True,
+    besides: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """`memory.redact`: every cached code.ask answer whose memory excerpts held the
-    redacted key, its tombstone versions included. The count that decides whether to
-    delete reads sequentially, so it sees an answer another replica just stored. A
-    lightweight delete, gone from every replica's reads when this returns: the table
-    carries a vector column a mutation would rewrite."""
-    where = "org = {org:String} AND has(memory_keys, {key:String})"
-    scrub = Scrub(
-        "loom.code_answers", "DELETE FROM loom.code_answers", where, {"org": org, "key": memory_key}
-    )
+    redacted key, its tombstone versions included (without `apply`, counted; `besides` as
+    `delete_llm_response_cache_by_key`'s). The count that decides whether to delete reads
+    sequentially, so it sees an answer another replica just stored. A lightweight delete,
+    gone from every replica's reads when this returns: the table carries a vector column a
+    mutation would rewrite."""
+    where, params = _by_key(org, memory_key, "memory_keys", besides)
+    scrub = Scrub("loom.code_answers", "DELETE FROM loom.code_answers", where, params)
     with sequential_reads():
-        counts = await run_scrubs([scrub], apply=True, ch=ch)
+        counts = await run_scrubs([scrub], apply=apply, ch=ch)
     return counts["loom.code_answers"]
 
 
@@ -336,16 +411,464 @@ async def keys_redacted(
 
 
 async def delete_ask_precedents_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str,
+    memory_key: str,
+    *,
+    apply: bool = True,
+    besides: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> int:
     """`memory.redact`: every precedent whose window or citations held the
-    redacted key."""
-    return await delete_by_key(
-        "loom.memory_ask_precedents",
-        "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",
-        {"org": org, "key": memory_key},
-        ch=ch,
+    redacted key (without `apply`, counted; `besides` as
+    `delete_llm_response_cache_by_key`'s)."""
+    keys = "arrayConcat(window_keys, cited_keys)"
+    where, params = _by_key(org, memory_key, keys, besides)
+    return await delete_by_key("loom.memory_ask_precedents", where, params, apply=apply, ch=ch)
+
+
+async def scrub_beside_value(
+    key: IdentityKey,
+    memory_id: str,
+    version: int,
+    *,
+    quotes: bool,
+    terms: bool,
+    ch: _CHClient | None = None,
+) -> int:
+    """Clear on the named (memory_id, version) of `key` what a redaction clears beside the
+    value, which stays: with `quotes` its evidence, rejection reason and set-aside note,
+    which may quote another text than the value, and with `terms` the entities and
+    concepts extracted with it. `loom restore-carry apply`, which refuses under the
+    Postgres authority, runs it on a restored copy whose head is a version the store
+    redacted while its own head serves the same value, which a redaction leaves. The key's
+    live search rows copy the head's terms and tags: they are re-emitted without what is
+    cleared first (`_reemit_beside`). loom.memory, whose head tells a run again whether it
+    still holds what is cleared, is rewritten last. Returns the version rows rewritten; a
+    second run finds none."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    where = (
+        "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+        "AND memory_id = {mid:UUID} AND version = {v:UInt64} "
+        f"AND (({{quotes:Bool}} AND {HOLDS_QUOTES}) OR ({{terms:Bool}} AND {HOLDS_TERMS}))"
     )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+        "quotes": quotes,
+        "terms": terms,
+    }
+    scrubs = [
+        Scrub("loom.memory_versions", _VERSIONS_BESIDE_SCRUB, where, params),
+        Scrub("loom.memory", _MEMORY_BESIDE_SCRUB, where, params),
+    ]
+    if not any((await run_scrubs(scrubs, apply=False, ch=ch)).values()):
+        return 0
+    await _reemit_beside(key, quotes=quotes, terms=terms, ch=ch)
+    return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
+
+
+# The columns `memory_versions_mv` copies from loom.memory, by name: the persisted ones
+# and the retention days a write stamps (tests/unit/test_restore_carry_cli.py ties them).
+HISTORY_COLUMNS = (*MEMORY_PERSISTED_COLS, "retention_days", "org_retention_days", "warm_days")
+_VERSION_OF_KEY = (
+    "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+    "AND memory_id = {mid:UUID} AND version = {v:UInt64}"
+)
+_HISTORY_HELD = f"SELECT count() AS n FROM loom.memory_versions WHERE {_VERSION_OF_KEY}"
+_HISTORY_FROM_HEAD = (
+    f"INSERT INTO loom.memory_versions ({', '.join(HISTORY_COLUMNS)}) "
+    f"SELECT {', '.join(HISTORY_COLUMNS)} FROM loom.memory FINAL "
+    f"WHERE {_VERSION_OF_KEY} AND tombstoned_at IS NULL"
+)
+
+
+def _version_params(key: IdentityKey, memory_id: str, version: int) -> dict[str, Any]:
+    """The parameters of `_VERSION_OF_KEY` for `key`'s version `(memory_id, version)`."""
+    org, namespace, agent, user_id, session_id, memory_key = key
+    return {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+    }
+
+
+async def keep_history_row(
+    key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
+) -> None:
+    """Write the history row of `key`'s head `(memory_id, version)` from its loom.memory
+    row, as `memory_versions_mv` copies it, when loom.memory_versions holds none: a backup
+    copies its tables one after another, so a restored copy can hold a head whose history
+    row it lacks. `loom restore-carry apply` writes it for a head it kept with what it
+    cleared beside the value (`scrub_beside_value`), and for a head it scrubbed in place or
+    found marked, which a later export reads from that row, once a later write replaced
+    the head too (`restore_carry._KEPT_HEADS`, `restore_carry._REDACTIONS`), and for a head
+    before its delete's tombstone, which a redaction of the version reaches through it."""
+    ch = ch or _default_client()
+    params = _version_params(key, memory_id, version)
+    held = await ch.query_one(_HISTORY_HELD, params)
+    if held is None or not int(held["n"]):
+        await ch.execute(_HISTORY_FROM_HEAD, params)
+
+
+_KEY_ROWS = (
+    "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String}"
+)
+# The traces of the key's history tombstones an apply wrote, the versions it holds, and
+# when the life of the memory id began: every version of one life keeps the `created_at`
+# of its first write, from which a namespace's retention counts, and a write after a
+# delete starts another, with an id of its own.
+_KEY_HISTORY = (
+    "SELECT groupArrayIf(source_trace, tombstoned_at IS NOT NULL "
+    "AND startsWith(source_trace, {carried:String})) AS traces, "
+    "groupArray(version) AS versions, minIf(created_at, memory_id = {mid:UUID}) AS first "
+    f"FROM loom.memory_versions WHERE {_KEY_ROWS}"
+)
+
+
+async def _kept_key_history(ch: _CHClient, params: dict[str, Any]) -> dict[str, Any]:
+    """`_KEY_HISTORY` of `params`' key and memory id: one row, an aggregate's."""
+    row = await ch.query_one(_KEY_HISTORY, params | {"carried": RESTORE_CARRY_TRACE})
+    assert row is not None
+    return row
+
+
+def _kept_row(params: dict[str, Any], at: datetime, first: Any, **cols: Any) -> dict[str, Any]:
+    """A history row `loom restore-carry` keeps of `params`' version: its identity, key,
+    memory id and version, created when its memory id's first row the copy holds was, else
+    at `at`, the removal's time, from which a namespace's retention counts as from the
+    other rows of its life, and `cols`. Inserted, it takes its namespace's retention
+    stamps."""
+    created = first if isinstance(first, datetime) and first.year > 1970 else at
+    return {
+        "org": params["org"],
+        "namespace": params["ns"],
+        "agent": params["agent"],
+        "user_id": params["u"],
+        "session_id": params["sid"],
+        "memory_key": params["key"],
+        "memory_id": params["mid"],
+        "version": int(params["v"]),
+        "created_at": created,
+        "updated_at": at,
+        **cols,
+    }
+
+
+async def keep_history_tombstone(
+    key: IdentityKey,
+    memory_id: str,
+    version: int,
+    *,
+    memory_type: str,
+    actor: str,
+    source_class: str,
+    expire_reason: str,
+    at: datetime,
+    trace: str,
+    below: int | None = None,
+    removed: int | None = None,
+    label: Mapping[str, Any] | None = None,
+    apply: bool = True,
+    ch: _CHClient | None = None,
+) -> bool:
+    """Write a tombstone of `key` with `trace`, and a sweep's marker as `expire_reason`
+    for a sweep's, of `memory_id` at `at` (naive UTC), into loom.memory_versions alone,
+    holding no value, unless it holds the tombstone an apply of any record wrote for the
+    same delete, whose trace names it alike after the record's export time: `loom
+    restore-carry apply` writes it for the delete of `version` of a key whose deleted
+    value a restored copy holds no live row of, before it retires what the copy holds
+    derived from it, so a later export of the copy reads the delete from it
+    (`restore_carry._DELETES`), whose trace names its version. It is written at `version`,
+    or the one above when the history holds a row there, the store's tombstone that names
+    no removal, which it would replace; with a live head of the key, the write after the
+    delete, only below it (`below`), and else at the highest version below it free above
+    `removed`, the newest version the delete removed, whose trace names its own: a
+    memory.delete_version's head can lie between the version it checked and its
+    tombstone. A head in loom.memory would serve nothing either, and its key's next write
+    lands above it. `actor` and `source_class` are those of the row the delete removed, and
+    `label` what its label columns hold: the tombstone keeps them, as the store's does
+    (`build_memory_version_row`). Returns whether the history holds it, or with `apply`
+    false would: False when no such version is free, and nothing is written."""
+    ch = ch or _default_client()
+    params = _version_params(key, memory_id, version)
+    history = await _kept_key_history(ch, params)
+    named = trace.rpartition("@")[2]
+    if any(str(t).rpartition("@")[2] == named for t in history["traces"]):
+        return True
+    taken = {int(v) for v in history["versions"]}
+    if (v := _free_version(version, taken, below=below, removed=removed)) is None:
+        if below is None:
+            raise RuntimeError(
+                "the copy's history holds rows of the key at the delete's version and above"
+            )
+        return False
+    if apply:
+        row = _kept_row(
+            params | {"v": v},
+            at,
+            history["first"],
+            memory_type=memory_type,
+            value="",
+            status="tombstoned",
+            tombstoned_at=at,
+            expire_reason=expire_reason,
+            source_trace=trace,
+            actor=actor,
+            source_class=source_class,
+            **(label or {}),
+        )
+        await ch.insert("loom.memory_versions", [row])
+    return True
+
+
+def _free_version(
+    version: int, taken: set[int], *, below: int | None, removed: int | None
+) -> int | None:
+    """The version `keep_history_tombstone` writes at: `version` or the one above, below
+    `below`, else the highest below `below` above `removed`, the first `taken` holds no
+    row at; None for none."""
+    tried: Iterable[int] = (version, version + 1)
+    if below is not None and removed is not None:
+        tried = itertools.chain(tried, range(below - 1, removed, -1))
+    for v in tried:
+        if (below is None or v < below) and (removed is None or v > removed) and v not in taken:
+            return v
+    return None
+
+
+async def keep_history_redaction(
+    key: IdentityKey,
+    memory_id: str,
+    version: int,
+    *,
+    content_sha256: str,
+    at: datetime,
+    reason: str,
+    trace: str,
+    actor: str,
+    source_class: str,
+    label: Mapping[str, Any] | None = None,
+    ch: _CHClient | None = None,
+) -> None:
+    """Write the history row of `key`'s version `(memory_id, version)` as a redaction at
+    `at` (naive UTC) for `reason` leaves it, keeping `content_sha256` and holding the
+    marker for a value, with `trace`, into loom.memory_versions alone, when it holds no
+    row of that version: `loom restore-carry apply` writes it for a redaction of a version
+    a restored copy lacks, before it scrubs what the copy holds of the version's text, so
+    a later export of the copy reads the redaction from it (`restore_carry._REDACTIONS`).
+    `actor` and `source_class` are those of the store's row of the version, which its
+    redaction left, and `label` what that row's label columns hold: this row keeps them, so
+    it names its writer and its class and is served to that row's readers as that row is."""
+    ch = ch or _default_client()
+    params = _version_params(key, memory_id, version)
+    held = await ch.query_one(_HISTORY_HELD, params)
+    if held is not None and int(held["n"]):
+        return
+    history = await _kept_key_history(ch, params)
+    row = _kept_row(
+        params,
+        at,
+        history["first"],
+        value=REDACTED_VALUE,
+        content_sha256=content_sha256,
+        redacted_at=at,
+        redaction_reason=reason,
+        source_trace=trace,
+        actor=actor,
+        source_class=source_class,
+        **(label or {}),
+    )
+    await ch.insert("loom.memory_versions", [row])
+
+
+class SearchRowUnwritten(RuntimeError):
+    """A search row of the head's text that a carried redaction re-emits and the write did
+    not take, as one whose head moved since it was read: the row keeps what the redaction
+    removed, and a run again reaches it. Its type names it on the apply's line, which
+    prints no error's text."""
+
+
+class SearchRowUnproven(RuntimeError):
+    """A search row stored without a content hash that holds what a carried redaction
+    removes from the head's rows, and whose excerpt does not prove it of the head's text
+    (`_hashed_as_head`): the write refuses a row without its head's hash, and another
+    text's row must not take that hash, so the row keeps what the redaction removed and a
+    run again fails on it until `memory.reindex` with `force` rebuilds the key's rows from
+    its head. Its type names it on the apply's line, which prints no error's text."""
+
+
+def _hashed_as_head(
+    rows: list[dict[str, Any]], head: Any
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The key's live search `rows`, each private one stored without a real content hash (by
+    a build before hashes, or copied from such a row) that holds the text of `head` given
+    the head's hash, and apart, those of them it does not prove so. The write refuses a
+    search row whose hash does not hash its head's value (`refusals._embedding_sources`),
+    which such a row's placeholder never does. A row is the head's when its excerpt is the
+    one the head's value builds (`embedding_texts`) and holds that text whole: the row's
+    vector embeds that excerpt too. A clipped excerpt is the start of every text that starts
+    so, and another build's excerpt of the same text differs, which proves no other text
+    either. A head without a real hash proves no row."""
+    if head is None or not is_content_hash(hash_text(head.content_sha256)):
+        return rows, []
+    excerpt: str | None = None
+    out: list[dict[str, Any]] = []
+    unproven: list[dict[str, Any]] = []
+    for r in rows:
+        if r.get("scope") == "private" and not is_content_hash(hash_text(r.get("content_sha256"))):
+            if excerpt is None:
+                value_text = stored_value_text(head)
+                excerpt = embedding_texts(
+                    str(head.memory_type), head.value, value_text, str(head.memory_key)
+                )[0]
+            if len(excerpt) < EXCERPT_LIMIT and str(r.get("content_excerpt") or "") == excerpt:
+                r = r | {"content_sha256": hash_text(head.content_sha256)}
+            else:
+                unproven.append(r)
+        out.append(r)
+    return out, unproven
+
+
+async def reemit_head_terms(
+    key: IdentityKey, head: Any, *, apply: bool, ch: _CHClient | None = None
+) -> bool:
+    """For `loom restore-carry` in a restored copy: the key's live private search rows of
+    the text of `head`, its live head, that name an entity or concept the head does not, or
+    carry a set-aside note it does not, a later version's of the same text, which a backup
+    that copied the search rows after the memory tables holds with what that version named,
+    and a redaction of it removed. Each is re-emitted with the head's entities, concepts
+    and status and without those notes, as `heal_divergent_entities` re-emits a row whose
+    entities left its head's and `_reemit_beside` one whose note was cleared: the head
+    stays searchable. The write refuses a search row whose status is not its head's
+    (`refusals._embedding_sources`), and that version's may be another. A row stored
+    without a content hash is of the head's text by its excerpt, and takes the head's hash
+    (`_hashed_as_head`). A tag but a note is the caller's label, which a redaction leaves.
+    Returns whether any is held; without `apply`, counted and left. Raises
+    `SearchRowUnproven`, with or without `apply`, when a row without a hash that names
+    such a term or note is not proved of the head's text, before any row is written, and
+    `SearchRowUnwritten` when a row is not written."""
+    from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
+
+    if head is None or not is_content_hash(str(head.content_sha256 or "")):
+        return False
+    org, namespace, agent, user_id, session_id, memory_key = key
+    ch = ch or _default_client()
+    rows, unproven = _hashed_as_head(
+        await live_embedding_rows_for_key(
+            ch,
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=memory_key,
+        ),
+        head,
+    )
+    # A search row stores its entities lowercased.
+    entities = {str(e).lower() for e in head.entities or ()}
+    concepts = {str(c) for c in head.concepts or ()}
+    notes = {str(t) for t in head.tags or () if str(t).startswith(SET_ASIDE_NOTE)}
+
+    def foreign_notes(r: dict[str, Any]) -> list[str]:
+        return [t for t in r.get("tags") or () if t.startswith(SET_ASIDE_NOTE) and t not in notes]
+
+    def names_more(r: dict[str, Any]) -> bool:
+        return bool(
+            not {str(e).lower() for e in r.get("entities") or ()} <= entities
+            or not {str(c) for c in r.get("concepts") or ()} <= concepts
+            or foreign_notes(r)
+        )
+
+    if any(names_more(r) for r in unproven):
+        raise SearchRowUnproven("a search row without a hash is not proved of the head's text")
+    stale = [
+        r
+        for r in rows
+        if r.get("scope") == "private"
+        and str(r.get("content_sha256") or "") == head.content_sha256
+        and names_more(r)
+    ]
+    if apply:
+        terms = {
+            "entities": list(head.entities or ()),
+            "concepts": list(head.concepts or ()),
+            "status": head.status,
+        }
+        for r in stale:
+            tags = [t for t in r.get("tags") or () if t not in foreign_notes(r)]
+            if not await reemit_rows([r], terms | {"tags": tags}, ch=ch):
+                raise SearchRowUnwritten("a search row of the head's text was not rewritten")
+    return bool(stale)
+
+
+async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
+    """The key's live search rows, which copy the head's terms and tags, re-emitted without
+    what `scrub_beside_value` clears on the head, and with the head's status, since the
+    write refuses a search row whose status is not its head's: with `terms` the terms,
+    every row, and with `quotes` the set-aside note, each row that holds one. A row stored
+    without a content hash is of the head's text by its excerpt, and takes the head's hash
+    (`_hashed_as_head`). Raises before the version rows are rewritten, so that a run again
+    finds them holding what is cleared and reaches the row: `SearchRowUnproven`, before any
+    row is written, when a row without a hash that holds what is cleared is not proved of
+    the head's text, and `SearchRowUnwritten` when a row of the head's text is not
+    written."""
+    from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
+    from server.memory.store.reads import memory_rows_by_identity_keys
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    head = (await memory_rows_by_identity_keys([key], ch=ch, sequential=True)).get(key)
+    rows, unproven = _hashed_as_head(
+        await live_embedding_rows_for_key(
+            ch,
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id,
+            session_id=session_id,
+            memory_key=memory_key,
+        ),
+        head,
+    )
+    if any(
+        (terms and (r.get("entities") or r.get("concepts")))
+        or (quotes and any(t.startswith(SET_ASIDE_NOTE) for t in r.get("tags") or ()))
+        for r in unproven
+    ):
+        raise SearchRowUnproven("a search row without a hash is not proved of the head's text")
+    by_tags: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for r in rows:
+        by_tags.setdefault(tuple(r.get("tags") or ()), []).append(r)
+    for tags, group in by_tags.items():
+        overrides: dict[str, Any] = {"entities": [], "concepts": []} if terms else {}
+        kept = [t for t in tags if not t.startswith(SET_ASIDE_NOTE)]
+        if quotes and len(kept) < len(tags):
+            overrides["tags"] = kept
+        if not overrides:
+            continue
+        if head is not None:
+            overrides["status"] = head.status
+        own = sum(
+            head is not None and str(r.get("content_sha256") or "") == head.content_sha256
+            for r in group
+        )
+        if await reemit_rows(group, overrides, ch=ch) < own:
+            raise SearchRowUnwritten("a search row of the head's text was not rewritten")
 
 
 async def redact_versions(
@@ -364,12 +887,17 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Returns the later copies scrubbed."""
+    (`profile_keys_built_from`). Under the ClickHouse authority, a tombstone `loom
+    restore-carry apply` wrote over the named version or a copy scrubbed with it, which its
+    trace names, holds that text past any version of other text, and is scrubbed with the
+    copies (`_carried_over`); the Postgres authority's copies are its journal's alone.
+    Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
         # ClickHouse's versions of the key, which hold those past the journal's horizon.
-        delivered = await _key_history(key, memory_id, version, settings="", ch=ch)
+        held = await _key_history(key, memory_id, version, settings="", ch=ch)
+        delivered = [v for v, _, _ in held]
         leases, copies = await pg_memory.redact(
             key,
             memory_id,
@@ -382,11 +910,14 @@ async def redact_versions(
         )
         # A publisher of the old text still in flight lands before ClickHouse is scrubbed.
         await pg.wait_out(leases)
+        carried: list[int] = []
         mark = _MARK_FIRST_REDACTED
     else:
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
-        history = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
-        copies = later_copies(history, version, live=live)
+        held = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
+        copies = later_copies([v for v, _, _ in held], version, live=live)
+        # By their own versions: one past a version of other text leaves that version.
+        carried = sorted(_carried_over(held, {version, *copies}, live=live) - set(copies))
         mark = _MARK_REDACTED
     params = {
         "org": org,
@@ -397,16 +928,20 @@ async def redact_versions(
         "key": memory_key,
         "mid": memory_id,
         "v": version,
+        # The copies that follow it, each its text: no version of other text lies between.
         "last": max(copies, default=version),
         "ts": when,
         "rb": reason_blob,
     }
+    rows = _REDACTED_ROWS
+    if carried:
+        rows, params["carried"] = _CARRIED_ROWS, carried
     for update in (_MEMORY_SCRUB, _VERSIONS_SCRUB):
         await ch.execute(
-            f"{update}{mark}\nWHERE {_REDACTED_ROWS}\nSETTINGS mutations_sync = 2",
+            f"{update}{mark}\nWHERE {rows}\nSETTINGS mutations_sync = 2",
             params=params,
         )
-    return copies
+    return sorted({*copies, *carried})
 
 
 async def _key_history(
@@ -416,15 +951,18 @@ async def _key_history(
     *,
     settings: str,
     ch: _CHClient,
-) -> list[Version]:
-    """The key's versions of the memory in ClickHouse from `version` on, ascending: what
-    `redaction_lineage.later_copies` follows. No lock holds the key here: a restore of the
-    redacted text landing during the redaction is a copy and is scrubbed too, so the text
-    does not come back."""
+) -> list[tuple[Version, str, bool]]:
+    """The key's versions of the memory in ClickHouse from `version` on, ascending, each
+    with its `source_trace` and whether it is a tombstone: what
+    `redaction_lineage.later_copies` follows, and the tombstones `_carried_over` takes. No
+    lock holds the key here: a restore of the redacted text landing during the redaction
+    is a copy and is scrubbed too, so the text does not come back."""
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await ch.query_all(
         f"""
-        SELECT version, toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions
+        SELECT version, toStringCutToZero(content_sha256) AS sha, source_trace,
+               tombstoned_at IS NOT NULL AS tombstoned
+        FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
           AND user_id = {{u:String}} AND session_id = {{sid:String}}
           AND memory_key = {{key:String}} AND memory_id = {{mid:UUID}} AND version >= {{v:UInt64}}
@@ -441,7 +979,29 @@ async def _key_history(
             "v": version,
         },
     )
-    return [Version(int(r["version"]), str(r["sha"])) for r in rows]
+    return [
+        (Version(int(r["version"]), str(r["sha"])), str(r["source_trace"]), bool(r["tombstoned"]))
+        for r in rows
+    ]
+
+
+def _carried_over(
+    held: Sequence[tuple[Version, str, bool]], reached: set[int], *, live: int | None
+) -> set[int]:
+    """The versions in `held` below the live head (`live`, None for none) that are
+    tombstones `loom restore-carry apply` wrote over one of the `reached` versions, which
+    each one's trace names (`restore_carry_copied`): it holds that version's text past any
+    version of other text between them, which a backup that copied the history after the
+    head can hold, and under a placeholder hash, which names no text to follow. A row that
+    is no tombstone is left out: a build before the marker was reserved lets a caller write
+    it."""
+    return {
+        v.version
+        for v, trace, tombstoned in held
+        if tombstoned
+        and (live is None or v.version < live)
+        and restore_carry_copied(trace) in reached
+    }
 
 
 async def key_versions(
@@ -650,6 +1210,23 @@ async def profile_keys_built_from(
     ]
 
 
+async def profile_versions_built_from(
+    org: str, namespace: str, user_id: str, memory_id: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, int]]:
+    """The (memory id, version) of each of the user's profile versions built from
+    `memory_id`, redacted or not, in ClickHouse: the ones a redaction of the memory
+    scrubs the derived rows of (`redact_versions`)."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT toString(memory_id) AS mid, version FROM loom.memory_versions
+        WHERE org = {{org:String}} AND {_BUILT_FROM}
+        """,
+        params={"org": org, "ns": namespace, "u": user_id, "mid": memory_id},
+    )
+    return [(str(r["mid"]), int(r["version"])) for r in rows]
+
+
 async def _live_texts(
     ch: _CHClient, org: str, ns: str, agent: str, user_id: str, session_id: str, key: str
 ) -> tuple[list[str], list[str]]:
@@ -684,18 +1261,25 @@ async def set_chunk_count(
     user_id: str,
     memory_key: str,
     *,
+    any_writer: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """One past the highest index of the key's `memory.set` chunk rows, retired ones
     included (0 with none): how far a plan of a live head must reach to name every chunk
-    it wrote."""
+    it wrote. With `any_writer`, of the rows a removal reads (`set_chunks._key_chunks`):
+    any agent's, of `user_id` or stamped '-', since one value's rows of the key collapse
+    into one whoever wrote it last."""
     ch = ch or _default_client()
+    writer = (
+        "user_id IN ('-', {u:String})"
+        if any_writer
+        else "agent = {a:String} AND user_id = {u:String}"
+    )
     row = await ch.query_one(
         f"""
         SELECT ifNull(maxOrNull(chunk_index) + 1, 0) AS n FROM loom.memory_chunks
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
-          AND user_id = {{u:String}} AND session_id = {{s:String}}
-          AND parent_memory_key = {{k:String}}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {writer}
+          AND session_id = {{s:String}} AND parent_memory_key = {{k:String}}
         {_SEQUENTIAL}
         """,
         params={
@@ -806,6 +1390,10 @@ async def key_derivative_scrubs(
     ]
 
 
+# Above every version: the bound of a search row that no version keeps.
+_NEVER = 2**64 - 1
+
+
 class SharedCopy(NamedTuple):
     """A loom.shared version promoted from the redacted key: its key and version, the
     key's next shared version from any source (0 when it is the newest), and its stored
@@ -815,6 +1403,21 @@ class SharedCopy(NamedTuple):
     version: int
     next_shared_version: int
     value: str
+    # The newest version loom.shared itself holds of the key, 0 for none: read in a restored
+    # copy, whose backup may have taken that table before the copy's promotion. None in the
+    # store, which holds the copy's version there or a later one.
+    newest: int | None = None
+
+    @property
+    def held(self) -> bool:
+        """Whether the key serves this version or a later one."""
+        return self.newest is None or self.newest >= self.version
+
+    @property
+    def rows_from(self) -> int:
+        """The version its search rows go from: 0 for every one below it too, which it
+        replaced, unless the key serves an earlier version still."""
+        return self.version if self.newest and not self.held else 0
 
 
 async def shared_copies(
@@ -873,23 +1476,83 @@ async def shared_copies(
     ]
 
 
+def earliest_next_shared(*versions: int) -> int:
+    """The earliest of a shared copy's known next versions, 0 standing for none known: a
+    scrub of the copy reaches up to it, and with none past every later version."""
+    return min((v for v in versions if v), default=0)
+
+
+def next_shared_after(versions: Sequence[int], version: int) -> int:
+    """The first of a key's ascending shared `versions` above `version`, 0 for none."""
+    return next((v for v in versions if v > version), 0)
+
+
+async def shared_key_versions(
+    org: str, keys: Iterable[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[int]]:
+    """The shared versions from any source of each (namespace, key) of `keys`, ascending,
+    from loom.shared and its history, as `shared_copies` reads them, a slice of keys at a
+    time."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT namespace, memory_key, groupUniqArray(version) AS versions FROM ("
+        "SELECT namespace, memory_key, version FROM loom.shared WHERE org = {org:String} "
+        "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))} UNION ALL "
+        "SELECT namespace, memory_key, version FROM loom.shared_versions "
+        "WHERE org = {org:String} "
+        "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}) "
+        "GROUP BY namespace, memory_key " + _SEQUENTIAL,
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        (str(r["namespace"]), str(r["memory_key"])): sorted(map(int, r["versions"])) for r in rows
+    }
+
+
+async def newest_shared_versions(
+    org: str, namespace: str, keys: Iterable[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The newest version loom.shared holds of each key of `keys`, which is the one the key
+    serves; a key it holds no row of is left out. Its history is not asked: a backup that
+    took loom.shared first may hold a later version there, which the restored copy does
+    not serve."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT memory_key, max(version) AS newest FROM loom.shared "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key IN {keys:Array(String)} GROUP BY memory_key " + _SEQUENTIAL,
+        {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {str(r["memory_key"]): int(r["newest"]) for r in rows}
+
+
 async def scrub_shared_copies(
     org: str,
     namespace: str,
     source: str,
     copies: Sequence[SharedCopy],
     *,
+    apply: bool = True,
     ch: _CHClient | None = None,
-) -> None:
+) -> dict[str, int]:
     """Purge the shared search rows under the `copies`' keys, then scrub the copies'
-    values. A key's rows go below the next shared version after its last copy, or all of
-    them when that copy is the newest: a promotion writes its vector at the copy's
-    version, a demote and the embedding worker above it, and the rows below are older
-    shared versions it replaced, which `FINAL` would serve once the copy's rows are gone.
-    The counts that decide whether a statement runs read sequentially, so they see a
-    vector another replica just wrote, such as the embedding worker's for a copy's stub."""
-    # Each key's last copy decides its bound.
-    bounds = {c.memory_key: c.next_shared_version for c in sorted(copies, key=lambda c: c.version)}
+    values; the rows that held text, per table (without `apply`, counted and left). A
+    key's rows go below the next shared version after its last copy, or all of them when
+    that copy is the newest: a promotion writes its vector at the copy's version, a demote
+    and the embedding worker above it, and the rows below are older shared versions it
+    replaced, which `FINAL` would serve once the copy's rows are gone. A row from the
+    copy's version on that serves the scrubbed value and nothing else stays: a scrub
+    leaves none, so it is that of a promotion of that value as a key's own text. Its
+    excerpt opens with that value, or, when its source's key is so long that the clip cut
+    the value short, with the part of it left before the key (`cut_openings`). In a
+    restored copy that serves an earlier version of the key (`newest`), the rows below the
+    copy stay, and every one from it on goes, which would hide them. The counts that
+    decide whether a statement runs read sequentially, so they see a vector another
+    replica just wrote, such as the embedding worker's for a copy's stub."""
+    # Each key's last copy decides its bound; one the key does not serve yet has its own.
+    last = {(c.memory_key, c.rows_from): c for c in sorted(copies, key=lambda c: c.version)}
     ns_params = {"org": org, "ns": namespace}
     copies_where = (
         "org = {org:String} AND namespace = {ns:String} "
@@ -910,20 +1573,32 @@ async def scrub_shared_copies(
             "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
             "AND user_id = '-' AND session_id = '-' AND scope = 'shared' "
             "AND memory_key IN {keys:Array(String)} "
-            "AND arrayExists(b -> b.1 = memory_key AND (b.2 = 0 OR version < b.2), "
-            "{bounds:Array(Tuple(String, UInt64))})",
+            "AND arrayExists(b -> b.1 = memory_key AND version >= b.2 "
+            "AND (b.4 = 0 OR version < b.4) AND NOT (version >= b.3 "
+            "AND content_sha256 = {scrubbed_sha:String} "
+            "AND (startsWith(content_excerpt, {redacted:String}) "
+            "OR (lengthUTF8(content_excerpt) >= {limit:UInt32} "
+            "AND arrayExists(o -> startsWith(content_excerpt, o), {cut:Array(String)})))), "
+            "{bounds:Array(Tuple(String, UInt64, UInt64, UInt64))})",
             {
                 **ns_params,
                 "a": SHARED_AGENT,
-                "keys": sorted(bounds),
-                "bounds": sorted(bounds.items()),
+                "keys": sorted({c.memory_key for c in copies}),
+                "bounds": sorted(
+                    (k, start, c.version if c.held else _NEVER, c.next_shared_version)
+                    for (k, start), c in last.items()
+                ),
+                "scrubbed_sha": REDACTED_SHA256,
+                "redacted": REDACTED_VALUE,
+                "limit": EXCERPT_LIMIT,
+                "cut": cut_openings(REDACTED_VALUE),
             },
         ),
         Scrub("loom.shared", _SHARED_SCRUB, copies_where, copies_params),
         Scrub("loom.shared_versions", _SHARED_VERSIONS_SCRUB, copies_where, copies_params),
     ]
     with sequential_reads():
-        await run_scrubs(scrubs, apply=True, ch=ch)
+        return await run_scrubs(scrubs, apply=apply, ch=ch)
 
 
 async def redacted_since(after: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
@@ -944,10 +1619,13 @@ __all__ = [
     "REDACTED_VALUE",
     "Scrub",
     "SharedCopy",
+    "earliest_next_shared",
     "key_derivative_scrubs",
     "key_versions",
     "kind_record_scrubs",
     "kind_records",
+    "newest_shared_versions",
+    "next_shared_after",
     "purge_kind_records",
     "set_chunk_count",
     "profile_keys_built_from",
@@ -956,4 +1634,5 @@ __all__ = [
     "run_scrubs",
     "scrub_shared_copies",
     "shared_copies",
+    "shared_key_versions",
 ]

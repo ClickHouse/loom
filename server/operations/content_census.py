@@ -1614,6 +1614,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.memory.api.models_crud:MemoryAutoRetirement.superseded_by": "id",
     "server.memory.api.models_crud:MemoryAutoRetirement.winner_capture_origin": "enum",
     "server.memory.api.models_crud:MemoryClearOutput.rows_affected": "count",
+    "server.memory.api.models_crud:MemoryDeleteOutput.removed_agent": "id",
     "server.memory.api.models_crud:MemoryGetByIdOutput.locked_by": "id",
     "server.memory.api.models_crud:MemoryGetByIdOutput.on_expire": "enum",
     "server.memory.api.models_crud:MemoryGetByIdOutput.review_actions": "enum",

@@ -177,6 +177,7 @@ async def _drive(monkeypatch, *, previously_completed, residue):
     monkeypatch.setattr(h, "_saga_namespace", fake_saga)
     monkeypatch.setattr(h, "checkpoint", _async_noop)
     monkeypatch.setattr(h.audit, "emit", _async_noop)
+    monkeypatch.setattr(h.audit, "emit_strict", _async_noop)  # the receipt
     inp = ErasureRequestInput(
         org="o",
         scope_type="namespace_list",
@@ -255,6 +256,7 @@ async def test_a_run_again_of_an_abandoned_saga_reads_in_progress_before_any_ste
     monkeypatch.setattr(h, "_saga_namespace", saga)
     monkeypatch.setattr(h, "checkpoint", checkpoint)
     monkeypatch.setattr(h.audit, "emit", _async_noop)
+    monkeypatch.setattr(h.audit, "emit_strict", _async_noop)  # the receipt
     out = await h.run_saga(
         input=ErasureRequestInput(org="o", scope_type="namespace", scope_value="ns", requester="t"),
         row={"org": "o", "id": "e1", "actor": "human:t", "attempts": 6},
@@ -286,6 +288,7 @@ def _abandoned_run(scope_type: str, scope_value: str, done: set[str]) -> h._Run:
         requested_at=_now(),
         completed=set(done),
         scope_value=scope_value,
+        run_id="r1",
         resumes_abandoned=True,
     )
 
@@ -555,6 +558,7 @@ async def test_the_recovery_worker_hands_the_ledgers_residue_to_the_saga(monkeyp
 
     monkeypatch.setattr(h, "run_saga", fake_run_saga)
     monkeypatch.setattr(w.audit, "emit", _async_noop)
+    monkeypatch.setattr(w.audit, "emit_strict", _async_noop)  # the receipt
     row = {
         "id": "e9",
         "org": "o",
@@ -598,6 +602,7 @@ async def test_the_recovery_worker_reopens_what_an_older_builds_saga_stamped(
 
     monkeypatch.setattr(h, "run_saga", fake_run_saga)
     monkeypatch.setattr(w.audit, "emit", _async_noop)
+    monkeypatch.setattr(w.audit, "emit_strict", _async_noop)  # the receipt
     owners = stamped.owner_steps(scope_type)
     done = sorted(owners) + ["code_links.delete", "graph_links.delete"]
     row = {

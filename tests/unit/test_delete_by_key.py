@@ -161,6 +161,8 @@ def test_delete_looks_namespace_wide_after_an_exact_miss_and_tombstones_the_rows
     table, rows = next(item for item in world["ch"].inserts if item[0] == "loom.memory")
     assert table == "loom.memory"
     assert rows[0]["agent"] == "claude-code" and rows[0]["session_id"] == "sess-65187490"
+    # The answer names the row it removed, which its audit row records.
+    assert (out.removed_agent, out.removed_session_id) == ("claude-code", "sess-65187490")
 
 
 @pytest.mark.parametrize(("wrote", "shape"), [(True, "webhook"), (False, "")])
@@ -206,6 +208,7 @@ def test_delete_says_when_no_live_row_exists_anywhere(world, monkeypatch) -> Non
 
     out = asyncio.run(_run())
     assert out.tombstoned is False and out.found is False
+    assert (out.removed_agent, out.removed_session_id) == ("", "")
     assert world["ch"].inserts == []
 
 
@@ -584,3 +587,25 @@ def test_delete_of_a_missing_key_says_why_nothing_was_deleted(held, world) -> No
         "session (deleted already, or never written)."
     )
     assert world["ch"].inserts == []
+
+
+def test_a_deletes_audit_row_names_the_tombstone_it_wrote_or_none() -> None:
+    """`loom restore-carry export` ties a call to the tombstone its audit row names: the
+    input as the default subject keeps it, the answer's `tombstoned`, its version as
+    decimal text, which a JSON number above 2^53 would round, and the agent and session
+    of the row it removed, and the input alone when the answer is not one."""
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.api.ops_crud import memory_delete
+    from server.observability import audit
+
+    input = MemoryDeleteInput(org="o", namespace="n", agent="a", user_id="u", memory_key="k")
+    assert memory_delete.audit_subject is hm.delete_audit_subject
+    version = 1_797_616_142_135_894_706
+    removed = {"removed_agent": "hooks", "removed_session_id": "s1"}
+    shown = hm.delete_audit_subject(input, {"tombstoned": True, "version": version, **removed})
+    named = {"tombstoned": True, "version": str(version), **removed}
+    assert shown == audit.input_subject(input) | named
+    missed = hm.delete_audit_subject(input, {"tombstoned": False, "version": 7})
+    assert (missed["tombstoned"], missed["version"], missed["memory_key"]) == (False, "7", "k")
+    assert (missed["removed_agent"], missed["removed_session_id"]) == ("", "")
+    assert hm.delete_audit_subject(input, None) == audit.input_subject(input)

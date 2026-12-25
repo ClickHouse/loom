@@ -932,3 +932,31 @@ async def test_a_removed_usage_ttl_comes_back_while_the_window_is_set() -> None:
         "ALTER TABLE loom.memory_usage_events MODIFY TTL ts + INTERVAL 365 DAY DELETE"
         + retention_overrides.MATERIALIZE_OFF
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_audit_logs_alter_waits_for_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An ALTER of the audit log's retention goes only once the record of its retention
+    changes notes it (`audit_retention`): one whose row fails waits for the next pass,
+    counted unapplied, and the other tables' ALTERs go."""
+    from server.storage import audit_retention, retention_state
+
+    noted: list[tuple[str, int]] = []
+
+    async def refused(_ch: Any, days: int) -> None:
+        noted.append(("loom.audit_log", days))
+        raise RuntimeError("the audit insert failed")
+
+    monkeypatch.setattr(audit_retention, "note_issued", refused)
+    ch = _DiffCH({"conversations": "ts + toIntervalDay(7)"})
+    settings_obj = _FakeSettings(retention_audit_log_days=365, retention_memory_days=30)
+    n = await retention_overrides.apply(settings_obj, ch=ch, namespace_overrides=[], leader=True)
+    assert noted == [("loom.audit_log", 365)]
+    assert not any("loom.audit_log" in c for c in ch.execute_calls)
+    assert "ALTER TABLE loom.conversations REMOVE TTL" in ch.execute_calls
+    assert n == len(ch.execute_calls) == 3
+    gauge = retention_state.readings("ttl_unapplied")
+    assert gauge[(("table", "loom.audit_log"),)] == 1.0
+    assert gauge[(("table", "loom.memory"),)] == 0.0

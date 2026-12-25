@@ -497,15 +497,19 @@ async def reemit_embedding_rows_for_keys(
 
 
 async def live_rows_for_keys(
-    keys: list[IdentityKey], *, ch: _CHClient | None = None, sequential: bool = False
+    keys: list[IdentityKey],
+    *,
+    ch: _CHClient | None = None,
+    sequential: bool = False,
+    columns: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
-    """Every live memory_embeddings row of the given identity keys, at most
-    `_HEAD_READ_BATCH` keys per statement."""
+    """Every live memory_embeddings row of the given identity keys (only its `columns` when
+    named), at most `_HEAD_READ_BATCH` keys per statement."""
     ch = ch or _default_client()
     out: list[dict[str, Any]] = []
     for start in range(0, len(keys), _HEAD_READ_BATCH):
         out += await _live_rows_for_keys(
-            ch, keys[start : start + _HEAD_READ_BATCH], sequential=sequential
+            ch, keys[start : start + _HEAD_READ_BATCH], sequential=sequential, columns=columns
         )
     return out
 

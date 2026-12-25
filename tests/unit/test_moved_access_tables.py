@@ -373,6 +373,8 @@ GRANT_SITES = {
     "server/cli/instance_export.py::_export": "ch_only: the head under Postgres",
     "server/cli/instance_import.py::_held_grants": "ch_only: the head under Postgres",
     "server/cli/instance_import.py::load_target": "ch_only: the head under Postgres",
+    "server/cli/restore_carry.py::_entries": "ch_only: loom restore-carry refuses under Postgres",
+    "server/cli/restore_carry.py::_grant_heads": "ch_only: loom restore-carry refuses under Postgres",
     "server/code/app/index/maintainers.py::_grant_row": "ch_only: the head under Postgres",
     "server/code/app/index/maintainers.py::_grant_rows": "ch_only: the head under Postgres",
     "server/code/app/index/maintainers.py::_holds_operator_admin": "ch_only: the head under Postgres",
@@ -639,6 +641,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/knowledge/store/sources.py::org_sources_totals",
     ),
     "server/observability/budget.py::spend_sql": ("server/observability/budget.py::_read",),
+    "server/cli/restore_carry.py::_entries": ("server/cli/restore_carry.py::export",),
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (
         "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user",
     ),
@@ -677,6 +680,7 @@ BRANCH_FROM: dict[str, str] = {
     "server/identity/app/directory.py::in_use": (
         "server/erasure/app/ledger_reads.py::pg_answered_tables"
     ),
+    "server/cli/restore_carry.py::export": "server/cli/restore_carry.py::_reconciled",
 }
 
 KINDS = ("orgs", "patch", "skip", "pg", "copy", "ch_only", "gauge", "builder", "mention")

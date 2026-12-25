@@ -74230,6 +74230,342 @@
       }
      ]
     },
+    "restore-carry": {
+     "prog": "loom restore-carry",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "export": {
+         "prog": "loom restore-carry export",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.restore_carry:_cmd_export"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "out",
+            "older_commands_stopped"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--out"
+           ],
+           "dest": "out",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "the file to write; must not exist",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--older-commands-stopped"
+           ],
+           "dest": "older_commands_stopped",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "when the last `loom` command of a build before the erasure receipts' migration that the deployment ran stopped (ISO 8601, UTC when no offset), or when the last server of such a build stopped when no such command ran after it: such a command, `loom erasure-re-verify --resume` among them, writes an erasure's receipt best effort and beats into no `loom.instances` row. Required once a process of such a build beat into the store; the record's erasures hold from no earlier",
+           "metavar": null
+          }
+         ]
+        },
+        "apply": {
+         "prog": "loom restore-carry apply",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.restore_carry:_cmd_apply"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "file",
+            "point",
+            "backup_end",
+            "other_deployment",
+            "past_erasure_window",
+            "checkpoints_after_point",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--file"
+           ],
+           "dest": "file",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "the record `restore-carry export` wrote",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--point"
+           ],
+           "dest": "point",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the time the restored backup started, from the backup's own record (ISO 8601, UTC when no offset); an earlier time runs again an erasure that completed in between, and a later one is refused when the copy lacks an erasure it skips",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--backup-end"
+           ],
+           "dest": "backup_end",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the time the restored backup finished, from the same record (ISO 8601, UTC when no offset); when it gives no exact end, a time no earlier: a session erasure whose last run overlapped the time the backup may have run, from the clocks' skew before --point to that after this time, is not carried when the copy holds a row of its session, which may be a turn written since, nor is another erasure that first completed (a speaker's: was requested) before this time and the skew when the copy holds a row of its scope or a step left changes rows no census counts, and a copy that holds a later checkpoint of a carried erasure is refused. A Lite copy of a stopped directory ends at --point: pass the same time",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--other-deployment"
+           ],
+           "dest": "other_deployment",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "apply although the copy records another deployment id than the record, or none: a copy taken before its deployment recorded one. Check first that the copy is this deployment's",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--past-erasure-window"
+           ],
+           "dest": "past_erasure_window",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "apply although the point is older than the erasures the record holds (its export less the ledger's 89 days), or than its session erasures (from where the audit log held every row, under its retention and a shorter one before, with a session saga's 7 days after it), or than the last run of a build that wrote an erasure's receipt best effort: every other kind is carried, and an erasure requested before then is not. The apply names the line of the record that holds the refusals of each, says when erasures may be missing, and exits 3: send `erasure.request` for its user, namespace or session again",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--checkpoints-after-point"
+           ],
+           "dest": "checkpoints_after_point",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "run again from the steps done more than the clocks' skew before the point (a session's saga from its first, or from none when the copy is later than its last census by more than the clocks' skew) each carried erasure the copy holds a later checkpoint of, which is refused otherwise: for a backup that copied the erasure ledger after a saga's later steps, which a checkpoint at or before the backup's end time and the clocks' skew after it shows. A store that is not a restored copy, or a point earlier than the backup's start, holds such checkpoints too",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "issue the removals again (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "export": "loom restore-carry export",
+        "apply": "loom restore-carry apply"
+       },
+       "choices_help": [
+        {
+         "dest": "export",
+         "help": "Write the record of removals from the current store into a new owner-only file. It holds no memory value, but SHA-256 digests of deleted and redacted values, of the value the head of a redacted version's key, or the live head a move of that key leads to, serves when the version's row or the head has no hash, and of the evidence, rejection reason, set-aside note and terms that head holds when it may serve the version's value, which give away a short or guessable one to enumeration, and in clear the keys, the writer, class and label entries and removals the removed rows carry, the ids of the typed records the store holds of such a key, user ids, erasure scopes with the namespaces a namespace erasure's plan reaches, the references requests named, blacklist patterns, grant subjects, the actors and requesters of the removals and the reasons given for redactions and patterns. Stop every server and worker first. Reads only.",
+         "metavar": "export"
+        },
+        {
+         "dest": "apply",
+         "help": "Issue again in the restored copy every removal of the record it lacks, and every erasure completed from the backup's time on. Stop every server and worker first. Dry run by default.",
+         "metavar": "apply"
+        }
+       ]
+      }
+     ]
+    },
     "governance-journal": {
      "prog": "loom governance-journal",
      "usage": null,
@@ -82292,6 +82628,7 @@
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
     "restore-cleanup": "loom restore-cleanup",
+    "restore-carry": "loom restore-carry",
     "governance-journal": "loom governance-journal",
     "backup": "loom backup",
     "restore-drill": "loom restore-drill",
@@ -82812,6 +83149,11 @@
      "dest": "restore-cleanup",
      "help": "After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. Stop every server and worker first. Dry run by default.",
      "metavar": "restore-cleanup"
+    },
+    {
+     "dest": "restore-carry",
+     "help": "On a ClickHouse-only deployment with no governance journal store, or a Loom Lite directory: record the deletes, sweeps, redactions, refusals, erasures, blacklist patterns and grant revocations before a restore, and issue them again in the restored copy.",
+     "metavar": "restore-carry"
     },
     {
      "dest": "governance-journal",

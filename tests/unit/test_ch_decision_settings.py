@@ -25,10 +25,11 @@ import asyncio
 import dataclasses
 import json
 import math
+import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -65,7 +66,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import doctor_rollback, instance_export, journal_widening
+from server.cli import doctor_rollback, hygiene, instance_export, journal_widening, restore_carry
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -117,6 +118,7 @@ from server.erasure.store import (
     steps_pg,
     steps_principals,
 )
+from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import (
@@ -1239,6 +1241,60 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _stopped(ch: Any) -> str:
+    """No worker or process of the deployment ran: the command is not refused for it."""
+    return ""
+
+
+async def _restore_carry_export(client: _SettingsRecorder) -> None:
+    """`loom restore-carry export` of a stopped deployment that holds one org: its reads of
+    the removals the record carries, that org's streams and the grant revocations among
+    them."""
+    record = client.query_all
+
+    async def query_all(sql: str, *args: Any, **kw: Any) -> list[dict[str, Any]]:
+        rows = await record(sql, *args, **kw)
+        return [{"org": "acme"}] if sql == restore_carry._ORGS else rows
+
+    with tempfile.TemporaryDirectory() as d, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(restore_carry, "_workers_ran", _stopped)
+        patch.setattr(client, "query_all", query_all)
+        await restore_carry.export(client, Path(d) / "carry.jsonl")
+    # A statement as the recorder keeps it, its first 120 characters: the org's refusals.
+    refusals = "SELECT namespace, agent, user_id, session_id, scope_kind, scope_value"
+    for read in (refusals, "revoked_at"):
+        assert any(read in sql for sql, _ in client.sent), (read, client.sent)
+
+
+async def _restore_carry_apply(client: _SettingsRecorder) -> None:
+    """`loom restore-carry apply` of a record whose one entry is a grant's revocation, with
+    the deployment stopped: the copy's grant read decides whether the revocation is
+    issued."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch = datetime(1970, 1, 1, tzinfo=UTC).isoformat()
+    header = {
+        "format": restore_carry.FORMAT,
+        "version": restore_carry.VERSION,
+        "deployment_id": "d-1",
+        "exported_at": now.isoformat(),
+        "erasures_from": epoch,
+        "sessions_from": epoch,
+        "receipts_from": epoch,
+    }
+    revoke = {"kind": "grant_revoke", "at": now.isoformat(), "org": "acme"}
+    revoke |= {"namespace": "team", "subject": "ada"}
+    lines = (header, revoke, {"kind": "end", "entries": 1})
+    with tempfile.TemporaryDirectory() as d, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(restore_carry, "_workers_ran", _stopped)
+        path = Path(d) / "carry.jsonl"
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        point = now - timedelta(hours=1)
+        await restore_carry.apply_record(
+            path, point, apply=False, ch=client, backup_end=point, other_deployment=True
+        )
+    assert any("loom.namespace_grants" in sql for sql, _ in client.sent)
+
+
 async def _catalog_walk(client: _SettingsRecorder) -> None:
     """The walk of a held namespace's catalog, which a namespace erasure's step and its
     census read beside a legal hold: one page of one original with no bytes row, so the
@@ -1668,6 +1724,15 @@ _HEAD = MemoryRow(
     pinned=False,
     created_at=datetime(2026, 1, 1),
 )
+
+# A session saga's failed ledger row, as `loom erasure-re-verify` lists it.
+_FAILED_SESSION = {
+    "id": "00000000-0000-0000-0000-000000000002",
+    "org": "acme",
+    "scope_type": "session",
+    "scope_value": json.dumps({"namespace": "team", "session_id": "s1"}),
+    "last_checkpoint_at": datetime(2026, 1, 1),
+}
 
 
 async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
@@ -2683,6 +2748,24 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision people read": lambda c: decision_people_read.naming(
         "acme", ["team"], ["k1"], limit=10
     ),
+    "restore-carry export": _restore_carry_export,
+    "restore-carry apply": _restore_carry_apply,
+    # Whether a resumed session saga's steps run again (`saga._run_steps`).
+    "erasure recovery carried head": lambda c: erasure_ledger.carried_head(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a delete of a session opens a saga beside one that will still run.
+    "open session sagas": lambda c: erasure_ledger.open_session_sagas(
+        "acme",
+        "team",
+        "s1",
+        requester="ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # When the resume of a failed session saga may start (`loom erasure-re-verify`).
+    "session resume start": lambda c: hygiene._session_resume_from(c, _FAILED_SESSION),
     # A source's removal, a refused one's records, a deleted item's retraction and a
     # decision's lineage erase choose the link rows they retract, delete or leave to
     # derive again.
@@ -3122,6 +3205,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The confirm's hash: the collection's grants, label settings and lapsing removals.
     "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
 }
+# The decisions of a session saga that read rows another replica may have written.
+_ACROSS_REPLICAS = ("erasure recovery carried head", "open session sagas", "session resume start")
 
 
 @pytest.mark.registry_rows  # the registry's own reads are the statements
@@ -3286,6 +3371,22 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     on = [sql for sql, sent in client.sent if sent.get("use_query_condition_cache") != 0]
     assert on == [], on
     assert not ch.decision_reads_var.get()
+
+
+@pytest.mark.parametrize("funnel", _ACROSS_REPLICAS)
+async def test_a_session_saga_s_decisions_read_with_sequential_consistency(
+    funnel: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resumed run must see the apply's latest row of its saga, a delete of a session a
+    saga another replica just registered, and a resume the failed run's `erasure.failed`
+    row another replica just wrote: a resume that misses it starts before its receipt can
+    close that run."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    await FUNNELS[funnel](client)
+    assert client.sent
+    plain = [sql for sql, sent in client.sent if sent.get("select_sequential_consistency") != 1]
+    assert plain == [], plain
 
 
 async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_cache() -> None:

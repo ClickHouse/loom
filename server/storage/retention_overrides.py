@@ -44,7 +44,7 @@ import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from server.core import pg, pg_org_retention, pg_registry
 from server.core.ch_errors import error_code
@@ -53,7 +53,7 @@ from server.core.ch_params import FIELD_BYTES
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
-from server.storage import retention_state
+from server.storage import audit_retention, retention_state
 from server.storage.retention_state import RETENTION, WARM, Hold
 
 log = logging.getLogger(__name__)
@@ -870,56 +870,81 @@ async def apply(
     issued = 0
     unsent: dict[tuple[tuple[str, str], ...], float] = {}
     for target in TARGETS:
-        unsent[(("table", target.table),)] = 0.0
-        if target.table in planned:
-            alter_sql, params = planned[target.table]
-            if await current_ttl_matches(ch, target.table, alter_sql):
-                log.info("retention/tiering: %s TTL unchanged; no ALTER", target.table)
-                continue
-            statement = alter_statement(alter_sql)
-            change = (
-                f"global_retention={params['retention_global']}, "
-                f"global_warm={params['tiering_global']}, "
-                f"per-namespace overrides={params['overrides']}"
-            )
-        else:
-            # A failed read defers the removal to the next pass: REMOVE TTL on
-            # a table without one is an error.
-            try:
-                if not await current_ttl(ch, target.table):
-                    continue
-            except Exception as e:  # noqa: BLE001 — an unreadable table is retried next pass
-                log.warning(
-                    "retention/tiering: TTL lookup failed for %s (%s); not removed",
-                    target.table,
-                    e,
-                )
-                continue
-            statement = f"ALTER TABLE {target.table} REMOVE TTL"
-            change = "no window set; removing its TTL"
-        # Sent whatever mutations are pending: a metadata-only MODIFY TTL or REMOVE TTL
-        # creates none, and waiting behind recalculations or erasure would keep deleting
-        # at a window a namespace has just lengthened.
-        log.info("retention/tiering: %s -> %s", target.table, change)
-        try:
-            await ch.execute(statement)
-            issued += 1
-        except Exception as e:  # one table's ALTER never stops the others or boot
-            if target.table not in planned and _NO_TTL_TO_REMOVE in str(e):
-                # an overlapping pass removed it first
-                log.info("retention/tiering: %s TTL already removed", target.table)
-                continue
-            unsent[(("table", target.table),)] = 1.0
-            if error_code(e) == _CANNOT_ASSIGN_ALTER:
-                log.info("retention/tiering: %s ALTER not assigned yet; next pass", target.table)
-                continue
-            log.exception(
-                "retention/tiering: ALTER failed for %s; continuing",
-                target.table,
-            )
+        outcome = await _install(ch, target.table, planned.get(target.table))
+        unsent[(("table", target.table),)] = 1.0 if outcome == "unsent" else 0.0
+        issued += outcome == "issued"
+    try:
+        await audit_retention.note_seen(ch)
+    except Exception:  # noted at the next pass; the export counts it from its own time
+        log.exception("retention/tiering: the audit log's retention could not be noted")
     retention_state.publish("retention_reconcile", "ttl_unapplied", unsent)
     await _publish_holds(ch, plan)
     return issued
+
+
+async def _audit_noted(ch: Any, table: str, days: int) -> bool:
+    """Whether an ALTER that gives `loom.audit_log` a delete retention of `days` (0 for
+    none) may go: the audit log's record of its retention changes notes it first
+    (`audit_retention.note_issued`), and a note that fails holds it to the next pass."""
+    if table != audit_retention.TABLE:
+        return True
+    try:
+        await audit_retention.note_issued(ch, days)
+    except Exception:  # the ALTER waits: an unnoted change would overstate what it holds
+        log.exception("retention/tiering: the audit log's ALTER waits for its audit row")
+        return False
+    return True
+
+
+async def _install(
+    ch: Any, table: str, planned: tuple[str, dict[str, Any]] | None
+) -> Literal["carried", "issued", "unsent", "unread"]:
+    """Put `table`'s planned TTL on it, or take off the one it has when none is planned:
+    `carried` when it already had it, `issued` when the ALTER went through, `unsent` when
+    it failed, `unread` when the table's TTL could not be read for a removal."""
+    if planned is not None:
+        alter_sql, params = planned
+        if await current_ttl_matches(ch, table, alter_sql):
+            log.info("retention/tiering: %s TTL unchanged; no ALTER", table)
+            return "carried"
+        if not await _audit_noted(ch, table, int(params["retention_global"])):
+            return "unsent"
+        statement = alter_statement(alter_sql)
+        change = (
+            f"global_retention={params['retention_global']}, "
+            f"global_warm={params['tiering_global']}, "
+            f"per-namespace overrides={params['overrides']}"
+        )
+    else:
+        # A failed read defers the removal to the next pass: REMOVE TTL on
+        # a table without one is an error.
+        try:
+            if not await current_ttl(ch, table):
+                return "carried"
+        except Exception as e:  # noqa: BLE001 — an unreadable table is retried next pass
+            log.warning("retention/tiering: TTL lookup failed for %s (%s); not removed", table, e)
+            return "unread"
+        if not await _audit_noted(ch, table, 0):
+            return "unsent"
+        statement = f"ALTER TABLE {table} REMOVE TTL"
+        change = "no window set; removing its TTL"
+    # Sent whatever mutations are pending: a metadata-only MODIFY TTL or REMOVE TTL
+    # creates none, and waiting behind recalculations or erasure would keep deleting
+    # at a window a namespace has just lengthened.
+    log.info("retention/tiering: %s -> %s", table, change)
+    try:
+        await ch.execute(statement)
+    except Exception as e:  # one table's ALTER never stops the others or boot
+        if planned is None and _NO_TTL_TO_REMOVE in str(e):
+            # an overlapping pass removed it first
+            log.info("retention/tiering: %s TTL already removed", table)
+            return "carried"
+        if error_code(e) == _CANNOT_ASSIGN_ALTER:
+            log.info("retention/tiering: %s ALTER not assigned yet; next pass", table)
+        else:
+            log.exception("retention/tiering: ALTER failed for %s; continuing", table)
+        return "unsent"
+    return "issued"
 
 
 async def _publish_holds(ch: Any, plan: Plan) -> None:

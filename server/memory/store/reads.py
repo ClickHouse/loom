@@ -1301,6 +1301,46 @@ async def served_key_rows(
     )
 
 
+async def live_key_rows(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    *,
+    besides: tuple[str, str, str],
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The distinct `memory_type` and `value` of every live head of `memory_key` in the
+    namespace under an identity other than `besides` (agent, user_id, session_id), whether
+    or not search serves it: an expired, proposed or high row keeps the memory.set chunks
+    its value wrote, which a memory.delete_version of another row of the key leaves.
+    ClickHouse only, sequentially consistent: `loom restore-carry` decides on it."""
+    ch = ch or _default_client()
+    agent, user_id, session_id = besides
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "key": memory_key,
+        "agent": agent,
+        "uid": user_id,
+        "sid": session_id,
+        "unsearchable": sorted(NON_SEARCHABLE_TYPES),
+    }
+    return await ch.query_all(
+        f"""
+        SELECT DISTINCT memory_type, value
+        FROM loom.memory FINAL
+        PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+             AND memory_key = {{key:String}}
+        WHERE tombstoned_at IS NULL
+          AND memory_type NOT IN {{unsearchable:Array(String)}}
+          AND (agent, user_id, session_id)
+              != ({{agent:String}}, {{uid:String}}, {{sid:String}})
+        {_SEQUENTIAL}
+        """,
+        params=params,
+    )
+
+
 # (agent, user_id, session_id, memory_key) of a memory in the namespaces read.
 HoldKey = tuple[str, str, str, str]
 

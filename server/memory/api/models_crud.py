@@ -674,9 +674,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # The writer's own confidence in the fact, 0..1 (1.0 = certain).
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
-    # prefix decides `source_class` (`conversation:` → extracted), and
-    # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`
-    # and `memory.set_aside:` are refused. Not in the MCP listing.
+    # prefix decides `source_class` (`conversation:` → extracted), and one that starts with
+    # a marker only the server writes or holds a line `moved:` is refused
+    # (`delete_marks.caller_trace`). Not in the MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -1017,6 +1017,12 @@ class MemoryDeleteOutput(BaseModel):
     # Nanosecond version of the tombstone row; when nothing was found, a fresh
     # number that no row carries.
     version: int
+    # The agent of the row it tombstoned: the call's own, or another of the user's when the
+    # call's agent and session held no live row of the key; "" when nothing was deleted.
+    removed_agent: str = ""
+    # The session of the row it tombstoned, as for `removed_agent`; "" when nothing was
+    # deleted.
+    removed_session_id: str = ""
     # False when no live row of this key exists for the caller's user under any agent or
     # session (under the `*` agent with a session named, in that session) — already
     # deleted, or never written.
@@ -1213,6 +1219,12 @@ class MemoryClearOutput(BaseModel):
     total: int  # sum across all tables
     # Live rows in scope that carried a lock in force and were left alone.
     locked_skipped: int = 0
+    # The UTC time, to the second, each tombstone it wrote carries: when it read the scope.
+    # None under the Postgres authority.
+    tombstoned_at: datetime | None = None
+    # The version of its tombstones, each at it or one above: it tombstoned only the heads
+    # below it. 0 under the Postgres authority, where each page draws its own.
+    version: int = 0
     # Live rows in scope that were left because a person pinned or verified them and the
     # namespace's `memory_protection` lets only a person's own call delete one.
     skipped_protected: int = 0

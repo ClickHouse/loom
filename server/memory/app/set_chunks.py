@@ -156,12 +156,15 @@ async def tombstone_set_chunks(
     only: set[tuple[int, str]] | frozenset[tuple[int, str]] | None = None,
     now: datetime | None = None,
     strong: bool = False,
+    apply: bool = True,
+    before: datetime | None = None,
 ) -> int:
     """Tombstone `user_id`'s live memory.set chunks of the key (and the '-'
     ones) except those in `keep` (`(chunk_index, content_sha256)` pairs the
-    caller is about to re-insert live), or only those in `only` when given. `strong`
-    reads them with sequential consistency. Each tombstone is a replacing row
-    (`_chunk_state_row`). Returns the number of tombstones written."""
+    caller is about to re-insert live), or only those in `only` when given, and with
+    `before` (naive UTC) only those created by then. `strong` reads them with sequential
+    consistency. Each tombstone is a replacing row (`_chunk_state_row`). Returns the
+    number of tombstones written, or without `apply` the number it would write."""
     if ch is None:
         from server.core.ch import get_client
 
@@ -175,8 +178,10 @@ async def tombstone_set_chunks(
         ident = (int(r.get("chunk_index") or 0), _sha_text(r.get("content_sha256")))
         if ident in keep or (only is not None and ident not in only):
             continue
+        if before is not None and r.get("created_at") is not None and r["created_at"] > before:
+            continue  # a later write's
         tombstones.append(_chunk_state_row(r, org=org, namespace=namespace, stamp=stamp))
-    if tombstones:
+    if tombstones and apply:
         await _insert_chunk_states(ch, tombstones)
     return len(tombstones)
 
@@ -254,21 +259,87 @@ async def tombstone_set_chunks_fail_open(
         return 0
 
 
+def _row_chunks(row: Any, only_its_own: bool, reach: int = 0) -> dict[str, Any]:
+    """The chunk rows a delete or move of the memory row retires: its key, under its own
+    user. `only_its_own` names only the chunk rows this row's value's passages can hold
+    (`passage_identities`) up to `reach` passages, so another value's chunks of the key
+    stay."""
+    from server.memory.store import written_value
+
+    only = (
+        passage_identities(written_value(row), row.memory_type, at_least=reach)
+        if only_its_own
+        else None
+    )
+    return {
+        "org": row.org,
+        "namespace": row.namespace,
+        "memory_key": row.memory_key,
+        "user_id": str(row.user_id or "-"),
+        "only": only,
+    }
+
+
 async def tombstone_row_chunks_fail_open(
-    row: Any, *, ch: Any = None, only_its_own: bool = False
+    row: Any, *, ch: Any = None, only_its_own: bool = False, reach: int = 0
 ) -> int:
-    """`tombstone_set_chunks_fail_open` for the memory row a delete or move
-    retires: its key, under its own user. `only_its_own` retires only the chunk rows this
-    row's value's passages can hold (`passage_identities`), so another value's chunks of
-    the key stay."""
-    only = passage_identities(row.value, row.memory_type) if only_its_own else None
-    return await tombstone_set_chunks_fail_open(
-        org=row.org,
-        namespace=row.namespace,
-        memory_key=row.memory_key,
-        user_id=str(row.user_id or "-"),
-        ch=ch,
-        only=only,
+    """`tombstone_set_chunks_fail_open` for the memory row a delete or move retires
+    (`_row_chunks`)."""
+    return await tombstone_set_chunks_fail_open(**_row_chunks(row, only_its_own, reach), ch=ch)
+
+
+async def tombstone_row_chunks(
+    row: Any,
+    *,
+    ch: Any = None,
+    only_its_own: bool = False,
+    before: datetime | None = None,
+    reach: int = 0,
+) -> int:
+    """`tombstone_row_chunks_fail_open` with a chunk failure raised: `loom restore-carry`
+    fails the entry, and its next run finishes the delete. `before`: only those created by
+    then, the time of the delete it carries."""
+    return await tombstone_set_chunks(
+        **_row_chunks(row, only_its_own, reach), ch=ch, strong=True, before=before
+    )
+
+
+async def copy_heads_chunks(
+    key: tuple[str, ...], head: Any, *, unserved: bool = False
+) -> frozenset[tuple[int, str]]:
+    """The `(chunk_index, content_sha256)` of the chunks a restored copy's live heads of
+    the memory key write: `head`, the copy's head of `key` (None for none), and the rows
+    search serves under every other identity (`served_key_rows`), or with `unserved` every
+    live head under one, served or not (`live_key_rows`). A backup that copied the chunk
+    table after the memory tables holds a later write's chunks live, which no head of the
+    copy wrote: `loom restore-carry` judges a memory.set chunk by the heads. A chunk only
+    a head search does not serve writes is no live head's either, but a
+    memory.delete_version leaves it, as it leaves every row's but the one it removed.
+    Each head is planned as far as the key's rows reach, any writer's: one value's rows
+    of the key collapse into whoever wrote it last."""
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    besides = (agent, user_id, session_id)
+    if unserved:
+        rows = await memory_repo.live_key_rows(org, namespace, memory_key, besides=besides)
+    else:
+        rows = await memory_repo.served_key_rows(
+            org, namespace, memory_key, besides=besides, scope=WHOLE_NAMESPACE
+        )
+    heads = [(memory_repo.parse_memory_value(str(r["value"])), str(r["memory_type"])) for r in rows]
+    if head is not None:
+        heads.append((memory_repo.written_value(head), head.memory_type))
+    if not heads:
+        return frozenset()
+    reach = await memory_repo.set_chunk_count(
+        org, namespace, agent, user_id, memory_key, any_writer=True
+    )
+    return frozenset(
+        ident
+        for value, kind in heads
+        for ident in set_chunk_identities(value, kind, memory_key, at_least=reach)
     )
 
 
@@ -282,16 +353,32 @@ def set_chunk_identities(
     return frozenset((i, _chunk_sha(chunk)) for i, (chunk, _start, _end) in enumerate(planned))
 
 
-def passage_identities(value: Any, memory_type: str) -> frozenset[tuple[int, str]]:
+def passages_cut(value: Any, memory_type: str) -> bool:
+    """Whether today's chunk cap leaves part of `value` out of its passages
+    (`passage_identities`): rows a higher cap wrote may hold more of them."""
+    from server.memory.domain.memory_types import is_searchable_type
+
+    if not is_searchable_type(memory_type):
+        return False
+    _chunks, truncated = chunk_text_with_truncation(
+        human_text(value, memory_type), max_chunks=_max_chunks()
+    )
+    return truncated > 0
+
+
+def passage_identities(
+    value: Any, memory_type: str, *, at_least: int = 0
+) -> frozenset[tuple[int, str]]:
     """The identities of every chunk row `value`'s passages can hold, whether or not the
     excerpt rule chunks it now: a delete of the value retires the chunks a build with
-    another rule wrote for it, which shared-scope search would otherwise still serve."""
+    another rule wrote for it, which shared-scope search would otherwise still serve.
+    `at_least`: that many passages if today's cap is lower, for rows a higher one wrote."""
     from server.memory.domain.memory_types import is_searchable_type
 
     if not is_searchable_type(memory_type):
         return frozenset()
     chunks, _truncated = chunk_text_with_truncation(
-        human_text(value, memory_type), max_chunks=_max_chunks()
+        human_text(value, memory_type), max_chunks=max(_max_chunks(), at_least)
     )
     return frozenset((i, _chunk_sha(chunk)) for i, (chunk, _start, _end) in enumerate(chunks))
 

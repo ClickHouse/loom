@@ -18339,11 +18339,14 @@ in ClickHouse as before.
      `entity.erase_person` on N-1 does not run it again, which leaves nothing, since no
      person record existed then. A speaker saga N-1 resumes after N completed
      `speaker.entities` ignores that name. N pins the person hashes of the user's verified
-     emails in a user saga's ledger row (`detail`), which N-1 carries unchanged on its
-     checkpoints of that saga and reads only for a speaker saga, and under Postgres in its
-     Postgres ledger row (`person_hashes`, `159_erasure_ledger_person_hashes.sql`), a column
-     N-1 never names, so the rows it inserts leave it NULL. The index is metadata N-1 never
-     reads, added without `MATERIALIZE INDEX`, which would be a mutation: the parts written
+     emails, and the hashes of the user's spellings, in a user saga's ledger row
+     (`detail`), which N-1 carries unchanged on its checkpoints of that saga and reads only
+     for a speaker saga, and under Postgres the person hashes in its Postgres ledger row
+     (`person_hashes`, `159_erasure_ledger_person_hashes.sql`), a column N-1 never names,
+     so the rows it inserts leave it NULL. N pins the spellings only while the saga has
+     completed neither `personal.retire` nor `pg_personal.retire`, which untie them in the
+     directory: a saga N-1 began and N resumes after one pins none, as N-1's own. The index
+     is metadata N-1 never reads, added without `MATERIALIZE INDEX`, which would be a mutation: the parts written
      or merged after the migration carry it, and a count reads an older part whole until a
      merge rewrites it. A rollback below 384 after person records were written leaves them:
      an erasure N-1 completes reports no residue for them, so request it again once N
@@ -20630,7 +20633,6 @@ in ClickHouse as before.
      after a new upgrade, settles them from their deliveries, or `webhook_unknown` once
      the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
      the mixed-version gate does not check this rule.
-
 853. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote `repo_key` reads no host from (a path, a
@@ -20754,7 +20756,6 @@ in ClickHouse as before.
      `tests/unit/test_source_worker_ops.py`, `tests/unit/test_source_worker_mirrored.py`
      and `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version
      gate does not check this rule.
-
 857. **The mirror latch is set when a mirror is made or written, and at boot while the
      registry names one** (no migration; the latch's row and table are N-1's). N
      registers a new mirror 5 seconds after a fresh proof set the knowledge mirror
@@ -20806,7 +20807,6 @@ in ClickHouse as before.
      needs no step of its own. `tests/integration/test_document_purge_pg.py` and
      `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
      runs no purge by N-1.
-
 859. **A source worker puts originals** (`425_worker_originals_gate.sql`, no statement;
      `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
      `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
@@ -21186,6 +21186,102 @@ in ClickHouse as before.
      does not check this rule: N-1 keeps the key because its turn and commit update the
      state they read in place, and a complete full listing there comes only from a
      worker source, whose listing writes no row on either build.
+
+873. **An erasure's audit rows around its ledger rows** (migration
+     `435_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+     N-1's): N writes a session saga's `erasure.started` audit row before its
+     `in_progress` row and fails the request when the write fails, another before the
+     steps of each run again, failing that run, then that run's `in_progress` row, and
+     its `erasure.completed` row before the completed ledger row, recording the saga
+     `failed` when that write fails, which the recovery worker runs again; so does every
+     other saga's `erasure.completed` row. N's session receipt names the time the saga's
+     census found the session empty, which `loom restore-carry apply` reads to run no
+     step in a copy whose backup started more than 60 seconds after it, to the second, and
+     that holds the saga's checkpoint of every step while the ledger can hold its rows.
+     N-1's receipt names none, and the apply runs every step again of an erasure one of
+     whose receipts names none. An apply that runs no step writes a checkpoint of every
+     step with the census time it carries, then the receipt. When the receipt or its
+     completed row did not land, N's run of the saga from that checkpoint, while it is
+     the saga's latest row, writes them and runs no step, and after a completed row of
+     the apply writes nothing. N-1's recovery worker reads no census time on an
+     `in_progress` row and runs the steps, which delete the turns the copy kept, so a
+     copy the apply wrote to is started on N.
+     N's start row, receipt and failed row name the run that wrote them, and the export
+     carries the latest start of a run a receipt names, which bounds when that run
+     deleted; an N-1 receipt names no run, and the apply takes the request's time for it.
+     `loom restore-carry export` refuses a session saga an `erasure.started` row of which
+     nothing closes: an N start, by the receipt of its run, its failed row once a receipt
+     names a census more than the erasure ledger's 60-second clock bound and its second
+     after it, or a receipt the apply wrote in its own process after it; an N-1 start,
+     which names no run, by a receipt naming no run whose census or own time follows it,
+     or a receipt or completed ledger row whose census is more than that bound after that
+     start; and either by another request's receipt of the session from 7 days after that
+     start on. A receipt N-1's recovery worker writes for a saga N started names no run
+     and does not close N's start, so the export refuses that session until such a
+     request. N-1 writes both after those rows and passes a failed write, so a session
+     erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
+     export neither carries nor names it. N-1 here is a build from migration
+     `205_session_erasure.sql`, which brought the session scope, to 434: a deployment
+     upgraded from 1.4 by the full stop ran none before N. Every build before N writes
+     any other saga's receipt after its completed row and passes a failed write, so an
+     erasure it completed whose request is older than the export's ledger may have no
+     receipt once the ledger's TTL drops its row, and the export does not name it. The
+     export's file holds erasures from the last beat of a process of any build before N
+     in `loom.instances`, plus a live window and the shutdown drain, or from when N's
+     first process applied migration 435 when that is later, or from when the last `loom`
+     command of a build before N stopped when that is later, which beats into no row and
+     which the export refuses to go without (`--older-commands-stopped`) once a process
+     of such a build beat (`receipts_from`), and the apply refuses a point before then:
+     N's recovery worker writes the start row of a session saga N-1 requested before
+     running it again, and the receipt of each saga it completes. With
+     `--past-erasure-window` it carries the rest, says which erasures may be missing, and
+     exits 3: send `erasure.request` again for each session N-1 erased since the point
+     and each erasure it completed since
+     ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
+     A rollback changes no data, and N's export after it holds erasures from the
+     rollback's last N-1 beat on, with the window and the drain, or from when its last
+     N-1 command stopped when that is later, which the export is told.
+     N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
+     changes the audit log's delete retention, which waits when the row fails, and
+     another once a pass sees the TTL carry it, or carry days no row explains, or when no
+     row is left, and again every 12 hours. N's export takes the retention from the audit
+     log's TTL and holds no session erasure before the export while no such proof younger
+     than a day is left, and then checks every start the log holds. N's first pass writes
+     one, and so does the next pass once none is, a `seen` row or a `landed` row after an
+     `issued` row, which proves nothing before its rows, so for 7 days after N's first
+     pass every point needs `--past-erasure-window`, as `receipts_from` asks after N-1. A
+     part keeps the expiry it recorded, so after a longer retention lands the export
+     holds session erasures from no earlier than the landing, or the export less the
+     shortest retention before it when that is earlier, plus the 7 days. N-1 alters the
+     TTL with no row: the ALTERs it sends land while it runs, before `receipts_from`, and
+     one N's pass then finds unexplained is counted from that pass. A longer retention
+     N-1 planned and did not install is one N's pass installs, after its own row, reading
+     the shorter one from the TTL.
+     `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_restore_carry_cli.py`,
+     `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
+     check N's side, and the mixed-version gate does not check this rule.
+
+874. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+     no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
+     `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
+     them with `tombstoned` and `version`, the tombstone's version as decimal text. N's
+     `loom restore-carry export` counts a call whose row names its answer for the
+     tombstone of that version, agent and session alone, its own identity's included, and
+     a row that names no answer, N-1's, for none of another identity's tombstones. N's
+     `memory.clear` answer adds `tombstoned_at` and `version`, under the ClickHouse
+     authority the second its tombstones carry and their version, and its audit row adds
+     them as decimal text, the second in Unix seconds; N's export counts a clear for a
+     tombstone only when its row names the tombstone's second and its version, or the one
+     below, and a clear's row N-1 wrote, which names neither, for none, so a tombstone
+     only an N-1 clear asked for is unproven and the apply leaves its key and exits 3. A
+     clear that failed partway writes no audit row on either build, and N's retry names
+     only its own tombstones.
+     N-1 answers without those fields, which are optional in every SDK, writes the input
+     alone, and reads no subject field N adds. The audit rows are ordinary ones: a
+     rollback needs no step.
+     `tests/unit/test_delete_by_key.py`, `tests/unit/test_memory_clear.py` and
+     `tests/unit/test_restore_carry_cli.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

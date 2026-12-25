@@ -105,9 +105,10 @@ _EXPECTED_MUTATIONS = Counter(
         # memory.redact scrubs the named historical version and the profile
         # versions built from it in one statement per table, on loom.memory and
         # on the append-only mirror (ALTER UPDATE does not flow through
-        # memory_versions_mv).
-        ("server/memory/store/redaction.py", "memory", "UPDATE"): 1,
-        ("server/memory/store/redaction.py", "memory_versions", "UPDATE"): 1,
+        # memory_versions_mv); `loom restore-carry apply` clears what it clears
+        # beside the value on a restored head whose value the store's head serves.
+        ("server/memory/store/redaction.py", "memory", "UPDATE"): 2,
+        ("server/memory/store/redaction.py", "memory_versions", "UPDATE"): 2,
         # a deleted code link's suggestion, a rewrite of the redacted text
         ("server/memory/store/redaction.py", "memory_code_links", "UPDATE"): 1,
         # a shared copy promoted from the key that holds the redacted text
@@ -1439,16 +1440,13 @@ def test_governance_adds_no_in_place_path() -> None:
             **dict.fromkeys(
                 (
                     ("server/memory/store/redaction.py", table, "UPDATE")
-                    for table in (
-                        "memory",
-                        "memory_versions",
-                        "memory_code_links",
-                        "shared",
-                        "shared_versions",
-                    )
+                    for table in ("memory_code_links", "shared", "shared_versions")
                 ),
                 1,
             ),
+            # and what `loom restore-carry apply` clears beside a value the store serves
+            ("server/memory/store/redaction.py", "memory", "UPDATE"): 2,
+            ("server/memory/store/redaction.py", "memory_versions", "UPDATE"): 2,
             ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
             ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
         }

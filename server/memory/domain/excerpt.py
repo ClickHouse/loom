@@ -17,6 +17,8 @@ from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.settings import settings
 
 EXCERPT_LIMIT = 1200
+# What opens the ` (#key)` an excerpt ends with.
+_KEY_OPENS = " (#"
 
 # The most characters one character takes in the stored JSON: a surrogate pair,
 # `\ud83d\ude00`.
@@ -96,9 +98,17 @@ def build_excerpt(
         else serialized_value
     )
     if memory_key and not is_import_key(memory_key):
-        suffix = f" (#{memory_key})"
+        suffix = f"{_KEY_OPENS}{memory_key})"
         return text[: max(0, limit - len(suffix))] + suffix
     return text[:limit]
+
+
+def cut_openings(serialized_value: str) -> list[str]:
+    """What an excerpt of `serialized_value`, a short value of ASCII text, opens with when
+    its key's suffix leaves no room for all of it (`build_excerpt`): each part of the value,
+    from none of it on, and the start of the suffix. Such an excerpt is `EXCERPT_LIMIT`
+    characters or longer, and one that holds the whole value opens with that."""
+    return [serialized_value[:n] + _KEY_OPENS for n in range(len(serialized_value))]
 
 
 def readable_json(text: str) -> str:

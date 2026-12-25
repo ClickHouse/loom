@@ -199,6 +199,11 @@ def _run(verify: dict[str, Any], scope_type: str = "namespace") -> Any:
     )
 
 
+def _reached(run: Any, census: dict[str, int] | None, at: datetime) -> Any:
+    """`saga._reach` with what the document bucket does as `_bucket_reach` reads it."""
+    return saga._reach(run, census, at, asyncio.run(saga._bucket_reach(run, census)))
+
+
 def test_a_rule_passes_the_census_and_the_receipt_bounds_the_versions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -206,7 +211,7 @@ def test_a_rule_passes_the_census_and_the_receipt_bounds_the_versions(
     holder: dict[str, Any] = {}
     assert asyncio.run(saga_steps._step_verify_residue("o", "namespace", "a", holder)) == 0
     at = datetime(2026, 3, 4, 10, 0, 0)
-    reach = asyncio.run(saga._reach(_run(holder), dict(holder["per_table"]), at))
+    reach = _reached(_run(holder), dict(holder["per_table"]), at)
     assert reach is not None
     [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
     assert (versions.residue, versions.note) == (0, "noncurrent_days:1")
@@ -225,11 +230,11 @@ def test_a_user_erasure_reads_the_bucket_rules_and_a_failed_read_is_only_noted(
 
     monkeypatch.setattr(object_store, "bucket_rules_async", refused)
     at = datetime(2026, 3, 4, 10, 0, 0)
-    reach = asyncio.run(saga._reach(_run({}, "user_id"), {"loom.memory": 0}, at))
+    reach = _reached(_run({}, "user_id"), {"loom.memory": 0}, at)
     assert reach is not None
     [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
     assert (versions.residue, versions.note) == (None, "lifecycle_unreadable")
-    assert asyncio.run(saga._reach(_run({}, "user_id"), None, at)) is None
+    assert _reached(_run({}, "user_id"), None, at) is None
 
 
 @pytest.mark.parametrize("scope_type", ["session", "speaker"])
@@ -243,7 +248,7 @@ def test_a_scope_whose_steps_delete_no_original_reads_no_bucket_rule(
 
     monkeypatch.setattr(object_store, "bucket_rules_async", unread)
     at = datetime(2026, 3, 4, 10, 0, 0)
-    reach = asyncio.run(saga._reach(_run({}, scope_type), {}, at))
+    reach = _reached(_run({}, scope_type), {}, at)
     assert reach is not None and NONCURRENT_RESIDUE not in [r.store for r in reach]
 
 
@@ -253,7 +258,7 @@ def test_a_person_erasure_names_every_table_its_census_counts(
     """The person census adds only what is left; each table it counts is named, with 0."""
     at = datetime(2026, 3, 4, 10, 0, 0)
     census = {"loom.discussion_turns": 2, "provider_rebuild_copies": 0}
-    reach = asyncio.run(saga._reach(_run({}, "speaker"), census, at))
+    reach = _reached(_run({}, "speaker"), census, at)
     assert reach is not None
     by_store = {r.store: r for r in reach}
     tables = erasure_census.census_tables("speaker")
@@ -261,3 +266,109 @@ def test_a_person_erasure_names_every_table_its_census_counts(
     assert by_store["loom.discussion_turns"].residue == 2
     assert by_store["loom.read_receipts_private"].residue == 0
     assert by_store["loom.read_receipts_private"].step == "speaker.receipts"
+
+
+def test_a_completion_is_stamped_after_the_bucket_read_and_its_receipt_carries_the_reach(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A user erasure reads the bucket's rules before it stamps its completion: the
+    completed row lands within the receipt's insert and its own of the stamp
+    (`restore_carry.margin`). The stores it reached are judged at that stamp, which the
+    receipt carries before the completed row is written and the row's record names."""
+    settings_override(document_object_store="s3", document_s3_bucket=BUCKET)
+    order: list[tuple[str, Any]] = []
+
+    async def rules(*args: Any, **kw: Any) -> object_store.BucketRules:
+        order.append(("bucket", datetime.now(UTC).replace(tzinfo=None)))
+        return object_store.BucketRules(True, 3)
+
+    async def receipt(*args: Any, **kw: Any) -> None:
+        order.append(("receipt", kw["reach"]))
+
+    async def checkpoint(**kw: Any) -> None:
+        order.append((str(kw["status"]), kw))
+
+    async def announced(*args: Any) -> None:
+        return None
+
+    async def journalled(change: Any) -> None:
+        order.append(("journal", change))
+
+    monkeypatch.setattr(object_store, "bucket_rules_async", rules)
+    monkeypatch.setattr(saga, "_receipt_change", lambda *args: args[3])
+    monkeypatch.setattr(saga.governance_journal, "record", journalled)
+    monkeypatch.setattr(saga, "_audit_completed", receipt)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", announced)
+    verify = {"verified_at": datetime(2026, 3, 4, 10, 0, 0), "per_table": {"loom.memory": 0}}
+    run = SimpleNamespace(
+        erasure_id="e1",
+        input=SimpleNamespace(org="o", scope_type="user_id", scope_value="ada"),
+        row={"detail": ""},
+        steps=[],
+        verify=verify,
+        completed=set(),
+        requested_at=datetime(2026, 3, 4, 9, 0, 0),
+        run_id="r1",
+        scope_value="ada",
+    )
+    out = asyncio.run(saga._record_completed(run))
+    assert [step for step, _ in order] == ["bucket", "journal", "receipt", "completed"]
+    (_, read), (_, journalled_reach), (_, reach), (_, row) = order
+    assert journalled_reach == reach
+    stamped = row["completed_at"]
+    assert read <= stamped == out.completed_at
+    [versions] = [r for r in reach if r.store == NONCURRENT_RESIDUE]
+    assert versions.gone_by == receipts.noncurrent_bound(stamped, 3)
+    assert row["row"]["detail"] == receipts.with_reach("", reach, stamped)
+
+
+def test_a_receipt_that_was_not_written_fails_the_run_on_the_bucket_rules_it_read(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A user erasure whose receipt was not written records its failed row, which names
+    the stores it reached, with the bucket's rules it read before its stamp: they are read
+    once."""
+    settings_override(document_object_store="s3", document_s3_bucket=BUCKET)
+    reads: list[str] = []
+    rows: list[dict[str, Any]] = []
+
+    async def rules(*args: Any, **kw: Any) -> object_store.BucketRules:
+        reads.append("rules")
+        return object_store.BucketRules(True, 3)
+
+    async def refused(*args: Any, **kw: Any) -> None:
+        raise RuntimeError("the audit log refused the insert")
+
+    async def checkpoint(**kw: Any) -> None:
+        rows.append(kw)
+
+    async def quiet(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(object_store, "bucket_rules_async", rules)
+    monkeypatch.setattr(saga, "_receipt_change", lambda *args: None)
+    monkeypatch.setattr(saga.governance_journal, "record", quiet)
+    monkeypatch.setattr(saga, "_audit_completed", refused)
+    monkeypatch.setattr(saga, "checkpoint", checkpoint)
+    monkeypatch.setattr(saga.webhooks, "announce_erasure", quiet)
+    monkeypatch.setattr(saga.audit, "emit", quiet)
+    verify = {"verified_at": datetime(2026, 3, 4, 10, 0, 0), "per_table": {"loom.memory": 0}}
+    run = SimpleNamespace(
+        erasure_id="e1",
+        input=SimpleNamespace(org="o", scope_type="user_id", scope_value="ada", requester="r"),
+        row={"detail": "", "attempts": 1, "actor": "human:r"},
+        steps=[],
+        verify=verify,
+        completed=set(),
+        requested_at=datetime(2026, 3, 4, 9, 0, 0),
+        run_id="r1",
+        scope_value="ada",
+    )
+    out = asyncio.run(saga._record_completed(run))
+    assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
+    assert reads == ["rules"]
+    ((failed),) = rows
+    assert failed["status"] == "failed"
+    [versions] = [r for r in out.copies_reached or [] if r.store == NONCURRENT_RESIDUE]
+    assert versions.note == "noncurrent_days:3"

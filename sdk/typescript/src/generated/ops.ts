@@ -19250,6 +19250,8 @@ export interface MemoryClearOutput {
   rows_affected: Record<string, number>;
   total: number;
   locked_skipped?: number;
+  tombstoned_at?: string | null;
+  version?: number;
   skipped_protected?: number;
 }
 
@@ -19726,6 +19728,8 @@ export interface MemoryDeleteInput {
 export interface MemoryDeleteOutput {
   tombstoned: boolean;
   version: number;
+  removed_agent?: string;
+  removed_session_id?: string;
   found?: boolean;
   next?: string;
   dependents_tombstoned?: number;

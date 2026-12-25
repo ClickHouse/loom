@@ -372,6 +372,7 @@ async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOu
             erasure_id=erasure_id,
             requested_at=now,
             previously_completed=set(),
+            started=True,
         )
     out.ignored_args = ignored
     if input.scope_type == "user_id":
@@ -481,6 +482,7 @@ async def erase_session(
             erasure_id=erasure_id,
             requested_at=now,
             previously_completed=set(),
+            started=True,
         )
 
 
@@ -504,6 +506,7 @@ async def erase_namespace(org: str, namespace: str, *, requester: str) -> Erasur
             erasure_id=erasure_id,
             requested_at=now,
             previously_completed=set(),
+            started=True,
         )
     return (
         ErasureRequestOutput.model_validate(codes_only(out.model_dump()))
