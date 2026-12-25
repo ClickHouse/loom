@@ -579,6 +579,7 @@ def test_the_journal_files() -> None:
         "467_collection_per_item_limits.sql",
         "468_question_readers.sql",
         "469_memory_ivf.sql",
+        "470_oauth_state_consent.sql",
     ]
 
 

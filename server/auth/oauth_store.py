@@ -75,6 +75,10 @@ class Grant(TypedDict):
     # (`server.auth.org_connections`); '' for the deployment's own sign-in.
     connection_id: NotRequired[str]
     connection_issuer: NotRequired[str]
+    # A public client's refresh token reads as the person under a consent (`delegation`,
+    # with that consent's id); absent for a sign-in session's.
+    kind: NotRequired[Literal["delegation"]]
+    consent_id: NotRequired[str]
 
 
 class Device(TypedDict):
@@ -258,13 +262,22 @@ def _device(r: dict[str, Any]) -> Device:
 # Not `refresh`, the type a build without sign-in sessions keeps its refresh
 # tokens under: that build would find these and take a spent one as live.
 _REFRESH_TYPE = "session_refresh"
+# A public client's refresh tokens. Not `session_refresh`: a build that knows only sign-in
+# sessions reads that type alone, so it answers these invalid_grant instead of minting
+# the person's own token from one.
+_DELEGATION_REFRESH_TYPE = "public_delegation_refresh"
+_REFRESH_TYPES = [_REFRESH_TYPE, _DELEGATION_REFRESH_TYPE]
 # How long an owed revocation stands in for the revocation, the longest a session's lasts.
 _OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRESH_TTL)
 
 
+def _type_of(g: Grant) -> str:
+    return _DELEGATION_REFRESH_TYPE if g.get("kind") == "delegation" else _REFRESH_TYPE
+
+
 def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
     return {
-        "record_type": _REFRESH_TYPE,
+        "record_type": _type_of(g),
         "id": rid,
         "client_id": g["client_id"],
         "subject": g["subject"],
@@ -278,6 +291,7 @@ def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
         "upstream_refresh": seal(UPSTREAM_PURPOSE, g["upstream_refresh"]),
         "connection_id": g.get("connection_id", ""),
         "connection_issuer": g.get("connection_issuer", ""),
+        "consent_id": g.get("consent_id", ""),
         "version": version,
     }
 
@@ -358,7 +372,7 @@ def _held(g: Grant | Device, key: str) -> str | None:
 def _grant(row: dict[str, Any]) -> Grant:
     """A refresh token's grant from its stored row."""
     upstream, lost = unseal_or_lost(UPSTREAM_PURPOSE, row["upstream_refresh"])
-    return {
+    grant: Grant = {
         "client_id": row["client_id"],
         "redirect_uri": "",
         "code_challenge": "",
@@ -375,6 +389,10 @@ def _grant(row: dict[str, Any]) -> Grant:
         "connection_id": row.get("connection_id", ""),
         "connection_issuer": row.get("connection_issuer", ""),
     }
+    if row.get("record_type") == _DELEGATION_REFRESH_TYPE:
+        grant["kind"] = "delegation"
+        grant["consent_id"] = row["consent_id"]
+    return grant
 
 
 class ClickHouseStore:
@@ -505,7 +523,7 @@ class ClickHouseStore:
             row = await self._ch().query_one(
                 f"SELECT max(version) AS v FROM {_T} "
                 "WHERE record_type = {t:String} AND id = {id:String}",
-                params={"t": _REFRESH_TYPE, "id": rid},
+                params={"t": _type_of(g), "id": rid},
             )
         version = max(time.time_ns(), int((row or {}).get("v") or 0) + 1)
         await self._ch().insert(_T, [_refresh_row(rid, g, version)])
@@ -518,12 +536,12 @@ class ClickHouseStore:
             return None if found is None else _grant(found)
         with own_write_reads():  # handed out a moment ago, maybe through another replica
             row = await self._ch().query_one(
-                f"""SELECT client_id, subject, org, namespaces, roles, expires_at, family,
-                           generation, upstream_refresh, verified_email, connection_id,
-                           connection_issuer
+                f"""SELECT record_type, client_id, subject, org, namespaces, roles, expires_at,
+                           family, generation, upstream_refresh, verified_email,
+                           connection_id, connection_issuer, consent_id
                     FROM {_T} FINAL
-                    WHERE record_type = {{t:String}} AND id = {{id:String}} LIMIT 1""",
-                params={"t": _REFRESH_TYPE, "id": rid},
+                    WHERE record_type IN {{ts:Array(String)}} AND id = {{id:String}} LIMIT 1""",
+                params={"ts": _REFRESH_TYPES, "id": rid},
             )
         return _grant(row) if row else None
 
@@ -749,7 +767,8 @@ _LIVE = (
 def copy_step(ch: Any) -> mode_steps.Step:
     """The one-time step that copies the live clients, refresh grants and owed revocations
     from ClickHouse into Postgres, a page of (record_type, id) keys at a time from the last
-    key copied, then drops ClickHouse's partition of refresh grants. No erasure reaches a
+    key copied, then drops ClickHouse's partition of sign-in sessions' refresh grants, the
+    ones that may hold an identity provider token. No erasure reaches a
     row, which holds no memory content, so it leaves no saga's scope out; an org's deletion,
     which runs after the boot, deletes the copied grants of its sessions."""
 
@@ -774,13 +793,13 @@ async def _copy_page(ch: Any, after: Sequence[str] | None, limit: int) -> list[d
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT record_type, id, client_id, redirect_uris, client_name, subject, org, "
         "namespaces, roles, created_at, expires_at, family, generation, upstream_refresh, "
-        f"verified_email, connection_id, connection_issuer FROM {_T} FINAL "
+        f"verified_email, connection_id, connection_issuer, consent_id FROM {_T} FINAL "
         "WHERE (record_type > {rt:String} OR (record_type = {rt:String} AND id > {id:String})) "
         f"AND ({_LIVE}) ORDER BY record_type, id LIMIT {{limit:UInt32}}",
         params={
             "rt": record_type,
             "id": rid,
-            "expiring": [_REFRESH_TYPE, "revocation_owed"],
+            "expiring": [*_REFRESH_TYPES, "revocation_owed"],
             "limit": limit,
         },
     )

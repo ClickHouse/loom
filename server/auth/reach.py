@@ -38,7 +38,9 @@ trusted caller acting for a person by attribution) a read also leaves out person
 collections, rows of one user, mirrored documents and live reads of a connected account.
 
 A bot registered to require an audience (`require_audience`) reads content only under
-one: a content read that names none is refused before anything is read for it. A bot
+one: a content read that names none is refused before anything is read for it. A public
+client on a person's device reads for no other person: a person audience naming anyone
+but the person who signed in to it is refused. A bot
 registered to read as people with their consent may read for a person before they
 consent, with its own token under the person's audience: the reply's coverage then says
 `delegation: absent` (`coverage_delegation`).
@@ -125,6 +127,12 @@ _PINNED_REFUSED = (
 _PINNED_REFUSED_NO_PERSON = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows "
     "as no person: send it without an audience"
+)
+# A public client's refusal of a person audience but the person who signed in to it: an
+# answer for another person's reach would tell the device what that person reads.
+_PUBLIC_CLIENT_REFUSED = (
+    "a client on a person's device reads only for the person who signed in to it: send "
+    "user:<that person>, a group, everyone, public or no audience"
 )
 
 
@@ -322,7 +330,10 @@ async def resolve(
     the server resolves for reads of its own, which answer no request). A bot registered to
     require an audience whose request names none by field, header or claim is refused 400
     `audience_required` (`AudienceRequiredError`), which the caller counts in
-    `loom.auth.refusals`."""
+    `loom.auth.refusals`. A public client's token, which reads as the person who signed in
+    to the client, is refused 403 `audience_not_permitted` under a person audience that
+    resolves to anyone else: an answer bounded by another person's reach would tell the
+    device what that person reads. Its other audiences narrow it as any caller's."""
     quiet = _METERED.set(metered and _METERED.get())
     try:
         return await _resolve(auth, org, field, header, content=content, pinned=pinned)
@@ -374,7 +385,26 @@ async def _resolve(
     if pinned and not _names_the_caller(base, requested):
         words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
         raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
-    return await _resolved(base, requested)
+    resolved = await _resolved(base, requested)
+    if (
+        resolved.mode == "delegated"
+        and resolved.audience.kind == "user"
+        and resolved.narrowed
+        and await _public_client(org, resolved.bot)
+    ):
+        raise _refused(
+            AuthInsufficientError(_PUBLIC_CLIENT_REFUSED, reason="audience_not_permitted")
+        )
+    return resolved
+
+
+async def _public_client(org: str, bot: str) -> bool:
+    """Whether `bot` of `org` is a public client, from its row (`bot_flags.for_subject`),
+    never a token: a token minted from a delegation token keeps its `act` but not its
+    kind. BackendUnavailableError (503) when the row is unread."""
+    from server.auth import bot_flags
+
+    return (await bot_flags.for_subject(org, bot)).public_client
 
 
 def _reads_as_a_person(base: Reach) -> bool:
