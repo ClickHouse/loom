@@ -42,8 +42,8 @@ from server.operations.stable_contracts import (  # noqa: E402
     check_bumps,
     diff_contract,
     entry_name,
+    row_field,
     row_side,
-    top_field,
 )
 
 SNAPSHOT = "tests/unit/snapshots/stable_op_contracts.json"
@@ -175,7 +175,7 @@ def _announced(
     the release too."""
     return {
         key: {
-            (top_field(c.path), row_side(c.side))
+            (row_field(c), row_side(c.side))
             for c in changes
             if c.key == key and c.breaking and c.side
         }

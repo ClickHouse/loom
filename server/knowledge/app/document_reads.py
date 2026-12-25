@@ -1225,10 +1225,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     as such a read (`fetch_items`). An entity address answers the entity record the
     reader may read there (`entity_fetch`). With `fresh`, each document served is read
     from its source too (`fresh_reads`). Every answer carries its coverage: a read of one
-    address `answer_coverage`, a read of several the block its items make, which covers
+    address `answer_coverage`, a read of several the block `fetch_items` sets, which covers
     each item's read in place of a block of its own."""
     out = await _answer(input)
-    if out.items is None and not input._item:
+    if input.items is None and not input._item:
         out.coverage = answer_coverage(out)
     return out
 

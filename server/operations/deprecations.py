@@ -22,7 +22,8 @@ Status = Literal["deprecated", "removed", "changed"]
 @dataclass(frozen=True)
 class Deprecation:
     op: str
-    # A top-level field of the op's input or output; '' for the whole op.
+    # A top-level field of the op's input or output; '' for the whole op. For a route, a
+    # whole side that comes or goes is named as the side, such as `event:<name>`.
     field: str
     side: Side
     status: Status
@@ -40,6 +41,15 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "changed",
         2,
         "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
+    ),
+    Deprecation(
+        "knowledge.get",
+        "items",
+        "output",
+        "changed",
+        2,
+        "Each item's extraction report is under `extraction`; the answer's `coverage` "
+        "describes the whole read.",
     ),
     Deprecation(
         "knowledge.get",

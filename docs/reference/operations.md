@@ -141,9 +141,10 @@ or made nullable. It needs two things:
   `contract N`.
 
 One rise is the exception: `knowledge.get` contract 2 can ship in the same release as its
-`coverage` row. A client reads the extraction report from `extraction`. During a rolling
-upgrade from an older release, an answer's `coverage` holds either the extraction report or
-the coverage block.
+`coverage` and `items` rows. A client reads the extraction report from `extraction`, on the
+answer and on each item of a read of several documents, which no longer carries `coverage`.
+During a rolling upgrade from an older release, an answer's `coverage` holds either the
+extraction report or the coverage block.
 
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
 with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
@@ -164,6 +165,7 @@ The changes announced or made at a contract:
 | Op | Field | Side | Status | Contract | Instead |
 | --- | --- | --- | --- | --- | --- |
 | `knowledge.get` | `coverage` | output | changed | 2 | `extraction` holds the extraction report; `coverage` is the shared coverage block. |
+| `knowledge.get` | `items` | output | changed | 2 | Each item's extraction report is under `extraction`; the answer's `coverage` describes the whole read. |
 | `knowledge.get` | `history_coverage` | output | deprecated | 3 | `coverage` holds the past-time block when the request names a time. |
 | `memory.search` | `bodies` | input | changed | 1 | `bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time clip at every `top_k`. |
 | `memory.search` | `explain` | input | changed | 1 | `explain: true` keeps each hit's explanation; an unset `explain` is off at every `top_k`. |

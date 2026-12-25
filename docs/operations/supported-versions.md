@@ -71,7 +71,7 @@ answers `404` (`NotFound`), which `ops.capabilities` tells apart from a missing 
 no earlier release announcing it. An SDK from an earlier release that calls it gets `404`
 (`NotFound`): upgrade the SDK to a release that has `memory.chain` and call that instead.
 
-What MCP serves of an erasure is the other. Over MCP `erasure.request` serves the `session`
+What MCP serves of an erasure is another. Over MCP `erasure.request` serves the `session`
 scope alone, and `collection.delete` and `code.repo.remove`, which erase the namespace they
 remove, are not served there, with no earlier release announcing it: MCP is the transport a
 model calls, and an erasure wider than one session is a person's act, so the change does not
@@ -80,6 +80,11 @@ user id, of one or more namespaces or of a person's words is asked for with the 
 **Erase data** or `loom erasure`; a collection is deleted on the dashboard's Documents page
 and a repository index retired on its Repositories page. HTTP and the SDKs serve all of them,
 and `loom call` sends any: an integration that needs one sends it there.
+
+`knowledge.get` contract 2 is the third, also with no earlier release announcing it: its
+`coverage` is the shared coverage block, and an item of a read of several documents carries no
+`coverage`. Read a document's extraction report from `extraction`, on the answer and on each
+item ([stable contracts](../reference/operations.md#stable-contracts)).
 
 ## Release artifacts
 

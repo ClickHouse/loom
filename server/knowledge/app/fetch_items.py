@@ -199,8 +199,12 @@ async def handle_items(
         walk = await _walk(input, readable, records)
         if item_links_read.graph_only(input.fields):
             # The graph alone, as a cut graph's `next` asks: no document is read or
-            # deferred, and the answer is found when one item is a live item it reads.
-            out = KnowledgeGetOutput(found=bool(walk.seeds), source_uri="")
+            # deferred, and the answer is found when one item is a live item it reads. Its
+            # coverage counts those items and is set first, so the graph's room holds it.
+            found = len(walk.seeds)
+            out = KnowledgeGetOutput(
+                found=found > 0, source_uri="", coverage=fetch_coverage(found=found)
+            )
             out._projection = keep
             _set_graph(out, input, walk, budget, graph_only=True)
             await field_masking.mask_graph(input.org, out)

@@ -69,13 +69,15 @@ def test_every_row_holds_against_its_op() -> None:
 
 
 def test_knowledge_get_answers_the_shared_coverage_and_the_report_under_extraction() -> None:
-    """Contract 2 made `coverage` the shared block, and its past-time twin goes next."""
+    """Contract 2 made `coverage` the shared block and took each item's report out of its
+    `coverage`, and the past-time twin goes next."""
     rows = {r.field: r for r in DEPRECATIONS if r.op == "knowledge.get"}
-    assert (rows["coverage"].side, rows["coverage"].status, rows["coverage"].contract) == (
-        "output",
-        "changed",
-        OPERATIONS_BY_NAME["knowledge.get"].contract,
-    )
+    for name in ("coverage", "items"):
+        assert (rows[name].side, rows[name].status, rows[name].contract) == (
+            "output",
+            "changed",
+            OPERATIONS_BY_NAME["knowledge.get"].contract,
+        )
     assert (rows["history_coverage"].status, rows["history_coverage"].contract) == (
         "deprecated",
         3,

@@ -423,10 +423,11 @@ export interface MemoryListResponse {
   private_namespace?: string;
   /** What the read left out, each `source: effect (kind)`. */
   degraded?: string[];
-  // Only on a list with `known_as_of` or `as_of`: what the page covers, and the cursor of
-  // the next page while more keys follow. An answer to such a list without `coverage` is
-  // not an answer for the time asked.
+  // What the page covers, on every answer: the past-time block (with `clock`) on a list
+  // with `known_as_of` or `as_of`. An answer to such a list with no block, or with one
+  // without `clock`, is not an answer for the time asked.
   coverage?: Coverage | null;
+  // Only on a list at another time: the cursor of the next page while more keys follow.
   next_cursor?: string | null;
 }
 
@@ -985,12 +986,14 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
   /** The repositories whose instruction files carry this memory, or whose review declined
    *  its line; absent when there is none. */
   instruction_refs?: InstructionRef[];
+  /** What the answer covers, on every answer: the past-time block (with `clock`) on a read
+   *  with `known_as_of` or `as_of`. An answer to such a read with no block, or with one
+   *  without `clock`, is not an answer for the time asked. */
+  coverage?: Coverage | null;
   /** Only on a read with `known_as_of` or `as_of`: what the key answers at that time
    *  (`value`, `no_recorded_assertion`, `not_retained`, `withdrawn`, `ended`, `redacted`,
-   *  `pending`), the served version's times, and what the answer covers. An answer to
-   *  such a read without `coverage` is not an answer for the time asked. */
+   *  `pending`) and the served version's times. */
   verdict?: string;
-  coverage?: Coverage | null;
   recorded_at?: string | null;
   superseded_at?: string | null;
   /** When the content of the version served starts to hold; null when it held from an

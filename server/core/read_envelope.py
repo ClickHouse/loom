@@ -575,10 +575,13 @@ class Envelope(BaseModel):
     An output mixes it in once it fills the fields.
     """
 
+    # What the read covered and what it may leave out.
     coverage: Coverage | None = None
     # Request options served differently from how they were asked.
     applied: list[Applied] = Field(default_factory=list)
+    # True when the answer was shortened.
     truncated: bool = False
+    # Where the answer was cut, and the call that reads the rest.
     cut: Cut | None = None
     # Request fields this server does not read.
     ignored_args: list[str] | None = None

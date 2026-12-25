@@ -2348,8 +2348,9 @@ class FetchItemOut(DocumentAnswer):
 class KnowledgeGetOutput(DocumentAnswer, Envelope, AudienceEcho):
     # What the read covered, in the summary view: the documents it read, as many as it
     # found (a missing document and one you cannot read alike), partly when the reply
-    # budget cut its text or deferred items, and with `fresh` on an entity address the
-    # live source it read now. A read at a past time answers the past-time block.
+    # budget cut its text or deferred items or the items past the count one call reads
+    # were deferred (result cap reached), and with `fresh` on an entity address the live
+    # source it read now. A read at a past time answers the past-time block.
     coverage: Coverage | None = None
     # With `items`: each document in the order the call named it, its `namespace` the one
     # it was read in; the answer then holds `found` (true when any item was found),

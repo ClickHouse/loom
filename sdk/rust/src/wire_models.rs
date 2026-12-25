@@ -8816,7 +8816,7 @@ pub struct KnowledgeGetOutput {
     pub machine_authored: bool,
     #[serde(default = "default_knowledge_get_output_meta")]
     pub _meta: Option<ItemMeta>,
-    #[serde(default = "default_knowledge_get_output_items")]
+    #[serde(default, deserialize_with = "lenient")]
     pub items: Option<Vec<FetchItemOut>>,
     #[serde(default = "default_knowledge_get_output_graph")]
     pub graph: Option<Graph>,
@@ -159533,9 +159533,6 @@ fn default_fetch_item_out_meta() -> Option<ItemMeta> {
 }
 fn default_fetch_item_out_deferred() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_knowledge_get_output_items() -> Option<Vec<FetchItemOut>> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_node_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")

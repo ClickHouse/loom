@@ -473,6 +473,13 @@ def row_side(side: str) -> Side:
     return "input" if side in INPUT_SIDES else "output"
 
 
+def row_field(change: ContractChange) -> str:
+    """The field a deprecation row names for `change`: the top-level field its path lies
+    under, or the side itself for a whole side that came or went (`$`), such as a route's
+    `event:<name>`."""
+    return change.side if change.path == "$" else top_field(change.path)
+
+
 def check_bumps(
     old: Mapping[str, Any], new: Mapping[str, Any], rows: Sequence[Deprecation]
 ) -> list[str]:
@@ -504,14 +511,14 @@ def check_bumps(
             errors.append(f"{key}: contract went from {a} to {b}; a contract rises by one")
         elif b == a:
             errors.extend(
-                f"{key}: {c.path} {c.kind} is a breaking change; raise contract from {a} to "
-                f"{a + 1} and add its row to {DEPRECATIONS_FILE}"
+                f"{key}: {c.side if c.path == '$' else c.path} {c.kind} is a breaking change; "
+                f"raise contract from {a} to {a + 1} and add its row to {DEPRECATIONS_FILE}"
                 for c in found
             )
         else:
             at = [r for r in rows if r.op == entry_name(key) and r.contract == b]
             named = {(r.field, r.side) for r in at}
-            for field_name, side in sorted({(top_field(c.path), row_side(c.side)) for c in found}):
+            for field_name, side in sorted({(row_field(c), row_side(c.side)) for c in found}):
                 if (field_name, side) not in named:
                     errors.append(
                         f"{key}: contract {b} has no row in {DEPRECATIONS_FILE} naming "
@@ -586,6 +593,7 @@ __all__ = [
     "flatten",
     "op_contract",
     "route_entry",
+    "row_field",
     "row_side",
     "snapshot",
     "top_field",

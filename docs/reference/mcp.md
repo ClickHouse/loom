@@ -1002,14 +1002,13 @@ document hit without `next` is read whole by `loom_fetch` of its `source_uri` an
 `namespace`, as every `loom_search` text does past its first paragraph
 ([results](#results)). The `WHAT` and `WHEN` lines fit in the 280 characters the `compact`
 and `plugin` profiles keep, so the sentence that an empty result is not evidence of
-absence is there on every profile. `loom_search` sends the reader to `coverage.summary`;
-`loom_fetch` says that `found: false` means missing or not readable by the caller, since a
-document read's `coverage` is its extraction report; `loom_query` says that a call holds
-every row only with `status: ok` and `truncated: false`. The `LIMITS` line names the live
-values of `search_top_k_max`, `knowledge_fetch_max_items`,
-`knowledge_links_traverse_max_seeds` (the items a read with `links` may name),
-`live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
-numbers, never the settings' names. The other tools of a union keep their own roster's texts.
+absence is there on every profile. `loom_search` and `loom_fetch` send the reader to
+`coverage.summary`, and `loom_fetch` also says that `found: false` means missing or not
+readable by the caller; `loom_query` says that a call holds every row only with `status: ok`
+and `truncated: false`. The `LIMITS` line names the live values of `search_top_k_max`,
+`knowledge_fetch_max_items`, `knowledge_links_traverse_max_seeds` (the items a read with
+`links` may name), `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and
+`live_handle_ttl_s` as numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
 `loom_op` there routes a count of documents matching text to `insights.query` with
 `doc_sets` and a count of items by facet value to `knowledge.query`, says issues and

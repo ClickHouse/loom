@@ -197,6 +197,33 @@ def test_a_same_shape_bump_needs_its_changed_row_released(
     )
 
 
+def test_a_route_side_that_went_is_announced_by_its_name(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a route's event stream that went asks the release for a row naming `$`,
+    which says nothing of the stream, instead of one naming the side."""
+
+    def route(contract: int, *events: str) -> str:
+        entry: dict[str, Any] = {"contract": contract, "maturity": "stable"}
+        entry["response"] = flatten(_Out, side="output")
+        entry |= {f"event:{name}": flatten(_Out, side="output") for name in events}
+        return json.dumps({"version": 1, "ops": {}, "routes": {"/v1/x": entry}})
+
+    row = 'Deprecation("/v1/x", "event:hit", "output", "removed", 2, "Read `response`."),'
+    body = _body("Backward Incompatible Change", "`/v1/x` contract 2 sends no `hit` event.")
+    files = _files(route(1, "hit"), route(2), head_rows=_rows(row), tag_rows=_rows(row))
+    git = _Git(files)
+    assert _gate(capsys, git, body) == (0, ["stable contract changes: /v1/x"])
+    git.files[("v1.4.0", DEPRECATIONS_FILE)] = _rows()
+    assert _gate(capsys, git, body) == (
+        1,
+        [
+            "`/v1/x` contract 2: event:hit has no deprecation row in v1.4.0; announce it a "
+            "minor release ahead"
+        ],
+    )
+
+
 def test_the_head_is_compared_from_its_merge_base(capsys: pytest.CaptureFixture[str]) -> None:
     """Fails when a change the base branch made after the fork, here `count` added, reads as
     the pull request removing it."""

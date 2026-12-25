@@ -365,6 +365,18 @@ def test_a_route_side_that_comes_or_goes_is_named_at_its_root() -> None:
     assert diff_contract(after, pinned) == [
         ContractChange("route:/v1/x", "event:hit", "$", "added", False)
     ]
+    # The side that went is what its row names.
+    assert check_bumps(pinned, after, []) == [
+        f"route:/v1/x: event:hit removed is a breaking change; raise contract from 1 to 2 and "
+        f"add its row to {ROWS}"
+    ]
+    risen_route = route_entry(dataclasses.replace(quiet, contract=2))
+    risen = {"version": 1, "ops": {}, "routes": {route.key: risen_route}}
+    gone = Deprecation("/v1/x", "event:hit", "output", "removed", 2, "Read `response` instead.")
+    assert check_bumps(pinned, risen, []) == [
+        f"route:/v1/x: contract 2 has no row in {ROWS} naming event:hit (output)"
+    ]
+    assert check_bumps(pinned, risen, [gone]) == []
 
 
 def test_a_renamed_model_is_no_change() -> None:
