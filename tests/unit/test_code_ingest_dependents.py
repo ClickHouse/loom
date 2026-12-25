@@ -594,8 +594,8 @@ def test_a_target_whose_edges_alone_pass_the_ceiling_stays_owed_until_its_read_f
 ) -> None:
     """A retired target whose own edges are past the ceiling cannot be read in fewer
     targets: the commit's other dependents are repaired and the step completes, and the
-    target stays a saved lookup, so graph answers are lower bounds. The drain reads it
-    again in turn and repairs its callers once its read fits."""
+    target stays a saved lookup, so graph answers are lower bounds. The drain reads it again
+    in turn and repairs its callers once its read fits."""
     import logging
 
     from server.code.app.symbol.coverage import repair_gap
@@ -629,8 +629,8 @@ def test_a_target_whose_edges_alone_pass_the_ceiling_stays_owed_until_its_read_f
 
 
 def test_a_reverse_read_that_fails_for_another_reason_fails_the_step() -> None:
-    """A timeout is no size refusal: it is raised without a split, and the step stays
-    owed, as before."""
+    """A timeout is no size refusal: it is raised without a split, and the step stays owed,
+    as before."""
     repo = _CeilingRepo(
         0, 159, edges_to={"gone": [_edge("a.cpp", "gone")], "old": [_edge("b.cpp", "old")]}
     )
@@ -670,6 +670,46 @@ def test_the_drain_publishes_no_page_once_another_writer_moved_the_queue() -> No
     assert _drain(repo, 1) == ["other.cpp"]
     scans = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["scans"]
     assert scans == [["retired", ["gone"], ""]]
+
+
+def test_the_drain_publishes_no_page_once_another_writer_moved_its_lookup() -> None:
+    """A writer that moves the first lookup's cursor while the drain reads it keeps its
+    cursor, and the drain queues nothing from its stale page."""
+
+    class _Racing(_CeilingRepo):
+        async def live_edges_to_symbols(self, org, ns, ids, **kw):
+            rows = await super().live_edges_to_symbols(org, ns, ids, **kw)
+            moved = d.Scan("retired", ("gone",), "a.cpp")
+            await d._write_scans(self, org, ns, [moved], 1, None)
+            return rows
+
+    repo = _Racing(5, edges_to={"gone": [_edge("a.cpp", "gone"), _edge("b.cpp", "gone")]})
+    _saved_scan(repo, "retired", ["gone"])
+    assert not _drain(repo, 1)
+    assert d.PENDING_KEY not in repo.state
+    scans = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["scans"]
+    assert scans == [["retired", ["gone"], "a.cpp"]]
+
+
+def test_a_lookup_the_ceiling_splits_keeps_one_cursor_per_target_set(monkeypatch) -> None:
+    """A drain that reads a lookup whose refused target it saves apart may save the rest
+    under targets another cursor already holds. One cursor stays, the one furthest back,
+    where the first stood, so no path between the two is skipped."""
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 2)
+    x = [_edge(f"x{i:02}.cpp", "x") for i in range(10)]
+    repo = _CeilingRepo(10, edges_to={"x": x, "h": [_edge("h.cpp", "h")] * 11})
+    detail = {
+        "since": 1,
+        "scans": [["retired", ["h", "x"], ""], ["retired", ["x"], "x05.cpp"]],
+        "resume": None,
+    }
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "2", "detail": json.dumps(detail)}
+    assert _drain(repo, 2) == ["x00.cpp", "x01.cpp"]
+    scans = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["scans"]
+    assert scans == [["retired", ["x"], "x01.cpp"], ["retired", ["h"], ""]]
+    late, early = d.Scan("retired", ("x",), "x07.cpp"), d.Scan("retired", ("x",), "x01.cpp")
+    admitted, _ = d._admit_scans(SHA, {"scans": [late, early], "resume": None}, [], set())
+    assert admitted == [early]
 
 
 def test_reextract_skips_missing_paths_and_counts_failures() -> None:

@@ -647,8 +647,8 @@ find an import that never resolved to a file.
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
 targets at a time. A file that calls a target thousands of times takes one place on the
 page. When the closure pass fills its site limit, the same walk checks the remaining
-declined sites for the names it considered. The commit reads up to eight pages on 5,000
-paths, with one path of lookahead per page. Each read has limits of 10 seconds, 2 million
+declined sites for the names it considered. The commit makes up to eight lookups on 5,000
+paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
 rows, 256 MiB each for input and memory, and 16 MiB for the result. A read past its row,
 input or memory limit reads each half of its targets instead, down to reads of one target: a
 batch whose rows pass the limit k times over takes at most about 20k reads, two for each

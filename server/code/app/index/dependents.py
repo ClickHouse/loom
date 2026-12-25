@@ -245,6 +245,19 @@ def _scan_cost(scan: Scan) -> int:
     return len(json.dumps((scan.kind, scan.keys, scan.after))) + 2 + _reserve(scan)
 
 
+def _earliest(scans: list[Scan]) -> list[Scan]:
+    """One cursor per lookup, in the place of its first: the one furthest back, since two
+    cursors of the same targets have the paths after the earlier one left between them. A
+    drain that reads a lookup some of whose targets the ceiling refuses saves the rest as a
+    lookup that another cursor may already hold."""
+    kept: dict[tuple[str, tuple[str, ...]], Scan] = {}
+    for scan in scans:
+        key = scan.kind, scan.keys
+        if key not in kept or scan.after < kept[key].after:
+            kept[key] = scan
+    return list(kept.values())
+
+
 def _admit_scans(
     head: str, detail: dict[str, Any], pages: list[Page], unqueued: set[str]
 ) -> tuple[list[Scan], tuple[str, int] | None]:
@@ -259,7 +272,7 @@ def _admit_scans(
 
     resume = detail["resume"]
     start = resume[1] if resume and resume[0] == fingerprint() else 0
-    cursors = {(scan.kind, scan.keys): scan for scan in detail["scans"]}
+    cursors = {(scan.kind, scan.keys): scan for scan in _earliest(detail["scans"])}
     # Reserve 64 KiB of the 2 MiB record for failed paths. Even a small
     # record needs room for the timestamp and checkpoint.
     used = max(160, _SCAN_BYTES // 32) + sum(_scan_cost(scan) for scan in cursors.values())
@@ -781,18 +794,18 @@ class DrainResult:
     scans: int = 0
 
 
-async def _stage_scan(repo: Any, org: str, ns: str, head: str) -> tuple[list[str], dict[str, Any]]:
-    """Publish the next page to the path queue before advancing its cursor.
-    A crash between writes can repeat paths, never skip them. The page is read outside
-    the claim, which cuts its block at 12 of its 30 seconds and each statement at 4.5,
-    while a read split for a ceiling runs several statements. It is published only if
-    the queue is still empty and the same lookup is still first."""
+async def _stage_scan(
+    repo: Any, org: str, ns: str, head: str, detail: dict[str, Any]
+) -> tuple[list[str], dict[str, Any]]:
+    """Publish the next page to the path queue before advancing its cursor. A crash between
+    writes can repeat paths, never skip them. The page of the first lookup in `detail`, the
+    record the drain read with an empty queue, is read outside the claim, which cuts its
+    block at 12 of its 30 seconds and each statement at 4.5, while a read split for a
+    ceiling runs several statements. It is published only if the queue is still empty and
+    the same lookup is still first."""
     from server.settings import settings
 
-    paths, detail = await read_pending(repo, org, ns)
     scans: list[Scan] = detail["scans"]
-    if paths or not scans:
-        return paths, detail
     size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
     with own_write_reads():
         pages = await scans[0].read(repo, org, ns, size)
@@ -810,8 +823,8 @@ async def _stage_scan(repo: Any, org: str, ns: str, head: str) -> tuple[list[str
                 head=head,
                 dropped_total=int(detail.get("dropped_total") or 0),
             )
-        rest = scans[1:]
-        rest.extend(cursor for page in pages if (cursor := page.resume(set())))
+        cursors = [cursor for page in pages if (cursor := page.resume(set()))]
+        rest = _earliest([*scans[1:], *cursors])
         await _write_scans(repo, org, ns, rest, detail["since"], detail["resume"])
         return await read_pending(repo, org, ns)
 
@@ -838,7 +851,7 @@ async def drain_pending(
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
-        paths, detail = await _stage_scan(repo, org, ns, head)
+        paths, detail = await _stage_scan(repo, org, ns, head, detail)
         out.scans = len(detail["scans"])
     if not paths:
         return out
