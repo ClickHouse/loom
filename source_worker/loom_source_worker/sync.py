@@ -56,15 +56,16 @@ refresh spends none of it, as by put. Such a turn stops listing and fetching
 earlier, by the op's own bound (BATCH_TIMEOUT_S) or half its reading time, so the batch
 its deadline cuts, answered at its first try, lands before the last commit's reserve; a
 wait an entry asks that would end past that deadline ends the turn as a rate limit does.
-The absence check after a listing that completed sends no batch and keeps that time. A
-reader failure that ends the turn sends the batch too, except when the binding is gone
-or its access revoked: what the turn read is stored as its puts would have stored it. A
-batch is sent under its own idempotency key, a digest of the claim and the batch's
-number in the turn: a call whose answer was lost is sent again with the same key and
-answered as the first was, and what an answer left unanswered goes in the next batch,
-under the next key. A server that answers the op as unknown, a replica of an older build
-while builds are replaced, takes the batch and the rest of the turn's uploads by put,
-none past the turn's deadline.
+The absence check after a listing that completed sends no batch and keeps that time, and
+so does a turn that binds a revision of the spec, which lists nothing. A reader failure
+that ends the turn sends the batch too, except when the binding is gone or its access
+revoked: what the turn read is stored as its puts would have stored it. A batch is sent
+under its own idempotency key, a digest of the claim and the batch's number in the turn:
+a call whose answer was lost is sent again with the same key and answered as the first
+was, and what an answer left unanswered goes in the next batch, under the next key. A
+server that answers the op as unknown, a replica of an older build while builds are
+replaced, takes the batch and the rest of the turn's uploads by put, none past the
+turn's deadline.
 
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
@@ -802,11 +803,19 @@ class _Turn(_Paced):
         # Whether the uploads go in batches: true until a server answers put_batch as an
         # op it does not serve.
         self._batching = PUT_BATCH in features
+        # Only a server that advertises the contract stores a report: an older one is
+        # never sent one.
+        qualify = source.get("qualify")
+        self._qualify = isinstance(qualify, dict) and CONTRACT_V2 in features
+        # Whether the turn binds a revision of the spec, which it qualifies and never lists.
+        self._revision_turn = isinstance(qualify, dict) and qualify.get("revision") is True
         # When the turn stops reading: its last commit's reserve before the claim ends,
-        # and in batches the time the batch its cut sends may take to answer before that,
-        # the op's own bound or half the reading time of a shorter turn.
+        # and in a turn that may send batches the time the batch its cut sends may take
+        # to answer before that, the op's own bound or half the reading time of a
+        # shorter turn. A revision turn lists nothing, so it sends no batch.
         read_s: int = _read(claimed, "turn_ends_in_s", int) - COMMIT_RESERVE_S
-        self._last_batch_s = min(BATCH_TIMEOUT_S, read_s / 2) if self._batching else 0.0
+        sends_batches = self._batching and not self._revision_turn
+        self._last_batch_s = min(BATCH_TIMEOUT_S, read_s / 2) if sends_batches else 0.0
         self._deadline = now() + read_s - self._last_batch_s
         # The uploads waiting for the next batch, the document ids they carry, and the
         # length of their puts' JSON.
@@ -817,19 +826,13 @@ class _Turn(_Paced):
         # The uploads to ids with no copy the turn queued for a batch, and the new
         # copies the claim says the source may still keep: the first such upload goes
         # at once, and so does the first past that room.
-        self._new = 0
+        self._new_queued = 0
         room = source.get("remaining_documents")
         self._room = room if type(room) is int and room > 0 else 0
         # A batch's key is `<prefix>:<number>`: the claim is a bearer secret, so the key
         # carries a digest of it, and the batches of the turn are numbered from 1.
         self._key_prefix = hashlib.sha256(self._claim.encode()).hexdigest()[:32]
         self._batches = 0
-        # Only a server that advertises the contract stores a report: an older one is
-        # never sent one.
-        qualify = source.get("qualify")
-        self._qualify = isinstance(qualify, dict) and CONTRACT_V2 in features
-        # Whether the turn binds a revision of the spec, which it qualifies and never lists.
-        self._revision_turn = isinstance(qualify, dict) and qualify.get("revision") is True
         # The report the turn's last commit carries, and the check of the spec's link
         # pattern, sent only to a server that stores it.
         self._qualification: dict[str, Any] | None = None
@@ -1481,8 +1484,8 @@ class _Turn(_Paced):
             # the namespace is over its budget, and the answer to its first past the
             # room the claim named whether the source is at its cap. Either stops such
             # uploads before their fetch (`_count_unsent`), so neither waits for the page.
-            self._new += 1
-            if self._new in (1, self._room + 1):
+            self._new_queued += 1
+            if self._new_queued in (1, self._room + 1):
                 await self._flush()
 
     async def _put_one(self, one: _Upload) -> None:

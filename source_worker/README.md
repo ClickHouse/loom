@@ -1191,16 +1191,17 @@ names for new copies, so a namespace over its budget at the claim and a source
 at its cap, or one that reaches it in the turn, stop those fetches after one; an
 embedding refusal that starts partway through a turn can still cost up to a
 batch of fetches more. A batch is sent too when the turn's uploads, the queued
-ones included, reach `documents_per_turn`, so a mirrored list read again and
-counts against none of them, as by put. A turn that sends batches stops
-listing and fetching 180 seconds before a turn of puts would, or halfway through
-its reading time in a turn too short for that, so the batch its deadline cuts
-lands before the 30 seconds kept for the last commit when it is answered at its
-first try; the absence check after a completed listing gets that time back. A
-reader failure that ends the turn sends the batch before the last commit, except
-when the reader must be connected again or the upstream revoked its access,
-whose last commit retires every copy. What a batch held when a turn ended
-without sending it, as at a lost claim, is read again by the next turn from the
+ones included, reach `documents_per_turn`, so a mirrored list read again counts
+against none of them, as by put. A turn that sends batches stops listing and
+fetching 180 seconds before a turn of puts would, or halfway through its reading
+time in a turn too short for that, so the batch its deadline cuts lands before
+the 30 seconds kept for the last commit when it is answered at its first try;
+the absence check after a completed listing gets that time back, and a turn that
+binds a revision of the spec, which lists nothing, keeps it. A reader failure
+that ends the turn sends the batch before the last commit, except when the
+reader must be connected again or the upstream revoked its access, whose last
+commit retires every copy. What a batch held when a turn ended without sending
+it, as at a lost claim, is read again by the next turn from the
 checkpoint. A batch carries an `Idempotency-Key` made from the claim and the
 batch's number, and is given 180 seconds to answer. A batch whose answer was
 lost goes out again once under the same key, and while Loom still runs the first

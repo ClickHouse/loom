@@ -1087,8 +1087,8 @@ half its reading time when that is less, so the batch its deadline cuts lands be
 last commit's 30 s when it is answered at its first try; the absence check after a
 completed listing reads until those 30 s. A reader failure that ends the turn sends the
 queue too, except `reconnect_required` and `access_revoked`, whose last commit retires
-every copy of the source. A call's key is the first 32 hex digits of the SHA-256 of the
-claim and the call's number in the turn, so a key names no claim. The service waits
+every copy of the source. A call's key is the first 32 hex digits of the claim's SHA-256
+and the call's number in the turn, so a key names no claim. The service waits
 180 s for a batch's answer, the op's own bound. A call whose connection failed goes
 again once under its key, and one answered `IDEMPOTENT_IN_PROGRESS` while its first copy
 still runs asks again at doubling waits for 180 s in all. A call refused whole with 413
@@ -1099,7 +1099,7 @@ one with `retry_after_s` is waited for once, and a second such wait, or one that
 end after the turn stops reading, ends the turn as a rate limit does. A 404 for the op
 sends the queue, and the rest of the turn, by `put`, none past the turn's deadline. A
 batch of up to 500 uploads spends one token of the `source.worker.write` bucket, as one
-`put` does; the queue is sent before each page's commit.
+`put` does.
 
 **Throughput.** The default `source.worker.write` bucket admits a namespace 0.5 calls a
 second after a burst of 40, 1,800 calls an hour. 100,000 documents in `put_batch` calls
@@ -1129,8 +1129,8 @@ The worker asks for the ids of each listing page before it decides what to uploa
 what to report removed, so a turn's `stored` calls follow what it lists: one for every
 500 ids of a page it reads. A turn uploads up to `documents_per_turn` documents, 500 for
 the service and 40 beside an account host, and the page its bound cuts is listed again
-by the next turn, so a first import of N documents, in pages of up to 500 ids, takes
-about N divided by the smaller of a page and that bound calls. It pages every copy once,
+by the next turn, so a first import of N documents, in pages of up to 500 ids, makes
+about N / min(page size, `documents_per_turn`) `stored` calls. It pages every copy once,
 in the turn that ends a full listing of a `listed` source, to find the copies the
 listing no longer names. That read stops 30 seconds before the claim ends: the turn then
 ends `partial` and reports no copy absent, so its last commit lands inside the claim. An
@@ -1251,9 +1251,9 @@ counts.
   listing that completes without a held put of the document, because the document left
   the upstream or its upstream text is the stored copy's again; and, for every entry,
   a turn that ends `revoked`. `too_large`, `over_cap` and `over_budget` change nothing.
-- **The mark and the sweep.** A full listing spans turns of 40 uploads, so no turn id
-  says which entries a listing saw. A held put of a turn that lists everything marks
-  its entry (`listed`), and a held put never clears a mark. The commit that records a
+- **The mark and the sweep.** A full listing spans turns of `documents_per_turn`
+  uploads, so no turn id says which entries a listing saw. A held put of a turn that
+  lists everything marks its entry (`listed`), and a held put never clears a mark. The commit that records a
   completed full listing keeps the marked entries and clears their marks. A turn that
   ends `partial` or with an error sweeps nothing, so an entry marked by a listing that
   did not complete survives one completed listing more. A full listing that sends no

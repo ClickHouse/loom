@@ -866,7 +866,8 @@ A turn, in order:
    the source is due again at once and the next turn goes on from the cursor. Time that
    ends once the listing's last page is committed cuts no page: the listing is complete,
    and only the absence check that follows it is cut. That check sends no batch, so it
-   reads until the last commit's 30 seconds in every turn.
+   reads until the last commit's 30 seconds in every turn, and so does the
+   qualification of a turn that binds a revision of the spec, which lists nothing.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the
