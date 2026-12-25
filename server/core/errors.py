@@ -2056,7 +2056,9 @@ class ErasureRunningError(LoomServerError):
     `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
     sampled item's namespace or of the person who drew the items is unfinished or
     finished after the request began, when the action would pin an item again or mark it
-    drifted: that row copies the item row the erasure may have taken."""
+    drifted: that row copies the item row the erasure may have taken. A content shard's
+    writer answers it while its namespace's directory row is `dropping`
+    (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

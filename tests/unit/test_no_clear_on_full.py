@@ -125,6 +125,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
     "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
+    "server/core/ch.py::_content_shards": "code-keyed: one client per content shard database the deployment registers",
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
     "server/core/errors.py::_logged_at": _CODE_KEYED,

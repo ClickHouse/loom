@@ -3020,6 +3020,73 @@ class AnalystCHClient(CHClient):
                 raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
 
 
+_SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
+
+
+class ContentShardClient(CHClient):
+    """The client of one content shard: its database on a member of its warehouse,
+    `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
+    Loom's settings, guards, query tags and quota key (docs/architecture/content-directory.md)."""
+
+    def __init__(self, host: str, port: int, database: str) -> None:
+        super().__init__()
+        secure = bool(settings.ch_secure) if settings.ch_secure is not None else port == 8443
+        self._shard_connection = {
+            **connection_kwargs(database=database),
+            "host": host,
+            "port": port,
+            "secure": secure,
+        }
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: a shard's tables are the content set's, not Loom's.
+        limit = int(settings.ch_pool_maxsize)
+        client = await _make_driver(self._shard_connection, connector_limit=limit)
+        await _turn_off_unsafe_condition_cache(client)
+        self._client = client
+        self._connection_config = self._shard_connection
+        self._disconnecting = False
+
+    async def connect_once(self) -> None:
+        """Connect unless connected; a failed connect answers 503, and so does every caller
+        queued behind it."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_SHARD_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_SHARD_UNREACHABLE) from e
+
+
+_content_shards: dict[tuple[str, int, str], ContentShardClient] = {}
+
+
+async def content_shard_client(host: str, port: int, database: str) -> ContentShardClient:
+    """The client of `database` on the member at `host:port`, connected on first use."""
+    key = (host, port, database)
+    client = _content_shards.get(key)
+    if client is None:
+        client = _content_shards[key] = ContentShardClient(host, port, database)
+    if not client.connected:
+        await client.connect_once()
+    return client
+
+
+async def disconnect_content_shard_clients() -> None:
+    """Close every content shard client at shutdown."""
+    clients = list(_content_shards.values())
+    _content_shards.clear()
+    for client in clients:
+        if client.connected:
+            await client.disconnect()
+
+
 def describe_cache_clear() -> None:
     """Forget every cached column type. A test hook: nothing in the server
     calls it, so a column added under a running process reaches that table's

@@ -40,7 +40,7 @@ import sys
 import time
 import typing
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -53,7 +53,13 @@ from server.core.hashing import sha256_value
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
-from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
+from tests.integration import (
+    _content_shards,
+    _in_process,
+    _knowledge_reports,
+    _linked_items,
+    _live_targets,
+)
 from tests.integration import test_proposal_checks_requirement as memory_suites
 from tests.integration._answer_fixtures import (
     finished_answer,
@@ -25934,3 +25940,181 @@ def test_answer_set_audience_reads_no_mirror_or_private_collection(
     ), out
     leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in plain.text]
     assert not leaked, f"the answer for {audience} names {leaked}"
+
+
+# -- the content directory -----------------------------------------------------------------
+# Under the Postgres authority, content shards of the test's own, registered in the cell's
+# Postgres (tests/integration/_content_shards.py): every content namespace gets ids no
+# other org's or cell's namespace holds, and no org resolves or reads another's. Under
+# ClickHouse-only the server's ClickHouse holds no content shard table.
+
+
+@pytest.fixture
+async def content_shards(ch_client: Any) -> AsyncIterator[_content_shards.Shards | None]:
+    from server.core import pg
+    from server.settings import settings
+
+    if not pg.enabled():
+        placed = ch_client.query("SELECT count() FROM system.tables WHERE name = 'placement'")
+        assert placed.result_rows[0][0] == 0, "a ClickHouse-only run made a content shard table"
+        yield None
+        return
+    async with _content_shards.shards(settings.pg_dsn) as found:
+        yield found
+
+
+async def _content_place(org: str, namespace: str, shard: int | None = None) -> Any:
+    from server.core import content_directory, content_placement
+
+    async with content_directory.writing() as w:
+        made = await content_directory.place(w, org, [namespace], shard=shard)
+    await content_placement.insert_placement(made)
+    return made[0]
+
+
+def _no_ids(answer: Any, *ids: int) -> None:
+    """No coverage entry or name of `answer` carries a shard, a database or an id."""
+    coverage = answer.coverage()
+    text = json.dumps(coverage.model_dump() if coverage else {}) + json.dumps(answer.left_out)
+    for value in ids:
+        assert str(value) not in text, value
+
+
+async def test_content_namespaces_of_two_orgs_never_resolve_across(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """Two orgs with the same namespace names on one pooled shard get distinct ids, and
+    each resolves and reads only its own; the dedicated shard of a third org takes neither;
+    a deleted org's id-only `dropped` rows are left out of every read and `place` refuses
+    their ids."""
+    if content_shards is None:
+        return
+    from server.core import content_directory, content_placement
+    from server.core.content_directory import ShardRefused
+
+    a, b = unique_org("leak-content-a"), unique_org("leak-content-b")
+    shard = content_shards.pooled[0]
+    placed = {
+        (org, ns): await _content_place(org, ns, shard)
+        for org in (a, b)
+        for ns in ("team", "notes")
+    }
+    pairs = {(e.org_id, e.ns_id) for e in placed.values()}
+    assert len(pairs) == 4 and len({e.ns_id for e in placed.values()}) == 4
+    for e in placed.values():
+        assert e.shard_ids() == (shard,), "placed on another org's shard"
+    with pytest.raises(ShardRefused, match="dedicated to another org"):
+        await _content_place(a, "elsewhere", content_shards.dedicated)
+    for org, other in ((a, b), (b, a)):
+        served = await content_placement.served(org, ["team", "notes"])
+        mine = {(e.org_id, e.ns_id) for e in served.placed.values()}
+        assert mine == {(placed[org, n].org_id, placed[org, n].ns_id) for n in ("team", "notes")}
+        theirs = [placed[other, n] for n in ("team", "notes")]
+        client = await content_placement.client(shard)
+        assert not await content_placement.rows(
+            client, placed[org, "team"].org_id, [e.ns_id for e in theirs]
+        )
+        _no_ids(served, *(i for e in theirs for i in (e.org_id, e.ns_id)))
+    # A name the org never created resolves to nothing, whoever else holds it.
+    assert (
+        dict((await content_directory.resolve(unique_org("leak-content-c"), ["team"])).placed) == {}
+    )
+    # Org A deleted: its rows on the shard are `dropped`, ids only.
+    client = await content_placement.client(shard)
+    gone = [
+        content_placement.Placed(e.org_id, e.ns_id, e.generation + 1, "dropped", 0, "", "")
+        for (org, _), e in placed.items()
+        if org == a
+    ]
+    await content_placement.insert(client, gone)
+    content_directory.clear()
+    with pytest.raises(Exception, match="moved during the read") as refused:
+        await content_placement.served(a, ["team"])
+    assert getattr(refused.value, "status_code", 0) == 503
+    served_b = await content_placement.served(b, ["team", "notes"])
+    assert set(served_b.placed) == {"team", "notes"}
+    # `place` refuses their ids: the shard still holds each of them.
+    for row in gone:
+        assert await content_placement.held(client, row.org_id, [row.ns_id])
+        assert await content_placement.held(client, 0, [row.ns_id])
+
+
+async def test_content_ids_from_two_cells_or_a_rewound_sequence_never_meet(
+    content_shards: _content_shards.Shards | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two orgs placed from two cells with the same sequence values on one pooled shard get
+    distinct ids and read only their own; a sequence rewound below ids a shard holds has
+    its ids refused, so no org reads another's rows."""
+    if content_shards is None:
+        return
+    from server.core import content_placement
+    from server.core.content_directory import ShardRefused
+    from server.settings import settings
+
+    async def sequences() -> list[Any]:
+        return list(
+            await content_shards.fetch(
+                "SELECT last_value, is_called FROM loom.content_org_ids UNION ALL "
+                "SELECT last_value, is_called FROM loom.content_ns_ids"
+            )
+        )
+
+    async def rewind(values: list[Any]) -> None:
+        for name, row in zip(("loom.content_org_ids", "loom.content_ns_ids"), values, strict=True):
+            await content_shards.fetch("SELECT setval($1::regclass, $2, $3)", name, row[0], row[1])
+
+    shard = content_shards.pooled[1]
+    start = await sequences()
+    monkeypatch.setattr(settings, "cell_number", 1)
+    one = await _content_place(unique_org("leak-cell-1"), "team", shard)
+    await rewind(start)
+    monkeypatch.setattr(settings, "cell_number", 2)
+    two = await _content_place(unique_org("leak-cell-2"), "team", shard)
+    low = (1 << 48) - 1
+    assert (one.org_id & low, one.ns_id & low) == (two.org_id & low, two.ns_id & low)
+    assert one.org_id != two.org_id and one.ns_id != two.ns_id
+    for mine, theirs in ((one, two), (two, one)):
+        served = await content_placement.served(mine.org, ["team"])
+        assert (served.placed["team"].org_id, served.placed["team"].ns_id) == (
+            mine.org_id,
+            mine.ns_id,
+        )
+        client = await content_placement.client(shard)
+        assert not await content_placement.rows(client, mine.org_id, [theirs.ns_id])
+    # This cell's sequences rewound below what the shard holds.
+    after = await sequences()
+    try:
+        await rewind(start)
+        rewound = unique_org("leak-rewound")
+        with pytest.raises(ShardRefused):
+            await _content_place(rewound, "team", shard)
+    finally:
+        await rewind(after)
+    assert not await content_shards.fetch(
+        "SELECT 1 FROM loom.content_namespaces WHERE org = $1", rewound
+    )
+
+
+async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
+    content_shards: _content_shards.Shards | None,
+) -> None:
+    """A move's or a restore's target shard whose `placement` holds the namespace's ids
+    under another org or another cell is refused, and so is another org's dedicated
+    shard."""
+    if content_shards is None:
+        return
+    from server.core import content_placement
+    from server.core.content_directory import ShardRefused
+
+    entry = await _content_place(unique_org("leak-move"), "team", content_shards.pooled[0])
+    target = content_shards.pooled[1]
+    client = await content_placement.client(target)
+    for org, cell in (("someone-else", 0), (entry.org, 9)):
+        foreign = content_placement.Placed(
+            entry.org_id, entry.ns_id, 5, "active", cell, org, entry.namespace
+        )
+        await content_placement.insert(client, [foreign])
+        with pytest.raises(ShardRefused):
+            await content_placement.check_target_shard(target, entry)
+    with pytest.raises(ShardRefused, match="dedicated to another org"):
+        await content_placement.check_target_shard(content_shards.dedicated, entry)

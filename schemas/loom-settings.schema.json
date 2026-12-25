@@ -634,6 +634,13 @@
           "type": "string",
           "description": "This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, \"\" = not a cell; set, the process serves only while its cell's rows accept it (docs/architecture/cells.md)."
         },
+        "cell_number": {
+          "default": 0,
+          "maximum": 32767,
+          "minimum": 0,
+          "type": "integer",
+          "description": "This cell's number in the fleet (0 to 32767), unique among the fleet's cells: the high bits of every content org and namespace id the cell issues under the Postgres authority, so no two cells issue one id (docs/architecture/content-directory.md). An org moved to another cell keeps its ids. 0 suits a deployment of one cell."
+        },
         "cell_probe_port": {
           "default": 0,
           "maximum": 65535,

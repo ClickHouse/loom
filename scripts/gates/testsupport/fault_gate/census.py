@@ -449,7 +449,11 @@ def _module(root: Path, path: Path) -> str:
 
 
 def _domain(module: str) -> str:
-    """The package of server/ a module belongs to, such as server.knowledge."""
+    """The package of server/ a module belongs to, such as server.knowledge. A module of
+    server/core, which every domain imports, is a domain of its own: the content directory
+    and the core modules that read a shard sit there beside the client and the leases."""
+    if module.startswith("server.core."):
+        return module
     return ".".join(module.split(".")[:2])
 
 
