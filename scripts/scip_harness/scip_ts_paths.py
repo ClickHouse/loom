@@ -564,13 +564,20 @@ def paths_for(
 
 
 def _config_text(path: Path) -> str:
-    """A tsconfig as the project wrote it: the backup of one this script
-    has patched, by its own name or, for a link, by that of the file it
-    leads to, else the file itself."""
-    for config in (path, Path(os.path.realpath(path))):
-        if (backup := _backup(config)).is_file():
-            return backup.read_text(encoding="utf-8")
+    """A tsconfig as the project wrote it: the backup of one this script has
+    patched, else the file itself, followed link by link, as the file a link or
+    a backed-up link leads to can be patched too."""
+    for _ in range(_LINKS_FOLLOWED):
+        if os.path.lexists(backup := _backup(path)):
+            path = backup
+        if not path.is_symlink():
+            break
+        path = Path(os.path.realpath(path.parent), os.readlink(path))
     return path.read_text(encoding="utf-8")
+
+
+# links in a row a path resolves through at most, as on Linux; a loop reads as an error
+_LINKS_FOLLOWED = 40
 
 
 def _backup(tsconfig: Path) -> Path:
@@ -863,7 +870,8 @@ def _patch(
         return False
     if existing and base_url is None:
         existing = _rebased(existing, existing_dir, cfg_dir)
-    co = cfg.setdefault("compilerOptions", {})
+    if (co := cfg.get("compilerOptions")) is None:  # absent, or null, which tsc reads so
+        co = cfg["compilerOptions"] = {}
     # the aliases already in effect win; the baseUrl in effect stays
     co["paths"] = {**paths, **(existing or {})}
     rel = os.path.relpath(tsconfig, root).replace(os.sep, "/")

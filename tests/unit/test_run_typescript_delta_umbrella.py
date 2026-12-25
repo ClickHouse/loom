@@ -1923,6 +1923,44 @@ def test_umbrella_member_named_by_its_config_file_gets_the_paths(tmp_path: Path)
     assert _git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
 
 
+def test_a_paths_rewrite_that_stops_partway_is_undone(tmp_path: Path) -> None:
+    """The rewrite patches `packages/app/tsconfig.json`, a link, and then stops at
+    `packages/lib/tsconfig.json`, whose `compilerOptions` is no object. The run fails, and
+    the checkout is as it was: the link is a link again, with no backup beside it."""
+    repo = tmp_path / "repo"
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/package.json": json.dumps(
+            {"name": "@x/app", "exports": {".": "./dist/index.js"}}
+        ),
+        "packages/app/tsconfig.src.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": json.dumps(
+            {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+        ),
+        "packages/lib/tsconfig.json": json.dumps({"compilerOptions": "strict"}),
+        "packages/lib/src/index.ts": 'import type {} from "@x/app";\nexport const b = 1;\n',
+        "packages/app/src/index.ts": "export {};\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    (repo / "packages/app/tsconfig.json").symlink_to("tsconfig.src.json")
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, _log = _run_status(tmp_path, repo, "--full", head)
+    assert proc.returncode != 0
+    assert "packages/app/tsconfig.json: +1 paths" in proc.stderr
+    assert (repo / "packages/app/tsconfig.json").is_symlink()
+    assert _git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all") == ""
+
+
 def test_umbrella_member_without_a_tsconfig_gets_the_paths_in_its_generated_one(
     tmp_path: Path,
 ) -> None:

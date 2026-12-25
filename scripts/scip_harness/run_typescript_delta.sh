@@ -161,13 +161,13 @@ config_not_loaded() {
 
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
-# files are restored on exit.
+# files are restored on exit, a rewrite that stops partway included.
 paths_rewrite() {
   local args=("$CHECKOUT") cfg
   for cfg in "$@"; do args+=(--config "$cfg"); done
-  "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
   # shellcheck disable=SC2016 # $PYTHON and $HARNESS_DIR expand when the exit hook runs
   on_exit '"$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" '"$(printf '%q ' "${args[@]}")"'--restore >/dev/null 2>&1'
+  "$PYTHON" "$HARNESS_DIR/scip_ts_paths.py" "${args[@]}" >&2
 }
 
 # plan_field VAR WHAT: the next NUL-terminated field of the plan, read from this

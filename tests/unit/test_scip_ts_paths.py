@@ -322,6 +322,49 @@ def test_a_linked_tsconfig_and_the_file_it_leads_to_are_each_patched_from_the_pr
     assert results == [(entries, entries)] * 2
 
 
+@pytest.mark.parametrize("link", ["web", "web-by-another"])
+def test_a_config_that_extends_a_patched_link_reads_what_the_project_wrote(
+    tmp_path: Path, link: str
+) -> None:
+    """`web/tsconfig.json` is a link to `configs/web.json`, itself or through
+    `configs/link.json`, and `app/deep/tsconfig.json` extends it. In whichever order the
+    three are patched, app's entry for `@acme/shared` leads to the package from app's own
+    directory, not to a path written for the file the link leads to."""
+    results = []
+    for order in (1, -1):
+        root = tmp_path / f"order{order}"
+        root.mkdir()
+        _workspace(root)
+        web, target = root / "web" / "tsconfig.json", root / "configs" / "web.json"
+        target.parent.mkdir()
+        web.rename(target)
+        if link == "web":
+            web.symlink_to("../configs/web.json")
+        else:
+            (root / "configs" / "link.json").symlink_to("web.json")
+            web.symlink_to("../configs/link.json")
+        app = root / "app" / "deep" / "tsconfig.json"
+        app.parent.mkdir(parents=True)
+        app.write_text(json.dumps({"extends": "../../web/tsconfig.json"}))
+        selected = ["web/tsconfig.json", "configs/web.json", "app/deep/tsconfig.json"][::order]
+        flags = [arg for rel in selected for arg in ("--config", rel)]
+        assert "patched 3 tsconfig(s)" in _run(root, *flags)
+        results.append(_options(app)["paths"])
+        assert "restored 3 tsconfig(s)" in _run(root, *flags, "--restore")
+        assert web.is_symlink() and not list(root.rglob("*.scip-bak"))
+    assert results == [{"@acme/shared": ["../../packages/shared/src/index.ts"]}] * 2
+
+
+def test_a_tsconfig_whose_compiler_options_are_null_is_patched(tmp_path: Path) -> None:
+    """The compiler reads a null `compilerOptions` as one that is absent."""
+    _workspace(tmp_path)
+    tsconfig = tmp_path / "web" / "tsconfig.json"
+    tsconfig.write_text('{"compilerOptions": null}')
+
+    assert "patched 1 tsconfig(s)" in _run(tmp_path)
+    assert _options(tsconfig)["paths"] == {"@acme/shared": ["../packages/shared/src/index.ts"]}
+
+
 def test_restore_keeps_the_mode_of_a_tsconfig(tmp_path: Path) -> None:
     _workspace(tmp_path)
     tsconfig = tmp_path / "web" / "tsconfig.json"
