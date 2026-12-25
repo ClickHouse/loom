@@ -104,20 +104,25 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
     input = w.input
     cfg = await cfg_task
     await _lift_before_insert(w, ch)
+    failed = False
     try:
-        await _land_plain_clickhouse(w, ch, high=False, verdict="pending")
-    finally:
-        if w.inserted:
-            try:
+        try:
+            await _land_plain_clickhouse(w, ch, high=False, verdict="pending")
+        finally:
+            if w.inserted:
                 await finish_followups(_first_write_tail(w, ch, cfg), name="memory.set.post_insert")
-            finally:  # the row is stored, whatever failed after its insert
-                after_write.schedule(
-                    judge_after_answer(w, ch, cfg_task, embedder),
-                    name=VERDICT_STEP,
-                    # a graph walk waits for it, since it can retire or flag a peer
-                    scope=(input.org, input.namespace),
-                    cancel_at_drain=True,
-                )
+    except Exception:
+        failed = True
+        raise
+    finally:
+        if w.inserted:  # the row is stored, whatever failed after its insert
+            after_write.schedule(
+                judge_after_answer(w, ch, cfg_task, embedder, counted=failed),
+                name=VERDICT_STEP,
+                # a graph walk waits for it, since it can retire or flag a peer
+                scope=(input.org, input.namespace),
+                cancel_at_drain=True,
+            )
     return MemorySetOutput(
         retyped_from=w.retyped_from,
         version=w.version,
@@ -152,9 +157,12 @@ async def _first_write_tail(w: _SetWrite, ch: Any, cfg: Any) -> None:
     await _relations_and_follow(w, ch)
 
 
-async def judge_after_answer(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any) -> None:
+async def judge_after_answer(
+    w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any, *, counted: bool
+) -> None:
     """Embed the row `insert_then_judge` answered for, write its search document, then reach
-    its verdict and land it (the module docstring); the write's outcome is counted here."""
+    its verdict and land it (the module docstring). The write's outcome is counted here,
+    unless its request failed after the insert and counted it (`counted`)."""
     input = w.input
     outcome = "created"
     owed = True  # the row's search document, until it is written or owed no more
@@ -200,7 +208,8 @@ async def judge_after_answer(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any
         )
         if owed:
             await embed_queue.queue_written([w.memory_row], ch=ch)
-        count_write(outcome)
+        if not counted:
+            count_write(outcome)
 
 
 async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:

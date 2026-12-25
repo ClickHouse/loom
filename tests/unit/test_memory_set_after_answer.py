@@ -373,9 +373,12 @@ async def test_a_row_does_not_retire_the_peer_that_retired_it(monkeypatch, late:
 @pytest.mark.asyncio
 async def test_a_failure_after_the_insert_still_judges_the_stored_row(monkeypatch) -> None:
     """A step before the answer that fails after the row's insert fails the call, and the
-    stored row still gets its search document and its check."""
+    stored row still gets its search document and its check. The write is counted once, as
+    the failed request."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     _heads(monkeypatch, ch)
+    outcomes = _counted(monkeypatch)
+    monkeypatch.setattr(write_mod, "count_write", outcomes.append)
 
     async def fails(*_: Any, **__: Any) -> None:
         raise RuntimeError("the supersession failed")
@@ -386,6 +389,7 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(monkeypatc
     await _steps_ran()
     assert _tables(ch) == ["loom.memory", "loom.memory_embeddings"]
     assert len(calls.check) == 1
+    assert outcomes == ["error"]
 
 
 @pytest.mark.asyncio
