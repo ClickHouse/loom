@@ -74,8 +74,8 @@ describe("rungChoice and rungsUpTo", () => {
 });
 
 describe("linkPatternLine and qualificationLine", () => {
-  // Fails when a failed check hides the reason and its fixture, or a pattern never checked
-  // reads as proven.
+  // Fails when a failed check hides the reason and its fixture, or a check sent without
+  // its reason (a failed one, to a reader who is no admin) reads as proven or as not run.
   it("words a link pattern's check", () => {
     const at = "2026-12-01T09:30:00Z";
     expect(
@@ -91,7 +91,7 @@ describe("linkPatternLine and qualificationLine", () => {
     ).toBe("Failed: link_pattern:no_match (fixture e0/page-2.json)");
     expect(
       linkPatternLine({ pattern: "https://wiki.example.com/p/{id}", proven: false, proven_at: null, reason: "" }),
-    ).toBe("Declared, not proven yet");
+    ).toBe("Declared, not proven");
   });
 
   it("words the last report, or its absence", () => {

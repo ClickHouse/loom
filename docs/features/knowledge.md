@@ -2252,7 +2252,7 @@ not be read and the cards answer without a description or tags, and `hits` when 
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
 
-### A source's contract and Qualify
+### The Contract section and Qualify
 
 A namespace admin reads a source's contract in the dashboard, in the Contract section of
 its row details under Library → Sources. The section shows:
@@ -2261,7 +2261,7 @@ its row details under Library → Sources. The section shows:
   with the reason the qualification harness gave, and the words it does not claim under
   **Not claimed (n)**;
 - the link pattern the spec declares, with its fixture check (`Proven <time>`,
-  `Failed: <rule and fixture>` or `Declared, not proven yet`);
+  `Failed: <rule and fixture>` or `Declared, not proven`);
 - the terms Loom keeps copies under and the credential mode;
 - each data set's mode, its capability ceiling, its terms ceiling and the admin's choice;
 - the deletion action and the last qualification.

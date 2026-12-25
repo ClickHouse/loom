@@ -3,7 +3,7 @@ import type { ContractView, RungView } from "../api/catalog";
 import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
-import { progressText, sourceColumns } from "./sourceColumns";
+import { contractColumns, progressText, sourceColumns } from "./sourceColumns";
 import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
@@ -108,7 +108,8 @@ describe("a source's list columns", () => {
   });
 
   // Fails when the row's words or link pattern read otherwise than the catalogue card and
-  // the Contract section print them, or a contract that claims nothing adds a column.
+  // the Contract section print them, a contract that claims no word adds Words, or one
+  // that declares a pattern but claims no word drops Link pattern.
   it("add the contract's words and link pattern after Mode, as the card words them", () => {
     const at = "2026-12-01T09:30:00Z";
     const words = {
@@ -144,6 +145,8 @@ describe("a source's list columns", () => {
       text: linkPatternLine(link_pattern),
     });
     expect(sourceColumns({ ...SOURCE, contract: contract("index") }).map((c) => c.key)).not.toContain("words");
+    const patternOnly = contractColumns({ ...contract("index"), link_pattern });
+    expect(patternOnly.map((c) => c.key)).toEqual(["link_pattern"]);
   });
 
   // Fails when a running backfill of a source's profile shows no progress while the server

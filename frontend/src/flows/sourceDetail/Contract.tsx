@@ -191,7 +191,13 @@ export function Contract({
             onChanged={onChanged}
           />
           {contract.deletion_lag_action && (
-            <DeletionAction scope={scope} name={name} action={contract.deletion_lag_action} onChanged={onChanged} />
+            <DeletionAction
+              key={contract.deletion_lag_action}
+              scope={scope}
+              name={name}
+              action={contract.deletion_lag_action}
+              onChanged={onChanged}
+            />
           )}
           <Qualification
             contract={contract}

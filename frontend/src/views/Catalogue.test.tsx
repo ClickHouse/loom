@@ -7,7 +7,7 @@
 // pages are the server-written answers of catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CatalogCard, KnowledgeCatalogOutput } from "../api/catalog";
+import { CATALOG_FIELDS, type CatalogCard, type KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
@@ -34,6 +34,8 @@ const COMPOSITE: CatalogCard = fixture.composite;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
 const WAIT = { timeout: 5000 };
+// Every part of a card, the contract included: what each read of the tab names.
+const ALL = [...CATALOG_FIELDS];
 
 // Each call's answer in order; the last answers every later call. An applied move's update
 // is taken as sent.
@@ -92,7 +94,7 @@ describe("the Catalogue tab", () => {
     expect(screen.queryByRole("list", { name: "Lint findings" })).toBeNull();
     expect(screen.queryByText("p", { exact: true })).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit card…" })).toBeNull();
-    expect(sent()).toEqual([{ org: "acme", namespace: "eng", lint: false }]);
+    expect(sent()).toEqual([{ org: "acme", namespace: "eng", fields: ALL, lint: false }]);
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
@@ -107,7 +109,7 @@ describe("the Catalogue tab", () => {
     expect(within(card).getByRole("list", { name: "Lint findings" })).toHaveTextContent("missing_limits");
     expect(within(card).getByRole("button", { name: "Edit card…" })).toBeInTheDocument();
     expect(screen.getByText("p", { exact: true })).toBeInTheDocument();
-    expect(sent()).toEqual([{ org: "acme", namespace: "eng", lint: true }]);
+    expect(sent()).toEqual([{ org: "acme", namespace: "eng", fields: ALL, lint: true }]);
     expect(screen.queryByText(LINT_ABSENT)).toBeNull();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
@@ -207,8 +209,8 @@ describe("the Catalogue tab", () => {
     expect(await screen.findByText("More runbooks", {}, WAIT)).toBeInTheDocument();
     expect(screen.getAllByRole("region", { name: "runbooks" })).toHaveLength(1);
     expect(sent()).toEqual([
-      { org: "acme", namespace: "eng", lint: true },
-      { org: "acme", namespace: "eng", lint: true, cursor: "c2" },
+      { org: "acme", namespace: "eng", fields: ALL, lint: true },
+      { org: "acme", namespace: "eng", fields: ALL, lint: true, cursor: "c2" },
     ]);
     expect(screen.queryByText(CATALOGUE_CUT, { exact: false })).toBeNull();
   });

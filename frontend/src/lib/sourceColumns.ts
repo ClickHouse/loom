@@ -47,9 +47,9 @@ export function progressText(s: Pick<KnowledgeSource, "progress" | "derivation">
   return s.progress?.summary || derivationProgress(s.derivation) || ABSENT;
 }
 
-/** The contract's columns: how many of the words it claims are proven, each word's line
- *  as its catalogue card prints it in the tip, and its link pattern's check. None for a
- *  source whose entry carries no contract, or a contract that claims no word. */
+/** The contract's columns: Words when it claims a word (how many are proven, each word's
+ *  line as its catalogue card prints it in the tip), and Link pattern when it declares a
+ *  pattern (its fixture check). None for a source whose entry carries no contract. */
 export function contractColumns(contract: KnowledgeSource["contract"]): SourceColumn[] {
   if (!contract) return [];
   const lines = wordLines(contract.words);
@@ -67,7 +67,7 @@ export function contractColumns(contract: KnowledgeSource["contract"]): SourceCo
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
  *  server's row shows "—" where it sends no field. `admin`: the caller administers the
  *  namespace, which adds the Rate column the server answers to them alone. A contract
- *  that claims words adds their columns after Mode. */
+ *  adds its Words and Link pattern columns after Mode (`contractColumns`). */
 export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[] {
   // The sync state is shown only where the server answers it to this caller: an assigned
   // source's to every reader, any other source's details only to those it names.
