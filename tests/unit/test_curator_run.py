@@ -351,6 +351,14 @@ def _merge_head(member: dict[str, Any]) -> dict[str, Any]:
         ({"lock_mode": "no_delete"}, "is locked"),
         ({"lock_mode": "read_only"}, "is locked"),
         ({"source_class": "external"}, "is external"),
+        ({"protected": True}, "is protected"),
+        *[
+            ({"memory_type": kind}, f"has type {kind}")
+            for kind in ("requirement", "hypothesis", "experiment", "definition")
+        ],
+        ({"memory_type": "decision", "tags": ["set-aside:priority"]}, "was set aside"),
+        ({"tags": ["ordinary", "clean-up:taken"]}, "was already reviewed for cleanup"),
+        ({"tags": ["decision:maker:reviewer"]}, "names a decision maker"),
         ({"fact_scope": "branch"}, "has branch scope"),
         ({"fact_scope": "session"}, "has session scope"),
         ({"fact_scope": "person"}, "has person scope"),
@@ -408,12 +416,75 @@ async def test_a_saved_merge_identifies_a_source_that_became_ineligible(
     assert all(c.args[0] != "memory.consolidate_apply" for c in call.await_args_list)
 
 
+def test_merge_exclusions_match_the_server() -> None:
+    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
+    from server.memory.domain.record_kinds import RESERVED
+
+    assert review.JUDGED_ALONE == JUDGED_ALONE_TYPES
+    assert set(review.RESERVED_TAGS) == set(RESERVED)
+
+
+async def test_an_ordinary_captured_decision_can_still_merge() -> None:
+    source = {"memory_key": "chart", "memory_id": "a", "content_sha256": "a" * 64}
+    item = {"agent": "bot", "cluster": {"members": [source]}}
+    head = {**_merge_head(source), "memory_type": "decision", "tags": ["project:reports"]}
+    await review._check_merge_members(
+        SimpleNamespace(namespace="operations", call=AsyncMock(return_value=head)), item
+    )
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("changed", ["", "source_trace", "value", "key"])
+async def test_a_saved_summary_over_an_original_needs_inspection(apply: bool, changed: str) -> None:
+    source = {"memory_key": "chart", "memory_id": "a", "content_sha256": "a" * 64}
+    other = {"memory_key": "clip", "memory_id": "b", "content_sha256": "b" * 64}
+    text = "The latest chart includes the last ten minutes."
+    cluster = {
+        "canonical_key": "chart" if changed != "key" else "other",
+        "canonical_value": text,
+        "members": [other, source],
+    }
+    item = {"action": "merge", "agent": "bot", "cluster": cluster}
+    summary = {
+        **_merge_head(source),
+        "value": text,
+        "source_trace": "memory.consolidate",
+        "content_sha256": "c" * 64,
+    }
+    if changed in {"value", "source_trace"}:
+        summary[changed] = "another value"
+
+    async def reply(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        assert op == "memory.get"
+        if payload["memory_key"] == "chart":
+            return summary
+        # The other original may already be retired.
+        return _merge_head(other) if changed else {"found": False}
+
+    agent = SimpleNamespace(namespace="operations", call=reply)
+    with pytest.raises(ValueError) as error:
+        if apply:
+            await review._merge(agent, item)
+        else:
+            await review._check_merge_members(agent, item)
+    detail = str(error.value)
+    assert '"chart"' in detail
+    if changed:
+        assert "changed" in detail and "--weekly" in detail
+    else:
+        assert "summary" in detail and "Compare" in detail and "--weekly" not in detail
+
+
 @pytest.mark.parametrize("value", [{"topic": "tide tables"}, [{"topic": "tide tables"}]])
 @pytest.mark.parametrize("change", ["", "version", "memory_id", "content_sha256", "absent"])
 async def test_merge_compares_the_stored_hash_at_the_current_version(
     value: Any, change: str
 ) -> None:
-    member = {"memory_key": "chart", "memory_id": "a", "content_sha256": "a" * 64}
+    member = {
+        "memory_key": "chart",
+        "memory_id": "aabbccdd-1234-4521-9ace-000000000000",
+        "content_sha256": "a" * 64,
+    }
     head = {
         **_merge_head(member),
         "version": 7,
@@ -428,7 +499,12 @@ async def test_merge_compares_the_stored_hash_at_the_current_version(
         stored["version"] = 8
     elif change in ("memory_id", "content_sha256"):
         stored[change] = "c" * 64
-    sibling = {**member, "memory_key": "charts", "memory_id": "b", "version": 7}
+    sibling = {
+        **member,
+        "memory_key": "charts",
+        "memory_id": "aabbccdd-1234-4521-9ace-000000000001",
+        "version": 7,
+    }
     rows = [sibling] if change == "absent" else [sibling, stored]
     call = AsyncMock(side_effect=[head, {"entries": rows}])
     item = {"action": "merge", "cluster": {"members": [member]}, "agent": "bot"}
@@ -441,6 +517,34 @@ async def test_merge_compares_the_stored_hash_at_the_current_version(
     op, args = call.await_args_list[-1].args
     assert op == "memory.list" and args["include_duplicates"]
     assert args["prefix"] == "chart" and args["agent"] == "bot"
+    assert args["marker"] == "loom:aabbccdd1234.aaaaaaaa"
+
+
+@pytest.mark.parametrize("present", [False, True])
+async def test_merge_checks_a_structured_value_without_scanning_every_key_with_that_prefix(
+    present: bool,
+) -> None:
+    original = {
+        "memory_key": "chart",
+        "memory_id": "aabbccdd-1234-4521-9ace-000000000000",
+        "content_sha256": "a" * 64,
+    }
+    head = {**_merge_head(original), "version": 7, "value": {"topic": "tides"}}
+    other = {**original, "memory_id": "aabbccdd-1234-4521-9ace-000000000001", "version": 7}
+    rows = [other]
+    if present:
+        rows.append({**original, "version": 7})
+    page = {"entries": rows, "truncated": True, "rows_read": len(rows)}
+    call = AsyncMock(side_effect=[head, page])
+    agent = SimpleNamespace(call=call)
+    item = {"agent": "bot", "cluster": {"members": [original]}}
+    if present:
+        await review._check_merge_members(agent, item)
+    else:
+        with pytest.raises(ValueError, match='Could not verify "chart"'):
+            await review._check_merge_members(agent, item)
+    assert call.await_count == 2
+    assert call.await_args_list[1].args[1]["marker"] == "loom:aabbccdd1234.aaaaaaaa"
 
 
 @pytest.mark.parametrize(

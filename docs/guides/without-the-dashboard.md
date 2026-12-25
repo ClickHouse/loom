@@ -699,14 +699,21 @@ before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
 your role, review policy and required tests. No pass accepts a proposal on its own.
 
-A saved merge preview names any original whose text or ID changed, whose key is
-missing or whose current state blocks a merge. Check for a pin, a lock, an expiry,
-high sensitivity, an external source or a change in scope. The server checks the
-whole group on apply. If a source changed, run `--weekly` again and review the new
-group. If time ran out before a group, select just that group in the saved plan
-and retry with `--plan`. If a receipt says the summary was saved but originals
-remain, compare the summary with the active originals. The receipt lists the keys
-retired in that call.
+A saved merge preview names the first original it cannot verify. Check for an
+edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
+or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
+an experiment or a record with reserved tags also needs separate review.
+Examples include a decision with a named owner and a fact someone set aside. The server
+checks the whole group on apply. If a source changed, run `--weekly` again and
+review the new group. If time ran out before a group, select just that group in
+the saved plan and retry with `--plan`.
+
+A merge can save a summary under an original key before it retires all the other
+originals. If the preview finds that summary, compare it with the active originals.
+A receipt lists the keys retired in that call. To finish an interrupted merge,
+[submit the same reviewed cluster](#merge-chosen-near-duplicates) with
+`memory.consolidate_apply`. The server checks the saved summary and the remaining
+originals again.
 
 A recovery preview checks the saved version of each rejected or expiring memory.
 A changed version or an expiry set for a different reason shows as `check`.
