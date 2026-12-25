@@ -31,7 +31,7 @@ import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
-import { storedName, takenLine, type StoredName } from "../lib/memoryProtection";
+import { takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
 import { existedLine, isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
@@ -667,13 +667,14 @@ function TokenForm({
   const [newNs, setNewNs] = useState("");
   const [addingNs, setAddingNs] = useState(false);
   // Why the typed name is not created: a namespace is stored under it. "" once the name changes.
-  const [newNsTaken, setNewNsTaken] = useState("");
-  const newNsField = useRef<HTMLInputElement>(null);
+  const {
+    taken: newNsTaken,
+    setTaken: setNewNsTaken,
+    field: newNsField,
+    read: readNewNs,
+    forget: forgetNewNs,
+  } = useNameTaken();
   const newNsError = useId();
-  // The focus goes to the field the reason is on, where a screen reader says it.
-  useEffect(() => {
-    if (newNsTaken) newNsField.current?.focus();
-  }, [newNsTaken]);
   const touch = useMedia(COARSE_POINTER);
   const [loadFailed, setLoadFailed] = useState(false);
   // The last move of the search order, said to a screen reader (`moveTo`).
@@ -827,6 +828,8 @@ function TokenForm({
     setMoved("");
     setPickNote("");
     setNewNs("");
+    // The button that held the focus stays disabled over an empty field.
+    newNsField.current?.focus();
     toast(selectedNs.includes(ns) ? `${ns} already exists and is ticked` : `${ns} already exists: ticked it`, "info");
   };
 
@@ -842,7 +845,9 @@ function TokenForm({
     let read = true;
     try {
       const place = { org: identity.org, namespace: ns };
-      const stored = await storedName(place);
+      const stored = await readNewNs(place);
+      // The name was edited during the read: nobody waits for this create.
+      if (stored === "dropped") return;
       if (stored) {
         onStoredName(ns, stored);
         return;
@@ -859,6 +864,8 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
+      // As for a ticked name: the button stays disabled over an empty field.
+      newNsField.current?.focus();
       // A name registered since the read, or one the server refused to read and lets the caller
       // update: its settings were written, which stays until read.
       if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
@@ -1175,7 +1182,7 @@ function TokenForm({
                   value={newNs}
                   onChange={(value) => {
                     setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""));
-                    setNewNsTaken("");
+                    forgetNewNs();
                   }}
                   placeholder="A namespace of its own, e.g. nightly-bot"
                   {...fieldError(newNsError, newNsTaken)}

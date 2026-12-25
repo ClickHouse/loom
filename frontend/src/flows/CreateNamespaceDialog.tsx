@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -10,7 +10,7 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
-import { createNamespace, PROTECT_LATER, setsProtection, storedName, takenLine } from "../lib/memoryProtection";
+import { createNamespace, PROTECT_LATER, setsProtection, takenLine, useNameTaken } from "../lib/memoryProtection";
 import { existedLine, NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
@@ -52,12 +52,13 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Why the typed name is not created: a namespace is stored under it. "" once the name changes.
-  const [nameTaken, setNameTaken] = useState("");
-  const nameField = useRef<HTMLInputElement>(null);
-  // The focus goes to the field the reason is on, where a screen reader says it.
-  useEffect(() => {
-    if (nameTaken) nameField.current?.focus();
-  }, [nameTaken]);
+  const {
+    taken: nameTaken,
+    setTaken: setNameTaken,
+    field: nameField,
+    read: readName,
+    forget: forgetName,
+  } = useNameTaken();
 
   const reset = () => {
     setName("");
@@ -67,7 +68,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
     setProtect(true);
     setBusy(false);
     setError(null);
-    setNameTaken("");
+    forgetName();
   };
 
   // Namespaces are lowercase + kebab-case by convention; reject obviously
@@ -86,7 +87,9 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
     try {
       const place = { org: identity.org, namespace: trimmed };
       // A register of a stored name would write that namespace's settings.
-      const stored = await storedName(place);
+      const stored = await readName(place);
+      // The dialog was reset or the name edited during the read: nobody waits for this create.
+      if (stored === "dropped") return;
       if (stored) {
         setNameTaken(takenLine(trimmed, stored));
         setBusy(false);
@@ -147,7 +150,8 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
           value={name}
           onChange={(value) => {
             setName(value);
-            setNameTaken("");
+            // A read in flight is of the name as it was: its create ends, and the button is free.
+            if (forgetName()) setBusy(false);
           }}
           placeholder="my-team"
           autoFocus
@@ -156,7 +160,8 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
             (trimmed &&
               !nameValid &&
               "Use lowercase letters, digits, and dashes only. Start with a letter or digit.") ||
-              nameTaken,
+              // Said at once: Enter in the field leaves the focus where it is, on the field.
+              (nameTaken && <span role="alert">{nameTaken}</span>),
           )}
         />
         <TextField

@@ -458,6 +458,8 @@ describe("the token form", () => {
     await waitFor(() => expect(within(order).getAllByRole("listitem")).toHaveLength(3), WAIT);
     expect(within(order).getAllByRole("listitem")[2]).toHaveTextContent("nightly-bot");
     expect(screen.getByRole("status")).toHaveTextContent("");
+    // The button stays disabled over the emptied field, which takes the focus.
+    expect(screen.getByLabelText("New namespace name")).toHaveFocus();
     // The name was read first, and registered as no namespace was stored under it.
     expect(getNamespace).toHaveBeenCalledExactlyOnceWith({ org: ORG, namespace: "nightly-bot" });
     expect(registerNamespace).toHaveBeenCalledExactlyOnceWith(
@@ -470,11 +472,12 @@ describe("the token form", () => {
     vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("ns-b"));
     render(<Setup />);
     await createNamespaceNamed("ns-b");
-    expect(registerNamespace).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
     expect(toast).toHaveBeenCalledExactlyOnceWith("ns-b already exists: ticked it", "info");
     expect(registerNamespace).not.toHaveBeenCalled();
     expect(screen.getByLabelText("New namespace name")).toHaveValue("");
+    // The button stays disabled over the emptied field, which takes the focus.
+    expect(screen.getByLabelText("New namespace name")).toHaveFocus();
     // At the role the person holds there, as its checkbox ticks it: a created one is at admin.
     expect((await create()).namespaces).toEqual([{ namespace: "ns-b", role: "writer" }]);
   });
@@ -499,6 +502,17 @@ describe("the token form", () => {
     ]);
   });
 
+  it("only what you choose: a name that exists and is listed as a repository is ticked there", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("code-x"));
+    render(<Setup />);
+    await createNamespaceNamed("code-x");
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read org/x branch main" })).toBeChecked(), WAIT);
+    expect(toast).toHaveBeenCalledExactlyOnceWith("code-x already exists: ticked it", "info");
+    expect(registerNamespace).not.toHaveBeenCalled();
+    // Read-only, as its checkbox ticks it.
+    expect((await create()).namespaces).toEqual([{ namespace: "code-x", role: "viewer" }]);
+  });
+
   it.each([
     ["exists and is not listed", storedNs("elsewhere"), "elsewhere already exists. Choose another name."],
     [
@@ -512,7 +526,6 @@ describe("the token form", () => {
       vi.mocked(getNamespace).mockResolvedValueOnce(stored);
       render(<Setup />);
       await createNamespaceNamed(stored.namespace);
-      expect(registerNamespace).not.toHaveBeenCalled();
       const field = screen.getByLabelText("New namespace name");
       await waitFor(() => expect(field).toHaveAccessibleDescription(words), WAIT);
       expect(field).toHaveAttribute("aria-invalid", "true");
@@ -527,6 +540,36 @@ describe("the token form", () => {
       expect(field).not.toHaveAttribute("aria-invalid");
     },
   );
+
+  it.each([
+    ["a listed namespace", "ns-b", storedNs("ns-b")],
+    ["an unlisted namespace", "elsewhere", storedNs("elsewhere")],
+    ["no namespace", "nightly-bot", null],
+  ])("only what you choose: %s the read answers for a name edited since is dropped", async (_what, name, late) => {
+    let settle!: (answer: NamespaceInfo | null) => void;
+    vi.mocked(getNamespace).mockReturnValueOnce(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    render(<Setup />);
+    await createNamespaceNamed(name);
+    const field = screen.getByLabelText("New namespace name");
+    await userEvent.type(field, "-2");
+    // The form has acted on the answer once this resolves.
+    await act(async () => {
+      settle(late);
+      await new Promise((done) => setTimeout(done));
+    });
+    // Neither the old name's tick or reason, nor its register.
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(field).toHaveValue(`${name}-2`);
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    // The button is free for the name as it stands.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create namespace" })).toBeEnabled(), WAIT);
+  });
 
   it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
     const failure = new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
