@@ -686,8 +686,8 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
         next_cursor=next_cursor,
         decision_versions=list(decided.versions),
     )
-    output._row_cursor = lambda i: encode_bound_cursor(
-        cursor_scope, bound_time(listed[i].version), str(listed[i].version)
+    output._cursor_below = lambda version: encode_bound_cursor(
+        cursor_scope, bound_time(version), str(version)
     )
     return output
 
@@ -695,11 +695,13 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
 def history_resume(args: Mapping[str, Any], out: MemoryHistoryOutput, kept: int) -> NextCall | None:
     """The `memory.history` call that reads the rows below the last one a reply cut to its
     budget kept of `out`, whose first `kept` items in serve order are the decision's
-    versions and then the rows; None when the cut kept no row."""
-    rows = kept - len(out.decision_versions)
-    if out._row_cursor is None or rows < 1:
+    versions and then the rows. A cut that kept no row reads them from the newest, with no
+    versions, as every page with a cursor does; None when `out` lists no row."""
+    if out._cursor_below is None or not out.rows:
         return None
-    return NextCall(op="memory.history", arguments={**args, "cursor": out._row_cursor(rows - 1)})
+    rows = kept - len(out.decision_versions)
+    below = out.rows[rows - 1].version if rows > 0 else out.rows[0].version + 1
+    return NextCall(op="memory.history", arguments={**args, "cursor": out._cursor_below(below)})
 
 
 # When a timeline row happened: its stated start, else its write, except that a fact

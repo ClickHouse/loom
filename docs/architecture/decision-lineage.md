@@ -1054,8 +1054,11 @@ statement is withheld adds none.
 
 Past a reply budget the transport cuts the page's oldest rows first, then the decision's
 newest versions (`memory.history`'s reply shape), so a small budget keeps the versions
-over the rows. The cut's continuation and `next_cursor` read on below the last row kept
-(`curation.history_resume`, from each row's cursor); a cut that kept no row has neither.
+over the rows, and a first version too long alone is clipped in its `statement`. `limit`
+bounds the rows, not the versions. The cut's continuation and `next_cursor` read on below
+the last row kept (`curation.history_resume`); a cut that kept no row reads the rows from
+the newest, whose first is the decision's current text, since a page with a cursor lists
+no versions.
 
 ## Storage and rolling upgrades
 

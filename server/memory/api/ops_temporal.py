@@ -37,7 +37,7 @@ from server.memory.app.ops import (
 )
 from server.memory.app.recall import handle_memory_recall
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import TEXT_FIELDS, ReplyShape
 
 # ============================================================
 # Operation declarations
@@ -85,13 +85,15 @@ memory_history = Operation(
     required_role=Role.VIEWER,
     audit=False,
     # Past its budget the oldest rows are cut first, then a decision's newest versions:
-    # only the first page lists the versions. The continuation, and `next_cursor`, read on
-    # below the last row kept; a cut that kept no row has none.
+    # only the first page lists the versions, and a version too long alone is clipped in
+    # its statement. The continuation, and `next_cursor`, read on below the last row kept,
+    # or read the rows from the newest when the cut kept none. `limit` narrows the rows.
     reply_shape=ReplyShape(
         kind="items",
         paths=("decision_versions", "rows"),
         narrow=("limit",),
         resume=history_resume,
+        clip=(*TEXT_FIELDS, "statement"),
         resume_field=("next_cursor", "cursor"),
     ),
 )

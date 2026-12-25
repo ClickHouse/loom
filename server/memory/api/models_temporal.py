@@ -327,18 +327,19 @@ class MemoryHistoryOutput(AudienceEcho):
     rows: list[_MemoryHistoryRow]
     # Present while older revisions remain: send it back as `cursor`, with the same
     # identity, key, `since` and `until`. A page may hold fewer rows than `limit`. A
-    # reply cut to its budget sets it to read on below the last row it kept, or to null
-    # when it kept none.
+    # reply cut to its budget sets it to read on below the last row it kept, or, when it
+    # kept none, to read the rows from the newest.
     next_cursor: str | None = None
     # A decision's versions, oldest said first, on a first page (no `cursor`) with no
     # `since` or `until` that lists the decision's newest row; left out otherwise. Each
-    # names the `rows` versions that hold its text.
+    # names the `rows` versions that hold its text. `limit` bounds the rows, not these,
+    # and no later page lists them: a reply cut to its budget leaves out the newest first.
     decision_versions: list[DecisionVersionOut] = Field(
         default_factory=list, exclude_if=lambda versions: not versions
     )
-    # The cursor that reads on below row i, which a reply cut to its budget names in its
-    # continuation.
-    _row_cursor: Callable[[int], str] | None = PrivateAttr(default=None)
+    # The cursor that reads on below a version, which a reply cut to its budget names in
+    # its continuation.
+    _cursor_below: Callable[[int], str] | None = PrivateAttr(default=None)
 
 
 # ============================================================

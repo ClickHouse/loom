@@ -718,9 +718,9 @@ second of several recording files) and `link=`, each left out when unknown. A li
 
 `memory.history` of a decision key lists the key's memory versions in `rows`, newest first, as it does for any key. Its
 first page (no `cursor`) with no `since` or `until` also answers `decision_versions`: every version of the decision,
-oldest said first, ingest time breaking a tie. A version said before the current one but mined after it (a meeting mined after the chat that
-changed its decision) takes its place by said time and holds no memory version, since it was never the decision's
-text.
+oldest said first, ingest time breaking a tie. A version said before the current one but mined after it (a meeting
+mined after the chat that changed its decision) takes its place by said time and holds no memory version, since it was
+never the decision's text.
 
 | Field             | What it holds                                                                                                                                                                       |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -748,8 +748,10 @@ or whose writer the caller's history does not read answers none. A decision dele
 versions written since, whatever its earlier life left. A later page answers none, and so does a page of a period
 (`since` or `until`): the versions are ordered by said time, which a period of record time does not bound. A server a
 release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows are: each
-served statement is a `memory.sensitive_read`, on the page's rows or not. Past a reply budget the oldest `rows` are cut
-first, then the newest versions, and `next_cursor` reads on below the last row kept.
+served statement is a `memory.sensitive_read`, on the page's rows or not. `limit` bounds the `rows`, not the versions.
+Past a reply budget the oldest `rows` are cut first, then the newest versions, and a first version too long alone is
+clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
+cut kept none.
 
 When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
 history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the

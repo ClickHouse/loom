@@ -624,20 +624,13 @@ async def test_a_failed_facts_read_keeps_a_sources_address_and_chat_link(
     assert not any("decision_history" in n for n in noted)
 
 
-@pytest.mark.parametrize("period", [{}, {"since": T0}, {"until": T0}])
-async def test_only_a_first_page_of_the_whole_history_lists_versions(
-    monkeypatch: pytest.MonkeyPatch, period: dict[str, Any]
-) -> None:
-    """The versions are ordered by said time, which a period of record time does not bound:
-    a page with `since` or `until` lists none. Each row's cursor, which a reply cut to its
-    budget names, reads on below that row."""
+def _history_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads `memory.history` makes around the versions: two decision rows of the key,
+    no Postgres barrier, the case's guard and no audit."""
     import server.memory.store as memory_repo
     from server.core import pg
-    from server.memory.api.models_temporal import MemoryHistoryInput
     from server.memory.app import curation
     from server.memory.app.search import pg_validation
-
-    asked: list[str] = []
 
     async def list_history(*_a: Any, **_k: Any) -> list[HistoryVersion]:
         return [
@@ -650,10 +643,6 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
     async def guard(*_a: Any) -> HistoryGuard:
         return _guard()
 
-    async def versions(org: str, namespace: str, key: str, *_a: Any) -> Any:
-        asked.append(key)
-        return decision_history.NO_HISTORY
-
     async def no_audit(*_a: Any) -> None:
         return None
 
@@ -662,12 +651,59 @@ async def test_only_a_first_page_of_the_whole_history_lists_versions(
     monkeypatch.setattr(memory_repo, "list_history", list_history)
     monkeypatch.setattr(curation, "history_guard", guard)
     monkeypatch.setattr(curation, "_audit_high_history", no_audit)
+
+
+@pytest.mark.parametrize("period", [{}, {"since": T0}, {"until": T0}])
+async def test_only_a_first_page_of_the_whole_history_lists_versions(
+    monkeypatch: pytest.MonkeyPatch, period: dict[str, Any]
+) -> None:
+    """The versions are ordered by said time, which a period of record time does not bound:
+    a page with `since` or `until` lists none. The continuation of a reply cut to its budget
+    reads on below the last row it kept, or from the newest row when it kept only versions."""
+    from server.memory.api.models_temporal import DecisionVersionOut, MemoryHistoryInput
+    from server.memory.app import curation
+
+    asked: list[str] = []
+
+    async def versions(org: str, namespace: str, key: str, *_a: Any) -> Any:
+        asked.append(key)
+        return decision_history.NO_HISTORY
+
+    _history_reads(monkeypatch)
     monkeypatch.setattr(decision_history, "versions", versions)
     asked_for = MemoryHistoryInput(
         org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY, **period
     )
     out = await curation.handle_memory_history(asked_for)
     assert asked == ([] if period else [KEY])
-    assert out._row_cursor is not None
-    below = asked_for.model_copy(update={"cursor": out._row_cursor(0)})
-    assert curation._history_below(below) == 300
+
+    def resumed_below(kept: int) -> int | None:
+        resume = curation.history_resume({}, out, kept)
+        assert resume is not None
+        return curation._history_below(asked_for.model_copy(update=resume.arguments))
+
+    assert resumed_below(1) == 300
+    out.decision_versions = [DecisionVersionOut(version_id="v1")]
+    assert resumed_below(1) == 301
+
+
+async def test_a_failed_refusal_probe_fails_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A statement no probe checked is never served: a failed refusal probe fails the
+    versions and the page, where a failed versions read leaves the rows served."""
+    from server.memory.api.models_temporal import MemoryHistoryInput
+    from server.memory.app import curation
+
+    _Reads(monkeypatch, [_record("v1", "Use the stream", said=T0, at=T0, status="active")], [])
+
+    async def probe_down(*_a: Any, **_k: Any) -> set[int]:
+        raise RuntimeError("refusals unavailable")
+
+    _history_reads(monkeypatch)
+    monkeypatch.setattr(past_time, "refused_texts", probe_down)
+    with pytest.raises(RuntimeError, match="refusals unavailable"):
+        await _versions()
+    asked_for = MemoryHistoryInput(
+        org="acme", namespace="team", agent=EXTRACTOR_AGENT, memory_key=KEY
+    )
+    with pytest.raises(RuntimeError, match="refusals unavailable"):
+        await curation.handle_memory_history(asked_for)
