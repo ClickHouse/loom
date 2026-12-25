@@ -603,7 +603,9 @@ What each of the three may change:
   through `namespace.guide_set` and `namespace.register_category` under the caller's
   writer role. It changes no extraction rule, no deployment setting and no stored memory
   or document, and it is on no assistant roster: the assistant drafts and explains, and
-  a person applies
+  a person applies. The undo an applied draft answers (`namespace.guide_set`, or
+  `namespace.remove_category` for a category) is the person's own call, and the removal
+  is on no assistant roster either
   ([applying drafts](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
 
 ### Asking again

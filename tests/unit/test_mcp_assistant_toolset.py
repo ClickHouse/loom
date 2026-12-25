@@ -333,6 +333,17 @@ def test_tune_apply_is_on_no_assistant_roster() -> None:
     assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
 
 
+def test_remove_category_is_on_no_assistant_roster() -> None:
+    """Fails when the op that removes a category joins the assistant's roster or a curated
+    one: a person asks for a removal, so the write is reached only by name, and never on
+    the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
 def test_findings_history_is_on_no_assistant_roster() -> None:
     """Fails when the stored counts join the assistant's roster or a curated one, or
     stop being callable by name: the assistant reads the live reports, and a table of 90

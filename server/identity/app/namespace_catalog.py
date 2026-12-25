@@ -1,6 +1,6 @@
 """A namespace's vocabulary: its de-facto taxonomy (tags and entities across
 its memories, cached per version and published for the dashboard) and its
-registered categories."""
+registered categories, each registered, listed, searched and removed here."""
 
 from __future__ import annotations
 
@@ -12,9 +12,12 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import BaseModel
+
 from server.core import label_scope, leases
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
 from server.core.versions import next_version
 from server.identity.api.models_namespace_catalog import (
@@ -22,6 +25,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceListCategoriesOutput,
     NamespaceRegisterCategoryInput,
     NamespaceRegisterCategoryOutput,
+    NamespaceRemoveCategoryInput,
+    NamespaceRemoveCategoryOutput,
     NamespaceSearchCategoriesInput,
     NamespaceSearchCategoriesOutput,
     NamespaceTaxonomyInput,
@@ -328,17 +333,17 @@ def _precondition(
     return None
 
 
-async def write_category(
+async def write_category[Answer: BaseModel](
     row: dict[str, Any],
     *,
     ch: Any,
-    check: Callable[[], Awaitable[NamespaceRegisterCategoryOutput | None]] | None = None,
-) -> NamespaceRegisterCategoryOutput | None:
+    check: Callable[[], Awaitable[Answer | None]] | None = None,
+) -> Answer | None:
     """Insert one `loom.categories` row under the deployment-wide claim on its name, with
     a version above the row it replaces. `check` runs first under the claim: what it
     returns, when not None, is answered and nothing is written. OverloadedError when
-    another registration of the name holds the claim past the wait; a lease store that
-    cannot answer raises and nothing is written."""
+    another write of the name holds the claim past the wait; a lease store that cannot
+    answer raises and nothing is written."""
     key = {"org": row["org"], "namespace": row["namespace"], "name": row["name"]}
     lease = "namespace-category:" + json.dumps(list(key.values()))
     # A write is at most two reads and one insert; the TTL is margin for a slow insert.
@@ -415,6 +420,63 @@ async def handle_namespace_register_category(
     return unwritten or NamespaceRegisterCategoryOutput(
         category_id=cat_id, embedded=embedded, written=True
     )
+
+
+async def handle_namespace_remove_category(
+    input: NamespaceRemoveCategoryInput,
+) -> NamespaceRemoveCategoryOutput:
+    """Remove the live category of a name while no live link points at it: one row with
+    `tombstoned_at` set and no description, summary or vector, under the name's claim.
+    The check runs before the claim and again under it. The link count is looked up
+    under, and the row carries, the id of the live row read: an imported category holds
+    another id than a register derives from its name. No memory and no link is written.
+
+    `memory.assign_category` and `memory.import` resolve a name to its live id and then
+    insert the link, with no claim on the name: a link inserted between the check under
+    the claim and the removal's insert stays stored and names a removed category."""
+    ch = get_client()
+    now = datetime.now(UTC).replace(tzinfo=None)
+    row: dict[str, Any] = {
+        "org": input.org,
+        "namespace": input.namespace,
+        "name": input.name,
+        "description": "",
+        "summary": "",
+        "embedding": [],
+        "embedding_model": "",
+        "embedding_dim": 0,
+        "created_at": now,
+        "tombstoned_at": now,
+    }
+
+    async def check() -> NamespaceRemoveCategoryOutput | None:
+        live = await _live_category(ch, input.org, input.namespace, input.name)
+        if live is None:
+            return NamespaceRemoveCategoryOutput(removed=False)
+        if hashlib.sha256(str(live["description"]).encode()).hexdigest() != input.if_match_sha256:
+            raise PreconditionFailedError(
+                f"category {quoted_name(input.name)} changed since it was read; read the "
+                "categories again",
+                reason="category_moved",
+            )
+        row["category_id"] = str(live["category_id"])
+        # A link another replica wrote a moment ago counts.
+        with own_write_reads():
+            counts = await _category_item_counts(input.org, input.namespace)
+        filed = counts.get(row["category_id"], 0)
+        if filed:
+            raise PreconditionFailedError(
+                f"category {quoted_name(input.name)} has {filed} live memory "
+                f"link{'' if filed == 1 else 's'}, the item_count namespace.list_categories "
+                "answers; rescind each with memory.assign_category and tombstone true, then "
+                "remove it",
+                reason="category_in_use",
+                item_count=filed,
+            )
+        return None
+
+    unwritten = await check() or await write_category(row, ch=ch, check=check)
+    return unwritten or NamespaceRemoveCategoryOutput(removed=True, category_id=row["category_id"])
 
 
 async def _category_item_counts(org: str, namespace: str) -> dict[str, int]:

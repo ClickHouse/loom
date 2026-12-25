@@ -258,7 +258,7 @@ LISTED = [
     "  1  namespace.guide     Name the key prefixes the guide leaves out"
     "  [applies; undo available]",
     "  2  namespace.category  Register the category billing"
-    "  [applies; no undo: corrected by registering it again]",
+    "  [applies; undo available while no memory is filed under it]",
     "  3  namespace.ontology  Accept the relation verb escalates_to"
     "  [ontology draft: choose it with --only 3]",
     "skipped: chunking: no live document",
@@ -268,6 +268,10 @@ UNDO = (
     "namespace.guide_set, expected_revision 5"
 )
 MOVED = "A category of this name was registered after the drafts were read; read the drafts again."
+# What an applied category draft answers: its detail, and the removal that takes it back.
+REMOVABLE = "Undone by removing the category while no memory is filed under it."
+DIGEST = hashlib.sha256(b"Invoices and refunds").hexdigest()
+UNDO_CATEGORY = {"op": "namespace.remove_category", "if_match_sha256": DIGEST}
 
 
 def _result(draft: dict[str, Any], status: str, **more: Any) -> dict[str, Any]:
@@ -1484,12 +1488,12 @@ def test_from_prints_the_chosen_drafts_and_sends_nothing(
         "  name      billing",
         "  current   (none)",
         "  proposed  Invoices and refunds",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "4  namespace.category  Register the category refunds",
         "  name      refunds",
         "  current   Money returned",
         "  proposed  Refund requests and their outcome",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "would send namespace.tune_apply for 3 drafts of support",
         APPLY_HINT,
         "",
@@ -1676,6 +1680,52 @@ def test_results_print_status_revision_and_undo(
     ]
 
 
+def test_an_applied_category_prints_the_removal_that_undoes_it(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command holds the draft's name and the digest the answer carried, with the
+    session's options. Fails when the line is left out, names another draft's category,
+    or drops the server and profile the run was given."""
+    server.results = [
+        _result(CATEGORY, "applied", detail=REMOVABLE, undo_category=UNDO_CATEGORY),
+        _result(SECOND, "noop", detail="The category holds this description."),
+    ]
+    file = _file(tmp_path, [GUIDE, CATEGORY, ONTOLOGY, SECOND])
+    removal = f"loom call namespace.remove_category namespace=support name=billing if_match_sha256={DIGEST}"
+    run = ("tune", "support", "--from", file, "--only", "2,4", "--apply")
+    code, out, err = _run(capsys, *run)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied, 1 noop",
+        f"  2  namespace.category  applied  {REMOVABLE}",
+        f"       undo: {removal} --org acme",
+        "  4  namespace.category  noop  The category holds this description.",
+        "",
+    ]
+    _signed_in_elsewhere(tmp_path)
+    code, out, err = _run(capsys, *run, *ELSEWHERE)
+    assert (code, err) == (0, "")
+    assert out.split("\n")[2] == f"       undo: {removal} --org acme{REPEATED}"
+    # A name a shell would split, or a terminal would act on, is one quoted, escaped word.
+    odd = {**CATEGORY, "apply": {**CATEGORY["apply"], "args": {"name": "a b\x1b[2J"}}}
+    server.results = [_result(odd, "applied", undo_category=UNDO_CATEGORY)]
+    code, out, _ = _run(capsys, "tune", "support", "--from", _file(tmp_path, [odd]), "--apply")
+    assert code == 0 and "\x1b" not in out
+    assert out.split("\n")[2] == (
+        "       undo: loom call namespace.remove_category namespace=support "
+        f"'name:=\"a b\\u001b[2J\"' if_match_sha256={DIGEST} --org acme"
+    )
+    # An answer of a server that names no removal prints none.
+    server.results = [_result(CATEGORY, "applied")]
+    file = _file(tmp_path, [GUIDE, CATEGORY])
+    code, out, _ = _run(capsys, "tune", "support", "--from", file, "--only", "2", "--apply")
+    assert code == 0 and out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied",
+        "  2  namespace.category  applied",
+        "",
+    ]
+
+
 def _args(draft: dict[str, Any], write: str = "apply") -> dict[str, Any]:
     """The arguments of a draft's accept (`apply`) or `reject`, as drafted."""
     args: dict[str, Any] = draft[write]["args"]
@@ -1698,7 +1748,7 @@ def test_ontology_drafts_are_registered_only_when_only_names_them(
         "  name      billing",
         "  current   (none)",
         "  proposed  Invoices and refunds",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "would send namespace.tune_apply for 1 draft of support",
         "would register customer (accepted)",
         APPLY_HINT,

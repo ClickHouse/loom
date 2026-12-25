@@ -1199,10 +1199,11 @@ out. `complete` is false when any of them was skipped.
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
-`namespace.list_categories`, `namespace.search_categories` (categories) and
-`namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
-for the [entity graph](entity-graph.md), and the relations links name, listed over the
-seed vocabulary: [relation registry](../architecture/links.md#relation-registry)).
+`namespace.list_categories`, `namespace.search_categories`, `namespace.remove_category`
+(categories) and `namespace.register_ontology`, `namespace.list_ontology` (entity types
+and relation verbs for the [entity graph](entity-graph.md), and the relations links
+name, listed over the seed vocabulary:
+[relation registry](../architecture/links.md#relation-registry)).
 
 Registering a name that is registered replaces its description and summary. A register
 that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
@@ -1228,6 +1229,33 @@ dimension as the query vector. After changing models, or after a register that a
 `embedded: false`, register the category again without `if_match_sha256` to make it
 searchable: a guarded register of the description and summary the category already
 holds writes nothing and embeds nothing.
+
+`namespace.remove_category` (writer) removes a category while no memory is filed under
+it. It takes the category's `name` and, as `if_match_sha256`, the SHA-256 of the
+description read from `namespace.list_categories`, and answers `removed` and the
+`category_id`. `namespace.list_categories` and `namespace.search_categories` then leave
+the category out, extraction no longer offers it, `memory.assign_category` to it answers
+its 404 and a search filtered by it answers no row. It removes no memory and no link, and
+the stored row of a removed category holds no description, summary or embedding. A token
+narrowed below the namespace (`read_scope`) cannot call it. Two preconditions refuse it
+with 409 `PRECONDITION_FAILED`, each naming the category and carrying no stored text and
+no hash:
+
+- `reason: "category_moved"`: the live description is not the one the digest names. Read
+  the categories again.
+- `reason: "category_in_use"`, with `item_count`: live links point at the category.
+  `item_count` is the count `namespace.list_categories` answers, which counts a link
+  whose memory was deleted since. Rescind each with `memory.assign_category` and
+  `tombstone: true`, then remove the category.
+
+A name with no live category answers `removed: false` and writes nothing, so sending a
+removal again is safe. The removal takes the same claim on the name a register takes and
+answers 503 `OVERLOADED` when it does not get it within 5 seconds. Registering the name
+again brings the category back under the id `namespace.register_category` gave it.
+`memory.assign_category` and `memory.import` take no claim on the name, so a link either
+writes in the moment between a removal's last check and its row stays stored: no read
+serves the removed category through it, and it counts again once the name is registered
+again.
 
 Snapshots and point-in-time rollback (`namespace.snapshot`, `namespace.restore`,
 `namespace.rollback`) are covered in
@@ -2358,7 +2386,7 @@ holds one entry per proposal, in the order sent:
 
 | `status`         | Meaning                                                                                                                                                                                                           |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                   |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`, a category draft its `undo_category`.                                                                                             |
 | `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
 | `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
 | `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
@@ -2370,17 +2398,19 @@ each status. `revision` is the guide's revision after the proposal whenever the 
 write ran, so a refused caller knows what to read. Under the Postgres memory authority a
 call made while the namespace's projection is behind, or Postgres is down, fails with
 that 503 before any write. The answer and the audit row hold ids, statuses and revisions,
-never the guide's text, a category's description or a drafted value. A token narrowed
-below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it: an agent
-reaches it by name, after a person approved the drafts.
+never the guide's text, a category's description or a drafted value; the answer of an
+applied category draft also holds the SHA-256 of the description it registered. A token
+narrowed below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it:
+an agent reaches it by name, after a person approved the drafts.
 
 An applied guide draft answers `undo`: the `op` (`namespace.guide_set`),
 `restore_revision` (the revision the guide was at) and `expected_revision` (the revision
 the draft wrote). To undo, read the earlier text with `namespace.guide_get` and that
 `revision`, and send it to `namespace.guide_set` with that `expected_revision`; a
 `restore_revision` of 0 means there was no guide, and the undo sends an empty `content`.
-A category has no undo: registering it again corrects its description, and it is not
-removed.
+An applied category draft answers `undo_category`: the `op` (`namespace.remove_category`)
+and the `if_match_sha256` to send with the draft's name. The removal is refused when the
+category's description changed since, or while a memory is filed under it.
 
 A repeat under the same `Idempotency-Key` answers the stored answer and writes nothing. A
 repeat without one finds each applied draft no longer proposed, or refused by its guard,
@@ -2397,7 +2427,8 @@ with `--apply` each chosen one is one `namespace.register_ontology` with the dra
 command prints `registered customer (accepted)` or `rejected customer` per draft, or the
 refusal. With `--from`, `--json` prints
 `{"tune_apply": …, "register_ontology": [...]}`: the bodies a dry run would send, or the
-answers once sent.
+answers once sent. Under an applied category draft the command prints the
+`loom call namespace.remove_category` that undoes it.
 
 ### Who applies each kind of draft
 
@@ -2408,7 +2439,7 @@ draft names, and `namespace.tune_apply` answers `not_applicable` for it.
 | `target`                            | Who applies it, and how                                                                                                                                                                                                | What refuses a draft read earlier                                                                                                                             | How it is taken back                                                                                                                                       |
 | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `namespace.guide`                   | A writer, with `namespace.tune_apply` (which calls `namespace.guide_set`).                                                                                                                                             | The guide is at another revision than the draft was read at.                                                                                                  | The `undo` its answer carries.                                                                                                                             |
-| `namespace.category`                | A writer, with `namespace.tune_apply` (which calls `namespace.register_category`).                                                                                                                                     | A category of that name was registered after the drafts were read.                                                                                            | It is not removed; registering the name again corrects its description.                                                                                    |
+| `namespace.category`                | A writer, with `namespace.tune_apply` (which calls `namespace.register_category`).                                                                                                                                     | A category of that name was registered after the drafts were read.                                                                                            | The `undo_category` its answer carries, while no memory is filed under the category.                                                                       |
 | `namespace.ontology`                | An admin, with the draft's own `namespace.register_ontology` write: **Accept** and **Reject** on the tune card, or `loom namespace tune <namespace> --from <file> --only <index> --apply`, with `--reject` to decline. | The namespace stored an entry of that kind and name, at any status, after the drafts were read (409 `PRECONDITION_FAILED`, `reason: "ontology_entry_moved"`). | An accepted entry is retired in Settings → Structure or with `loom ontology retire`, and a rejected one is restored there or with `loom ontology restore`. |
 | `extraction_instructions.request`   | Each writer, in the `extraction_instructions` of its own `memory.set_from_messages` requests.                                                                                                                          | Nothing: the instructions apply only to the request that carries them.                                                                                        | The writer stops sending them; nothing stored changes.                                                                                                     |
 | `settings.knowledge_chunking`       | A platform admin, with `settings.set` on `POST /v1/admin/settings.set`.                                                                                                                                                | The value in force is no longer the one the draft was read against (`expected`).                                                                              | `settings.set` of the earlier value.                                                                                                                       |

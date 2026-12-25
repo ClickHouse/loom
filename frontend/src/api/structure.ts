@@ -947,3 +947,24 @@ export async function registerCategory(
     ...(ifMatchSha256 ? { if_match_sha256: ifMatchSha256 } : {}),
   });
 }
+
+/** Remove a category no memory is filed under, at the SHA-256 of the description read.
+ *  `removed: false` when no live category has the name. A 409 `PRECONDITION_FAILED` says why
+ *  it stays (`categoryKept`). */
+export async function removeCategory(
+  id: Scope,
+  name: string,
+  ifMatchSha256: string,
+): Promise<{ removed: boolean; category_id: string }> {
+  return post("/v1/namespace.remove_category", { ...scope(id), name, if_match_sha256: ifMatchSha256 });
+}
+
+/** Why a removal left the category in place, from its 409: memories are filed under it
+ *  (`in_use`, with how many), or its description changed since it was read (`moved`). Null
+ *  for any other failure. */
+export function categoryKept(e: unknown): { in_use: number } | "moved" | null {
+  if (!(e instanceof ApiError) || e.status !== 409) return null;
+  if (e.detail.reason === "category_moved") return "moved";
+  if (e.detail.reason !== "category_in_use") return null;
+  return { in_use: typeof e.detail.item_count === "number" ? e.detail.item_count : 0 };
+}

@@ -706,6 +706,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "namespace.register",
             "namespace.register_category",
             "namespace.register_ontology",
+            "namespace.remove_category",
             "namespace.set_inherited_ontology",
             "namespace.snapshot",
             "ops.projection_failures.resolve",

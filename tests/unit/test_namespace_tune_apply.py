@@ -11,6 +11,7 @@ writes. The writes themselves are checked live, in the integration test.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, get_args
 
@@ -156,9 +157,15 @@ async def test_selected_drafts_are_written_through_their_own_handlers(
     assert writes.calls == [("namespace.register_category", "billing"), ("namespace.guide_set", 0)]
     category, guide = out.results
     assert (category.revision, category.undo, category.code) == (None, None, "")
-    assert category.detail == "Corrected by registering the category again; it is not removed."
+    assert category.detail == "Undone by removing the category while no memory is filed under it."
+    # The category's undo names the removal and the digest of the description registered.
+    assert category.undo_category is not None
+    assert category.undo_category.model_dump() == {
+        "op": "namespace.remove_category",
+        "if_match_sha256": hashlib.sha256(b"Memories tagged `billing`.").hexdigest(),
+    }
     # The undo names the revision to restore (0: there was no guide) and the one to expect.
-    assert guide.revision == 1 and guide.undo is not None
+    assert guide.revision == 1 and guide.undo is not None and guide.undo_category is None
     assert guide.undo.model_dump() == {
         "op": "namespace.guide_set",
         "restore_revision": 0,
@@ -174,9 +181,10 @@ async def test_an_unembedded_category_says_when_search_finds_it(
     writes.embedded = False
     out = await _send((await _drafts())["namespace.category"])
     assert out.results[0].detail == (
-        "Corrected by registering the category again; it is not removed. "
+        "Undone by removing the category while no memory is filed under it. "
         "Category search finds it once it is embedded."
     )
+    assert out.results[0].undo_category is not None
 
 
 @pytest.mark.asyncio
@@ -369,6 +377,8 @@ async def test_one_failing_proposal_does_not_stop_the_next(
     finally:
         request_id_var.reset(token)
     assert _statuses(out) == ["failed", "failed", "refused", "applied", "applied"]
+    # Only the category this call registered answers the removal that takes it back.
+    assert [r.undo_category is not None for r in out.results] == [False, False, False, True, False]
     raised, overloaded, refused = out.results[:3]
     # An error that is not Loom's shows its kind and the request id, never its text.
     assert raised.detail == "RuntimeError: see the server log, request_id=req-1"
@@ -450,6 +460,8 @@ async def test_a_write_that_finds_its_value_in_place_is_a_noop(
     out = await _send(proposals)
     assert _statuses(out) == ["noop", "noop"] and out.noop == 2
     assert [(r.revision, r.undo) for r in out.results] == [(None, None), (1, None)]
+    # A category another call registered is not this call's to take back.
+    assert [r.undo_category for r in out.results] == [None, None]
     assert world.categories == ["billing"] and world.guide.revision == 1
 
 
@@ -476,6 +488,7 @@ async def test_the_answer_and_the_audit_subject_hold_no_guide_or_category_text(
     )
     out = await apply.handle_namespace_tune_apply(inp)
     assert _statuses(out) == ["applied", "refused", "failed", "applied", "not_proposed"]
+    assert [r.undo_category is not None for r in out.results] == [True, False, False, False, False]
     response = out.model_dump(mode="json")
     subject = apply.audit_subject(inp, response)
     for text in (json.dumps(response), json.dumps(subject)):
@@ -502,7 +515,11 @@ async def test_the_answer_and_the_audit_subject_hold_no_guide_or_category_text(
         "detail",
         "revision",
         "undo",
+        "undo_category",
     }
+    # The digest is of the description the draft registered, 64 hex characters.
+    digest = response["results"][0]["undo_category"]["if_match_sha256"]
+    assert digest == hashlib.sha256(b"Memories tagged `okapitag`.").hexdigest()
 
 
 @pytest.mark.asyncio

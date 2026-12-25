@@ -569,6 +569,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_namespace_tune:TuneApply.op": "enum",
     "server.identity.api.models_namespace_tune:TuneApplyResult.code": "enum",
     "server.identity.api.models_namespace_tune:TuneApplyResult.detail": "server_text",
+    "server.identity.api.models_namespace_tune:TuneCategoryUndo.op": "enum",
     "server.identity.api.models_namespace_tune:TuneEvidence.documents": "address",
     "server.identity.api.models_namespace_tune:TuneProposal.affected_agents": "id",
     "server.identity.api.models_namespace_tune:TuneProposal.historical": "server_text",

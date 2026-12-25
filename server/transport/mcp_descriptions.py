@@ -735,6 +735,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the description read to replace only that; without it a "
         "registered name is replaced."
     ),
+    "namespace.remove_category": (
+        "Remove a registered category that no memory is filed under. **Call "
+        "this only after a person asked for the category to be removed.** "
+        "Send the name and, as `if_match_sha256`, the SHA-256 of the "
+        "description read. It removes no memory and no link, and is refused "
+        "(409) while a memory is filed under the category or when its "
+        "description changed since it was read. Registering the name again "
+        "brings the category back."
+    ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "
         "if you're unsure which categories exist in the namespace** — "

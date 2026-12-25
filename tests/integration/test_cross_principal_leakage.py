@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 import itertools
 import json
 import os
@@ -114,6 +115,9 @@ _SKIP_OPS = {
     "namespace.mark_seen",
     "namespace.cancel_request",
     "namespace.register_category",
+    # Not a read: it removes a category of the caller's own namespace.
+    # test_remove_category_from_another_principal_is_refused_and_removes_nothing probes it.
+    "namespace.remove_category",
     # Not a read: it writes the guide and categories of the caller's own namespace.
     # test_tune_apply_from_another_principal_is_refused_and_writes_nothing probes it.
     "namespace.tune_apply",
@@ -14880,6 +14884,63 @@ def test_tune_apply_from_another_principal_is_refused_and_writes_nothing(
     # Positive control: the same proposal from the namespace's writer is applied.
     [applied] = ok(writer, "namespace.tune_apply", proposals=[guide])["results"]
     assert (applied["status"], applied["revision"]) == ("applied", 1)
+
+
+def test_remove_category_from_another_principal_is_refused_and_removes_nothing(
+    control_plane_url, mint_test_token
+) -> None:
+    """`namespace.remove_category` removes a namespace's category only for a writer of that
+    namespace. Fails when a viewer of the namespace, a writer of another namespace or a
+    principal of another organization, each holding the category's real name and the
+    digest of its description, is answered anything but a refusal that names neither, or
+    when the category leaves the list."""
+    org = unique_org("category-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns, other = f"team-{tag}", f"other-{tag}"
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org, namespaces=[namespace], roles=[role], subject=f"{subject}-{tag}"
+        )
+
+    writer, viewer = person("wanda", ns, "writer"), person("vera", ns, "viewer")
+    outsider = person("olga", other, "writer")
+    foreign = person("finn", ns, "writer", unique_org("category-leak-x"))
+
+    def ask(token: str, op: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {"org": org, "namespace": ns, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    canary = _canary()
+    name, description = f"runbooks-{canary}", f"Runbooks of {canary}."
+    removal = {"name": name, "if_match_sha256": hashlib.sha256(description.encode()).hexdigest()}
+    registered = ok(writer, "namespace.register_category", name=name, description=description)
+    assert registered["written"] is True
+
+    def listed() -> list[str]:
+        return [c["name"] for c in ok(writer, "namespace.list_categories")["categories"]]
+
+    assert listed() == [name]
+    for who, token in (("viewer", viewer), ("outsider", outsider), ("foreign", foreign)):
+        r = ask(token, "namespace.remove_category", **removal)
+        assert r.status_code == 403, f"{who}: {r.status_code} {r.text[:300]}"
+        assert canary not in r.text and "removed" not in r.json(), who
+    assert listed() == [name]
+
+    # Positive control: the same removal from the namespace's writer lands.
+    removed = ok(writer, "namespace.remove_category", **removal)
+    assert removed == {**removed, "removed": True, "category_id": registered["category_id"]}
+    assert listed() == []
 
 
 def test_relations_of_another_org_answer_as_a_missing_namespace(

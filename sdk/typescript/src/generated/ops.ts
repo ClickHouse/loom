@@ -23216,6 +23216,18 @@ export interface NamespaceRegisterOntologyOutput {
   layer_effect?: "follows" | "copies" | null;
 }
 
+export interface NamespaceRemoveCategoryInput {
+  org: string;
+  namespace: string;
+  name: string;
+  if_match_sha256: string;
+}
+
+export interface NamespaceRemoveCategoryOutput {
+  removed: boolean;
+  category_id?: string;
+}
+
 export interface NamespaceSnapshotOutput {
   audience?: string | null;
   snapshot_id: string;
@@ -23715,12 +23727,18 @@ export interface TuneApplyResult {
   detail?: string;
   revision?: number | null;
   undo?: TuneUndo | null;
+  undo_category?: TuneCategoryUndo | null;
 }
 
 export interface TuneUndo {
   op: string;
   restore_revision: number;
   expected_revision: number;
+}
+
+export interface TuneCategoryUndo {
+  op: string;
+  if_match_sha256: string;
 }
 
 export interface NamespaceTuneApplyOutput {
@@ -29146,6 +29164,7 @@ export type OpName =
   | "namespace.register"
   | "namespace.register_category"
   | "namespace.register_ontology"
+  | "namespace.remove_category"
   | "namespace.restore"
   | "namespace.rollback"
   | "namespace.search_categories"
@@ -29756,6 +29775,7 @@ export interface OpMap {
   "namespace.register": { input: NamespaceRegisterInput; output: NamespaceRegisterOutput };
   "namespace.register_category": { input: NamespaceRegisterCategoryInput; output: NamespaceRegisterCategoryOutput };
   "namespace.register_ontology": { input: NamespaceRegisterOntologyInput; output: NamespaceRegisterOntologyOutput };
+  "namespace.remove_category": { input: NamespaceRemoveCategoryInput; output: NamespaceRemoveCategoryOutput };
   "namespace.restore": { input: NamespaceRestoreInput; output: NamespaceRestoreOutput };
   "namespace.rollback": { input: NamespaceRollbackInput; output: NamespaceRollbackOutput };
   "namespace.search_categories": { input: NamespaceSearchCategoriesInput; output: NamespaceSearchCategoriesOutput };
@@ -30366,6 +30386,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
+  { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30879,6 +30900,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_register": "namespace.register",
   "loom_namespace_register_category": "namespace.register_category",
   "loom_namespace_register_ontology": "namespace.register_ontology",
+  "loom_namespace_remove_category": "namespace.remove_category",
   "loom_namespace_rollback": "namespace.rollback",
   "loom_namespace_search_categories": "namespace.search_categories",
   "loom_namespace_set_inherited_ontology": "namespace.set_inherited_ontology",
