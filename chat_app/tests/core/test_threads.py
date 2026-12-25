@@ -15,7 +15,13 @@ import pytest
 from conftest import T0, ask
 from fake_loom import FakeLoom
 from loom_chat_app import intake, threads
-from loom_chat_app.adapters.base import ConversationInfo, MessageRef, PlatformError, Target
+from loom_chat_app.adapters.base import (
+    THREAD_MAX,
+    ConversationInfo,
+    MessageRef,
+    PlatformError,
+    Target,
+)
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, message
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
@@ -180,6 +186,46 @@ async def test_a_question_at_the_top_of_its_conversation_sends_no_history(
     assert fake_loom.messages == [[{"role": "user", "content": QUESTION}]]
 
 
+async def test_a_thread_read_that_stops_before_the_question_sends_none_of_it(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    public(platform)
+    for i in range(THREAD_MAX):
+        said(platform, ROOT if i == 0 else f"r{i}", "member-2", f"reply {i}", i)
+    await follow_up(store, platform, make_runner(), posted_at=at(THREAD_MAX))
+    assert fake_loom.messages == [[{"role": "user", "content": QUESTION}]]
+    [line] = logged(capsys, "history")
+    assert (line["items"], line["truncated"]) == (0, True)
+
+
+@pytest.mark.parametrize("in_thread", [False, True], ids=["top", "after_answer"])
+async def test_a_question_that_is_only_the_app_s_mention_gets_a_note_and_loom_is_not_asked(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    in_thread: bool,
+) -> None:
+    public(platform)
+    if in_thread:
+        said(platform, ROOT, "member-2", "Who owns deploys?", 0)
+        app = {"from_bot": True, "is_self": True, "meta_part": "answer"}
+        said(platform, "a1", "app", "The platform team.", 2, **app)
+    # The platform's rendering removed the mention, which was all the message said.
+    event = {"conversation": "channel-1", "kind": "mention", "text": "", "posted_at": at(60)}
+    tid = await put(store, platform, "q1", thread_key=ROOT if in_thread else "q1", **event)
+    await both_passes(store, make_runner())
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("failed", "refused", "question_empty")
+    notes = [(p.text, p.private_to) for p in platform.posts]
+    assert notes == [("Write your question in the same message as the mention.", "member-1")]
+    assert fake_loom.requests == []
+
+
 @pytest.mark.parametrize(("before", "capped"), [(49, False), (50, True)])
 async def test_past_the_cap_of_a_direct_conversation_the_cap_note_posts_and_loom_is_not_asked(
     store: Store,
@@ -316,6 +362,32 @@ async def test_an_edit_that_adds_the_app_s_mention_in_a_direct_conversation_is_a
     assert (done.event_kind, done.state, done.outcome) == ("edit", "posted", "ok")
     assert answer_post(platform).target == Target("dm-1", "m1")
     assert len(fake_loom.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("answered_s", "line"), [(0, ""), (90, "1 message was posted since you asked.")]
+)
+async def test_an_edit_s_late_line_counts_from_the_edit_not_from_its_message(
+    store: Store,
+    platform: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+    answered_s: int,
+    line: str,
+) -> None:
+    sent = datetime.now(UTC) - timedelta(seconds=100)
+    edit = replace(
+        ask(platform, "m1", conversation="dm-1", kind="edit", posted_at=sent), mention_added=True
+    )
+    await intake.take(edit, store, platform, lambda: None, edit_window_s=240)
+    edited = (await turn(store, turn_id(platform.name, "workspace-1", "dm-1", "m1"))).created_at
+    # One message between the message and its edit, and one after the edit.
+    for key, offset_s in (("n1", -50), ("n2", 10)):
+        ref = MessageRef("dm-1", key)
+        platform.messages[ref] = message(
+            ref, "member-1", "later", edited + timedelta(seconds=offset_s)
+        )
+    await both_passes(store, make_runner(clock=lambda: edited + timedelta(seconds=answered_s)))
+    assert answer_post(platform).payload.header == ((ir.Context(line),) if line else ())
 
 
 @pytest.mark.parametrize("history_messages", [50, 1])

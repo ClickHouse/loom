@@ -21,6 +21,7 @@ from typing import Any, ClassVar
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
+    THREAD_MAX,
     ConversationInfo,
     ConversationKind,
     ConversationRef,
@@ -78,7 +79,8 @@ def in_thread(
     thread_of: Mapping[MessageRef, str],
     ref: ThreadRef,
 ) -> list[ThreadMessage]:
-    """The thread's messages, oldest first: its root and the replies in it."""
+    """The thread's messages, oldest first: its root and the replies in it, at most
+    `THREAD_MAX`."""
     return sorted(
         (
             m
@@ -87,26 +89,26 @@ def in_thread(
             and ref.thread_key in (m.ref.key, thread_of.get(m.ref))
         ),
         key=lambda m: m.sent_at,
-    )
+    )[:THREAD_MAX]
 
 
 def since(
     messages: Mapping[MessageRef, ThreadMessage],
     thread_of: Mapping[MessageRef, str],
-    ref: MessageRef,
+    conversation: str,
     thread_key: str,
+    after: datetime,
     limit: int,
 ) -> tuple[int, bool]:
-    """How many messages anyone but the app posted after `ref`, in its thread or at the
-    top of its conversation: at most `limit`, and whether there were more."""
-    if (asked := messages.get(ref)) is None:
-        return 0, False
+    """How many messages anyone but the app posted after `after`, in the thread
+    `thread_key` or at the top of the conversation: at most `limit`, and whether there
+    were more."""
     n = sum(
         1
         for m in messages.values()
-        if m.ref.conversation == ref.conversation
+        if m.ref.conversation == conversation
         and thread_of.get(m.ref, "") == thread_key
-        and m.sent_at > asked.sent_at
+        and m.sent_at > after
         and not m.is_self
     )
     return min(n, limit), n > limit
@@ -202,14 +204,14 @@ class MemoryPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         return self.messages.get(ref)
 
-    async def thread(self, ref: ThreadRef) -> list[ThreadMessage]:
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
         self.lookups["thread"] += 1
         return in_thread(self.messages, self.thread_of, ref)
 
     async def count_since(
-        self, ref: MessageRef, thread_key: str, *, limit: int
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
     ) -> tuple[int, bool]:
-        return since(self.messages, self.thread_of, ref, thread_key, limit)
+        return since(self.messages, self.thread_of, conversation, thread_key, after, limit)
 
     async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
         link = f"https://chat.example.com/{ref.conversation}/{ref.key}"

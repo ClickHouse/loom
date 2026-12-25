@@ -217,6 +217,7 @@ async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
 @pytest.mark.parametrize(
     ("entry", "vars", "text"),
     [
+        ("question_empty", {}, "Write your question in the same message as the mention."),
         ("queued_note", {}, "I'll answer this after the current question."),
         ("dm_cap", {}, "This chat is long; start a new chat to ask more."),
         ("late_reply", {"n": "3"}, "3 messages were posted since you asked."),
@@ -229,7 +230,7 @@ async def test_a_post_of_an_entry_the_inventory_lacks_is_refused(
         ),
     ],
 )
-def test_the_lines_a_question_s_thread_adds_read_as_written(
+def test_the_lines_a_question_and_its_thread_add_read_as_written(
     entry: str, vars: dict[str, str], text: str
 ) -> None:
     assert inventory.render(MemoryPlatform(), entry, vars).text == text

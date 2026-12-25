@@ -18,6 +18,7 @@ from typing import Final, Literal
 
 from loom_chat_app import inventory, limits, logs, metrics
 from loom_chat_app.adapters.base import (
+    THREAD_MAX,
     Adapter,
     ConversationKind,
     MessageRef,
@@ -74,12 +75,16 @@ def reply_thread(turn: Turn) -> str:
     return "" if turn.thread_key == turn.message_key else turn.thread_key
 
 
-async def replies(adapter: Adapter, turn: Turn) -> list[ThreadMessage]:
-    """The thread the turn's question replies in, oldest first; [] for a question at the
-    top of its conversation."""
+async def replies(
+    adapter: Adapter, turn: Turn, question: ThreadMessage, *, keep: int
+) -> list[ThreadMessage]:
+    """The thread the turn's question replies in, oldest first, read for a history of at
+    most `keep` messages before the question; [] for a question at the top of its
+    conversation."""
     if not (thread_key := reply_thread(turn)):
         return []
-    return await adapter.thread(ThreadRef(turn.conversation, thread_key))
+    ref = ThreadRef(turn.conversation, thread_key)
+    return await adapter.thread(ref, before=question.sent_at, keep=keep)
 
 
 def dm_capped(
@@ -138,25 +143,30 @@ async def history(
     posts. A reply under an answer delivered to the asker's direct conversation
     (`origin`, the turn that answer was for) starts with the question that answer was
     for, read again where it was asked, and the answer, the thread's root; both always
-    count among the `limit`."""
-    lead: list[tuple[ThreadMessage, Speaker]] = []
+    count among the `limit`. A thread read that stopped at `THREAD_MAX` before the
+    question holds the thread's start, not what was said just before it: none of it is
+    sent, and the log says so."""
+    origin_pair: list[tuple[ThreadMessage, Speaker]] = []
     if origin is not None:
         asked = await _read_again(adapter, MessageRef(origin.conversation, origin.message_key))
         if asked is not None:
-            lead.append((asked, "asker"))
+            origin_pair.append((asked, "asker"))
         if (root := next((m for m in thread if m.ref.key == turn.thread_key), None)) is not None:
-            lead.append((root, "assistant"))
-    led = [(m, s) for m, s in lead if m.text.strip()][-limit:]
+            origin_pair.append((root, "assistant"))
+    kept_origin = [(m, s) for m, s in origin_pair if m.text.strip()][-limit:]
+    truncated = len(thread) >= THREAD_MAX and thread[-1].sent_at < question.sent_at
     picked = [
         (m, speaker)
         for m in thread
-        if m.sent_at < question.sent_at
+        if not truncated
+        and m.sent_at < question.sent_at
         and m.ref.key != question.ref.key
         and not (origin is not None and m.ref.key == turn.thread_key)  # it leads
         and (speaker := _speaker(m, turn.requester)) is not None
         and m.text.strip()
     ]
-    chosen = led + picked[max(len(picked) - (limit - len(led)), 0) :]
+    room = limit - len(kept_origin)
+    chosen = kept_origin + (picked[-room:] if room else [])
     items = [_item(m, s) for m, s in chosen]
     over = sum(1 for m, _ in chosen if len(m.text) > limits.MAX_MESSAGE_CHARS)
     metrics.HISTORY_SENT.record(len(items))
@@ -164,7 +174,12 @@ async def history(
         metrics.HISTORY_CUT.add(over)
     if thread:
         logs.info(
-            "history", turn_id=turn.turn_id, request_id=turn.request_id, items=len(items), cut=over
+            "history",
+            turn_id=turn.turn_id,
+            request_id=turn.request_id,
+            items=len(items),
+            cut=over,
+            truncated=truncated,
         )
     return items
 
@@ -174,14 +189,15 @@ async def late_line(
 ) -> tuple[ir.Node, ...]:
     """The line an answer starts with once it comes more than `after_s` after its
     question: how many messages anyone but the app posted since, where the question was
-    asked; () when it is on time, none were, or the count failed. Read once Loom answered,
-    so a failure drops the line rather than the answer."""
-    if (now - turn.posted_at).total_seconds() <= after_s:
+    asked; () when it is on time, none were, or the count failed. An edit asks when
+    intake stored it, not when its message was posted. Read once Loom answered, so a
+    failure drops the line rather than the answer."""
+    asked_at = turn.created_at if turn.event_kind == "edit" else turn.posted_at
+    if (now - asked_at).total_seconds() <= after_s:
         return ()
-    asked = MessageRef(turn.conversation, turn.message_key)
     try:
         n, more = await adapter.count_since(
-            asked, reply_thread(turn), limit=limits.LATE_COUNT_LIMIT
+            turn.conversation, reply_thread(turn), asked_at, limit=limits.LATE_COUNT_LIMIT
         )
     except PlatformError as e:
         logs.warning("late_count_failed", turn_id=turn.turn_id, error=e.code)

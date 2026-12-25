@@ -102,13 +102,13 @@ class SecondPlatform:
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         return self.messages.get(ref)
 
-    async def thread(self, ref: ThreadRef) -> list[ThreadMessage]:
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
         return in_thread(self.messages, self.thread_of, ref)
 
     async def count_since(
-        self, ref: MessageRef, thread_key: str, *, limit: int
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
     ) -> tuple[int, bool]:
-        return since(self.messages, self.thread_of, ref, thread_key, limit)
+        return since(self.messages, self.thread_of, conversation, thread_key, after, limit)
 
     async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
         return f"second://{ref.conversation}/{thread_key or ref.key}#{ref.key}"

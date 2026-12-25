@@ -102,6 +102,8 @@ DRAINED = "drained"
 _RESUMED_REASONS = frozenset({DRAINED, REPLAYED})
 _MEMBERS_FAILED: Final = Refused("check_failed", "refused", "conversation_lookup")
 _TOO_LONG: Final = Refused("question_too_long", "too_long", "question_too_long")
+# A question with no text once the app's own mention is removed: Loom is asked nothing.
+_EMPTY: Final = Refused("question_empty", "refused", "question_empty")
 # The outcomes `_refuse` counts in `refusals`: a turn refused for its conversation, its
 # person or its length. The limits count their own refusals.
 _REFUSALS: Final = frozenset({"refused", "too_long"})
@@ -283,6 +285,9 @@ class Runner:
         if asked is None:  # deleted: the store never holds the question, and nothing is posted
             await self.finish(turn, "failed", "skipped", "question_gone")
             return None
+        if not asked.text.strip():
+            await self._refuse(turn, _EMPTY, facts.kind)
+            return None
         if len(asked.text) > limits.MAX_MESSAGE_CHARS:
             await self._refuse(turn, _TOO_LONG, facts.kind)
             return None
@@ -448,7 +453,8 @@ class Runner:
             await self.finish(turn, "posted", "stopped", "remote")
             return
         await self.progress.begin(turn, ctx, title=threads.session_title(ctx.question.text))
-        thread = await threads.replies(self.adapter, turn)
+        keep = self.cfg.threads.history_messages
+        thread = await threads.replies(self.adapter, turn, ctx.question, keep=keep)
         if threads.dm_capped(ctx.kind, ctx.question, thread, self.cfg.threads.dm_message_cap):
             await self._note(turn, "dm_cap", {}, kind=ctx.kind)
             if await self.finish(turn, "posted", "dm_cap", ""):
@@ -465,7 +471,7 @@ class Runner:
             ctx.question,
             thread,
             origin=origin,
-            limit=self.cfg.threads.history_messages,
+            limit=keep,
         )
         res = ctx.resolution
         options: dict[str, Any] = {}

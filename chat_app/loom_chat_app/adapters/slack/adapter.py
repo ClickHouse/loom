@@ -3,9 +3,11 @@ out."""
 
 from __future__ import annotations
 
+import calendar
 import time
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, ClassVar, Final
 
 from loom_chat_app import inventory
@@ -33,7 +35,8 @@ from loom_chat_app.ttl_cache import TtlCache
 
 PERSON_TTL_S: Final = 600.0
 PEOPLE_MAX: Final = 10_000
-# Conversation names, which references in a message's text show, are kept as long.
+# Conversation names, which references in a message's text show, are kept as long, and
+# so is a lookup the platform refused, as "".
 CONVERSATION_NAMES_MAX: Final = 5_000
 REPLIES_PAGE: Final = 200
 # A conversation's members are read in pages of `MEMBERS_PAGE`, at most `MEMBERS_PAGES`
@@ -130,6 +133,9 @@ class SlackAdapter:
         self._conversation_names: TtlCache[str, str] = TtlCache(
             PERSON_TTL_S, CONVERSATION_NAMES_MAX, clock=_now
         )
+        # The people whose lookup the platform refused: a rendering shows the label a
+        # mention carries, and asks again only once the entry ends.
+        self._nameless: TtlCache[str, bool] = TtlCache(PERSON_TTL_S, PEOPLE_MAX, clock=_now)
         self._own: _Install | None = None
         self._names: text.Names | None = None
 
@@ -235,9 +241,27 @@ class SlackAdapter:
                 return await text.render(ref.conversation, item, await self._text_names())
         return None
 
-    async def thread(self, ref: ThreadRef) -> list[ThreadMessage]:
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
         names = await self._text_names()
-        found: dict[str, ThreadMessage] = {}  # by key: a page may repeat the root
+        found: list[ThreadMessage] = []
+        named = 0  # how many of the others' messages before `before` were read whole
+        for message, item in reversed(await self._replies(ref, names.own_bot)):
+            earlier = not message.is_self and message.sent_at < before
+            # A name is looked up only where the history may keep the message.
+            if message.is_self or (earlier and named < keep):
+                message = await text.whole(message, item, names)
+                if earlier and message.text.strip():
+                    named += 1
+            found.append(message)
+        return found[::-1]
+
+    async def _replies(
+        self, ref: ThreadRef, own_bot: str
+    ) -> list[tuple[ThreadMessage, Mapping[str, Any]]]:
+        """The thread's messages, oldest first, each once and at most `THREAD_MAX`: each
+        message's bare reading (`text.bare`) with the item it was read from; [] once the
+        thread is gone."""
+        found: dict[str, tuple[ThreadMessage, Mapping[str, Any]]] = {}  # by key
         cursor = ""
         while len(found) < THREAD_MAX:
             page = {"cursor": cursor} if cursor else {}
@@ -254,38 +278,40 @@ class SlackAdapter:
                 if e.code in _GONE:
                     break
                 raise
-            for item in resp.get("messages") or ():
-                if isinstance(item, Mapping) and str(item.get("ts") or "") not in found:
-                    rendered = await text.render(ref.conversation, item, names)
-                    if rendered is not None:
-                        found[rendered.ref.key] = rendered
+            for item in resp.get("messages") or ():  # every page repeats the root
+                if isinstance(item, Mapping):
+                    message = text.bare(ref.conversation, item, own_bot)
+                    if message is not None:
+                        found.setdefault(message.ref.key, (message, item))
             if not (cursor := _next_cursor(resp)):
                 break
         return list(found.values())[:THREAD_MAX]
 
     async def count_since(
-        self, ref: MessageRef, thread_key: str, *, limit: int
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
     ) -> tuple[int, bool]:
         own = (await self._install()).bot_id
+        oldest = _ts(after)
         if not thread_key:
             resp = await self._web.call(
                 "conversations.history",
-                channel=ref.conversation,
-                oldest=ref.key,
+                channel=conversation,
+                oldest=oldest,
                 inclusive="false",
                 limit=limit,
             )
             n = sum(1 for item in resp.get("messages") or () if _by_others(item, own))
             return n, bool(resp.get("has_more"))
         n, cursor = 0, ""
-        while True:
+        # At most `THREAD_MAX` messages, as `thread` reads: past them, there were more.
+        for _ in range(max(THREAD_MAX // limit, 1)):
             page = {"cursor": cursor} if cursor else {}
             try:
                 resp = await self._web.call(
                     "conversations.replies",
-                    channel=ref.conversation,
+                    channel=conversation,
                     ts=thread_key,
-                    oldest=ref.key,
+                    oldest=oldest,
                     inclusive="false",
                     limit=limit,
                     **page,
@@ -294,15 +320,17 @@ class SlackAdapter:
                 if e.code in _GONE:
                     return n, False
                 raise
+            # Every page starts with the thread's root, whatever `oldest` says.
             n += sum(
                 1
                 for item in resp.get("messages") or ()
-                if _by_others(item, own) and item.get("ts") not in (thread_key, ref.key)
+                if _by_others(item, own) and item.get("ts") != thread_key
             )
             if n > limit:
                 return limit, True
             if not (cursor := _next_cursor(resp)):
                 return n, False
+        return n, True
 
     async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
         url = (await self._install()).url
@@ -452,9 +480,13 @@ class SlackAdapter:
         return self._names
 
     async def _display_name(self, user_id: str) -> str:
+        if self._nameless.get(user_id):
+            return ""
         try:
             return (await self.person(user_id)).display_name
-        except PlatformError:
+        except PlatformError as e:
+            if not e.retryable:
+                self._nameless.put(user_id, True)
             return ""
 
     async def _conversation_name(self, conversation: str) -> str:
@@ -463,7 +495,9 @@ class SlackAdapter:
             return found
         try:
             resp = await self._web.call("conversations.info", channel=conversation)
-        except PlatformError:
+        except PlatformError as e:
+            if not e.retryable:
+                self._conversation_names.put(conversation, "")
             return ""
         channel = resp.get("channel")
         name = str(channel.get("name") or "") if isinstance(channel, Mapping) else ""
@@ -474,6 +508,11 @@ class SlackAdapter:
 def _next_cursor(resp: Mapping[str, Any]) -> str:
     meta = resp.get("response_metadata")
     return str(meta.get("next_cursor") or "") if isinstance(meta, Mapping) else ""
+
+
+def _ts(when: datetime) -> str:
+    """`when` as the platform writes a message's time, to the microsecond."""
+    return f"{calendar.timegm(when.utctimetuple())}.{when.microsecond:06d}"
 
 
 def _by_others(item: object, own_bot_id: str) -> bool:

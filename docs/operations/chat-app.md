@@ -322,6 +322,8 @@ ui:
   window only the reaction. Neither is answered later.
 - A question over 20,000 characters reads "Your message is over 20,000 characters; send
   the relevant part."
+- A question that is only the app's mention reads "Write your question in the same
+  message as the mention." and Loom is not asked.
 
 ## Follow-ups in a thread
 
@@ -345,7 +347,7 @@ ui:
   answer this after the current question." and is answered after it.
 - An answer posted more than `late_reply_after_s` seconds (10 to 3,600) after its
   question starts with how many messages were posted since, such as "3 messages were
-  posted since you asked."
+  posted since you asked." For a question asked by an edit, both count from the edit.
 - In a direct conversation, editing a message to add the app's mention within
   `edit_window_s` seconds (10 to 3,600) of sending it asks it, once. In a channel an
   edit asks nothing: the app subscribes to mentions there, and the platform sends none

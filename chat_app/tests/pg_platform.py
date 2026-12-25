@@ -96,11 +96,11 @@ class PgPlatform:
         text = await pool.fetchval("SELECT text FROM fake_messages WHERE message_key = $1", ref.key)
         return None if text is None else message(ref, "", text, datetime.now(UTC))
 
-    async def thread(self, ref: ThreadRef) -> list[ThreadMessage]:
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
         return []  # questions are at the top of their conversation
 
     async def count_since(
-        self, ref: MessageRef, thread_key: str, *, limit: int
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
     ) -> tuple[int, bool]:
         return 0, False
 

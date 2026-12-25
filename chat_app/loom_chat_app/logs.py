@@ -40,10 +40,11 @@ FIELDS = frozenset(
         # Audiences and owner alerts: an alert's kind, a warning's detail.
         "kind",
         "detail",
-        # History: the messages a question sent and how many the app cut, and the
-        # counts Loom read and left out.
+        # History: the messages a question sent, how many the app cut and whether the
+        # thread read stopped before the question, and the counts Loom read and left out.
         "items",
         "cut",
+        "truncated",
         "read",
         "left_out",
     }
