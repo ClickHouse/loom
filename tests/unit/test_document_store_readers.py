@@ -509,6 +509,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # whether a live document replaces each of a search's hits, the rule of their
     # `replaced_by` mark: a flag per hit that names no replacer
     "knowledge.app.links_read.superseded": "count",
+    # a source media job reads the stored copy's revision: a withheld store transcript or
+    # a newer revision still supersedes the job, or the job would write over the copy
+    "knowledge.app.media_sources._head_revision": "writer",
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
@@ -530,7 +533,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
+    "knowledge.app.source_claims.document_pair": "writer",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_claims.served_document": (
+        "inner",
+        "knowledge.app.document_reads._ordinary_get_row",
+    ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
@@ -580,9 +588,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._delete_found": "writer",
+    "knowledge.app.writes._duplicate_chunks": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
+    "knowledge.app.writes._remove_document": "writer",
     "knowledge.app.writes._replaced_now": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
@@ -590,12 +601,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._retire_overtaken": "writer",
     "knowledge.app.writes._settled_after_head_moved": "writer",
     "knowledge.app.writes._shown_plan": "writer",
+    "knowledge.app.writes._supersede_other_name": "writer",
     "knowledge.app.writes._unchanged": "writer",
-    "knowledge.app.writes._unpublished_head": "writer",
     "knowledge.app.writes._update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
-    "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.app.writes.prepare_text": "writer",
+    "knowledge.app.writes.unpublished_head": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }

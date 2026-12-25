@@ -702,7 +702,11 @@ async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
     origin, state and version), read again from its head right before the write: `FINAL`
     past every committed write under ClickHouse-only, `FOR UPDATE` in the write's
     transaction under the Postgres authority, so an admin's or a person's write that landed
-    since stays. Takes no lease: a removal makes no person hold an address. How many."""
+    since stays. Under the org's alias lease, as every change of its aliases is: a user
+    erasure's alias delete holds it, so no row this read finds is written back past that
+    delete. The org's grants watermark moves with the write, as `write`'s does, since the
+    cached grant maps hold a person's verified aliases. How many it wrote; 503
+    `GRANT_BUSY` when another change holds the lease past `LEASE_WAIT_S`."""
     if not picked:
         return 0
     persons = sorted({r.person for r in picked})
@@ -716,20 +720,25 @@ async def remove_unchanged(org: str, picked: Sequence[AliasRow]) -> int:
             if now.get((r.person, r.address)) == (r.origin, r.state, r.version)
         ]
 
-    if pg.enabled():
-        async with pg.transaction() as conn:
-            stored = await pg_alias_rows.held(conn, org, addresses, persons, lock=True)
+    async with claim_lease(org):
+        if pg.enabled():
+            async with grant_cache.writing() as w:
+                stored = await pg_alias_rows.held(w.conn, org, addresses, persons, lock=True)
+                out = changed([AliasRow.of(r) for r in stored])
+                if out:
+                    await pg_alias_rows.upsert(w.conn, [asdict(r) for r in out])
+                    w.changing(org)
+        else:
+            with sequential_reads(), decision_reads():
+                stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
             out = changed([AliasRow.of(r) for r in stored])
             if out:
-                await pg_alias_rows.upsert(conn, [asdict(r) for r in out])
-        return len(out)
-    with sequential_reads(), decision_reads():
-        stored = await _held_in_clickhouse(get_client(), org, addresses, persons)
-    out = changed([AliasRow.of(r) for r in stored])
+                async with grant_cache.announced(org):
+                    await get_client().insert(
+                        TABLE, [asdict(r) for r in out], settings=committed_insert_settings()
+                    )
     if out:
-        await get_client().insert(
-            TABLE, [asdict(r) for r in out], settings=committed_insert_settings()
-        )
+        aliases.invalidate_org(org)
     return len(out)
 
 

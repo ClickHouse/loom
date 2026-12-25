@@ -117,7 +117,7 @@ export function resetReviewWork(): void {
 export function sharedReviewWork(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
   const scope = `${id.org}/${id.namespace}`;
   return shared(`review_work:${scope}`, 25_000, () =>
-    readAfterDecision(scope, (fresh) => readReviewWork({ org: id.org, namespace: id.namespace }, { fresh })),
+    readAfterDecision(scope, (fresh) => readReviewWork(id, { fresh })),
   );
 }
 

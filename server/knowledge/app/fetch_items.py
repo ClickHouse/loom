@@ -11,7 +11,9 @@ denial refuses the call; so does an item that names a catalogue card the reader 
 beside a field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
 are served in order while they fit beside what the rest take as deferred items; the first
 is served, a page of it when it is long (its own `cut.next` reads on), or the call is
-refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. A deferred
+refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. Each item,
+its page too, is measured with every null, on MCP too, and without what the reply adds
+beside the answer, which the answer holds once (`ReplyBudget.as_sent`). A deferred
 item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
 With `links`, one graph walks from every item the caller may read, read or deferred,
 before the items are read, so they are fitted beside the least graph the answer serves,
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from dataclasses import replace
 from functools import partial
 from typing import Any, Final, NamedTuple
 
@@ -47,6 +50,7 @@ from server.core.read_envelope import (
     CutReason,
     NextCall,
     ReplyBudget,
+    bind_budget,
     budget_share,
     current_budget,
 )
@@ -203,12 +207,9 @@ async def handle_items(
     max_items = settings.knowledge_fetch_max_items
     reading = items[:max_items]
     try:
-        if budget.chars is None:  # nothing but the items past the bound is deferred
-            at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
-            served = await _a_few_at_a_time(partial(one, fresh=input.fresh), reading, at_once)
-        else:
-            held = _held(input, items, budget, walk, max_items)
-            served = await _fitted(input, reading, budget, held, one, partial(one, fresh=True))
+        served = await _served(
+            input, budget, items, reading, max_items, walk, one, partial(one, fresh=True)
+        )
     finally:
         holders.release()
     if persons_read and not input.fresh:  # a deferred item's read made its lookup too
@@ -222,6 +223,33 @@ async def handle_items(
         _set_graph(out, input, walk, budget)
         await field_masking.mask_graph(input.org, out)
     return out
+
+
+async def _served(
+    input: KnowledgeGetInput,
+    budget: ReplyBudget,
+    items: Sequence[FetchItem],
+    reading: Sequence[FetchItem],
+    max_items: int,
+    walk: LinkWalk | None,
+    read: ReadItem,
+    read_fresh: ReadItem,
+) -> list[Read]:
+    """The reads the answer serves of `reading`, the call's first `max_items` `items`, by
+    `read`, or by `read_fresh` for a call with `fresh`: with no budget every one, a few at
+    a time; else the first that fit `budget` beside the rest held as deferred (`_held`,
+    `_fitted`). Each item is measured as dumped, every null with it, on MCP too: whether
+    MCP drops an answer's empty values turns on the depth of every item it serves
+    (`lean_results.answer_as_sent`), which no item's read knows. What the reply adds
+    beside the answer (`ReplyBudget.sent_adds`, a clamp of `reply_chars`) is held once,
+    by the room `_held` keeps, and not again by each item."""
+    if budget.chars is None:  # nothing but the items past the bound is deferred
+        at_once = len(reading) if input.fresh else _ITEM_READS_AT_ONCE
+        return await _a_few_at_a_time(read_fresh if input.fresh else read, reading, at_once)
+    held = _held(input, items, budget, walk, max_items)
+    budget = replace(budget, sent_form=None, sent_adds=None, clamped_from=None)
+    with bind_budget(budget):
+        return await _fitted(input, reading, budget, held, read, read_fresh)
 
 
 async def _walk(input: KnowledgeGetInput, readable: Collection[str]) -> LinkWalk:
@@ -262,7 +290,7 @@ def _graph_room(out: KnowledgeGetOutput, budget: ReplyBudget) -> item_links_read
     rest = budget.chars - _sent_size(bare, fenced=fenced) - PAGE_MARGIN_CHARS
     return item_links_read.Room(
         rest + units.reply_chars(empty.model_dump(mode="json")),
-        lambda graph: item_links_read.graph_chars(graph, None, fenced=fenced),
+        lambda graph: item_links_read.graph_chars(graph, None, budget),
         budget.cut_reason,
     )
 
@@ -482,19 +510,23 @@ def _held(
     walk: LinkWalk | None,
     max_items: int,
 ) -> int:
-    """What the answer takes beside the items it serves, at most: every item deferred, the
-    cut that reads them all, its `reply_chars`, when the call sends one, at the widest a
-    call may send, with `walk` the least graph it serves (the items read and no link) and
-    how it served the links, and room for what the sent reply adds, as the reply is
-    measured (`_sent_size`). So the least budget a refusal names serves the call when it
-    is sent back as `reply_chars`, whatever its digits."""
-    if input.reply_chars is not None:
-        input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
+    """What the answer takes beside the items it serves, at most, under `budget`, the
+    call's: every item deferred, the cut that reads them all, with `walk` how it served
+    the links and the least graph it serves (the items read and no link), measured as
+    `_graph_room` fits it, and room for what the sent reply adds, as the reply is measured
+    (`_sent_size`). Every continuation names `reply_chars` at the widest a call may send
+    (`item_links_read.widest_continuations`), so the least budget a refusal names serves
+    the call when it is sent back as `reply_chars`, whatever its digits, and the least
+    graph fits beside the items."""
+    input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget, max_items)
-    if walk is not None:
-        item_links_read.note_walk(skeleton, walk, input)
-        skeleton.graph = walk.graph(0)
-    return _sent_size(skeleton, fenced=budget.fences_copied_text) + PAGE_MARGIN_CHARS
+    if walk is None:
+        return _sent_size(skeleton, fenced=budget.fences_copied_text) + PAGE_MARGIN_CHARS
+    item_links_read.note_walk(skeleton, walk, input)
+    room = _graph_room(skeleton, budget)
+    assert budget.chars is not None and room is not None  # only a bounded read holds room
+    least = item_links_read.widest_continuations(walk.graph(0, room.reason))
+    return budget.chars - room.chars + room.measure(least)
 
 
 def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:

@@ -587,6 +587,11 @@ class MemorySearchHit:
     source_class: str = ""
     source_resource_id: str = ""
     verified: bool = False
+    # Who may read the row: its namespace's audience label, `personal` for a row kept for
+    # one user, or under an audience the audience it was served for; `unknown` from a
+    # server that labels no memory hit. `loom.audience.within` says whether an audience
+    # may see it.
+    audience_label: str = field(default="unknown", kw_only=True)
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # True when the row is past the recheck time its writer set: still served, but check
     # the fact at its source, then confirm it (`verify`) or replace it.
@@ -923,6 +928,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_class=str(r.get("source_class") or ""),
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
+        audience_label=str(r.get("audience_label") or "unknown"),
         use_guidance=r.get("use_guidance"),
         recheck_due=bool(r.get("recheck_due") or False),
         event=r.get("event"),

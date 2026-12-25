@@ -23,6 +23,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.store import MemoryRow
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID = "51c3cdf5-7ea2-4b79-9d34-a6b5d7a9a2b2"
@@ -157,6 +158,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow | None) -> _CH:
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
+    pair_read_from(monkeypatch, _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     import server.memory.app.blacklist_guard as _bl
@@ -215,47 +217,24 @@ _CHANGES = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("change", "action", "written"), _CHANGES)
-@pytest.mark.parametrize(
-    ("first", "reread", "refused"),
-    [
-        ("open", "open", False),
-        ("locked", "locked", True),
-        # the lock lands between the guards' read and the precondition's strong reread
-        ("open", "locked", True),
-        # the lock is lifted between them: the guards' read refuses it first
-        ("locked", "lifted", True),
-    ],
-)
-async def test_a_conditional_write_changes_only_what_the_head_it_is_built_over_permits(
+@pytest.mark.parametrize("locked", [False, True])
+async def test_a_conditional_write_changes_only_what_the_head_it_reads_permits(
     monkeypatch: pytest.MonkeyPatch,
     change: dict[str, Any],
     action: str,
     written: Any,
-    first: str,
-    reread: str,
-    refused: bool,
+    locked: bool,
 ) -> None:
-    due = _row(pinned=False, recheck_at=_NOW + timedelta(days=7))
-    lock = {"lock_mode": "read_only", "locked_by": "human:a"}
-    heads = {
-        "open": due,
-        "locked": due.model_copy(update={"version": due.version + 1, **lock}),
-        # memory.unlock writes the next version, with no lock
-        "lifted": due.model_copy(update={"version": due.version + 2}),
-    }
-    ch = _wire(monkeypatch, due)
-    reads = [heads[first], heads[reread]]
-
-    async def _head(*_: Any, **__: Any) -> MemoryRow:
-        return reads.pop(0) if len(reads) > 1 else reads[0]
-
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", _head)
-    write = _set(_OLD, if_match_sha256=_mw.served_sha256(due)).model_copy(update=change)
+    head = _row(pinned=False, recheck_at=_NOW + timedelta(days=7))
+    if locked:
+        head = head.model_copy(update={"lock_mode": "read_only", "locked_by": "human:a"})
+    ch = _wire(monkeypatch, head)
+    write = _set(_OLD, if_match_sha256=_mw.served_sha256(head)).model_copy(update=change)
 
     def rows() -> list[dict[str, Any]]:
         return [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
 
-    if not refused:
+    if not locked:
         await write_mod.handle_memory_set(write)
         assert rows() and written(rows()[0])
         return

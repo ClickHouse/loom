@@ -37,7 +37,7 @@ from server.memory.domain.head_row import TYPED_HEAD_FIELDS
 from server.memory.store import Identity, MemoryRow, history, pg_memory, reads
 from server.operations.base import Role
 from tests.unit.memory_rows import CONTENT_KEY, sealed
-from tests.unit.memory_store import MemoryStore
+from tests.unit.memory_store import MemoryStore, pair_read_from
 
 Read = Callable[[Identity], Awaitable[MemoryRow | None]]
 
@@ -202,6 +202,7 @@ def source_read(monkeypatch: pytest.MonkeyPatch, table: MemoryStore) -> Any:
         return False
 
     monkeypatch.setattr(memory_repo, "get_by_key", _get)
+    pair_read_from(monkeypatch, _get)
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(handlers, "get_client", lambda: object())
     monkeypatch.setattr("server.auth.authz.may_be_restricted", _plain)
@@ -514,7 +515,14 @@ async def test_a_no_user_delete_in_no_session_hints_the_user_in_any_session(
         strong.append(kw.get("strong", False))
         return await read(identity, memory_key, **kw)
 
+    pair = memory_repo.live_heads_of_key
+
+    async def _pair(identity: Identity, memory_key: str, **kw: Any) -> list[MemoryRow]:
+        strong.append(kw.get("strong", False))
+        return await pair(identity, memory_key, **kw)
+
     monkeypatch.setattr(memory_repo, "get_by_key", _read)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", _pair)
     out = await handlers.handle_memory_delete(
         MemoryDeleteInput(org="o", namespace="A", agent="*", session_id=session_id, memory_key="k")
     )

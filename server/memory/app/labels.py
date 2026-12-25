@@ -1,36 +1,44 @@
 """A write's label, computed on the server from what its writer read and declared
 (docs/architecture/labels.md).
 
-`memory.set`, `memory.pin` and `knowledge.upsert` compute it once in their wire handler,
-before any lock or retry (`label_for_write`). The evidence is the request's run and the
-runs it continues; for a bot, the run of its token for the write's delegator and audience,
-used only when the run recorded nothing; the run the write cites (`derived_from_run`),
-once the writer may cite it; the items `derived_from` names that the writer reads; and the
-namespaces `labels` declares, with `@me` read as the writer's personal collection. The pure
-rules (`server.memory.domain.labels.compute`) drop what every reader of the target reaches
-anyway, and refuse a label that names an access mirror or more namespaces than
-`write_label_max_namespaces`, and a bot's write that declares no derivation. A bot's write
-that declares nothing after reading nothing is stored without a label on a stable op, and
-on every op until every live replica keeps the record of runs' reads (`run_reads.gate`).
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes compute it
+once in their wire handler, before any lock or retry (`label_for_write`). The evidence is
+the request's run and the runs it continues; for a bot, the run of its token for the
+write's delegator and audience, used only when the run recorded nothing; the run the write
+cites (`derived_from_run`), once the writer may cite it; the items `derived_from` names
+that the writer reads; and the namespaces `labels` declares, with `@me` read as the
+writer's personal collection. The pure rules (`server.memory.domain.labels.compute`) drop
+what every reader of the target reaches anyway, and refuse a label that names an access
+mirror or more namespaces than `write_label_max_namespaces`, and a bot's write that
+declares no derivation. A bot's write that declares nothing after reading nothing is
+stored without a label on a stable op, and on every op until every live replica keeps the
+record of runs' reads (`run_reads.gate`).
 
 A write whose label names a namespace is stored in its target's derived shadow
 (`store_namespace`) with the label columns (`label_columns`), once every live build stores
 and serves labelled rows; until then it is refused with the fleet gate's one refusal. Its
 label set and removal entries are written first (`record_write`), so no row is stored
 without them.
+
+A key, a record key and a memory id have one current version across a target and its
+shadow: `key_pair` and `record_pair` read the live versions under both names and split
+them into the one the request is served and the rest (`server.memory.domain.labels.Pair`).
+A keyed write compares against the served version alone, stores the union of its label
+and the label of the version it replaces, and tombstones the rest.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import logging
 from collections.abc import Awaitable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import grant_cache, label_scope, naming, pg
+from server.core import grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
@@ -40,6 +48,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
+from server.core.logging_config import log_value
 from server.core.ttl_cache import TtlCache
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
@@ -47,8 +56,10 @@ from server.memory.domain import labels as rules
 from server.memory.domain.labels import (
     Evidence,
     LabelSet,
+    Pair,
     Principal,
     Refusal,
+    RowLabel,
     TargetFacts,
     WriterRule,
     is_person_entry,
@@ -60,14 +71,21 @@ from server.observability import metrics, run_context
 from server.operations.base import Role
 from server.settings import settings
 
+log = logging.getLogger(__name__)
+
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.api.models_labels import LabelFields
+    from server.memory.store import Identity, MemoryRow
+    from server.memory.store.records import ActiveRecord
     from server.operations.base import Operation
 
+# `{fields}` in a refusal text: the fields the write's op takes besides `labels` to declare
+# a derivation (`_derivation_fields`).
 DERIVATION_REQUIRED_TEXT: Final = (
-    "This bot write declares no derivation and its run recorded no read: send derived_from, "
-    "derived_from_run, or labels ([] for content from outside Loom)."
+    "This bot write declares no derivation and its run recorded no read: send {fields} or "
+    "labels ([] for content from outside Loom)."
 )
 # MCP lists `labels` and hides `derived_from` and `derived_from_run`.
 DERIVATION_REQUIRED_MCP_TEXT: Final = (
@@ -76,7 +94,7 @@ DERIVATION_REQUIRED_MCP_TEXT: Final = (
 )
 DERIVATION_REQUIRED_READ_TEXT: Final = (
     "labels: [] declares content from outside Loom, but this writer's run read: {names}. "
-    "Send derived_from, derived_from_run or labels naming them."
+    "Send {fields} or labels naming them."
 )
 DERIVATION_REQUIRED_READ_MCP_TEXT: Final = (
     "labels: [] declares content from outside Loom, but this writer's run read: {names}. "
@@ -128,8 +146,8 @@ DECLARES_DERIVATION_TEXT: Final = (
 )
 PERSONAL_AGENT_TEXT: Final = (
     "This namespace labels people's writes (label_person_writes), and this agent token sent "
-    "no run, derived_from or labels, so Loom cannot see what it read. Send X-Loom-Run-Id, "
-    "derived_from_run, derived_from or labels."
+    "no run and declared no derivation, so Loom cannot see what it read. Send "
+    "X-Loom-Run-Id, {fields} or labels."
 )
 PERSONAL_AGENT_MCP_TEXT: Final = (
     "This namespace labels people's writes (label_person_writes), and this agent's session "
@@ -234,7 +252,9 @@ class WriteContext:
         )
 
 
-async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
+async def label_for_write(
+    ctx: WriteContext, declared: Declared, *, replaced: RowLabel | None = None
+) -> LabelSet:
     """The write's label, or its refusal: 422 `label_shadow`, `label_person` or
     `label_alias` for a declaration that names a derived shadow, a person's entry as an
     item's namespace or in a person's `labels`, or `@me` without a personal collection,
@@ -247,7 +267,30 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
     reading nothing is stored without a label (`checked` false) instead, when
     `_stores_unchecked` says so. Last, a label that names a namespace waits for every live
     build to store labelled rows, and one that drops a namespace for every reader of the
-    target for every build to apply removals: 503 `rollout_incomplete` until then."""
+    target for every build to apply removals: 503 `rollout_incomplete` until then.
+    `replaced`: the label of the version the write revises, when that version is served to
+    the writer, which the answer keeps (`labels.union`), refused `label_too_wide` as a
+    computed label is where the union widens past the limit (`held_to_width`). The writer
+    rule and kind go on the call's ledger row."""
+    label = await _computed(ctx, declared)
+    if replaced is not None:
+        label = held_to_width(rules.union(replaced, label), replaced)
+    request_work.note_writer(label.writer_rule, label.writer_kind)
+    return label
+
+
+def held_to_width(label: LabelSet, *over: RowLabel) -> LabelSet:
+    """`label`, built over the stored labels `over` (a union's replaced version, a
+    summary's merged rows), or the 422 `label_too_wide` a computed label of its width
+    answers when it widens past `write_label_max_namespaces` (`labels.widened`)."""
+    limit = int(settings.write_label_max_namespaces)
+    if (wide := rules.widened(label.entries, over, limit)) is not None:
+        raise _refused(wide, limit)
+    return label
+
+
+async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
+    """`label_for_write`'s label from the write's own evidence and declarations."""
     p = ctx.principal
     if p is None:
         # Auth off: the one user reads every namespace, so no write is labelled.
@@ -265,7 +308,7 @@ async def label_for_write(ctx: WriteContext, declared: Declared) -> LabelSet:
         if out.reason == "derivation_pending":
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if not await _stores_unchecked(ctx.op, out):
-            raise _refused(out, limit)
+            raise _refused(out, limit, _derivation_fields(ctx.op))
         # The write declared nothing: no run or item to keep.
         return LabelSet(
             (), (), p.rule, p.kind, checked=False, unchecked_reason="derivation_required"
@@ -379,8 +422,17 @@ async def _handle(ctx: WriteContext, person: str) -> str:
     return handle or person
 
 
-def _refused(out: Refusal, limit: int) -> ValidationError:
-    """The 422 a refusal of the label rules answers."""
+def _derivation_fields(op: Operation) -> str:
+    """The fields besides `labels` that declare a write's derivation on `op`, as a refusal
+    names them: the working-memory writes take no `derived_from`."""
+    if "derived_from" in op.input_model.model_fields:
+        return "derived_from, derived_from_run"
+    return "derived_from_run"
+
+
+def _refused(out: Refusal, limit: int, fields: str = "") -> ValidationError:
+    """The 422 a refusal of the label rules answers; `fields` as `_derivation_fields`, which
+    only a refusal for want of a derivation names."""
     named, names = _listed(out.namespaces)
     if out.reason == "derived_from_mirror":
         return DerivedFromMirrorError(
@@ -402,16 +454,18 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         )
     if out.setting:
         return DerivationRequiredError(
-            PERSONAL_AGENT_TEXT, setting=out.setting, mcp_message=PERSONAL_AGENT_MCP_TEXT
+            PERSONAL_AGENT_TEXT.format(fields=fields),
+            setting=out.setting,
+            mcp_message=PERSONAL_AGENT_MCP_TEXT,
         )
     if out.namespaces:
         return DerivationRequiredError(
-            DERIVATION_REQUIRED_READ_TEXT.format(names=names),
+            DERIVATION_REQUIRED_READ_TEXT.format(names=names, fields=fields),
             namespaces=named,
             mcp_message=DERIVATION_REQUIRED_READ_MCP_TEXT.format(names=names),
         )
     return DerivationRequiredError(
-        DERIVATION_REQUIRED_TEXT, mcp_message=DERIVATION_REQUIRED_MCP_TEXT
+        DERIVATION_REQUIRED_TEXT.format(fields=fields), mcp_message=DERIVATION_REQUIRED_MCP_TEXT
     )
 
 
@@ -665,6 +719,59 @@ async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str
     return ""
 
 
+# --- One current version per key --------------------------------------------------------
+
+
+async def key_pair(
+    identity: Identity,
+    memory_key: str,
+    *,
+    scope: ReadFilters,
+    strong: bool = True,
+    own_actor: str = "",
+) -> Pair[MemoryRow]:
+    """The key's live versions under its target and the target's derived shadow, split by
+    the request's label scope of the target: the version it is served, and the rest.
+    `own_actor`, a write's writer (`memory.update_by_id`, `memory.delete`,
+    `memory.unpin`), is served its own shadow versions too."""
+    import server.memory.store as memory_repo
+
+    rows = await memory_repo.live_heads_of_key(
+        identity, memory_key, scope=scope, strong=strong, own_actor=own_actor
+    )
+    return await split_key(identity, rows, own_actor=own_actor)
+
+
+async def split_key(
+    identity: Identity, rows: Sequence[MemoryRow], *, own_actor: str = ""
+) -> Pair[MemoryRow]:
+    """`key_pair`'s split of a key's live versions `rows` (`memory_repo.live_heads_of_key`)
+    by the request's label scope of the target."""
+    current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
+    return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+
+
+async def record_pair(
+    org: str,
+    namespace: str,
+    schema_name: str,
+    memory_key: str,
+    *,
+    identity: tuple[str, str, str] | None = None,
+    ch: Any = None,
+) -> Pair[ActiveRecord]:
+    """The key's active records under its target and the target's derived shadow (the
+    writer `identity`'s alone when given), split by the request's label scope of the
+    target as `key_pair` splits a memory key's versions."""
+    from server.memory.store import records as records_store
+
+    rows = await records_store.active_records_of_key(
+        org, namespace, schema_name, memory_key, identity=identity, ch=ch
+    )
+    current = await label_scope.scope(org, [naming.target_of(namespace)])
+    return rules.pair_of(rows, current)
+
+
 # The label sets and removal entries this process stored or found live, so a later write
 # of the same label writes neither again. Put only once both inserts were acknowledged.
 # Each is keyed by its target's incarnation, which an erasure of the target moves before it
@@ -752,6 +859,18 @@ async def record_write(org: str, target: str, label: LabelSet, *, actor: str) ->
         _known_sets.put(set_key, True)
     for k in new_keys:
         _known_removals.put((org, target, incarnation, k), True)
+
+
+async def set_stored(org: str, target: str) -> None:
+    """Announce a label set that a Postgres transaction stored, or made live again, under
+    `target`'s shadow with the row that carries it, or may have stored when its commit's
+    answer was lost: every process reads the shadow's sets again, as after `record_write`.
+    The row is stored by then, so a watermark not moved is logged, not raised."""
+    try:
+        await grant_cache.changed(org, kind=namespace_labels.SETS)
+    except Exception as e:  # noqa: BLE001 — the row landed; the TTL bounds the sets elsewhere
+        log.warning("label sets: watermark for org %s not moved: %s", log_value(org), log_value(e))
+    namespace_labels.drop_shadow_sets(org, naming.shadow_of(target))
 
 
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:

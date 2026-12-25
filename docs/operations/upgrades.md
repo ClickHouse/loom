@@ -1172,8 +1172,8 @@ third replica.
 
 ## Labelled writes
 
-`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
-namespace in the target's derived shadow
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes store a write
+whose label names a namespace in the target's derived shadow
 ([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
 once every live replica runs migration 373. Until then such a write answers 503
 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
@@ -1182,25 +1182,43 @@ build runs migration 373 too, so labelled rows are stored while its replicas sti
 A replica of the previous build serves no shadow row to any read, so a labelled row stays
 hidden from it, but it computes no label: it stores the same write unlabelled in the
 target, where every reader of the target reads it, and names the label fields in
-`ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
-until every live replica runs migration 394, which the previous build does not carry,
-and `enforced` after. A bot whose labelled writes must wait builds its client with
-`require_write_labels`, which holds those three ops until it reads `enforced`; every other
-write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
-whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
-Do not roll back below migration 350 once a labelled row is stored: a build before it
-reads a shadow as an ordinary namespace.
+`ignored_args`. A working-memory write whose label names a namespace also waits, the same
+way, for every live replica to run migration 408, the first that reads a block under both
+names; a replica at migration 394 and below 408 stores a working-memory block unlabelled.
+`ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until every live
+replica runs migration 408, the first that labels each of these writes, and `enforced`
+after. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes until it reads `enforced`; every other write of content, such as
+`knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
+([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
+migration 394 and below 408 answers `enforced` once every live replica runs 394, and the
+client keeps that answer: during an upgrade from such a release, finish the upgrade
+before relying on the option for working-memory writes, or send a label field, which
+such a replica names in `ignored_args`, so the client raises its not-applied error with
+the block stored. Do not roll back below migration 408 once a working-memory block is
+stored in a shadow: a build below it keeps only its own text when it appends to that
+block, so the block's earlier text is lost
+([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
+names those blocks ([rolling back below the label
+releases](#rolling-back-below-the-label-releases)). A previous build's instance export
+reads no shadow: it leaves a labelled row behind without refusing, so run
+`loom instance export` or `instance.export` once every replica runs this build
+([consolidation](./consolidation.md#procedure), step 3). Do not roll back below migration
+350 once a labelled row is stored: a build before it reads a shadow as an ordinary
+namespace.
 
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
-`namespace.register` takes `label_person_writes`
+`namespace.register` and `collection.settings_set` take `label_person_writes`
 ([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
 follow from builds that predate them:
 
 - Turn `label_person_writes` on only once every replica runs this release. An older
-  replica ignores the setting and stores a person's write in that namespace without what
-  their run read.
+  replica ignores the setting and stores a person's write in that namespace or
+  collection without what their run read. An older replica names `label_person_writes`
+  in the `ignored_args` of a `collection.settings_set` and stores nothing for it.
 - Once every replica runs this release, run again each user erasure that ran during the
   rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
   a label set that holds the user's entry in a bot's form, and its census does not count
@@ -3186,7 +3204,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 797). A namespace erasure the previous build runs leaves the
+(rule 811). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
@@ -3602,6 +3620,62 @@ entries applied, and a person erasure that build cannot finish fails closed unti
 build's `loom erasure-re-verify --resume` finishes it
 ([rolling upgrades](../architecture/rolling-upgrades.md), the rule for a person erasure by
 upstream ids and mirrors).
+
+### Rolling back below the label releases
+
+Three releases are named by their migrations: the release that reads labels (migration
+350), the release that writes them (migration 394) and the release that reads a
+working-memory block in a shadow (migration 408). A build below the block release reads a
+block under its namespace alone; a build below the writing release stores a bot's write
+without the label its reads call for; a build below the reading release serves labelled
+rows to every reader of the namespace. Before any rollback, run the check on the build you
+roll back from, with the target build's schema version (its `loom doctor --json` prints
+`schema_version`):
+
+```bash
+loom doctor --rollback-to 340
+```
+
+Follow its lines:
+
+- `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
+  at least the longest write a bot runs), each write's age read from ClickHouse's clock.
+  It reads the newest 100 writers of each of the request ledger and the audit rows of the
+  window, waiting up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds) for
+  each read; a count past what it read says "at least". Stop the named bots' writing jobs,
+  wait, and run the check again.
+- `rollback_registered_writers` warns with every registered bot that can write (a
+  platform admin, or a bot with `writer` or `admin` on a namespace that is neither
+  read-only nor grants-only), read from Postgres under the Postgres authority, and both
+  ways to stop it: stop the jobs that use it, which needs nothing undone, or
+  `loom bot disable`, which revokes its tokens, so the bot is re-created after the
+  roll-forward with the command the line prints. That command carries every setting the
+  bot's registry row holds (its roles, CI trust, token limits, flags, identity labels and
+  audience groups); a bot that signs in with a key also needs `--public-key` and its
+  public key file. Past 20 bots it counts the rest. When the registry could not be read,
+  it says so and prints no command.
+- `rollback_recent_writers` warns with the bots that wrote within `--writers-window-s`
+  (default 86,400), or within `--quiet-s` when that is longer: keep them stopped until
+  the rollback is done. Both flags are refused without `--rollback-to`.
+- `rollback_label_state`, below the reading release, fails while a shadow row, a row with
+  removal entries or a namespace default label exists. It reads every row of the labelled
+  tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Declassify or erase
+  that state first, or roll forward instead.
+- `rollback_labelled_blocks`, below the block release, fails while a working-memory block
+  is stored in a shadow, read from Postgres under the Postgres authority, and names each
+  block as `<org>/<namespace>/<agent>/<block_key>`, the first 20 of them before it counts
+  the rest. The older build does not read such a block, and its next write to the block
+  drops the block's earlier text. Roll forward instead, or delete those blocks
+  (`working_memory.delete`) first. On ClickHouse it waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `run_reads_durability`, one of the doctor's own lines, which the check prints too,
+  warns while a run's reads are stored on two ClickHouse replicas: while one replica is
+  down, the reads of bots that can write are refused.
+
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
+`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
+could still write. On a build at or above the reading release, labelled rows stay hidden
+from every read until the roll-forward.
 
 ### Downgrading an installer install
 

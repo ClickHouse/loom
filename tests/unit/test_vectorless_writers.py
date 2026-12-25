@@ -52,6 +52,7 @@ CLASSIFIED: dict[str, str] = {
     # Pin, unpin, touch and tombstones; memory.delete_version puts back a head whose own
     # writer stored its vector.
     "memory/app/handlers.py": CHANGES_NO_SEARCHABLE_ROW,
+    # A keyed write's tombstone of the key's version under the other name.
     "memory/app/lock.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/move.py": CHANGES_NO_SEARCHABLE_ROW,  # the source's redirect; memory.set writes the destination
     # The team's memory with its search document, whose vectors its commit stages under the

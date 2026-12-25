@@ -5,6 +5,7 @@ label yet; these rows stand for one a later build wrote."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -180,21 +181,25 @@ async def test_memory_set_over_a_labelled_key_keeps_the_label_on_its_dependents(
     async def served(*_a: Any, **_k: Any) -> bool:
         return True
 
-    async def stored_head(*_a: Any, **_k: Any) -> Any:
-        return head
+    async def stored_heads(*_a: Any, **_k: Any) -> list[Any]:
+        return [head]
 
     ch = harness._CH()
     harness._wire_set(monkeypatch, ch, harness._BatchEmbedder())
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 48, raising=False)
     monkeypatch.setattr(set_chunks, "_head_still_embedded", served)
-    monkeypatch.setattr("server.memory.store.get_by_key_for_write", stored_head)
+    monkeypatch.setattr("server.memory.store.live_heads_of_key", stored_heads)
     await write_app.handle_memory_set(harness._input(harness._NOTE_5KB))
+    # The row stores the served version's label (`labels.stored_label`), under the id of
+    # the label set it makes, and its dependents carry that label.
     (row,) = ch.rows_for("loom.memory")
-    assert _labels(row) == LABEL
+    kept = {k: LABEL[k] for k in ("input_namespaces", "reach_removed")}
+    assert {k: row[k] for k in kept} == kept and row["label_set_id"]
+    dependent = {"label_set_id": row["label_set_id"], "reach_removed": LABEL["reach_removed"]}
     (document,) = ch.rows_for("loom.memory_embeddings")
-    assert _dependent(document) == DEPENDENT
+    assert _dependent(document) == dependent
     chunks = ch.rows_for("loom.memory_chunks")
-    assert chunks and all(_dependent(c) == DEPENDENT for c in chunks)
+    assert chunks and all(_dependent(c) == dependent for c in chunks)
 
 
 async def test_set_chunks_of_a_new_key_take_the_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,6 +249,7 @@ def test_a_snapshot_refuses_a_row_it_cannot_carry_the_label_of(column: str) -> N
     with pytest.raises(PreconditionFailedError) as refused:
         snapshot_rows.snapshot_fields({**plain, column: LABEL[column]}, keep)
     assert refused.value.extra.get("reason") == "labels_not_in_release"
+    assert "with a label, a removal or a cited run," in str(refused.value)
 
 
 @pytest.mark.parametrize("labelled", ["memory", "document"])
@@ -277,33 +283,29 @@ async def test_an_instance_export_refuses_a_labelled_row_and_keeps_no_bundle(
     assert list(out.iterdir()) == []
 
 
-@_LOCAL
-@pytest.mark.label_state
-@pytest.mark.parametrize(
-    ("setting", "refused"),
-    [("default_label", "['hr']"), ("working_for", "['bot:triage']"), ("declassify_role", None)],
-)
-async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_writes_nothing(
-    setting: str, refused: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # The bundle carries no label setting: on the target the namespace would read as one
-    # with none, served to every reader. A row at the defaults sets nothing.
+class _Written(Exception):
+    """The export got past every check to its first section."""
+
+
+def _label_settings_export(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> Any:
+    """A source on clickhouse-local whose registry, grants and label settings hold `rows`,
+    and whose export raises `_Written` once past every check: its client."""
     from server.cli import instance_export as exp
-    from server.cli.instance_bundle import TransferRefused
     from server.core import ch as ch_module
 
-    value = refused or "'admin'"
     setup = [
         ddl("erasure_requests"),
         ddl("storage_authority"),
         "INSERT INTO loom.storage_authority (authority, epoch, deployment_id) "
         "VALUES ('clickhouse', 1, 'src')",
         ddl("namespaces"),
-        "INSERT INTO loom.namespaces (org, namespace) VALUES ('acme', 'notes'), ('acme', 'team')",
         ddl("namespace_grants"),
         ddl("namespace_label_settings"),
-        f"INSERT INTO loom.namespace_label_settings (org, namespace, {setting}, version) "
-        f"VALUES ('acme', 'team', {value}, 1)",
+        # the tables the shadow probe reads, which an export with no setting reaches
+        ddl("memory"),
+        ddl("documents"),
+        ddl("memory_refusals"),
+        *rows,
     ]
 
     class Local:
@@ -317,24 +319,98 @@ async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_wr
         for r in run(setup, sql, params):
             yield r
 
-    class _Written(Exception):
-        pass
-
     async def written(*_a: Any) -> Any:
         raise _Written
 
     monkeypatch.setattr(ch_module, "get_client", Local)
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     monkeypatch.setattr(exp, "_identity_sections", written)  # past every check
+    return Local()
+
+
+@_LOCAL
+@pytest.mark.label_state
+@pytest.mark.parametrize(
+    ("setting", "refused"),
+    [("default_label", "['hr']"), ("working_for", "['bot:triage']"), ("declassify_role", None)],
+)
+async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_writes_nothing(
+    setting: str, refused: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The bundle carries no label setting: on the target the namespace would read as one
+    # with none, served to every reader. A row at the defaults sets nothing.
+    from server.cli import instance_export as exp
+    from server.cli.instance_bundle import TransferRefused
+
+    value = refused or "'admin'"
+    client = _label_settings_export(
+        monkeypatch,
+        [
+            "INSERT INTO loom.namespaces (org, namespace) "
+            "VALUES ('acme', 'notes'), ('acme', 'team')",
+            f"INSERT INTO loom.namespace_label_settings (org, namespace, {setting}, version) "
+            f"VALUES ('acme', 'team', {value}, 1)",
+        ],
+    )
     out = tmp_path / "bundle"
     if refused is None:
         with pytest.raises(_Written):
-            await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+            await exp.export(client, orgs=["acme"], namespaces=None, out=out)
         return
-    match = "^acme/team holds label settings, which a bundle of this release does not carry"
+    match = (
+        "^"
+        + re.escape(
+            "acme/team holds label settings, which a bundle of this release does not carry. "
+            "Export any others by name (--namespace, or namespaces in instance.export) and "
+            "leave this namespace on the source."
+        )
+        + "$"
+    )
     with pytest.raises(TransferRefused, match=match):
-        await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
+        await exp.export(client, orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
+
+
+@_LOCAL
+@pytest.mark.label_state
+async def test_an_account_brought_for_its_grant_names_the_namespaces_that_bring_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account that a named namespace brings, as its owner or for a grant on it, lands
+    with no label setting either, and every export that names such a namespace brings it:
+    the refusal names those namespaces to leave on the source. A named namespace that
+    brings no such account exports."""
+    from server.cli import instance_export as exp
+    from server.cli.instance_bundle import TransferRefused
+
+    client = _label_settings_export(
+        monkeypatch,
+        [
+            "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) VALUES "
+            "('acme', 'alice', 'alice', 'h'), ('acme', 'notes', 'bob', ''), "
+            "('acme', 'team', 'alice', ''), ('acme', 'wiki', 'bob', '')",
+            "INSERT INTO loom.namespace_grants (org, namespace, subject, role) VALUES "
+            "('acme', 'notes', 'alice', 'reader')",
+            "INSERT INTO loom.namespace_label_settings (org, namespace, working_for, version) "
+            "VALUES ('acme', 'alice', ['bot:triage'], 1)",
+        ],
+    )
+    out = tmp_path / "bundle"
+    match = (
+        "^"
+        + re.escape(
+            "acme/alice holds label settings, which a bundle of this release does not carry, "
+            "and the export brings that account because it owns or holds a grant on a "
+            "namespace to export. Export any others by name (--namespace, or namespaces in "
+            "instance.export) and leave these on the source: acme/notes, acme/team."
+        )
+        + "$"
+    )
+    with pytest.raises(TransferRefused, match=match):
+        await exp.export(client, orgs=["acme"], namespaces=["notes", "team", "wiki"], out=out)
+    assert not out.exists()
+    with pytest.raises(_Written):
+        await exp.export(client, orgs=["acme"], namespaces=["wiki"], out=out)
 
 
 # --- the rewrites that read the row they carry from ----------------------------------

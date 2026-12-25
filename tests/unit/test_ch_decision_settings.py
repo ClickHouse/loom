@@ -61,7 +61,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import journal_widening
+from server.cli import doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -77,15 +77,18 @@ from server.core import (
     idempotency,
     lease_writes,
     org_admins,
+    pg,
 )
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LABEL_READER_MIGRATION
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import (
     org_delete,
     saga_steps,
+    speaker_added,
     speaker_derived,
     speaker_entries,
     speaker_outside,
@@ -110,6 +113,7 @@ from server.erasure.store import (
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import (
+    PREVIEW_ADDED,
     PREVIEW_DERIVED,
     PREVIEW_DOC,
     PREVIEW_NAMESPACE,
@@ -213,6 +217,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    derived_erasure,
     entity_person_erasure,
     run_reads,
 )
@@ -344,6 +349,20 @@ async def _held_name(client: _SettingsRecorder) -> None:
         patch.setattr(org_admins, "local", lambda: True)
         with pytest.raises(HTTPException):
             await self_signup.refuse_empowered(client, "acme", "team")
+
+
+async def _rollback_check(client: _SettingsRecorder) -> None:
+    """`loom doctor --rollback-to` below the reader release: its reads of the bot writers,
+    the registered bots and the labelled state, which decide whether a rollback is safe.
+    The doctor sends each over HTTP with `ch.query_settings()`."""
+
+    def query(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        client.sent.append((" ".join(sql.split())[:120], ch.query_settings()))
+        return [_Counts()]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        doctor_rollback.rollback_checks(LABEL_READER_MIGRATION - 1, query=query)
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -664,8 +683,9 @@ async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
         (PREVIEW_DOC, uri),
         (PREVIEW_NAMESPACE, ""),
     ]
-    # The marker, then a page of each kind of row.
-    assert len(read) == 1 + len(PREVIEW_ROWS), read
+    # The saga's person row and the record's (none, so no added row is read), the marker,
+    # then a page of each kind of row.
+    assert len(read) == 2 + 1 + len(PREVIEW_ROWS), read
 
 
 async def _speaker_preview_held(client: _SettingsRecorder) -> None:
@@ -847,6 +867,36 @@ async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
     assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+
+
+async def _speaker_added_step(client: _SettingsRecorder) -> None:
+    """`speaker.added` over a kept memory and document its requester added from the
+    identifier search: the saga's copy of the record and the outcomes recorded, the
+    document's head and holds, the memory's versions to redact once its head is
+    tombstoned, and the counts. The step erases and records by what they answer."""
+    memory_id = "11111111-1111-4111-8111-111111111111"
+    memory = {"kind": "memory", "label": "erased_whole", "mkey": ["agent", "-", "-", "fact"]}
+    added = [
+        {"namespace": "ops", "key": memory_id, "value": dumps({**memory, "memory_id": memory_id})},
+        {
+            "namespace": "ops",
+            "key": "upload://ops/notes",
+            "value": dumps({"kind": "document", "label": "erased_whole"}),
+        },
+    ]
+    answers = {
+        "FROM loom.speaker_erasure_items": lambda p: added if p["kind"] == PREVIEW_ADDED else []
+    }
+    read: list[str] = []
+
+    async def tombstone_id(org: str, key: Any, **_: Any) -> bool:
+        return False
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(derived_erasure, "tombstone_id", tombstone_id)
+        assert await speaker_added.step(_speaker_run()) == 0
+    assert any(derived_rows._UNREDACTED_BY_IDS == r for r in read), read
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -1080,6 +1130,18 @@ async def _alias_holders(client: _SettingsRecorder) -> None:
             "acme", ["ada@example.com", "bo@chat.example"], granted_on=["docs"], ch=client
         )
     assert len(client.sent) == 2
+
+
+async def _alias_removal_reread(client: _SettingsRecorder) -> None:
+    """A retirement page's re-read of the directory aliases it picked, which keeps one
+    changed since the pick, under the org's alias lease, stood in."""
+    picked = alias_rows.AliasRow(
+        "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(alias_rows.leases, "cluster_lease", _held)
+        await alias_rows.remove_unchanged("acme", [picked])
+    assert len(client.sent) == 1
 
 
 async def _org_deletion_count(client: _SettingsRecorder) -> None:
@@ -1706,6 +1768,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker derived release runners": _speaker_derived_release,
+    "speaker added step": _speaker_added_step,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
@@ -1882,14 +1945,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory aliases a retirement picks": lambda c: alias_rows.directory_aliases(
         "acme", after=("", ""), limit=10
     ),
-    "directory alias removal re-read": lambda c: alias_rows.remove_unchanged(
-        "acme",
-        [
-            alias_rows.AliasRow(
-                "acme", "ada", "ada2@example.com", alias_rows.DIRECTORY, "verified", "", None, 1
-            )
-        ],
-    ),
+    "directory alias removal re-read": _alias_removal_reread,
     # A person's entity records, which name every row the person erasure deletes, and the
     # counts of those rows left, which gate the records' delete and pass the census.
     "person entity plan": lambda c: entity_person_erasure.plan("acme", ["k"], user_id="ada"),
@@ -2137,6 +2193,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
+    # Whether a derived shadow holds rows an export would leave behind.
+    "export shadow probe": lambda c: instance_export.refuse_labelled_shadows(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
         "acme",
@@ -2717,6 +2775,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
         ch=c,  # type: ignore[arg-type]
     ),
+    "rollback check": _rollback_check,
 }
 
 

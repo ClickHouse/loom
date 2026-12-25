@@ -23,6 +23,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
+from server.memory.app.search.hit_labels import label_memory_hits
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -230,6 +231,15 @@ def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str,
         precedent_shape = ask_shape_sha256(input, settings)
         precedent_key = _pkey(input.query, precedent_shape)
     return precedent_key, precedent_shape
+
+
+async def handle_memory_ask_op(input: MemoryAskInput) -> MemoryAskOutput:
+    """The memory.ask op: the answer, with the audience label of each memory it lists in
+    `results` (`hit_labels`). A caller inside another read (a brief) calls
+    `handle_memory_ask`, which labels none."""
+    out = await handle_memory_ask(input)
+    await label_memory_hits(input.org, input.namespace, out.results)
+    return out
 
 
 async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:

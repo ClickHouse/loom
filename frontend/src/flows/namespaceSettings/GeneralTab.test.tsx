@@ -34,6 +34,7 @@ const INFO: NamespaceInfo = {
   archived_down_rank_factor: null,
   attribution_opt_out: [],
   facet_person_grouping: "allow",
+  label_person_writes: false,
   created_at: "",
   updated_at: "",
 };
@@ -151,9 +152,11 @@ describe("the General tab's archive rows", () => {
     fireEvent.change(useInstead(), { target: { value: "wiki" } });
     await userEvent.click(save());
     await settle();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Not applied by this server: Archived since. Try again after the upgrade.",
-    );
+    // The protection control's status line is mounted empty, so that a screen reader hears
+    // what it says later: the warning is the one status that says anything.
+    const said = screen.getAllByRole("status").filter((status) => status.textContent !== "");
+    expect(said).toHaveLength(1);
+    expect(said[0]).toHaveTextContent("Not applied by this server: Archived since. Try again after the upgrade.");
     expect(date()).toHaveValue("2026-05-01");
     expect(useInstead()).toHaveValue("wiki");
     ignoring = [];

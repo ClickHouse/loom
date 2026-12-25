@@ -35,6 +35,7 @@ from server.memory.store import MemoryRow
 from server.memory.store import reads as memory_reads
 from server.memory.store.rows import identity_key
 from server.observability.event_args import project_result
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime(2026, 9, 14, 12, 0, 0)
 _PEER_ID = "33333333-3333-3333-3333-333333333333"
@@ -158,6 +159,7 @@ def _wire(
 
     monkeypatch.setattr("server.memory.store.get_by_key", _none)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _none)
+    pair_read_from(monkeypatch, _none)
     monkeypatch.setattr("server.memory.store.get_by_id", _by_id)
 
     async def _check(**kw: Any) -> ConflictResult:
@@ -556,6 +558,17 @@ def test_refined_peers_are_listed_once() -> None:
     assert [x.memory_id for x in out] == [_PEER_ID]
 
 
+def test_a_peer_names_its_class_when_it_was_copied() -> None:
+    """A copied peer's excerpt is fenced over MCP by the class it names; a peer whose class
+    was not read reads as copied, and one written in Loom names none."""
+    peers = [
+        _peer(memory_id=f"id{i}", similarity=0.9 - i / 100, source_class=cls)
+        for i, cls in enumerate(["external", "asserted", ""])
+    ]
+    out = set_commit.set_peers(NS(verdict="conflict", peers=peers, refined_peers=[]))
+    assert [p.source_class for p in out] == ["external", "", "imported"]
+
+
 def test_excerpt_drops_json_quotes_and_clips() -> None:
     assert set_peer_excerpt('"Tuesday"') == "Tuesday"
     assert set_peer_excerpt("a  b\n c") == "a b c"
@@ -687,6 +700,7 @@ def _revise(monkeypatch: pytest.MonkeyPatch, **cfg: Any) -> tuple[_CountingEmbed
 
     monkeypatch.setattr("server.memory.store.get_by_key", by_key)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", by_key)
+    pair_read_from(monkeypatch, by_key)
     embedder = _CountingEmbedder()
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
     monkeypatch.setattr(set_commit, "get_embedder", lambda: embedder)
@@ -736,6 +750,18 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
 
         monkeypatch.setattr("server.memory.store.get_by_key", no_head)
         monkeypatch.setattr("server.memory.store.get_by_key_for_write", no_head)
+        pair_read_from(monkeypatch, no_head)
+    if case == "proposal":
+        # A proposal lands only over a key that holds no fact: a pending proposal here.
+        pending = _existing_row().model_copy(
+            update={"memory_id": _OWN_ID, "memory_key": "release_day", "status": "proposed"}
+        )
+
+        async def proposal_head(*_: Any, **__: Any) -> MemoryRow:
+            return pending
+
+        monkeypatch.setattr("server.memory.store.get_by_key", proposal_head)
+        pair_read_from(monkeypatch, proposal_head)
     await write_mod.handle_memory_set(
         _input(dry_run=case == "dry_run", proposed=case == "proposal")
     )

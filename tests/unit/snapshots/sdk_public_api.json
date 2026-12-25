@@ -3889,7 +3889,12 @@
           "left_out_slack_user_ids",
           "selection",
           "earlier",
-          "earlier_revisions"
+          "earlier_revisions",
+          "preview_id",
+          "added_rows",
+          "added_cursor",
+          "from_erasure",
+          "carried_cursor"
         ],
         "status": [
           "erasure_id"
@@ -4125,6 +4130,7 @@
           "cursor",
           "namespaces",
           "uri_prefix",
+          "uri_contains",
           "fields",
           "since",
           "until",
@@ -4839,7 +4845,8 @@
               "agent_id",
               "valid_at",
               "valid_to",
-              "namespace"
+              "namespace",
+              "if_record_version"
             ]
           }
         },
@@ -5557,7 +5564,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "checkpoint": [
           "state",
@@ -5598,7 +5608,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "resume": [
           "run_id",
@@ -5614,7 +5627,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ]
       }
     }
@@ -5658,6 +5674,7 @@
     "OpsClient",
     "PartResult",
     "PastTimeNotAnswered",
+    "Postable",
     "PreconditionFailed",
     "PrivateNotKept",
     "Publication",
@@ -5685,7 +5702,9 @@
     "decode_token_claims",
     "login",
     "logout",
+    "postable",
     "tool_definitions",
-    "whoami"
+    "whoami",
+    "within"
   ]
 }

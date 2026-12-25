@@ -237,3 +237,119 @@ async def test_hashless_touch_updates_embedding_expiry_without_pinning_its_versi
     assert key[-1] == "c"
     assert overrides == {"expires_at": None}
     assert stubs["calls"]["content_hashes"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_expiry_mirror_is_recorded_and_the_repair_copies_the_new_expiry(
+    stubs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Search reads the vector row's own `expires_at`, so a touch whose mirror failed is
+    served to its old expiry. The failure is recorded, and the repair copies each touched
+    head onto its vectors, through the embeddings store's own copy code: a key with a
+    content hash and one without, in one failure for the call."""
+    import json
+    from datetime import UTC
+    from types import SimpleNamespace
+
+    from server.memory.app import projection_failures as pf
+    from server.memory.store import embeddings
+    from tests.unit.claims_fake import no_erasure
+
+    rows = stubs["rows"]
+
+    def vector(key: str) -> dict[str, Any]:
+        head = rows[key]
+        return {
+            **{c: getattr(head, c) for c in ("org", "namespace", "agent", "user_id", "session_id")},
+            "memory_key": key,
+            "scope": "agent",
+            "embedding_model": "m",
+            "content_sha256": head.content_sha256,
+            "content_excerpt": f"what {key} says",
+            "embedding": [0.1],
+            "tags": ["pets"],
+            "confidence": 0.8,
+            "expires_at": None,
+            "version": 50,
+            "created_at": head.created_at,
+        }
+
+    live = [vector("a"), vector("c")]
+    down = True
+    inserted: list[dict[str, Any]] = []
+
+    async def live_rows(ch: Any, keys: Any, **_: Any) -> list[dict[str, Any]]:
+        wanted = set(keys)
+        return [r for r in live if embeddings.identity_key(r) in wanted]
+
+    async def insert(rows: Any, *, ch: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if down:
+            raise ConnectionError("insert refused")
+        inserted.extend(rows)
+        return list(rows)
+
+    async def nothing(*_: Any, **__: Any) -> int:
+        return 0
+
+    recorded: list[dict[str, Any]] = []
+
+    async def record(rows: Any, **_: Any) -> None:
+        recorded.extend(rows)
+
+    monkeypatch.setattr(
+        "server.memory.store.reemit_embedding_rows_for_keys",
+        embeddings.reemit_embedding_rows_for_keys,
+    )
+    monkeypatch.setattr(embeddings, "_live_rows_for_keys", live_rows)
+    monkeypatch.setattr(embeddings, "insert_embedding_rows", insert)
+    monkeypatch.setattr(embeddings, "retire_copies_under_unembedded_heads", nothing)
+    monkeypatch.setattr(pf, "insert_projection_failures", record)
+
+    out = await mem_handlers.handle_memory_touch(
+        MemoryTouchInput(org="o", namespace="n", agent="a", memory_keys=["a", "c"], ttl_seconds=60)
+    )
+    assert out.touched_count == 2  # the memory rows landed
+    versions = {r.memory_key: r.version for r in out.results}
+    [failure] = recorded
+    assert (failure["projection"], failure["source_operation"], failure["memory_keys"]) == (
+        pf.EXPIRY_MIRROR,
+        "memory.touch",
+        ["a", "c"],
+    )
+    keys = {k: list(identity_key(rows[k])) for k in ("a", "c")}
+    assert json.loads(failure["payload"]) == {
+        "items": [[keys[k], versions[k], "demote"] for k in ("a", "c")],
+        "user_id": "-",
+    }
+
+    down = False
+    ((_, written),) = stubs["ch"].inserts
+    # The heads as a read answers them, the expiry in naive UTC.
+    heads = {
+        tuple(keys[r["memory_key"]]): SimpleNamespace(
+            **(r | {"expires_at": r["expires_at"].astimezone(UTC).replace(tzinfo=None)})
+        )
+        for r in written
+    }
+
+    async def read_heads(wanted: Any, **_: Any) -> dict[Any, Any]:
+        return {k: heads[k] for k in wanted if k in heads}
+
+    marked: list[Any] = []
+
+    class Repair:
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            marked.append(params["failure_ids"])
+
+    monkeypatch.setattr("server.memory.store.memory_rows_by_identity_keys", read_heads)
+    no_erasure(monkeypatch)
+    [result] = await pf.retry_failures([pf._row_from_ch(failure)], ch=Repair())
+    assert result.resolved and marked == [[failure["failure_id"]]]
+    copies = {r["memory_key"]: r for r in inserted}
+    assert set(copies) == {"a", "c"}
+    for key, copy in copies.items():
+        # The vector ends with its memory, the touch's new expiry.
+        assert copy["expires_at"] == out.expires_at is not None
+        # At the head's version + 1: a vector a write lands above it keeps its own.
+        assert copy["tags"] == rows[key].tags and copy["version"] == versions[key] + 1
+        assert (copy["content_excerpt"], copy["embedding"]) == (f"what {key} says", [0.1])

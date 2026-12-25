@@ -192,12 +192,14 @@ async def removals_ready() -> bool:
 
 async def capability() -> Literal["pending", "enforced"]:
     """Whether this deployment labels a write from what its caller read: `enforced` once
-    every live build stores labelled writes, since each runs
-    `label_scope.WRITE_LABELS_MIGRATION`, and `pending` before. The build before this one
-    stores them unlabelled, though this one stores them labelled while it serves."""
+    every live build labels each write that computes a label, the working-memory writes
+    included, since each runs `label_scope.LABELLED_BLOCKS_MIGRATION`, and `pending` before.
+    A build before `label_scope.WRITE_LABELS_MIGRATION` stores every such write unlabelled,
+    and one before the working-memory gate a working-memory write, though this one stores
+    them labelled while it serves."""
     from server.auth import machines
 
-    ready = await machines.fleet_at_cached(label_scope.WRITE_LABELS_MIGRATION)
+    ready = await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
     return "enforced" if ready else "pending"
 
 
@@ -219,15 +221,19 @@ async def bump_incarnation(org: str, namespace: str | Sequence[str], incarnation
         await ch.get_client().insert("loom.namespace_incarnations", rows)
 
 
-async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> None:
+async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes: Any) -> bool:
     """Write the namespace's label settings: its stored settings with `changes` over them,
-    as one full row, then move the org's watermark. Raises `ValueError` for a field
+    as one full row, then move the org's watermark; whether they changed. Settings that
+    `changes` leaves as stored write nothing. Raises `ValueError` for a field
     `NamespaceLabelFacts` does not hold, and for the incarnation, which only an erasure
     writes."""
     unknown = sorted(set(changes) - set(SETTINGS_FIELDS))
     if unknown:
         raise ValueError(f"not a label setting: {', '.join(unknown)}")
-    new = replace((await _load(org)).settings.get(namespace, _DEFAULT), **_coerced(changes))
+    stored = (await _load(org)).settings.get(namespace, _DEFAULT)
+    new = replace(stored, **_coerced(changes))
+    if new == stored:
+        return False
     row = {
         "org": org,
         "namespace": namespace,
@@ -242,6 +248,7 @@ async def put_settings(org: str, namespace: str, *, set_by: str = "", **changes:
     with ch.quorum_writes():
         await ch.get_client().insert("loom.namespace_label_settings", [row])
     await grant_cache.changed(org, kind=KIND)
+    return True
 
 
 def _coerced(changes: Mapping[str, Any]) -> dict[str, Any]:

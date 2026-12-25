@@ -185,7 +185,8 @@ from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, R
 # The other namespaces a read names, each checked as a read of its own: refused when
 # unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
 # and counted by `search.query` (`readable_named`). At most `NAMED_NAMESPACES_MAX`.
-# not a setting: the wire bound of an input list, which the SDKs and the op schema state
+# not a setting: the wire bound of an input list, which the op schema publishes and the
+# tracker's search cut derives from
 NAMED_NAMESPACES_MAX: Final = 100
 NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]],
@@ -664,7 +665,9 @@ class _SearchHit(Evidence):
     facets: Annotated[dict[str, list[str]] | None, CONTENT] = None
     # The audience the namespace that stores the hit's row declares, read from its reach
     # settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`,
-    # `item_access` or `labelled`; `unknown` when they could not be read.
+    # `item_access` or `labelled`; `unknown` when they could not be read. Under a named
+    # audience, `members`, `labelled` and `restricted:<namespace>` read as the audience the
+    # hit was served for (`group:<id>` or `user:<person>` as sent, `internal`, `public`).
     audience_label: str = UNKNOWN
     # True when the passage's stored author kind (`author_kind`) is a bot's or an agent's,
     # or a turn of a meeting or chat the hit cites was written by a bot, an app or an
@@ -951,9 +954,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # How many top per-item hits to recheck live at the source (0 to 50, capped by
     # knowledge_search_recheck_max_items); default 0.
     recheck_permissions: RecheckPermissions = 0
-    # Only these hit fields, by name, beside those every hit keeps: its `source_class`, a
-    # document hit's `source_uri`, `namespace`, `ref`, `next` and label
-    # (`audience_label`, `machine_authored`, `_meta`), a live result's `id`, `url` and
+    # Only these hit fields, by name, beside those every hit keeps: its `source_class` and
+    # `audience_label`, a document hit's `source_uri`, `namespace`, `ref`, `next` and the
+    # rest of its label (`machine_authored`, `_meta`), a live result's `id`, `url` and
     # `source`. An unknown name is refused (reason `unknown_field`). Unset = every field
     # but a document hit's `facets`, which are read only when named.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
@@ -2160,7 +2163,9 @@ class DocumentAnswer(FetchEvidence):
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,
     # `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could
-    # not be read.
+    # not be read. Under a named audience, `members`, `labelled` and
+    # `restricted:<namespace>` read as the audience the document was served for
+    # (`group:<id>` or `user:<person>` as sent, `internal`, `public`).
     audience_label: str = UNKNOWN
     # True when the document's stored author kind is a bot's or an agent's, or a turn of a
     # meeting or chat that shares a character with `range` was written by a bot, an app
@@ -2274,6 +2279,9 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
+    # Match a literal part of the document address in any case. Empty matches
+    # every address. Not with delimiter or deleted_only.
+    uri_contains: str = Field(default="", max_length=2048)
     # Also list soft-deleted and superseded documents (their `superseded` is True). A
     # replaced document is live and listed whatever this says; see `exclude_replaced`.
     include_superseded: bool = False
@@ -2443,7 +2451,8 @@ class _KnowledgeListEntry(ProjectedRow):
     # does.
     replaced_by: ReplacedByOut | None = None
     # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
-    # only. Both ride whatever `fields` names on a document a hold preserves.
+    # only, and on no read narrowed to an audience. Otherwise both ride whatever `fields`
+    # names on a document a hold preserves.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
 
@@ -2586,7 +2595,11 @@ class KnowledgeMoveInput(BaseModel):
     Each keeps its chunks and their vectors, its original file, its tables, its title,
     description and tags, its author and its date, and takes the sharing of the place it
     goes to. Where it was, it is deleted, and `knowledge.restore` there answers `moved`: it is
-    restored, or moved back, from the place it went to. Needs writer on both namespaces."""
+    restored, or moved back, from the place it went to. Needs writer on both namespaces. A
+    document with a label set, entries or any removal refuses the whole call (422
+    `LABELLED_COPY_REFUSED`, naming each such document), and nothing moves. A document
+    stored in the namespace's derived shadow answers `not_found`: the move reads only
+    `namespace`."""
 
     org: str
     # Where the documents are.

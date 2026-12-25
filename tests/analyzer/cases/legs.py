@@ -73,6 +73,16 @@ async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_search_trace(_q(entity_filter=["nate"] if c["entities"] else []), ch=ch)
 
 
+async def _search_trace_log(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the search trace log, each row with the class of its query, and with
+    the agent and run filters a caller names."""
+    from server.memory.api.models_search import SearchTraceLogInput
+    from server.memory.app.search.trace import handle_memory_search_trace_log
+
+    named = {"agent": "a", "run_id": "r1"} if c["filtered"] else {}
+    await handle_memory_search_trace_log(SearchTraceLogInput(org=ORG, namespace=NS, **named))
+
+
 async def _lexical(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
@@ -353,7 +363,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
         include_expired=not c["as_of"],
         include_tombstoned=c["as_of"],
-        include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
     )
     await M.get_by_id(
@@ -1093,12 +1102,21 @@ async def _entity_write(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _deep_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The two reads behind hits that name their row, behind records that cite a memory or
+    name no agent, and behind both."""
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
+    cited = "00000000-0000-0000-0000-000000000002"
+    named = SimpleNamespace(memory_key="k1", _row_identity=("a", "u", "-"))
+    records = [
+        SimpleNamespace(memory_key="k2", _record_parent=(cited, "a", "u", "-")),
+        SimpleNamespace(memory_key="k3", _record_parent=("", "", "u", "-")),
+    ]
+    asked = {"agent": "a", "user_id": "u", "session_id": "s"} if c["asked"] else {}
     await fetch_raw_evidence(
-        org=ORG,
-        namespace=NS,
-        memory_keys=["k1", "k2"],
+        search_input=MemorySearchInput(org=ORG, namespace=NS, query="q", **asked),
+        hits={"named": [named], "record": records, "both": [named, *records]}[c["hits"]],
         max_chars_per_memory=800,
         max_chars_total=4000,
         ch=ch,
@@ -1428,6 +1446,12 @@ def cases() -> list[Case]:
             {"entities": (False, True)},
         ),
         Case(
+            "search_trace_log",
+            "server.memory.app.search.trace",
+            _search_trace_log,
+            {"filtered": (False, True)},
+        ),
+        Case(
             "lexical_fallback",
             f"{MS}.side_legs",
             _lexical,
@@ -1556,7 +1580,12 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
-        Case("deep_evidence", DE, _deep_evidence, {}),
+        Case(
+            "deep_evidence",
+            DE,
+            _deep_evidence,
+            {"hits": ("named", "record", "both"), "asked": (False, True)},
+        ),
         Case(
             "summary_sources.stored_session_digest",
             "server.memory.store.summary_sources",

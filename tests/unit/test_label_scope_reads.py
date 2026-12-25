@@ -105,9 +105,8 @@ _PG_REPORT = (
 )
 _ADMITTED = (
     "reads what belongs to rows a read under the condition admitted or names: a served key's "
-    "vector models, a served record's field rows or a served memory's evidence, or the keys "
-    "and sessions a later read fetches again under the condition; it brings in no row that "
-    "read left out"
+    "vector models or a served record's field rows, or the keys and sessions a later read "
+    "fetches again under the condition; it brings in no row that read left out"
 )
 _JUDGED_HEADS = (
     "reads the heads beside the upstream ladder by the names alone, with their label fields, "
@@ -121,6 +120,10 @@ _SAMPLED = (
     "draws the addresses of a source's copies for a profile preview and serves no row: "
     "`source_profile._readable` keeps an item only where the visibility check of a links "
     "read (`item_links_read.visible`) admits it"
+)
+_PAIR = (
+    "pair read for supersession: a row outside the request's scope is never served, "
+    "compared or counted"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
@@ -186,7 +189,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:_from_chunks",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:copy_revisions_rows",
-            "server.memory.app.blacklist_sweep:sweep_pattern",
             "server.memory.app.edge_links:_restore_kept_links",
             "server.memory.app.edge_links:_rows_still_high",
             "server.memory.app.extract.evidence:_written_links",
@@ -208,10 +210,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.restore:_undelete_left_unmirrored",
             "server.memory.app.run_retention:load_run_rows",
             "server.memory.app.set_chunks:_key_chunks",
-            "server.memory.app.trajectory_notes:supersede_session_procedures",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
-            "server.memory.store.copy_rules:candidates",
             "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
@@ -271,6 +271,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.pg_shared:live_vectors",
             "server.memory.store.pg_shared:newest_vectors",
             "server.memory.store.pg_shared:summary_entries",
+            "server.memory.store.pg_working_memory:_drop_other",
             "server.memory.store.pg_working_memory:write",
             "server.memory.store.proposals:capture_queue",
             "server.memory.store.proposals:rejected_by",
@@ -312,10 +313,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:_revision_rows",
             "server.knowledge.store.documents:live_versions",
             "server.knowledge.store.reports:latest",
-            "server.memory.app.working_memory:_top_row",
+            "server.memory.app.working_memory:_block_rows",
             "server.memory.store.pg_memory:heads_by_ids",
             "server.memory.store.pg_memory:heads_by_keys",
             "server.memory.store.pg_memory:live_key_heads",
+            "server.memory.store.pg_working_memory:heads",
             "server.memory.store.reads:_clickhouse_heads_by_ids",
             "server.memory.store.reads:memory_rows_by_identity_keys",
         ),
@@ -363,6 +365,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:chunks_at",
             "server.knowledge.store.source_candidates:recent_statement",
             "server.knowledge.store.source_candidates:statement",
+            "server.memory.app.deep_evidence:_links_of",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_own_sql",
@@ -385,6 +388,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.chunks:_unserved_parent_pred",
             "server.memory.app.retrieval.fact_sql:_fact_leg_sql",
             "server.memory.app.retrieval.fact_sql:_nearest_within_sql",
+            "server.memory.app.retrieval.fact_sql:head_test_sql",
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
@@ -786,7 +790,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.session_lexical:session_source",
-            "server.memory.app.deep_evidence:fetch_raw_evidence",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
             "server.memory.store.record_query:record_field_states",
@@ -844,7 +847,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _REDACTION,
     ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.reads:live_heads_of_key",
+            "server.memory.store.records:active_records_of_key",
+        ),
+        _PAIR,
+    ),
 }
+
+# The exempt functions that call the label condition only to order the rows they read, never
+# to filter them: the census counts them as guarded, and they keep their exemption.
+LABEL_ORDERED: frozenset[str] = frozenset({"server.memory.store.reads:live_heads_of_key"})
 
 # A keyed head read with `for_write`, which only a write passes.
 _FOR_WRITE = (
@@ -939,7 +953,7 @@ def _own_terms(index: dict[str, Module]) -> list[str]:
         {
             f"{m.path}:{fn.node.lineno} {fn.name}"
             for m, fn in _reads(index)
-            if fn.guarded and label_reads.own_term(fn, m)
+            if fn.guarded and fn.key not in LABEL_ORDERED and label_reads.own_term(fn, m)
         }
     )
 
@@ -968,7 +982,11 @@ def test_every_exempt_entry_names_an_unguarded_read(server: dict[str, Module]) -
     table without the condition: a converted, renamed or deleted function leaves the
     list."""
     unguarded = {fn.key for _, fn in _reads(server) if not fn.guarded}
-    assert sorted(set(LABEL_SCOPE_EXEMPT) - unguarded) == []
+    ordered = {fn.key for _, fn in _reads(server) if fn.guarded and fn.key in LABEL_ORDERED}
+    assert sorted(set(LABEL_SCOPE_EXEMPT) - unguarded - ordered) == []
+    # An ordering entry names an exempt read that still takes the condition to order by.
+    assert sorted(LABEL_ORDERED - ordered) == []
+    assert LABEL_ORDERED <= set(LABEL_SCOPE_EXEMPT)
 
 
 def test_a_count_kept_for_every_reader_counts_no_row_that_carries_a_removal(

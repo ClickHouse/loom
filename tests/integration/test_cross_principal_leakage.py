@@ -51,6 +51,7 @@ from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
+from tests.integration._audience_world import person_token
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -13999,6 +14000,60 @@ async def test_a_meeting_copy_reaches_only_the_meeting_s_attendees(
             _as_unwritten(t, who, op, body)
 
 
+async def test_a_meeting_s_media_job_is_answered_to_no_reader_of_the_namespace(
+    control_plane_url, mint_test_token, ch_client, monkeypatch
+) -> None:
+    """Fails when the transcription job of a meeting kept for its attendees, which lives in
+    the namespace's mirror, is answered to a viewer or an admin of the namespace while it
+    waits: `knowledge.ingest_status` with its id answers as for an id never queued, and
+    `knowledge.inspect` names neither the job nor its source. The control: the job is in
+    the mirror, at the source's job address."""
+    from server.auth import machines
+    from server.knowledge.app import ingest_jobs, media_sources, mirrors
+    from server.knowledge.domain import media
+    from server.knowledge.store import sources
+    from tests.integration._consolidation import process_stores
+    from tests.integration._payloads import unsent
+
+    t = await _meeting_copy(control_plane_url, mint_test_token, ch_client)
+
+    async def current(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    async with process_stores(control_plane_url):
+        held = await sources.get_source(t.org, t.ns, "meeting-calls")
+        assert held is not None
+        mirror = await mirrors.live_mirror(t.org, t.ns)
+        assert mirror
+        src = dataclasses.replace(held, mirror=mirror)
+        start = (datetime.now(UTC) - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        address = f"{t.uri}#{held.source_id}"
+        ref = media.MediaSourceRef("recording", held.source_id, "rec1", "a1", start, 4096, address)
+        job_id = await media_sources.submit(src, ref, fmt="audio", media_type="audio/mp4")
+        assert job_id is not None
+        job = await ingest_jobs.get(t.org, mirror, job_id)
+        assert job is not None and job["source_uri"] == media.job_uri(held.source_id, address)
+
+    never_id = str(uuid.uuid4())
+    for who in ("n", "a"):
+        token = t.tokens[who]
+        at = {"org": t.org, "namespace": t.ns}
+        mine, never = (
+            _post(control_plane_url, token, "knowledge.ingest_status", {**at, "ingestion_id": i})
+            for i in (job_id, never_id)
+        )
+        assert mine.status_code == never.status_code, (who, mine.text[:300])
+        if mine.status_code == 200:
+            assert mine.json()["found"] is False, (who, mine.text[:300])
+            asked = {**at, "ingestion_id": job_id}
+            assert unsent(mine, asked) == unsent(never, {**at, "ingestion_id": never_id}), who
+        inspected = _post(control_plane_url, token, "knowledge.inspect", at)
+        assert inspected.status_code == 200, (who, inspected.text[:300])
+        assert job_id not in inspected.text, who
+        assert media.job_uri_prefix(held.source_id) not in inspected.text, who
+
+
 def _source_answers(t: _PrivateThread, who: str) -> list[dict[str, Any]]:
     """The source as `knowledge.source.list` and `knowledge.source.inspect` answer `who`,
     through `t.call`, whose client waits 60 s, where `_source_answers_at`'s waits 30 s."""
@@ -17142,6 +17197,73 @@ def test_legal_holds_are_admin_only_and_namespace_bound(
     listed = call(vera, a, "knowledge.legal_hold.list", namespaces=["*"])
     assert listed.status_code == 200, listed.text[:300]
     assert {h["namespace"] for h in listed.json()["holds"]} == {a, vault}, listed.text[:500]
+
+
+def test_a_read_narrowed_to_an_audience_answers_no_legal_hold_field(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """The legal hold fields of a document and of a source go to the admins of their
+    namespace. The person who made a collection reads them on its held document and on
+    its source (the positive control). The same person's document and source reads
+    narrowed to an audience that reads the collection, named in the body or in the
+    header, answer the document and the source and none of `on_hold`, `hold_ids`,
+    `documents_on_hold` or `deferred_deletions`, and a hold op refuses the audience."""
+    from tests.integration._sources import NAME, seed_source
+
+    org = unique_org("leak-holds-audience")
+    collection, uri = f"col-{uuid.uuid4().hex[:8]}", "doc://made-up/one"
+    token = person_token(mint_test_token, org, "ci")
+
+    def call(op: str, body: dict[str, Any], *, header: str | None = None) -> httpx.Response:
+        sent = {"org": org, "namespace": collection, **body}
+        headers = {"Authorization": f"Bearer {token}"}
+        if header is not None:
+            headers["X-Loom-Audience"] = header
+        return past_rate_limit_sync(
+            lambda: httpx.post(
+                f"{control_plane_url}/v1/{op}", json=sent, headers=headers, timeout=60
+            )
+        )
+
+    for op, body in (
+        ("collection.create", {}),
+        ("grants.create", {"subject": "everyone", "role": "viewer"}),
+    ):
+        made = call(op, body)
+        assert made.status_code == 200, f"{op}: {made.text[:300]}"
+        acl_change_adopted()
+    seed_source(ch_client, org, collection)
+    document = {"source_uri": uri, "content": "Held text.", "tags": [f"source:{NAME}"]}
+    added = call("knowledge.upsert", document)
+    assert added.status_code == 200, added.text[:300]
+    _seed_hold(ch_client, org, collection, "Matter 1", uri)
+
+    # The control: the caller administers the collection, and the hold is read.
+    doc = call("knowledge.get", {"source_uri": uri})
+    assert doc.status_code == 200 and doc.json()["hold_ids"] == ["H-1"], doc.text[:300]
+    (source,) = call("knowledge.source.list", {}).json()["sources"]
+    assert (source["name"], source["on_hold"]) == (NAME, False), source
+
+    hold_fields = ('"on_hold"', '"hold_ids"', '"documents_on_hold"', '"deferred_deletions"')
+    reads: list[tuple[str, dict[str, Any], str]] = [
+        ("knowledge.get", {"source_uri": uri}, uri),
+        ("knowledge.get", {"items": [{"source_uri": uri}]}, uri),
+        ("knowledge.list", {}, uri),
+        ("knowledge.list", {"fields": ["title"]}, uri),
+        ("knowledge.list", {"delimiter": "/", "uri_prefix": ["doc://made-up/"]}, uri),
+        ("knowledge.source.list", {}, NAME),
+        ("knowledge.source.inspect", {"name": NAME}, NAME),
+    ]
+    for op, body, named in reads:
+        for sent, header in (({**body, "audience": "everyone"}, None), (body, "everyone")):
+            r = call(op, sent, header=header)
+            how = f"{op} {body} header={header}"
+            assert r.status_code == 200 and named in r.text, f"{how}: {r.text[:300]}"
+            assert not [f for f in hold_fields if f in r.text], f"{how}: {r.text[:600]}"
+
+    refused = call("knowledge.legal_hold.get", {"hold_id": "H-1", "audience": "everyone"})
+    assert refused.status_code == 403, refused.text[:300]
+    assert "cannot keep its answer to an audience" in refused.json()["detail"]["message"]
 
 
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(

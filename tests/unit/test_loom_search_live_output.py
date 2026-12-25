@@ -56,7 +56,8 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
             "coverage": SEARCHED,
         }
     )
-    expected = {**hit, "live": True, "source_class": "external"}
+    # A live hit is read through the asker's own connected account: only the asker sees it.
+    expected = {**hit, "live": True, "source_class": "external", "audience_label": "personal"}
     assert output.model_dump(mode="json")["live"] == {"live": True, "results": [expected]}
     request = SearchInput(org="org", namespace="scope", query="question")
     assert search_query_keys(request, output) == [("scope", "indexed-key")]
@@ -72,6 +73,7 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
     for invalid in (
         {"results": [{**_hit(), "provider": "unknown"}]},
         {"results": [{**_hit(), "live": False}]},
+        {"results": [{**_hit(), "audience_label": "internal"}]},
         {"results": [{**_hit(), "credential": "never serialize"}]},
         {"results": [_hit()], "proof": "never serialize"},
         {"results": [_hit()], "live": False},

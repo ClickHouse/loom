@@ -1187,9 +1187,9 @@ Which CI build first carried this commit?
 | `sha` | `str` | The full commit sha the answer is about (from the input, the mirror or the ledger). |
 | `pr_number` | `int` | The PR the commit merged, from the input or the ledger; 0 when unknown. |
 | `merged_at` | `str` | When the PR merged, from the ledger (ISO-8601); "" when the ledger has no row. |
-| `commit_time` | `str` | The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha. |
+| `commit_time` | `str` | The commit's time on the mirror (ISO-8601); "" when the mirror lacks the sha or cannot date the commit. |
 | `ledger_known` | `bool` | True when the PR ledger knows the subject. |
-| `mirror_known` | `bool` | True when the code mirror holds the commit. |
+| `mirror_known` | `bool` | True when the code mirror holds the commit and dates it. |
 | `first_build` | `dict[str, Any]` | {kind named\|carrier\|own, check_start_time, version, docker_tag, minor_version, git_ref, pull_request_number, commit_sha, base_sha} |
 | `lag_hours` | `float \| None` | hours from the merge (or commit) to the first carrying run |
 | `later_builds` | `int` | runs started after it inside the window (later bases not individually checked) |

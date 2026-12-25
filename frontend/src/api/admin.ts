@@ -351,6 +351,9 @@ export interface NamespaceInfo {
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
    *  server that does not keep the setting. */
   facet_person_grouping?: PersonGrouping | null;
+  /** Whether people's writes here are labelled from what their runs read; null when the
+   *  label settings could not be read, absent from a server that does not serve it. */
+  label_person_writes?: boolean | null;
   created_at: string;
   updated_at: string;
 }
@@ -395,6 +398,7 @@ export interface SharedSettingsFields {
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
+  label_person_writes?: boolean;
   dry_run?: boolean;
   preview_sha256?: string;
 }
@@ -406,6 +410,7 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
+  label_person_writes: 1,
   dry_run: 1,
   preview_sha256: 1,
 } satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
@@ -1138,6 +1143,36 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
    *  `outside_left`. */
   outside_left?: number | null;
   outside_line?: string | null;
+  /** A speaker erasure's rows its requester added from the identifier search: each one you
+   *  read (500 at most), how many it kept, those erased by kind, and the namespaces its
+   *  preview did not search where it erased one, under their label. */
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
+  /** Absent from a complete answer. Each note names a part of the receipt left out, such
+   *  as an added row behind a grant that could not be read: still counted, not listed. */
+  degraded?: string[];
+}
+
+/** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */
+export interface AddedOutcome {
+  namespace: string;
+  /** A document's address, or a memory's id. */
+  key: string;
+  kind: string;
+  /** The preview's label, or `head_clear`: a repository document whose head no longer names
+   *  the person, purged below it and recorded `erased` while its current text stays. */
+  label: string;
+  outcome: "erased" | "units_removed" | "head_kept" | "held" | "already_removed";
+  /** The outcome's fixed words, `head_clear`'s by its label: the same in the CLI. */
+  words: string;
+  repo_file: boolean;
+  /** Beside a repository's document whose current text keeps the person's forms. */
+  follow_up: string;
+  /** The source a synced document came from: it holds the item upstream. */
+  source: string;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::CopyReachedOut`: one store an erasure reached. */

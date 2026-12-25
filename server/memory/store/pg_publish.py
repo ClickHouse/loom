@@ -33,6 +33,7 @@ from server.core.ch_writes import (
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.usage_counts import older_build_margin_s
 from server.insights.domain.audit_verify import REQUEUE_EVENT
@@ -134,7 +135,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 797 says loses the times.
+# afterwards is a rollback, which rule 811 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -152,7 +153,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment beating into this
     Postgres runs such a build, a commit of a row with a recheck time is refused (503,
     retry in 30 s), whichever write it is: a set, an update, a restore, an import, a copy,
-    a worker's version (docs/architecture/rolling-upgrades.md, rule 797). The live
+    a worker's version (docs/architecture/rolling-upgrades.md, rule 811). The live
     processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
     a host `.env` has none); a read that fails, or finds no live process because none
     runs, refuses too, but an error the read raises with its own code (503
@@ -444,11 +445,13 @@ async def retire_kind_records(
     keeps a record whose writer the authority holds live, or written since. A group that
     fails stays owed and the rest go on, but a Postgres outage stops the rest (they stay
     owed); the first error is returned: the lane counts a refusal, and releases its claims
-    on an outage."""
+    on an outage. A kind's records are its key's, written under the key's target, so a
+    row deleted in a derived shadow retires them there."""
     groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
-        groups.setdefault((org, namespace, str(owed.row["memory_type"])), []).append(owed)
+        key = (org, target_of(namespace), str(owed.row["memory_type"]))
+        groups.setdefault(key, []).append(owed)
     first: BaseException | None = None
     for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})

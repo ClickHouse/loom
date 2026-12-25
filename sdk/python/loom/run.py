@@ -1124,11 +1124,18 @@ class RunScope:
         )
 
     async def append_note(
-        self, addition: str, *, block_key: str = "scratchpad", separator: str = "\n"
+        self,
+        addition: str,
+        *,
+        block_key: str = "scratchpad",
+        separator: str = "\n",
+        labels: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Append to the run's scratchpad block."""
+        """Append to the run's scratchpad block. `labels` names the namespaces the text came
+        from beyond the run's reads (`[]` for text from outside Loom, which a bot whose run
+        read nothing must send)."""
         return await self._client._agent.working_memory.append(
-            addition, block_key=block_key, separator=separator, run_id=self.run_id
+            addition, block_key=block_key, separator=separator, run_id=self.run_id, labels=labels
         )
 
     async def trace(

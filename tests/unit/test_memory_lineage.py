@@ -361,6 +361,40 @@ async def test_a_moved_row_answers_its_trace_without_the_move_marker(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "served"), [("asserted", ""), ("external", "external"), ("", "imported")]
+)
+async def test_a_memory_only_lineage_names_the_class_of_a_copied_row(
+    monkeypatch: pytest.MonkeyPatch, stored: str, served: str
+) -> None:
+    """The lineage of a row never promoted serves the row's trace, source pointer and
+    import note, so it names the row's class when it was copied, or names none: a row of
+    no stored class reads as copied."""
+    from server.memory.api.models_graph import MemoryLineageInput
+    from server.memory.app.dedup import handle_memory_lineage
+    from server.memory.store import shared as shared_repo
+
+    async def fake_fetch_shared(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(shared_repo, "fetch_shared", fake_fetch_shared)
+    _stub_memory_tag_lookup(
+        monkeypatch,
+        row={
+            "tags": ["source-kind:wiki"],
+            "created_at": datetime(2026, 5, 18),
+            "source_trace": "import:wiki",
+            "source_class": stored,
+        },
+    )
+    out = await handle_memory_lineage(
+        MemoryLineageInput(org="o", namespace="n", agent="a", memory_key="facts/new")
+    )
+    assert out.found is True and out.rationale == "Imported via wiki"
+    assert out.source_class == served
+
+
+@pytest.mark.asyncio
 async def test_malformed_supporter_tuples_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -107,14 +107,16 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
     `snapshot_fields` reads. Under Postgres, the heads the authority holds (every
     persisted column): ClickHouse may not have a committed delete yet, or may never (a
     parked delivery). Only the rows the request's label scope admits: a snapshot exports
-    what its caller may read."""
+    what its caller may read, the rows of each derived shadow it reads included, as the
+    ClickHouse condition reads them."""
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
         heads: list[dict[str, Any]] = []
-        after = None
-        while page := await pg_memory.live_heads_in(org, namespace, after=after):
-            heads += [h for h in page if label_scope.admits(h, label)]
-            after = identity_key(page[-1])
+        for name in label_scope.read_names(label):
+            after = None
+            while page := await pg_memory.live_heads_in(org, name, after=after):
+                heads += [h for h in page if label_scope.admits(h, label)]
+                after = identity_key(page[-1])
         return sorted(heads, key=lambda r: r["created_at"])
     # `ns` names the namespace of the usage totals joined to the rows.
     params: dict[str, Any] = {"org": org, "ns": namespace}
@@ -140,13 +142,14 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
 def snapshot_fields(r: Mapping[str, Any], keep: Container[str]) -> dict[str, Any]:
     """One loom.memory row (as `read_namespace` returns it) as payload fields: the
     columns in `keep` (the payload model's fields), None dropped, each coerced to
-    its payload type. A row that carries a label or a removal, which the payload cannot
-    hold, refuses the snapshot: restored without it, the row would read wider."""
+    its payload type. A row that carries a label, a removal or a cited run, which the
+    payload cannot hold, refuses the snapshot: restored without them, the row would read
+    wider, or without the run it was derived in."""
     if label_scope.is_labelled(r):
         raise PreconditionFailedError(
-            "The namespace holds a memory with a label or a removal, which a snapshot from "
-            "this release does not carry; nothing was exported. Take the snapshot on a "
-            "later release.",
+            "The namespace holds a memory with a label, a removal or a cited run, which a "
+            "snapshot from this release does not carry; nothing was exported. Take the "
+            "snapshot on a later release.",
             reason="labels_not_in_release",
         )
     data: dict[str, Any] = {"memory_id": str(r["memory_id"])}

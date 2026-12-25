@@ -1412,6 +1412,48 @@ async def test_the_same_key_read_leaves_out_an_idea(row: dict, held: set[str]) -
     assert found == held
 
 
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("shadow", "unheld", "readable", "held"),
+    [
+        pytest.param(False, (), (), True, id="a-scope-that-narrows-nothing"),
+        pytest.param(False, ("r9#0",), (), False, id="a-removal-the-request-lacks"),
+        pytest.param(False, ("r8#0",), (), True, id="a-narrowed-scope-that-reads-the-row"),
+        pytest.param(True, (), (7,), True, id="a-readable-shadow-row"),
+        pytest.param(True, (), (8,), False, id="a-shadow-row-of-another-label"),
+    ],
+)
+async def test_the_proposal_guard_counts_only_the_facts_the_request_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    shadow: bool,
+    unheld: tuple[str, ...],
+    readable: tuple[int, ...],
+    held: bool,
+) -> None:
+    """Fails when another identity's fact the request does not read (a removal it does not
+    hold, a shadow label set it may not read) refuses a proposal, which tells the caller
+    the fact exists, or when a fact the request reads, under either name, stops refusing
+    it."""
+    import server.memory.store as memory_repo
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+
+    stored = naming.shadow_of("n") if shadow else "n"
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unread = {"n": unheld} if unheld else {}
+        return LabelScope(targets=targets, unheld=unread, shadows={stored: readable})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    insert = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_type, value, reach_removed, label_set_id) VALUES ('o', '{stored}', 'a',"
+        " 'u', 's1', 'user/pref/editor', 'preference', 'vim', ['r9#0'], 7)"
+    )
+    ch = clickhouse_local.LocalCH(clickhouse_local.ddl("memory"), insert)
+    assert await memory_repo.key_holds_established_fact("o", "n", "user/pref/editor", ch=ch) is held
+
+
 async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_heads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1421,6 +1463,7 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
     from datetime import timedelta
 
     import server.memory.store as memory_repo
+    from server.core import pg
     from server.core.datetimes import naive_utc_now
     from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
     from server.memory.store import pg_memory
@@ -1444,14 +1487,23 @@ async def test_under_postgres_the_proposal_guard_and_the_chunk_check_read_the_he
             if h["memory_key"] in keys and row_in_read_scope(scope, h["user_id"], h["session_id"])
         ]
 
+    sent: list[tuple[str, tuple[object, ...]]] = []
+
+    async def _holds_fact(sql: str, *args: object) -> bool:
+        sent.append((sql, args))
+        return any(h["status"] in LIVE_STATUSES for h in heads)
+
     async def _no_clickhouse(*_a: object, **_k: object) -> object:
         raise AssertionError("read ClickHouse under Postgres")
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_memory, "live_key_heads", _live)
+    monkeypatch.setattr(pg, "fetchval", _holds_fact)
     ch = type("CH", (), {"query_all": _no_clickhouse, "query_one": _no_clickhouse})()
     key = "user/pref/editor"
     assert await memory_repo.key_holds_established_fact("o", "n", key, ch=ch)
+    ((sql, args),) = sent
+    assert "FROM loom.memory_current" in sql and args[:3] == ("o", key, list(LIVE_STATUSES))
     accepted = [h for h in heads if h["status"] == "active"]
     for h in accepted:
         h["status"] = "superseded"

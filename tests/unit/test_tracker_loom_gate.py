@@ -209,6 +209,22 @@ async def test_a_read_scope_that_cannot_be_read_makes_the_read_unavailable(
     assert gate.statements == []
 
 
+async def test_a_relation_registry_that_cannot_be_read_makes_the_read_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unreadable relation registry refuses the read rather than binding no derived
+    rule's name, which would serve a row stored under one as a link."""
+
+    async def unreadable(org: str, namespace: str) -> Any:
+        raise RuntimeError("registry down")
+
+    monkeypatch.setattr(loom_gate, "load_relations", unreadable)
+    gate = tl.install(monkeypatch, tl.LoomGate())
+    with pytest.raises(TrackerUnavailable, match="read scope: "):
+        await TrackerSource(tl.ORG, tl.NAMESPACE).items_by_number(tl.ORG, tl.NAMESPACE, [1])
+    assert gate.statements == []
+
+
 async def test_no_signed_in_caller_reads_where_auth_is_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -311,28 +327,6 @@ async def test_a_withhold_state_that_was_not_read_leaves_out_what_it_could_not_j
     assert "NOT (namespace, source_uri) IN (SELECT" in native.label_sql
     assert native.params["wh_unread_native"] == ["vault"]
     assert native.params["wh_tagged"] == [] and "wh_unread" not in native.params
-
-
-async def test_the_withhold_is_asked_of_the_read_namespaces_alone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A derived shadow's name is reserved, so no withhold is read for it: the gate asks
-    `copy_freshness.withheld` of the read namespaces the caller may view, not of their
-    shadows."""
-    asked: list[list[str]] = []
-
-    async def withheld(org: str, namespaces: list[str]) -> copy_freshness.Withheld:
-        asked.append(list(namespaces))
-        return copy_freshness.Withheld()
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={naming.shadow_of("team"): (3,)})
-
-    monkeypatch.setattr(copy_freshness, "withheld", withheld)
-    monkeypatch.setattr(label_scope, "_loader", load)
-    scope = await loom_gate.read_scope(_cfg())
-    assert scope.shadows == (naming.shadow_of("team"),)
-    assert asked == [["team", "vault"]]
 
 
 async def test_an_unparsed_spec_is_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:

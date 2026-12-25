@@ -358,7 +358,8 @@ before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
 
-Two query rules keep `FINAL` correct:
+Two query rules keep `FINAL` correct. The first holds for the fact leg's head test too,
+which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
 
 - Filter identity columns in `PREWHERE` or before `FINAL`; keep row-state predicates
   (`tombstoned_at`, `status`, expiry, validity) in `WHERE` after `FINAL`. A state
@@ -953,6 +954,61 @@ distance read those aliases. On 21k rows of 3,072-dim vectors in one part, one
 placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
+
+### The fact leg's head test
+
+The fact leg reads each row's newest version without `FINAL`, which merges the namespace's
+parts in sort-key order: where a namespace's versions spread over many parts, that merge
+costs more than the distances. The leg tests each row against a set of every identity's
+128-bit hash (`sipHash128`) with the highest version of its rows, read over the identity
+columns the read tests and grouped by the hash (`fact_sql.head_test_sql`). The codes plan
+stays as it is, under a step that builds the set. The statement sends
+`enable_shared_storage_snapshot_in_query = 1`, so the set and the read take one snapshot of
+the table's parts, and a revision written meanwhile is in both or in neither.
+
+The statement sends `use_query_condition_cache = 0`. The cache skips granules by part name,
+and the filter holds sets that subqueries build (the head test among them), whose rows
+change while the parts do not.
+
+Two cases differ from `FINAL`:
+
+- Of two identities with one hash, only the one with the higher newest version is read: the
+  other drops out of the leg, and no superseded row passes. The set holds the rows of the
+  namespace and its readable shadows, so a writer that writes two such identities hides only
+  a row of its own; to hide another writer's row it needs an identity with that row's hash.
+- Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
+  keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
+  hit. Two metadata copies of one read row written at once tie, and so can a status mirror
+  that serves a row again, written at read + 1 too; a retire, or a mirror that hides a row,
+  is written above any such copy and never ties.
+
+Medians of the reduced fact read, the 360 nearest active rows of the scope by the bare
+distance, on 3,072-dim vectors after two warm-up runs, which returned the same rows as
+`FINAL` in each case:
+
+| Keys    | Rows superseded | Parts                 | Codes | Head test | `FINAL` |
+| ------- | --------------- | --------------------- | ----- | --------- | ------- |
+| 113,447 | 29%             | 150                   | off   | 220 ms    | 484 ms  |
+| 80,000  | none            | 14                    | off   | 102 ms    | 139 ms  |
+| 340,000 | none            | 63 over 13 partitions | off   | 363 ms    | 480 ms  |
+| 340,000 | none            | 13, one a partition   | off   | 320 ms    | 337 ms  |
+| 340,000 | none            | 63 over 13 partitions | on    | 290 ms    | 300 ms  |
+| 340,000 | none            | 13, one a partition   | on    | 236 ms    | 169 ms  |
+| 23,520  | 40%             | 28 over 6 partitions  | on    | 92 ms     | 103 ms  |
+
+Measured on ClickHouse 26.12 on every layout above but the 63-part one, the reduced read
+returned the same rows with the cache off as with it on, its median at most 4 ms higher; the
+table's medians were measured with the cache on.
+
+The set reads the identity columns of every version the identity tests select: alone, it
+took 39 to 61 ms and 30 to 34 MiB at 340,000 rows, and grows with the rows it reads. Where
+every partition is one part, `FINAL` merges one part per partition, and the set costs more
+than that merge. Without the codes, the head test held 13% to 37% of `FINAL`'s memory.
+bm25_hybrid's neighbour read (`_nearest_within_sql`) holds the head test twice: with the
+codes it took 463 ms against 346 ms under `FINAL` on the 13-part layout, 583 against 680 ms
+on 63 parts and 173 against 225 ms on the 23,520-key namespace, with the same rows.
+`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
+parts of their own.
 
 ### Vector classes
 
@@ -1772,10 +1828,10 @@ in the vector similarity index cache, or a read loads it from disk. On this serv
 graphs had been loaded, all 30 reads of the single-part graph missed the cache
 (`VectorSimilarityIndexCacheMisses`), reloaded it and took 4.8 s instead of 9 ms.
 
-The codes-first read is what cuts a large namespace's scan instead: at 100k rows and
-more it reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and
-under `FINAL`. An index becomes worth revisiting when ClickHouse searches it within the
-primary-key ranges a read selects and resolves versions under `FINAL`.
+The codes-first read is what cuts a large namespace's scan instead: at 100k rows and more it
+reads 6-11x fewer bytes than the exact scan, inside the tenant's granules. An index becomes
+worth revisiting when ClickHouse searches it within the primary-key ranges a read selects
+and serves only each row's newest version.
 
 ### The memory vector index
 
@@ -2970,8 +3026,14 @@ and the lineage links `assert_lineage_links` erases.
   `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
   masked before an upgrade can keep them in its projection.
   `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
-  `DELETE FROM` that names such a table, in the statement or through a constant of its
-  module; it does not see a table that a caller passes in or another module names.
+  `DELETE FROM` that names such a table, in the statement or through a constant its
+  module assigns or imports, and on one whose table it cannot name (a caller passes it
+  in, a loop picks it) unless the test lists that statement with its reason. It does not
+  check a listed statement's tables, so a table given a projection fails it too until the
+  test's `_PROJECTED` names the table. Nor does it see the table a caller passes to a
+  listed helper (`run_lightweight_delete`) or to a function that passes it on to one
+  (`delete_counted`), nor a table added to a list a listed loop walks
+  (`decision_purge._AFTER_GRAPH`), so none of those may be a table of `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
@@ -3374,8 +3436,10 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
 | `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
 | Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
@@ -3387,6 +3451,9 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A readiness check is the exception: its answer is cached for every probe and op, so its
+statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
+`ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
@@ -3473,31 +3540,36 @@ Best-effort work a request adds beside its own reads runs in a lane of its own
 (`best_effort()`). Its statements hold at most their kind's pool slots and never wait for a
 pool slot: a statement past them, or one that finds no slot free at once, raises `BusyError`
 before it is sent and the work reads as not done. Every claim caps the slots its caller's
-statements hold at once (`width`). There are two kinds: the code ops' `lead` block
-(`lead.lead_slots`) and the count of what an audience withheld from a `code.search` over
+statements hold at once (`width`). There are three kinds: the code ops' `lead` block
+(`lead.lead_slots`), the count of what an audience withheld from a `code.search` over
 several namespaces ([audiences and code](sharing.md#audiences-and-code),
-`search_fanout._count_slots`). Each kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at
-least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), apart from the
-other kind's, so best-effort work holds at most a quarter of a pool of 8 or more. One call's
-or one count's width is half its kind's slots, at least one, and a count's at most
-`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the default pool size (64) 8 slots and 4, so
-two calls or two counts fit; with a pool below 16 one call or count takes them all and a
-second is refused. A statement past its caller's width waits for one of that caller's slots.
-What is left of the lane's deadline caps each statement's bound (the class default or a
-`statement_timeout()`; an unbounded class gets what is left), on the server and in the
-client. A task that outlives the block, such as a load other requests join or a deferred
-write, runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
-inline of three caches that would keep a refused read as every request's answer: the schema
-guard's ledger read and the code index's override-edge and constructor-edge probes
-(`shared_work()`). A reconnect's vector probe runs outside the lane as well, since the
-statements waiting on that reconnect may hold every width slot of their caller. The
-tracker-link snapshot and the tracker source registry refresh outside the lane too: a
-refused refresh keeps nothing, but it would log a warning each time and leave its call on
-the previous snapshot. A cache that keeps only reads that answered, such as the code index's
-coverage positive control, fills inside the lane. The history policy gate a `lead` leg
-passes runs before the leg enters the lane, and the tracker binding gate its history leg's
-op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
-are never refused as best-effort work.
+`search_fanout._count_slots`), and the lookup of a `memory.get` key under any agent that the
+op sends beside the caller's own row (`handlers._fallback_slots`), one statement of width
+one, read after a miss when it was refused. Each kind's slots (`ch.best_effort_limit`) are
+an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool is unbounded
+(`LOOM_CH_POOL_MAXSIZE=0`), apart from the other kinds', so best-effort work holds at most
+three eighths of a pool of 8 or more. One call's or one count's width is half its kind's
+slots, at least one, and a count's at most `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the
+default pool size (64) 8 slots and 4, so two calls or two counts fit; with a pool below 16
+one call or count takes them all and a second is refused. A statement past its caller's
+width waits for one of that caller's slots. What is left of the lane's deadline caps each
+statement's bound (the class default or a `statement_timeout()`; an unbounded class gets
+what is left), on the server and in the client. A task that outlives the block, such as a
+load other requests join or a deferred write, runs outside the lane and its deadline
+(`shared_context()`). So do the fills awaited inline of three caches that would keep a
+refused read as every request's answer: the schema guard's ledger read and the code index's
+override-edge and constructor-edge probes (`shared_work()`). A reconnect's vector probe runs
+outside the lane as well, since the statements waiting on that reconnect may hold every
+width slot of their caller. The tracker-link snapshot and the tracker source registry
+refresh outside the lane too: a refused refresh keeps nothing, but it would log a warning
+each time and leave its call on the previous snapshot. A cache that keeps only reads that
+answered, such as the code index's coverage positive control, fills inside the lane. The
+history policy gate a `lead` leg passes runs before the leg enters the lane, and the tracker
+binding gate its history leg's op runs reads outside it (`shared_work()`), so their
+statements hold ordinary pool slots and are never refused as best-effort work. A
+`memory.get` builds its label scope before its any-agent lookup enters the lane, for the
+same reason. That lookup stays in the lane after an own-row hit: it runs to its end and
+holds its slot past the answer, since a cancelled statement closes its pooled connection.
 
 `stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
 cancelled task closes its statement's connection, and ClickHouse stops a statement whose
@@ -3872,10 +3944,11 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache: a sequential read is not a decision read, so the mirror
-candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. Two registry reads keep it too: the repository counts of a quota report and
-the join policy the retirement row of an operator entry keeps.
+Other reads keep the cache, except the fact leg's statement, which turns it off for a reason
+of its own ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not
+a decision read, so the mirror candidate stream, whose every candidate still passes the
+permission check, keeps what the cache skips. Two registry reads keep it too: the repository
+counts of a quota report and the join policy the retirement row of an operator entry keeps.
 Of the reads of legal holds that only fill an answer, those with a statement of their
 own keep it (the holds an admin's document and source reads show, a hold's counts by
 source and by repository, the pages of the hold ops, the head tags of the document
@@ -3896,7 +3969,8 @@ or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
   rows addressed by a global id (`erasure_requests`, `oauth_state`) and tables with no
   tenant columns (caches, `idempotency`, `revoked_tokens`, `worker_status`).
 - A `ReplacingMergeTree` version row carries every persisted column; row-state predicates
-  run after `FINAL`.
+  run after version resolution: `FINAL`, or the fact leg's head test, whose set takes
+  identity tests alone ([the fact leg's head test](#the-fact-legs-head-test)).
 - No expression is aliased with the name of a column its `WHERE` filters on.
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.

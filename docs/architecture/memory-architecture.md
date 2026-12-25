@@ -1792,12 +1792,12 @@ and shared duplicate selection by phrase completion.
    concurrently. Across several unordered namespaces, private ones are searched first
    and public ones only when no private hit clears the relevance floor.
 
-   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                             |
-   | ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | fact             | `fact_sql.py`                | One statement per namespace over `memory_embeddings FINAL`: identity columns in `PREWHERE`, row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it.                                    |
-   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark. |
-   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                         |
-   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                 |
+   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+   | ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it. |
+   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                  |
+   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                          |
+   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
    Every chunk statement excludes a known parent that the read would not serve, using
    the canonical memory row's status and time predicates. The parent match includes
@@ -1994,8 +1994,11 @@ the merge read it. When that key holds a live row the merge did not read, or ano
 cluster of the same pass took it, the summary takes a key of the cluster's own (the
 model's key and a hash of the merged ids); when that is taken too, the cluster is
 recorded as failed (`key_taken`), as it is when the summary cannot be embedded
-(`embed_failed`) or repeats a value a forget or an erasure refused (`forgotten`), such as a
-merged row's value when a delete removed that row after the read. A summary written over a
+(`embed_failed`), when the label state of a summary of labelled rows cannot be stored
+(`label_pending`), when the summary's label, the union of the merged rows' labels, names
+more namespaces than `LOOM_WRITE_LABEL_MAX_NAMESPACES` and than each merged row's label
+(`label_too_wide`), or when it repeats a value a forget or an erasure refused (`forgotten`),
+such as a merged row's value when a delete removed that row after the read. A summary written over a
 merged row's key tombstones that row's verbatim chunks; a `high` summary never takes a
 merged row's key, so that row is tombstoned with its vectors. A failed fence on the
 summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
@@ -2616,9 +2619,26 @@ mirror is recorded as a `memory_expiry_mirror` projection failure, which
 `projection_repair` replays. A replayed retire is bare, so no late copy of the text
 lands after a redaction's purge: a tombstone retires at its recorded version, and an
 anonymize whose head is still the anonymized shell retires every vector through one
-above that head. A replayed demote copies the live head's expiry and confidence. A pass
-cut off between its insert and that record records nothing, as with any fail-open
+above that head. A replayed demote copies the live head's expiry, confidence and tags. A
+pass cut off between its insert and that record records nothing, as with any fail-open
 projection.
+
+`memory.touch` (which `memory.apply`'s expire runs) copies its new expiry onto the
+key's vectors itself, and the callers of `apply.mirror` copy the columns they change: the
+automatic clean-up's expiry, a run's retention, and `memory.apply`'s label and demote.
+Search reads the vector row's own `expires_at`, tags and confidence, so until such a copy
+lands a memory the clean-up expired is still found, and a touched one is served to its
+old expiry. A failed copy of these writes is recorded as the same projection failure,
+once per call and writer, its items demotes. A replayed demote copies the live head's
+expiry, confidence and tags onto the key's vectors below the head's version + 1, so a
+write over the head after the replay read it keeps what it set. Two cases keep a
+vector's stale columns after the replay. A vector-only copy at that version (an entity
+heal, a status copy, a conflict mark) is left too, though it copies the vector, not the
+head: made after a touch lifted a vector that still held the old tags or confidence, it
+keeps them until the key's next write. A touch of a row with no content hash copies at
+the vector's read + 1, not above the head, so a replay that read the head before the
+touch writes over its copy, and the vector keeps the old expiry until the key's next
+write. The record runs to its end when the call is cancelled.
 
 Table-level retention and tiering are operator TTLs, off by default
 ([ClickHouse](clickhouse.md#partitioning-and-ttl)).
@@ -2646,7 +2666,7 @@ to memory, so the history gets no TTL there.
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.history`                                                                                                                             | `memory_versions` for one key                                                                                                                                                            | Nothing.                                                                                                                                                                                                                                                                                                                                    |
 | A read with a time field (`memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query`, `memory.ask`) | `memory_versions`, `shared_versions` on a search, and for the head check `memory` or, under the Postgres authority, its heads ([past-time reads](../features/memory/past-time-reads.md)) | No memory row. The record of a read: the exposure-ledger row of the keys served (none for `memory.get_by_id`), a read receipt marked with the record time for each item a read by key or a search served with its text and, for a `high` item, a `memory.sensitive_read` audit row.                                                         |
-| `memory.changes`                                                                                                                             | `memory_versions` between two record times                                                                                                                                               | No memory row. The exposure-ledger row of the keys a page named.                                                                                                                                                                                                                                                                            |
+| `memory.changes`                                                                                                                             | `memory_versions` between two record times, and for the head check `memory` or, under the Postgres authority, its heads                                                                  | No memory row. The exposure-ledger row of the keys a page lists.                                                                                                                                                                                                                                                                            |
 | `namespace.history_coverage`                                                                                                                 | The oldest stamp of each kind and the retention window in force; no content                                                                                                              | Nothing.                                                                                                                                                                                                                                                                                                                                    |
 | `memory.amend`                                                                                                                               | The head, under the key's write fence                                                                                                                                                    | The bounded correction and the head again, in one insert ([a correction of a past period](#a-correction-of-a-past-period)).                                                                                                                                                                                                                 |
 | `memory.redact`                                                                                                                              | The rows for org-wide `(memory_id, version)` (`loom.memory_journal` under the Postgres authority), then the later versions of its key and the `loom.shared` versions promoted from it    | Scrubs one historical version in place, the later versions of its key that copy its text (the live head left alone), every profile version whose trace names the memory, live heads included, and the shared copies promoted from the key that hold the text, with their search rows. Refuses the memory's own live head (delete it first). |
@@ -2654,6 +2674,21 @@ to memory, so the history gets no TTL there.
 | `namespace.restore`                                                                                                                          | A snapshot payload                                                                                                                                                                       | Rows into a target namespace (created if missing; the caller, or a delegated token's creator, becomes admin). Idempotent per `snapshot_id`. Never strips `verified_by`.                                                                                                                                                                     |
 | `namespace.rollback`                                                                                                                         | `memory` heads and `memory_versions` at `as_of`                                                                                                                                          | Each changed key's older version as a new head; keys absent at `as_of` tombstoned; embedding stubs for the worker. Dry run by default.                                                                                                                                                                                                      |
 | `loom instance import`                                                                                                                       | A consolidation bundle ([consolidation](../operations/consolidation.md))                                                                                                                 | A created namespace's rows as a restore writes them, its verifier and locker under the subject the import's plan maps, cleared where the map drops it; a merged namespace's through `memory.bulk_set` with `memory.import`'s settings.                                                                                                      |
+
+`memory.changes` names its keys from the history, and its page and its counts hold only
+the keys a read by key would serve: the statement that names them joins each key's head in
+`memory`, read with the request's label condition and read scope, and applies the head
+check to it (`_changes` in `server/memory/store/past_time.py`). A key can hold a head in
+the namespace and one in a shadow the caller reads: the check judges the one a read by key
+serves, as `bounds_and_heads` does, so the key is listed and counted once. A key whose
+head the caller may not read, or that is gone, stamped by an erasure, past its retention,
+ahead of the history or a `high` key past its expiry, is in neither, so a count never
+tells the caller that a key it cannot read changed; `namespace.history_coverage` gives the
+same counts. The page's keys are then judged by `head_verdict` against the heads a read by
+key reads, the authority's under Postgres. The two reads disagree only for a head that
+changes while the read runs, since the read first waits at the delivery barrier: such a
+key is counted and has no entry. Judging every changed key against the authority would
+read a head from Postgres for each key the counts cover, which no page bounds.
 
 Restores, rollback reinstatements and consolidated summaries run the current target
 blacklist before writing. A namespace restore checks its payload before creating the
@@ -3909,6 +3944,17 @@ hash (none for a `high` row, `sensitivity.receipt_hash`), source class and verdi
 row hash and the checkpoint chain are described in
 [audit](../features/observability/audit.md).
 
+One write leaves no row of its own on ClickHouse: the tombstone a keyed write or delete
+leaves on another live version of the key (`handlers.tombstone_unannounced`,
+`source_trace` `superseded:label` or `deleted:label`). That is the version under the other
+name of a target and its derived shadow and, when `memory.delete` serves none, each
+version its caller is not served under either name. A key is one logical row across both
+names, and the op's own row records its change; a delete that serves none records the
+versions' ids in its governance removal's record. A row for such a version would name one
+the caller may not be served, as a webhook would. Under the Postgres authority the
+tombstone's commit writes the `memory.revision` row every committed version has
+([labels](labels.md#one-current-version-per-key)).
+
 A successful ClickHouse `memory.set` insert requires an acknowledged receipt. Receipt storage
 failure reports that the memory was written and returns `BACKEND_UNAVAILABLE`; safety
 follow-ups still finish. The separate memory and audit inserts do not form an atomic
@@ -3924,7 +3970,7 @@ that takes the event it inserts one `loom.memory_webhook_outbox` row holding ids
 identity tuple, never content, and nothing rewrites it. Which namespaces have webhooks is
 a per-process copy of `loom.memory_webhooks`, read again every
 `LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS`: a namespace with no webhook pays no insert, and the
-first write after each interval waits for one registry read
+first write after each interval waits at most 5 seconds for one registry read
 (`server/core/polled_copy.py`). A failed read keeps the last copy. A write on a cold copy
 waits for the first read; if that read fails, writes announce nothing (noted as a
 degradation) until a read lands. `memory.clear` sets its version cutoff above every

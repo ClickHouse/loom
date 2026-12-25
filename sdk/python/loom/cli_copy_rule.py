@@ -129,6 +129,10 @@ _STATUS_WORDS = {
     "failed": "failed, the next run tries again",
 }
 _REASON_WORDS = {
+    "labelled": "written from reads of other namespaces or carries a removal",
+    "labelled_copy_refused": (
+        "written from reads of other namespaces or carries a removal, found when written"
+    ),
     "pending": "already proposed and undecided",
     "deferred": "waits for room among the 25 undecided proposals",
     "diverged": "the copy here and the source differ, the copy is kept",

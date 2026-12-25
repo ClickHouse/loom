@@ -1801,6 +1801,164 @@ def test_a_withdrawal_is_refused_by_both_builds_until_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
 
 
+class _LabelledBlockBuilds:
+    """N and N-1 over one working-memory key. N-1 stores a block under the target, naming
+    `labels` in `ignored_args` unless `applies`. N reports `write_labels` pending while N-1
+    serves (unless `early`) and refuses a labelled block 503 `rollout_incomplete` until its
+    `open_after`-th call past N-1's stop (from the first call when `early`), then stores it
+    in the shadow and tombstones the target's row at the same version, the target's row
+    left live unless `retires`. A get on N serves the newest live row of both names, on
+    N-1 the target's; a render on N-1 lists every live row. `steps` lists the stops, starts
+    and calls."""
+
+    def __init__(
+        self,
+        *,
+        open_after: int = 3,
+        early: bool = False,
+        applies: bool = False,
+        retires: bool = True,
+    ) -> None:
+        self.open_after, self.early = open_after, early
+        self.applies, self.retires = applies, retires
+        self.serving = True
+        self.past_stop = 0
+        self.version = 0
+        # namespace -> (live, version, content)
+        self.rows: dict[str, tuple[bool, int, str]] = {}
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.serving = False
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.serving = True
+        self.steps.append("start")
+
+    def _store(self, namespace: str, content: str) -> None:
+        self.version += 1
+        self.rows[namespace] = (True, self.version, content)
+
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        assert (build, op, token) == ("N", "working_memory.set", "token")
+        assert body["labels"][0].startswith("blocks-r1-")
+        self.steps.append(f"{build} {op}")
+        if self.serving and not self.early:
+            return _ROLLOUT
+        if not self.serving:
+            self.past_stop += 1
+            if self.past_stop < self.open_after:
+                return _ROLLOUT
+        target = str(body["namespace"])
+        self._store(f"{target}~derived", str(body["content"]))
+        if self.retires and target in self.rows:
+            self.rows[target] = (False, self.version, self.rows[target][2])
+        return 200, {}
+
+    def call(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> dict[str, Any]:
+        self.steps.append(f"{build} {op}")
+        if op == "ops.capabilities":
+            return {"write_labels": "pending" if self.serving and not self.early else "enforced"}
+        assert token == "token"
+        target = str(body["namespace"])
+        if op == "working_memory.set":
+            assert build == "N-1" and body["labels"]
+            self._store(target, str(body["content"]))
+            return {"version": self.version, "ignored_args": [] if self.applies else ["labels"]}
+        live = {ns: row for ns, row in self.rows.items() if row[0]}
+        if op == "working_memory.render":
+            assert build == "N-1" and "block_key" not in body
+            return {"blocks": [{"block_key": "notes", "content": row[2]} for row in live.values()]}
+        assert op == "working_memory.get" and body["block_key"] == "notes"
+        names = [target] if build == "N-1" else [target, f"{target}~derived"]
+        rows = sorted((row[1], row[2]) for ns, row in live.items() if ns in names)
+        return {"found": True, "content": rows[-1][1]} if rows else {"found": False}
+
+    def block_heads(self, namespace: str) -> list[tuple[str, bool, int]]:
+        names = (namespace, f"{namespace}~derived")
+        return [(ns, row[0], row[1]) for ns, row in sorted(self.rows.items()) if ns in names]
+
+
+@pytest.mark.parametrize(
+    ("carried", "given", "failed"),
+    [
+        # Refused beside N-1, and twice more until the fleet read drops N-1.
+        pytest.param((), {}, [], id="waits-for-the-fleet"),
+        pytest.param(
+            (), {"applies": True}, ["N-1 stores a block sent with labels"], id="n-1-applies-them"
+        ),
+        pytest.param(
+            (),
+            {"early": True},
+            ["N reports write labels pending", "while N-1 serves", "N stores nothing"],
+            id="stored-beside-n-1",
+        ),
+        pytest.param(
+            (),
+            {"open_after": 10_000},
+            ["N stores the block in the shadow", "N serves the labelled block", "N-1 reads"],
+            id="never-stored-once-n-1-stops",
+        ),
+        pytest.param(
+            (),
+            {"retires": False},
+            ["N stores the block in the shadow", "N-1 reads"],
+            id="the-target-row-stays-live",
+        ),
+        pytest.param(("408_working_memory_labels_gate.sql",), {}, [], id="base-carries-it"),
+    ],
+)
+def test_a_labelled_block_waits_for_every_build_to_read_the_shadow(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    given: dict[str, Any],
+    failed: list[str],
+) -> None:
+    """Fails when the block case passes a base build that applies `labels` to a block, an N
+    that reports labels enforced or stores a labelled block beside N-1, or stores none in
+    the shadow within the wait after N-1's stop, or a block whose target row stays live
+    beside its shadow row, so N-1 reads its own earlier text. N-1 starts again before its
+    reads, and nothing is asked beside a base build that carries the gate."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    builds = _LabelledBlockBuilds(**given)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.call = builds.call  # type: ignore[method-assign]
+    scenario.answer = builds.answer  # type: ignore[method-assign]
+    scenario.block_heads = builds.block_heads  # type: ignore[method-assign]
+    scenario.labelled_blocks_wait_for_the_fleet()
+    assert len(scenario.failures) == len(failed), scenario.failures
+    for what, failure in zip(failed, scenario.failures, strict=True):
+        assert what in failure
+    if carried:
+        assert builds.steps == []
+        return
+    assert builds.steps[:4] == [
+        "N-1 working_memory.set",
+        "N ops.capabilities",
+        "N working_memory.set",
+        "stop",
+    ]
+    assert builds.steps[-3:] == ["start", "N-1 working_memory.get", "N-1 working_memory.render"]
+    if not failed:
+        assert builds.past_stop == 3
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
+
+
 _LISTING, _MODE = "outbound_hosts_implicit", "outbound_hosts_mode"
 _ALLOWLIST = "outbound_hosts_allowlist"
 _LISTING_OFF_PENDING = {

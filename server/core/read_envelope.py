@@ -15,7 +15,8 @@ principal set only; the caller-side builder is `server.auth.context.principal_of
 `ReplyBudget` is the request's reply budget in characters, the one home of the value:
 the transport computes it (`server.transport.reply_budget.reply_budget`) and binds it
 (`bind_budget`) around the handler, and a handler that fits its own answer reads it with
-`current_budget()`, so no handler imports the transport.
+`current_budget()`, with how the transport writes an answer before it sends it
+(`ReplyBudget.as_sent`), so no handler imports the transport.
 
 A read also hands the builder notes (`CoverageNotes`): the sources in scope the caller
 must connect and present an account to read or that an admin withheld, each by name and
@@ -1013,6 +1014,42 @@ class ReplyBudget:
     # Whether the transport fences copied text and adds the note on the markers (MCP, for
     # every client); a handler that fits its own answer measures it fenced only then.
     fences_copied_text: bool = False
+    # Whether the transport writes the coverage sentence of a read at another time on a line
+    # before its JSON. MCP sets it beside `fences_copied_text`: `lean_results.tool_text`
+    # writes both.
+    writes_coverage_line: bool = False
+    # How the transport writes an answer's JSON-mode dump before it sends it (`as_sent`):
+    # MCP's, with the empty values it leaves out dropped, for a call that does not keep the
+    # full output; None for an answer sent with every null (HTTP, `explain`).
+    sent_form: Callable[[Any], Any] | None = None
+    # What the transport adds to an answer from the request before it sends it (`as_sent`):
+    # MCP's notes beside the answer; None over HTTP, whose page margin holds them.
+    sent_adds: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+    def as_sent(self, answer: Any) -> Any:
+        """`answer`, the JSON-mode dump of a whole answer, as the transport writes it
+        before it sends it: in its sent form (`sent_form`), with what the transport adds
+        from the request (`sent_adds`) and the clamp of the call's `reply_chars`
+        (`with_clamp`). What a handler that fits its own answer measures. Only a whole
+        answer: whether MCP drops an answer's empty values turns on all of it, so a part
+        measured apart is measured by `part_as_sent`."""
+        out = answer if self.sent_form is None else self.sent_form(answer)
+        if not isinstance(out, dict):
+            return out
+        if self.sent_adds is not None:
+            out = self.sent_adds(out)
+        return out if self.clamped_from is None else with_clamp(out, self)
+
+    def part_as_sent(self, key: str, part: Any) -> Any:
+        """`part`, the JSON-mode dump of what an answer holds at `key`, measured apart from
+        the rest of the answer: as dumped, which the sent form only shortens, with each
+        continuation in it as the transport names it (`sent_adds`). MCP names a tool
+        there, so a continuation can be longer than its dump: 34 characters through
+        `loom_op`. `key` is one the transport writes nothing at but continuations, such as
+        `graph`; at any other key the measure includes whatever `sent_adds` puts there."""
+        if self.sent_adds is None:
+            return part
+        return self.sent_adds({key: part})[key]
 
     @property
     def cut_reason(self) -> BudgetCutReason:

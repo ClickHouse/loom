@@ -873,13 +873,9 @@ async def _apply_documents(
     revision, left untouched, and the number of erased ones a purge left."""
     if not (erase or scrub):
         return False, [], 0
-    held = await legal_holds.held_set(run.org, ns)
     todo = [(k, v) for k, v in (*erase, *scrub) if not v.get("held")]
     uris = sorted({str(v.get("uri") or "") for _k, v in todo} - {""})
-    on_hold: dict[str, tuple[int, ...]] = {}
-    if uris and not held.empty():
-        found = await legal_holds.held_documents(run.org, ns, uris, held=held)
-        on_hold = {u: ids for u, ids in found.items() if ids}
+    held, on_hold = await legal_holds.held_now(run.org, ns, uris)
     moved: list[tuple[str, dict[str, Any]]] = []
     changed, left = False, 0
     for scope_type, group in ((WAIT_ERASE, erase), (WAIT_SCRUB, scrub)):
@@ -1124,14 +1120,6 @@ async def status_fields(
 # ============================================================
 
 
-async def _held_now(org: str, namespace: str, uris: Sequence[str]) -> tuple[HeldSet, set[str]]:
-    held = await legal_holds.held_set(org, namespace)
-    if held.empty():
-        return held, set()
-    found = await legal_holds.held_documents(org, namespace, list(uris), held=held)
-    return held, {u for u, ids in found.items() if ids}
-
-
 def _named_revisions(rows: Sequence[Mapping[str, Any]]) -> dict[str, list[int]]:
     """address -> the revisions each wait row of `rows` names (`REVISION_KEY`)."""
     return {
@@ -1163,7 +1151,8 @@ async def release_erase(
     read erases a document a hold still keeps."""
     judged = {u: max(rs, default=-1) for u, rs in _named_revisions(rows).items()}
     with decision_reads():
-        held, left = await _held_now(org, namespace, docs_)
+        held, on_hold = await legal_holds.held_now(org, namespace, docs_)
+        left = set(on_hold)
         free = sorted(u for u in docs_ if u not in left)
         revised: list[str] = []
         for page in saga.pages(free):
@@ -1204,7 +1193,7 @@ async def release_scrub(
     those still held. Decision statements, as `release_erase`."""
     revisions = _named_revisions(rows)
     with decision_reads():
-        _held, left = await _held_now(org, namespace, docs_)
+        _held, left = await legal_holds.held_now(org, namespace, docs_)
         free = [u for u in docs_ if u not in left]
         await _purge_revisions(
             org, namespace, {u: revisions.get(u, []) for u in free}, erasure_id=erasure_id

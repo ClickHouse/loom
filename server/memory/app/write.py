@@ -6,18 +6,17 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Awaitable, Iterable
-from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
-from server.code.app.member_writes import assert_own_row, assert_own_unread_row
-from server.core import label_scope, org_quota, pg
+from server.code.app.member_writes import assert_own_row
+from server.core import org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
@@ -71,6 +70,7 @@ from server.memory.app.set_commit import (
     settled,
 )
 from server.memory.domain import fact_scope, protection, recheck, review_policy
+from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain.conflicts import pinned_key_text
@@ -78,10 +78,10 @@ from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
 from server.memory.domain.record_kinds import PRIVATE_TO, carry_state, state_writer
-from server.memory.domain.resolved_head import hidden_head_refusal, stale_hash_refusal
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
 from server.memory.store import (
     conflict_candidates,
@@ -126,6 +126,42 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 
 # Anything not in that map is not a refusal — see handle_memory_set.
 _WRITE_OUTCOME_UNMAPPED = "error"
+
+
+# The source_trace of the tombstone a keyed write leaves on its key's version under the
+# other name (`_supersede_other_name`).
+SUPERSEDED_TRACE = "superseded:label"
+
+
+async def _supersede_other_name(w: _SetWrite) -> None:
+    """Tombstone the key's live versions under the other name than the row `w` stored,
+    with their vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
+    `superseded:label`): the key lives on in the row, so nothing else derived from it
+    goes. A proposal, sent or made one by the review rule and stored as a duplicate too,
+    retires no fact: an accepted version under the other name stays live, which past the
+    proposal's guard (`_refuse_proposal_over_fact`) is one the caller
+    is not served. A failure is logged and left: the row stands, and reads resolve the two
+    names by the served version. Under Postgres each tombstone is its own commit, after
+    the row's: a commit's idempotency record names every revision it holds, which a
+    replay of the write answers with, and its erasure and refused-value checks judge
+    every row, so a version the caller is not served would be named to it or refuse its
+    write."""
+    if w.pair is None:
+        return
+    from server.memory.app.handlers import tombstone_unannounced
+
+    others = w.pair.others(w.memory_row["namespace"])
+    if w.input.proposed:
+        others = tuple(r for r in others if not review_policy.holds_fact(r))
+    try:
+        await tombstone_unannounced(
+            others,
+            trace=SUPERSEDED_TRACE,
+            op="memory.set",
+            superseded=True,
+        )
+    except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
+        log.warning("memory.set: a version under the other name was left: %s", error_summary(e))
 
 
 def served_sha256(row: Any) -> str:
@@ -185,21 +221,6 @@ async def _over_note(
     return input.model_copy(update={"tags": tags}), await _key_holder(input, tags, ch)
 
 
-def _assert_unlocked_over(existing: Any, input: MemorySetInput, *, hidden: bool = False) -> bool:
-    """Refuse the write with the lock of `existing`, the live head it goes above, where the
-    lock covers what it changes: a new value (`value`), or an expiry or a recheck time
-    (`expire`). Returns whether it restates the head's value, which no row the caller's
-    label scope leaves out (`hidden`) is restated by."""
-    existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
-    restated = not hidden and _content_sha256(input.value) == existing_sha
-    if not restated:
-        _lock.assert_unlocked(existing, "value", op="memory.set", hidden=hidden)
-    changes_recheck = recheck.changes(existing, input, naive_utc_now(), confirmed=input._confirms)
-    if input.clear_expiry or input.ttl_seconds is not None or changes_recheck:
-        _lock.assert_unlocked(existing, "expire", op="memory.set", hidden=hidden)
-    return restated
-
-
 async def _guard_existing_row(
     existing: Any, input: MemorySetInput, retyped_from: str, holder: PinnedHolder | None = None
 ) -> tuple[bool, MemorySetOutput | None]:
@@ -214,20 +235,21 @@ async def _guard_existing_row(
     keeps its row's scope answers to the pin there. Where only people change protected
     memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
     none either (423, `pin_guard.pin_refusal`). A dry run answers the refusal as a verdict
-    instead of raising.
-
-    A row the caller's label scope leaves out restates nothing, so a value that passes its
-    lock or pin confirms none of its content: its lock refuses every value and its pin every
-    write that does not pin. No refusal over it names its author, kind or lock details. Its
-    pin's refusal names its id, which the set with pinned=true that lands above it answers
-    too; a lock that refuses every value lets no set land, so its 423 names no id
-    (`lock.refusal`).
+    instead of raising. `existing` is the version the request is served
+    (`_set_fetch_existing`): a version it is not served meets no guard.
     """
-    hidden = await label_scope.hides(input.org, input.namespace, existing)
-    assert_own_row(existing, op="memory.set", hidden=hidden)  # a code-namespace member's rows
+    assert_own_row(existing, op="memory.set")  # a code-namespace member's rows
     sha, restated = _content_sha256(input.value), False
     if existing is not None:
-        restated = _assert_unlocked_over(existing, input, hidden=hidden)
+        existing_sha = getattr(existing, "content_sha256", "") or served_sha256(existing)
+        restated = sha == existing_sha
+        if not restated:
+            _lock.assert_unlocked(existing, "value", op="memory.set")
+        changes_recheck = recheck.changes(
+            existing, input, naive_utc_now(), confirmed=input._confirms
+        )
+        if input.clear_expiry or input.ttl_seconds is not None or changes_recheck:
+            _lock.assert_unlocked(existing, "expire", op="memory.set")
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
@@ -257,9 +279,7 @@ async def _guard_existing_row(
     change: protection.RefusedChange | None
     if own_pin:
         blocker = str(getattr(existing, "memory_id", "") or "")
-        change = (
-            None if hidden else protection.change_of(existing, "text", input.value, written=input)
-        )
+        change = protection.change_of(existing, "text", input.value, written=input)
     elif (
         holder is None
         # A create over the writer's own row is told that the row exists.
@@ -275,55 +295,6 @@ async def _guard_existing_row(
             input, blocker, retyped_from, pinned_key_text(input.memory_key)
         )
     raise await pin_guard.offered_refusal(input.memory_key, blocker, change)
-
-
-async def _guard_heads(
-    existing: Any,
-    others: Iterable[Any],
-    input: MemorySetInput,
-    retyped_from: str,
-    holder: PinnedHolder | None,
-) -> tuple[bool, MemorySetOutput | None]:
-    """`_guard_existing_row` over the write's own live head (`existing`), then
-    `_guard_other_head` over each head of `others` (`_served_in_place_of`) until one
-    refuses."""
-    restated, refusal = await _guard_existing_row(existing, input, retyped_from, holder)
-    for head in others:
-        if refusal is not None:
-            break
-        refusal = _guard_other_head(head, input, retyped_from)
-    return restated, refusal
-
-
-def _served_in_place_of(own: Any, head: Any, target_head: Any) -> tuple[Any, ...]:
-    """The heads a reader is served the write's row in place of, though the write does not
-    continue them: the key's head where the row lands when another label set wrote it
-    (`own` is None), and for a write stored apart the target's own head."""
-    return (target_head,) if own is not None else (head, target_head)
-
-
-def _guard_other_head(
-    head: Any, input: MemorySetInput, retyped_from: str
-) -> MemorySetOutput | None:
-    """What a live head the write does not continue but is served in place of permits: one
-    another label set wrote under the key where the row lands (`_own_head`), or, for a
-    write stored apart, the target's own head, which a reader of both names no longer
-    meets. The head's own protection applies as it does to a changed value of the write's
-    own head. A code-namespace member replaces only a head they wrote. A lock in force of
-    either mode refuses the write, since the row's readers lose it as by a deletion, and a
-    pin refuses a write that does not itself pin. Each refusal names only the key the
-    caller sent, nothing of the row, which the caller may not read. A dry run answers the
-    pin as a verdict."""
-    if head is None or getattr(head, "tombstoned_at", None) is not None:
-        return None
-    assert_own_unread_row(head, input.memory_key, op="memory.set")
-    if _lock.effective_mode(head):
-        raise _lock.key_refusal(input.memory_key, op="memory.set")
-    if not getattr(head, "pinned", False) or input.pinned:
-        return None
-    if input.dry_run:
-        return _pinned_dry_run_output(input, "", retyped_from, pinned_key_text(input.memory_key))
-    raise pin_guard.pinned_refusal(input.memory_key, "")
 
 
 def _pinned_dry_run_output(
@@ -351,9 +322,10 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
 
 
 async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
-    """The label of a memory.set or memory.pin write (`labels.label_for_write`); its label
-    set and removal entries are stored right before its row (`_store_label_state`). A
-    label that holds a person's entry makes the row that person's (`user_id`)."""
+    """The label of a memory.set or memory.pin write (`labels.label_for_write`); the label
+    set and removal entries of the label its row stores are stored right before the row
+    (`_store_label_state`). A label that holds a person's entry makes the row that
+    person's (`user_id`)."""
     ctx = labels.WriteContext.current(input.org, input.namespace, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
@@ -362,13 +334,14 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     return label
 
 
-async def _store_label_state(input: MemorySetInput) -> None:
-    """Store the label set and removal entries the write's row needs
-    (`labels.record_write`) once the write is judged, right before the row, so a write
-    refused before then leaves none. A dry run stores none."""
-    if input._label is not None and not input.dry_run:
+async def _store_label_state(w: _SetWrite) -> None:
+    """Store the label set and removal entries of the label the write's row stores
+    (`_SetWrite.label`, `labels.record_write`) once the write is judged, right before the
+    row, so a write refused before then leaves none. A dry run stores none."""
+    input = w.input
+    if w.label is not None and not input.dry_run:
         await labels.record_write(
-            input.org, input.namespace, input._label, actor=app_provenance.writer_actor() or ""
+            input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
         )
 
 
@@ -398,7 +371,8 @@ async def handle_memory_set(
     lock or retry, so a refusal of the label is counted as the write's own are. The label
     rides the input to the row it stores (in the target's derived shadow when it names a
     namespace) and to the audit receipt, and the answer says whether it was computed and,
-    for a row it stored, the namespaces its label names.
+    for a row it stored, the namespaces the row's label names: the computed label with
+    the served version's added (`labels.stored_label`).
     """
     relations = () if input.dry_run else input.relations
     (notes,) = await write_notes.for_writes(input.org, input.namespace, [relations])
@@ -451,7 +425,10 @@ async def handle_memory_set(
             labels.count_stored(op, label)
     if label is None:
         return out
-    return out.model_copy(update=labels.reply_fields(label, stored=not out.noop))
+    # The answer names the namespaces of the label the row stores, the served version's
+    # added (`_SetWrite.label`).
+    stored = out._label or label
+    return out.model_copy(update=labels.reply_fields(stored, stored=not out.noop))
 
 
 async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str, str]:
@@ -551,30 +528,35 @@ class _KeyReads(NamedTuple):
 
     # The scheduled write-config prefetch.
     cfg_task: Any
-    # The key's live head where the row lands, or under Postgres its deleted head too.
+    # The key's head under the name the row lands in, of whichever label set wrote it, or
+    # under Postgres its deleted head too: what the row's version and commit are held to.
     head: Any
     # The pinned row that holds the key and scope under any identity.
     holder: PinnedHolder | None
-    # The target's live head, read for a write stored apart alone.
-    target_head: Any
+    # The key's live versions under its target and the target's derived shadow, split by
+    # the request's label scope (`labels.split_key`).
+    pair: Pair[Any]
+    # The label the row stores (`labels.stored_label`), None for an unlabelled row.
+    label: LabelSet | None
 
 
 async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
-    """Phase 2 of memory.set: the row under this key, the pinned row that holds the key and
-    scope under any identity, the target's head for a write stored apart, and the
-    write-config prefetch.
+    """Phase 2 of memory.set: the key's versions, the pinned row that holds the key and
+    scope under any identity, and the write-config prefetch.
 
-    The heads are read whatever the caller's label scope leaves out, on either authority:
-    the write goes above the head, keeps its memory_id and label columns, and answers to
-    its lock and pin. A write stored apart (`_stored_in`) is served in place of the
-    target's head to a reader of both names, so it answers to that head's lock, pin, writer
-    and precondition too (`_guard_other_head`, `_set_check_if_match`); any other
-    write reads no second head. A write that pins asks for no pinned row, but for an
-    agent's, which may stand beside no protected one.
+    The key's live versions under its target and the target's derived shadow are read in
+    one statement, whatever the caller's label scope admits, and split by it: the guards,
+    the precondition and every value carried forward read only the version the request is
+    served (`pair.served`), and a hidden version is never compared, inherited, counted or
+    named. The stored label adds the served version's label to the write's own
+    (`labels.stored_label`), refused `label_too_wide` where that widens it past the limit
+    (`labels.held_to_width`), and selects the name the row lands in; the head under that
+    name, whatever the label scope admits, and under Postgres its deleted head too, is
+    what the row's version and commit are held to. A write that pins asks for no pinned
+    row, but for an agent's, which may stand beside no protected one.
     """
     # Fetch existing up front to preserve fields that survive an update
-    # (created_at, expires_at). Single read, reused below. The namespace's
-    # write config rides the same round trip.
+    # (created_at, expires_at). The namespace's write config rides the same round trip.
     import server.memory.store as _mr
     from server.memory.app import conflicts as _cf
     from server.observability.otel import traced
@@ -582,32 +564,31 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     _cfg_task = _cf.start_write_config(
         input.org, input.namespace, input.memory_type, input.memory_key
     )
+    identity = _writer(input)
     with traced("ch.query.existing_memory"):
-        reads: list[Awaitable[Any]] = [
-            # The key's head where the row lands, of whichever label set wrote it.
-            _mr.get_by_key_for_write(
-                _stored_identity(input),
-                memory_key=input.memory_key,
-                fresh=True,
-                strong=True,  # the guard sees the latest version
+        # The guard sees the latest version under either name; under Postgres a deleted
+        # head comes in the same read, and the write goes above it.
+        found: list[Any] = await gather_or_cancel(
+            _mr.live_heads_of_key(
+                identity,
+                input.memory_key,
                 scope=request_scope(),
-                # Under Postgres a deleted head comes in the same read: the write goes above it.
+                strong=True,
                 include_tombstoned=pg.enabled(),
             ),
             _key_holder(input, input.tags, ch),
-        ]
-        if _stored_in(input) != input.namespace:
-            reads.append(
-                _mr.get_by_key_for_write(
-                    _writer(input),
-                    memory_key=input.memory_key,
-                    fresh=True,
-                    strong=True,
-                    scope=request_scope(),
-                )
-            )
-        head, holder, *target = await gather_or_cancel(*reads)
-    return _KeyReads(_cfg_task, head, holder, target[0] if target else None)
+        )
+    heads, holder = found
+    pair = await labels.split_key(identity, [h for h in heads if h.tombstoned_at is None])
+    replaced = (
+        label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
+    )
+    stored = label_rules.stored_label(replaced, input._label)
+    if stored is not None:
+        labels.held_to_width(stored, replaced)
+    stored_in = _stored_in(input, stored)
+    head = next((h for h in heads if h.namespace == stored_in), None)
+    return _KeyReads(_cfg_task, head, holder, pair, stored)
 
 
 async def _set_expiry(
@@ -784,74 +765,25 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 
 
 async def _set_check_if_match(w: _SetWrite) -> None:
-    """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED),
-    and on ClickHouse the lock of a head the strong reread finds in another version (423).
+    """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED).
 
-    A hash is compared with the live head the write continues, or, for a write that
-    continues none, with the head a reader of the key is served in place of the new row
-    (`_served_in_place_of`), picked as a keyed read picks it (`_served_first`); that head
-    lends the row nothing. `absent` fails over the head the write continues and over each
-    head it would be served in place of, unless it expired. Under Postgres the heads are
-    the strong ones the guards checked, which the commit holds the write to
-    (`commit_set_rows`); on ClickHouse a hash re-reads the key's head where the row lands
-    strongly under the key lock, and a write stored apart holds the target's lock too
-    (`_handle_memory_set`). Absence keeps an expired physical row for exact commit
-    admission. A live head the caller's label scope leaves out meets no precondition,
-    `absent` included, since the write would go above it or be served in its place: its 409
-    names none of the head and says no hash holds (`hidden_head_refusal`).
+    The hash is checked against the version the request is served
+    (`_set_fetch_existing`), read strongly under the key lock, which a conditional write
+    holds from that read to its insert: the hash, the stored label and the versions the
+    write supersedes come from that one read. `absent` holds when the request is served no
+    version, or one that expired. A version the request is not served is never compared,
+    so a key whose only version is hidden answers as a key with none. Under Postgres the
+    commit holds the write to the served version under whichever name it is stored
+    (`commit_set_rows`). Absence keeps an expired physical row for exact commit admission.
     """
-    input, existing, head = w.input, w.existing, w.head
+    input, existing = w.input, w.existing
     if not input.if_match_sha256:
         return
-    absent = input.if_match_sha256 == "absent"
-    if not absent and not pg.enabled():
-        import server.memory.store as memory_repo
-
-        # The head phase 2 read, where the row lands.
-        head = await memory_repo.get_by_key_for_write(
-            _stored_identity(input),
-            input.memory_key,
-            fresh=True,
-            # The precondition compares against the LATEST version; a lagging
-            # replica returning the previous version would pass a stale hash
-            # and let a read-modify-write land twice.
-            strong=True,
-            scope=request_scope(),
-        )
-        existing = _own_head(input, head)
-    others = [
-        h
-        for h in _served_in_place_of(_own_head(input, head), head, w.target_head)
-        if h is not None and h.tombstoned_at is None
-    ]
-    if absent:
-        heads = [h for h in (existing, *others) if not _absent(h)]
-    else:
-        heads = [existing] if existing is not None else others
-    for h in heads:
-        if await label_scope.hides(input.org, input.namespace, h):
-            raise hidden_head_refusal()
-    served = _served_first(heads)
-    current_sha = served_sha256(served)
-    holds = served is None if absent else current_sha == input.if_match_sha256
-    if not holds:
-        raise stale_hash_refusal(served, current_sha)
-    guarded = w.existing
-    if existing is not None and (
-        guarded is None
-        or (existing.memory_id, existing.version) != (guarded.memory_id, guarded.version)
-    ):
-        # The version is built over this head: a lock that landed since the guards read
-        # theirs refuses what it covers, as it would have there. Only the refusal counts
-        # here: whether the write restates its head stays as the guards found it.
-        _assert_unlocked_over(existing, input)
-    w.existing = existing
-
-
-def _served_first(heads: list[Any]) -> Any:
-    """The head of `heads` a keyed read serves first, None for none: one reads serve now
-    before any other, then the newest (`reads.WILDCARD_KEY_ORDER`)."""
-    return max(heads, key=lambda h: (served_now(h), h.version), default=None)
+    if input.if_match_sha256 == "absent" and _absent(existing):
+        return
+    current_sha = served_sha256(existing)
+    if current_sha != input.if_match_sha256:
+        raise stale_hash_refusal(existing, current_sha)
 
 
 def _head_entities(w: _SetWrite) -> list[str]:
@@ -865,49 +797,19 @@ def _head_entities(w: _SetWrite) -> list[str]:
     return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
 
-def _stored_in(input: MemorySetInput) -> str:
+def _stored_in(input: MemorySetInput, label: LabelSet | None) -> str:
     """The namespace the write's row is stored in: the target, or its derived shadow for a
-    write whose label names a namespace."""
-    return (
-        input.namespace
-        if input._label is None
-        else labels.store_namespace(input.namespace, input._label)
-    )
-
-
-def _stored_identity(input: MemorySetInput) -> Any:
-    """The key's identity where the write's row lands (`_stored_in`): a labelled write
-    continues its key in the shadow."""
-    import server.memory.store as memory_repo
-
-    return memory_repo.Identity(
-        org=input.org,
-        namespace=_stored_in(input),
-        agent=input.agent,
-        user_id=input.user_id,
-        session_id=input.session_id,
-    )
-
-
-def _own_head(input: MemorySetInput, head: Any) -> Any:
-    """`head` when the write continues it, else None. A shadow holds a key's row of
-    whichever label set wrote it last: a write of another set reads, carries and names
-    nothing of it (a fresh memory_id, no column taken from it, no refusal or answer about
-    it), and only the version it writes above and the commit's check of the key still
-    read it (`_SetWrite.head`)."""
-    label = input._label
-    if head is None or label is None or head.label_set_id == label.label_set_id:
-        return head
-    return None
+    row whose label (`_SetWrite.label`) names a namespace."""
+    return input.namespace if label is None else labels.store_namespace(input.namespace, label)
 
 
 def _set_build_memory_row(w: _SetWrite) -> None:
     """Phase 6 of memory.set: the loom.memory version row, every column filled.
 
     Sets memory_id, had_existing_row, the server-stamped writer_actor and
-    source_class, and memory_row itself: under the target's derived shadow with the
-    write's label columns when its wire handler computed a label (`labels`). Nothing is
-    written here.
+    source_class, and memory_row itself: under the target's derived shadow with the label
+    columns of the label it stores (`_SetWrite.label`) when that names a namespace
+    (`labels`). Nothing is written here.
     """
     import uuid as _uuid
 
@@ -1038,9 +940,9 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_first_version_row(
             memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
         )
-    if input._label is not None:
-        # The write's own label, in place of the one carried from the row it replaces.
-        memory_row.update(namespace=_stored_in(input), **labels.label_columns(input._label))
+    if w.label is not None:
+        # The stored label, in place of the one carried from the row it replaces.
+        memory_row.update(namespace=_stored_in(input, w.label), **labels.label_columns(w.label))
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor
@@ -1073,13 +975,13 @@ async def _handle_memory_set(
     # A pin rewrites the row from its read: a retirement landing between the two would be
     # written over by the pinned copy, active again, so the pin holds the lock across both.
     # Under Postgres that keeps out this process's retirements; the commit's head recheck
-    # sends the pin back when another replica's landed. The lock is the key's where the row
-    # lands (`_stored_in`), as an unpin or a retirement of that row takes it.
-    stored_in = _stored_in(input)
+    # sends the pin back when another replica's landed. The key has one lock for its
+    # target and the target's derived shadow (`key_write_lock.lock_name`), so a write
+    # stored under either name and an unpin or a retirement of that row serialize on it.
     if not input.if_match_sha256:  # a pin: busy, the answer says what to retry
         async with key_write_lock.key_lock_for(
             input.org,
-            stored_in,
+            input.namespace,
             input.agent,
             input.user_id,
             input.session_id,
@@ -1088,22 +990,14 @@ async def _handle_memory_set(
             operation=op,
         ):
             return await _memory_set_phases(input)
-    # A conditional write stored apart holds the target's key too, as an unlabelled
-    # conditional write of it does, so the target head its precondition reads stays put;
-    # the names are taken in sorted order, so no two writers each hold what the other waits
-    # for.
-    async with AsyncExitStack() as held:
-        for namespace in sorted({input.namespace, stored_in}):
-            await held.enter_async_context(
-                key_write_lock.key_write_locks.hold(
-                    input.org,
-                    namespace,
-                    input.agent,
-                    input.user_id,
-                    input.session_id,
-                    input.memory_key,
-                )
-            )
+    async with key_write_lock.key_write_locks.hold(
+        input.org,
+        input.namespace,
+        input.agent,
+        input.user_id,
+        input.session_id,
+        input.memory_key,
+    ):
         return await _memory_set_phases(input)
 
 
@@ -1209,13 +1103,12 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     version = next_version()
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
-    _cfg_task, head, holder, target_head = await _set_fetch_existing(input, ch)
-    own = _own_head(input, head)
-    existing = own if own is not None and own.tombstoned_at is None else None
+    _cfg_task, head, holder, pair, stored_label = await _set_fetch_existing(input, ch)
+    existing = pair.served
     input, holder = await _over_note(input, existing, holder, ch)
-    if (head is None or head.tombstoned_at is not None) and not input.dry_run:
-        # A new live head at the key, refused at the org's limit before anything is
-        # embedded: a write over another label set's head replaces a live one.
+    if existing is None and not input.dry_run:
+        # A new live head as the caller sees the key, refused at the org's limit before
+        # anything is embedded: a hidden version is never counted.
         await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
 
     # As sent: the guard sets `pinned` for a restatement of a pinned row too.
@@ -1227,10 +1120,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # holds the write to.
     policy = await pg_memory.policy_generations(input.org) if pg.enabled() else {}
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
-    # anything is embedded, and one on a head the row is served in place of any write.
-    _restated, _pin_refusal = await _guard_heads(
-        existing, _served_in_place_of(own, head, target_head), input, retyped_from, holder
-    )
+    # anything is embedded.
+    _restated, _pin_refusal = await _guard_existing_row(existing, input, retyped_from, holder)
     held = _restated and protection_gate.holds(existing)
     if held and existing is not None:
         resolved_memory_type = existing.memory_type  # `_as_held` keeps it
@@ -1266,19 +1157,19 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         persons_pin=persons_pin,
         hold_mark=await _pin_maker(input),
         head=head,
-        target_head=target_head,
         evidence_class=await _evidence_class(input, existing if _restated else None),
         policy=policy,
+        pair=pair,
+        label=stored_label,
     )
     review = await _review_outcome(w, ch)
     pin_step = await _agents_pin_step(w, ch)
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
-        if w.inserted:
-            # The status of the hypotheses this row's evidence or retype changes, once the
-            # row is in, whether a follow-up failed or not: a retry finds it as the head.
-            await kind_status.after_set([w.memory_row], [own])
+        if w.inserted:  # whether a follow-up failed or not
+            await _after_stored(w)
+    out._label = w.label
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
@@ -1292,16 +1183,28 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     return out
 
 
+async def _after_stored(w: _SetWrite) -> None:
+    """What follows once the row is in. The key's versions under the other name go
+    (`_supersede_other_name`, which never raises: the row stands): a crash between the two
+    leaves two live versions, which reads resolve by the served one, never a key with
+    neither. Then the status of the hypotheses this row's evidence or retype changes, judged
+    over the version the caller is served, which the row's fields come from (over a hidden
+    one it is a new row): a retry finds the row as the head."""
+    await _supersede_other_name(w)
+    await kind_status.after_set([w.memory_row], [w.existing])
+
+
 async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
     """Whether the namespace's review rule makes the write continue as a proposal, asked
     once a pass. Under the rule a covered write is stored as a proposal, as a write that
     sent `proposed` is; a restatement of the served row is stored as it is. A failed read
     refuses the write with 503. A write that sent `proposed` itself reads no rule: its
-    row is never one the commit check judges. A write stored apart (`_stored_in`) is never
-    held for review, since no reviewer of the target may read what it was derived from: one
-    that sends `proposed`, or that the rule would hold, is refused 403 `review_required`."""
+    row is never one the commit check judges. A write stored apart (`_stored_in` of the
+    label it stores) is never held for review, since no reviewer of the target may read
+    what it was derived from: one that sends `proposed`, or that the rule would hold, is
+    refused 403 `review_required`."""
     input = w.input
-    apart = _stored_in(input) != input.namespace
+    apart = _stored_in(input, w.label) != input.namespace
     if apart and input.proposed:
         raise _held_apart()
     writer = review_gate.writer()
@@ -1351,10 +1254,10 @@ async def _set_decided(
     input, head = w.input, w.head
     await _set_prepare_value(w)
     if input.proposed and not review:
-        await _refuse_proposal_over_fact(input)
+        await _refuse_proposal_over_fact(w)
     await _set_check_if_match(w)
     if review:
-        await _refuse_proposal_over_fact(input, review=True)
+        await _refuse_proposal_over_fact(w, review=True)
     if input.if_match_sha256:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
@@ -1363,13 +1266,17 @@ async def _set_decided(
     # under Postgres the commit keeps the newer head, a delete's tombstone too.
     if head is not None:
         w.version = version_over(head, w.version)
+    if w.existing is not None and w.existing is not head:
+        # Above the served version under the other name too, so the new row is the
+        # newest the pair serves even before that version is tombstoned.
+        w.version = version_over(w.existing, w.version)
     _set_build_memory_row(w)
 
     # Non-searchable type, or a 'high' sensitivity row: single insert is the
     # only work — no embedding row means no search leg can return it.
     if not is_embedded(w.input.memory_type, w.effective_sensitivity):
         _stamp_lifecycle(w.memory_row, None, w.input)
-        await _store_label_state(w.input)
+        await _store_label_state(w)
         return await finished(w, _set_plain_insert(w, ch))
 
     # Searchable: prepare the embedding too, validating its width before calling
@@ -1404,7 +1311,7 @@ async def _set_decided(
             await _refuse_as_commit(w, ch)
             return _set_dry_run_answer(w, conflict_result, peers_out, duplicate_of_id)
 
-        await _store_label_state(w.input)
+        await _store_label_state(w)
         try:
             conflict_result = await settled(w, _set_dual_write(w, ch, _cfg, conflict_result))
             break
@@ -1448,16 +1355,23 @@ def _stamp_lifecycle(
     return ""
 
 
-async def _refuse_proposal_over_fact(input: MemorySetInput, *, review: bool = False) -> None:
-    """A proposal may not land on a key that holds an established fact under any identity of
-    the namespace — same-key supersession would retire that fact in favour of an untested
-    one. `review`: the namespace's review rule made the write a proposal, and the refusal
-    names the correction."""
+async def _refuse_proposal_over_fact(w: _SetWrite, *, review: bool = False) -> None:
+    """A proposal may not land on a key that holds an established fact: under any identity
+    of the namespace, or in a version of the key under either name that the request is
+    served (`w.pair`) — same-key supersession would retire that fact in favour of an
+    untested one. A version the request is not served refuses nothing, under either name
+    (`key_holds_established_fact` reads both names through the label scope): under the
+    other name the proposal leaves it live (`_supersede_other_name`), and under the name
+    it lands in it is written over, as by any write. `review`: the namespace's review rule
+    made the write a proposal, and the refusal names the correction."""
     import server.memory.store as memory_repo
 
-    held = await memory_repo.key_holds_established_fact(
-        input.org, input.namespace, input.memory_key
-    )
+    input, pair = w.input, w.pair
+    held = pair is not None and any(map(review_policy.holds_fact, pair.admitted(pair.live)))
+    if not held:
+        held = await memory_repo.key_holds_established_fact(
+            input.org, input.namespace, input.memory_key
+        )
     if held:
         raise HTTPException(
             status_code=409,

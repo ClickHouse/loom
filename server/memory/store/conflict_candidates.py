@@ -102,7 +102,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
-               namespace, agent, user_id, session_id, run_id, valid_at,
+               namespace, agent, user_id, session_id, run_id, valid_at, source_class,
                """
     + memory_stage.UNDECIDED_SQL
     + """ AS undecided,
@@ -153,6 +153,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.namespace, m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.source_class,
             {fact_scope.scope_tags_sql("m.")} AS scope_tags,
             e.dist AS dist
         FROM loom.memory m FINAL

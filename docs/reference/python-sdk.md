@@ -169,7 +169,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `coalesce_sets`             | From the third `memory.set` inside one 200 ms window, gather sets with the same identity into one `memory.bulk_set`. A coalesced result carries `coalesced: true` and no `memory_id` / `content_sha256`; a set with `if_match_sha256` or an expiry policy is never coalesced, nor a set of a client built with `require_write_labels`. `memory.flush_sets()` sends a batch now; `close()` flushes.                                                                                                                                                                                                                                                                                                                                                                                            |
 | `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `require_write_labels`      | Send `memory.set`, `memory.pin` and `knowledge.upsert` (`loom.ops.STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: enforced`, every replica then storing a write under the label of what it was derived from. Until then such a call raises `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing. `enforced` is kept for the client's life and `pending` for 30 s. Every other write of content (`knowledge.add`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`) computes no label and is sent and stored unlabelled whatever the option. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                                                                                                       |
+| `require_write_labels`      | Send `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes (`loom.ops.STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: enforced`, every replica then storing a write under the label of what it was derived from. Until then such a call raises `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing. `enforced` is kept for the client's life and `pending` for 30 s. Every other write of content (`knowledge.add`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`) computes no label and is sent and stored unlabelled whatever the option. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                                                                            |
 
 ### Session protection
 
@@ -528,6 +528,25 @@ off does: the answer may have run. An answer that began is never resent, nor one
 with a 429; a stored login's 401, which comes before the answer starts, is sent once
 more with a fresh token. `read_timeout_s` (300 s) bounds each read, as an answer is
 silent while a tool call runs. `SyncAgent` iterates `stream` blocking.
+
+### Audience labels
+
+`within(label, audience)` and `postable(results, audience)` keep only the results an
+audience may see before a bot posts them
+([check each result's audience label](../guides/audience-scoped-retrieval.md#5-check-each-results-audience-label-before-posting)).
+`within` answers for one `audience_label`. `postable` takes a `search.query`,
+`memory.search` or `knowledge.search` answer, a list of hits, an MCP result's
+`_meta.ifc.items`, or this SDK's `memory.search` or `knowledge.search` result, and returns
+a `Postable` whose `kept` and `refused` hold every hit of every section and list in
+answer order. Both live in `loom.audience`, beside `choose_audience`. An audience other
+than `public`, `everyone`, `group:<id>` or `user:<person>`, and an answer asked with
+`format: "table"`, raise `ValueError`.
+
+```python
+from loom import postable
+
+kept = postable(answer, "group:support").kept
+```
 
 ## Sessions and tools
 

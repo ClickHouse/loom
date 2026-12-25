@@ -4571,6 +4571,7 @@ export interface CollectionEntry {
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
+  label_person_writes?: boolean | null;
 }
 
 export interface OptOutEntryOut {
@@ -4620,6 +4621,8 @@ export interface CollectionSettingsSetInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
+  label_person_writes?: boolean | null;
 }
 
 export interface AttributionPreview {
@@ -4649,6 +4652,8 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
+  label_person_writes?: boolean | null;
 }
 
 export interface ComplianceExportInput {
@@ -4658,7 +4663,7 @@ export interface ComplianceExportInput {
   /** Window end, exclusive; clamped to now. */
   until: string; // date-time
   /** The sections to export; default every section. */
-  sections?: Array<"audit" | "reads_summary" | "erasures" | "canaries">;
+  sections?: Array<"audit" | "reads_summary" | "erasures" | "grants" | "bots" | "credentials" | "governance" | "residency" | "canaries">;
   /** Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. */
   read_rows?: boolean;
 }
@@ -6313,6 +6318,7 @@ export interface RestingDocumentOut {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
 }
 
 export interface DecisionOutcomeOutput {
@@ -7243,6 +7249,15 @@ export interface SpeakerIdentifiersInput {
   left_out_slack_user_ids?: string[];
 }
 
+export interface AddedRowsPage {
+  /** The namespace of the page's documents; null for memory ids from memory.list answers, each found in the one namespace holding it that you read. */
+  namespace?: string | null;
+  /** Document addresses (source_uri) a knowledge.grep answer listed. Default []. */
+  documents?: string[];
+  /** Memory ids a memory.list answer listed. Default []. */
+  memories?: string[];
+}
+
 export interface ErasureSpeakerPreviewInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -7258,6 +7273,16 @@ export interface ErasureSpeakerPreviewInput {
   earlier?: Record<string, Record<string, string[]>>;
   /** Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. Default {}; at most 2,000 a namespace. */
   earlier_revisions?: Record<string, Record<string, number>>;
+  /** An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the  */
+  preview_id?: string | null;
+  /** Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered miss */
+  added_rows?: AddedRowsPage[];
+  /** added_next's cursor: the next page of the added rows listed. Default null. */
+  added_cursor?: string | null;
+  /** A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows an */
+  from_erasure?: string | null;
+  /** carried_next's cursor: carry the next added rows of the completed erasure from_erasure named into preview_id's record. Default null. */
+  carried_cursor?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7403,6 +7428,36 @@ export interface SpeakerOutsideRow {
   basis: "quotes" | "names";
 }
 
+export interface SpeakerAddedRow {
+  namespace: string;
+  key: string;
+  kind: "document" | "memory";
+  label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "erased_whole";
+  words: string;
+  erases?: boolean;
+  synced?: boolean;
+  held?: boolean;
+  repo_file?: boolean;
+  not_searched?: boolean;
+  lines?: SpeakerAddedLine[];
+  lines_gone?: number;
+  gone_line?: string;
+  value_withheld?: boolean;
+}
+
+export interface SpeakerAddedLine {
+  line: number;
+  text: string;
+  kind: "identifier" | "display_name" | "name";
+}
+
+export interface SpeakerAddedUnrecorded {
+  namespace?: string;
+  key: string;
+  reason: "missing" | "no_match";
+  words: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -7418,6 +7473,15 @@ export interface ErasureSpeakerPreviewOutput {
   outside_rows?: SpeakerOutsideRow[];
   outside_rows_more?: number;
   outside_line?: string;
+  continued?: boolean;
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: NextCall | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  added_left_out?: string[];
+  carried_next?: NextCall | null;
+  not_searched_line?: string;
+  follow_up_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -7449,6 +7513,18 @@ export interface SpeakerReceiptMirror {
 export interface HeldDerived {
   namespace: string;
   source_uri: string;
+}
+
+export interface AddedOutcome {
+  namespace: string;
+  key: string;
+  kind: string;
+  label: string;
+  outcome: string;
+  words: string;
+  repo_file?: boolean;
+  follow_up?: string;
+  source?: string;
 }
 
 export interface ErasureStatusOutput {
@@ -7502,6 +7578,11 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
   held_sentence?: string | null;
   derived_line?: string | null;
   reached_namespaces?: string[] | null;
@@ -11570,6 +11651,7 @@ export interface KnowledgeListInput {
   since?: string | null;
   until?: string | null;
   uri_prefix?: string[];
+  uri_contains?: string;
   include_superseded?: boolean;
   property_equals?: Record<string, string>;
   exclude_replaced?: boolean;
@@ -12599,6 +12681,7 @@ export interface KnowledgeLiveHit {
   content?: string;
   source: LiveSourceRef;
   source_class?: "external";
+  audience_label?: "personal";
 }
 
 export interface LiveSourceOutcome {
@@ -13009,7 +13092,7 @@ export interface KnowledgeSourceAddInput {
   links?: string[] | null;
   /** What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, */
   config?: Record<string, unknown> | null;
-  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html (default */
+  /** gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html, audio a */
   include?: string[] | null;
   /** Use shared credentials, your connected account, or approved Workspace delegation. */
   credential_mode?: "shared" | "connected" | "crawl";
@@ -13139,6 +13222,37 @@ export interface ProfileAnswer {
   changed: boolean;
 }
 
+export interface KnowledgeSourceTranscription {
+  /** Hours of audio the source transcribes in one window: every media file each time its copy is derived again (knowledge_source_rolling_margin_hours before the roll */
+  audio_hours_per_window?: number | null;
+  /** The window in days: the source's rolling window, or the recording listing's 30 days; null when audio_hours_per_window is. */
+  window_days?: number | null;
+  /** Hours the namespace may transcribe a day (knowledge_stt_daily_audio_seconds). */
+  daily_quota_hours: number;
+  /** Whether the daily quota keeps up: it transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording wind */
+  fits: boolean;
+  /** The media files or meetings the projection counted; a Drive source counts no file its retention or exclusion rules keep out. */
+  files_counted?: number;
+  /** Some lengths were estimated from file size, or were not given. */
+  estimated?: boolean;
+  /** The hours are not exact: a floor when the count stopped at its bound, the probe's time limit, a rate limit, a store search or listing that did not finish or a r */
+  cut?: boolean;
+  /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
+  backfill_hours: number;
+  /** A recording source's backfill in days; null for a Drive source. */
+  backfill_days?: number | null;
+  /** Days the first sync or backfill takes at the namespace's daily quota; null when the quota is 0. */
+  backfill_days_at_quota?: number | null;
+  /** USD the window's hours cost on a priced remote transcriber (knowledge_stt_price_per_minute_usd); null for a local one or no price. */
+  cost_usd_per_window?: number | null;
+  /** USD the first sync or backfill costs on a priced remote transcriber; null as for cost_usd_per_window. */
+  backfill_cost_usd?: number | null;
+  /** The transcriber the source's audio and video would go to: local or remote; none when this deployment has no transcriber for them, so each item is counted no_ext */
+  route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** A recording source that keeps the store's own meeting transcripts (transcripts: all, with the credential's scope for them): a counted meeting the store has one  */
+  meeting_transcripts?: boolean;
+}
+
 export interface KnowledgeSourceAddOutput {
   audience?: string | null;
   crawl_proof?: KnowledgeSourceCrawlProof | null;
@@ -13166,6 +13280,10 @@ export interface KnowledgeSourceAddOutput {
   card?: SourceCardSummary | null;
   /** The link profile stored with the source; left out when none was sent, when the call only probed, and when the source was stored but its profile could not be (`d */
   profile?: ProfileAnswer | null;
+  /** A dry run's projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcrib */
+  transcription?: KnowledgeSourceTranscription | null;
+  /** On a dry run, true when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that coul */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -13200,6 +13318,10 @@ export interface KnowledgeSourceCheckOutput {
   users_estimated?: boolean;
   repositories?: KnowledgeSourceRepository[];
   checks?: KnowledgeSourceCheck[];
+  /** The projection of what transcribing the source's audio and video takes, for a Drive source including audio or video or a recording source with transcribe: the h */
+  transcription?: KnowledgeSourceTranscription | null;
+  /** True when the source transcribes audio or video but its projection could not be read (a listing the store refused, or an upstream budget that could not be read) */
+  transcription_unread?: boolean;
 }
 
 export interface KnowledgeSourceExcludeInput {
@@ -13492,6 +13614,8 @@ export interface KnowledgeSourceSync {
   rolling_since?: string;
   /** Drive only: the copies fetched and derived again before their rolling window ended, since the source began rolling; each is embedded again and charged as any sy */
   rederived_total?: number;
+  /** Drive only: the audio and video copies handed to transcription again before their rolling window ended, since the source began rolling; each job writes a new co */
+  rederive_queued?: number;
   /** Only for a shared Drive source whose copies are in its namespace: the age in seconds of the oldest copy within its window, as the governance pass last read it;  */
   max_derived_age_s?: number;
   /** Only for a shared Drive source whose copies are in its namespace, 0 for every other: the live copies removed at their window's end, a day before it, because non */
@@ -13526,6 +13650,10 @@ export interface KnowledgeSourceSync {
   store_deleted?: number | null;
   /** Recording source that follows the store: store deletions held because they are more than knowledge_source_absent_share_max of the source's copies; none is remov */
   store_deleted_held?: number | null;
+  /** Media items handed to transcription and not yet written as copies; null for a source that transcribes nothing. */
+  pending_transcription?: number | null;
+  /** A source whose copies live in its namespace's mirror (a participants audience, a mirrored Drive source): which of pending_transcription, no_extractor and transc */
+  transcription_codes?: string[] | null;
   /** The purge that a revocation of the source's credential started while the source was rolling; null when none was started. */
   revocation?: KnowledgeSourceRevocation | null;
   documents_seen?: number;
@@ -13629,7 +13757,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone bu */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace; null for anyone else. */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
   hold_ids?: string[] | null;
 }
 
@@ -14786,7 +14914,7 @@ export interface KnowledgeSourceUpdateInput {
   remove_links?: string[];
   /** Crawl only: replace the explicit delegation selectors; default unchanged. */
   crawl_options?: KnowledgeSourceCrawlOptions | null;
-  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged. */
+  /** gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html, audio, video, replacing the stored ones; default unchanged */
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;
@@ -16353,7 +16481,7 @@ export interface KnowledgeUpsertInput {
   derived_from_run?: string;
   /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
   labels?: string[] | null;
-  /** From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer */
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
   derived_from_complete?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -16371,7 +16499,7 @@ export interface KnowledgeUpsertOutput {
   draft_id?: string;
   content_sha256?: string;
   last_decision?: LastDecisionOut | null;
-  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
+  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
   label_checked?: boolean | null;
   /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
   label_unchecked_reason?: string;
@@ -17154,6 +17282,7 @@ export interface MemorySetPeer {
   excerpt?: string;
   valid_at?: string | null;
   similarity?: number;
+  source_class?: string;
 }
 
 export interface OntologyNote {
@@ -17472,6 +17601,7 @@ export interface MemorySearchHit {
   next?: string;
   source_resource_id?: string;
   source_class?: string;
+  audience_label?: string;
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   recheck_due?: boolean;
@@ -17685,6 +17815,7 @@ export interface BacklinkEdge {
 export interface BacklinkRelated {
   memory_key: string;
   shared_entities?: string[];
+  source_class?: string;
 }
 
 export interface MemoryBacklinksOutput {
@@ -18137,6 +18268,7 @@ export interface CurrentMemory {
   version_text: string;
   changed_by?: string;
   changed_at?: string | null;
+  source_class?: string;
 }
 
 export interface ChangeSuggestion {
@@ -18160,6 +18292,8 @@ export interface MemoryChangeRequestsOutput {
 }
 
 export interface MemoryChangesInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18198,6 +18332,7 @@ export interface MemoryChange {
 }
 
 export interface MemoryChangesOutput {
+  audience?: string | null;
   since: string; // date-time
   until: string; // date-time
   changes: MemoryChange[];
@@ -18208,6 +18343,8 @@ export interface MemoryChangesOutput {
 }
 
 export interface MemoryCleanUpInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18217,6 +18354,7 @@ export interface MemoryCleanUpInput {
   group?: "misleading" | "unused" | "not_served" | null;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CleanUpGroup {
@@ -18237,9 +18375,11 @@ export interface CleanUpRow {
   served_days?: number;
   last_served_on?: string;
   source_ref?: string;
+  source_class?: string;
 }
 
 export interface MemoryCleanUpOutput {
+  audience?: string | null;
   groups?: CleanUpGroup[];
   rows?: CleanUpRow[];
   next_cursor?: string | null;
@@ -18707,6 +18847,7 @@ export interface DefinitionEntry {
   verdict?: "governed" | "lapsed" | null;
   lapse_reason?: "not_namespace_wide" | "no_term" | "gone" | "superseded" | "conflicted" | "duplicate" | "not_active" | "expired" | "ended" | "changed" | "sensitive" | null;
   lost?: LostName[];
+  source_class?: string;
 }
 
 export interface LostName {
@@ -18785,6 +18926,7 @@ export interface DemonstrationRow {
   text: string;
   label: string;
   similarity: number;
+  source_class?: string;
 }
 
 export interface MemoryDemonstrateOutput {
@@ -18797,6 +18939,7 @@ export interface MemoryDemonstrateOutput {
   abstain?: boolean;
   abstain_reason?: string;
   few_shot_block?: string;
+  source_class?: string;
   examined?: number;
   labelled?: number;
 }
@@ -18839,6 +18982,7 @@ export interface DigestRow {
   valid_at?: string | null;
   created_at?: string | null;
   version?: number;
+  source_class?: string;
 }
 
 export interface MemoryDigestsOutput {
@@ -18879,6 +19023,7 @@ export interface MemoryEvidenceItem {
   thread_id?: string;
   msg_id?: string;
   recorded?: boolean | null;
+  source_class?: string;
 }
 
 export interface MemoryEvidenceOutput {
@@ -18890,6 +19035,7 @@ export interface MemoryEvidenceOutput {
   memory_key?: string;
   memory_id?: string;
   value?: string;
+  source_class?: string;
   items?: MemoryEvidenceItem[];
   truncated?: boolean;
   cited?: number;
@@ -19943,6 +20089,7 @@ export interface MemoryLineageOutput {
   rationale?: string;
   source_trace?: string;
   source_resource_id?: string;
+  source_class?: string;
   mechanism?: "auto" | "review" | "import" | "unknown";
   supporters?: LineageSupporter[];
   candidate?: LineageCandidate | null;
@@ -20197,6 +20344,7 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  source_class?: string;
   edges_carried?: CarriedEdge[];
   edges_refreshed?: CarriedEdge[];
   old_edges_kept?: boolean;
@@ -20277,6 +20425,7 @@ export interface OutlineSession {
   headline?: string;
   key_facts?: number;
   rows?: number;
+  source_class?: string;
 }
 
 export interface OutlineHub {
@@ -20359,7 +20508,7 @@ export interface MemorySetInput {
   derived_from_run?: string;
   /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
   labels?: string[] | null;
-  /** From a bot registered to declare derivations: build the label from derived_from and labels alone; refused 422 declares_derivation_required from any other writer */
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
   derived_from_complete?: boolean;
   memory_key: string;
   memory_type?: string;
@@ -20406,7 +20555,7 @@ export interface MemorySetInput {
 
 export interface MemorySetOutput {
   audience?: string | null;
-  /** True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not labe */
+  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
   label_checked?: boolean | null;
   /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
   label_unchecked_reason?: string;
@@ -20561,6 +20710,7 @@ export interface MemoryProposal {
   said_by?: "" | "user" | "assistant" | "mixed";
   stage?: "" | "decided" | "undecided";
   label?: string;
+  source_class?: string;
 }
 
 export interface ProposalAdviceReason {
@@ -20592,6 +20742,7 @@ export interface ReplacedMemory {
   value_preview?: string;
   by_edit?: boolean;
   kept_tags?: string[];
+  source_class?: string;
 }
 
 export interface ProposalPolicy {
@@ -20842,6 +20993,7 @@ export interface MemoryRecordWriteInput {
   fields: Record<string, RecordFieldInput>;
   valid_at?: string | null;
   valid_to?: string | null;
+  if_record_version?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -20941,12 +21093,14 @@ export interface MemoryRelatedHit {
   content_excerpt: string;
   overlap_count: number;
   shared_entities: string[];
+  source_class?: string;
 }
 
 export interface MemoryRelatedOutput {
   audience?: string | null;
   results: MemoryRelatedHit[];
   source_entities: string[];
+  source_class?: string;
   reason?: string;
   identity?: IdentityEntry[] | null;
 }
@@ -21250,6 +21404,7 @@ export interface SearchTraceHit {
   rank: number;
   source?: string;
   parent_memory_key?: string;
+  source_class?: string;
 }
 
 export interface MemorySearchTraceOutput {
@@ -21282,6 +21437,7 @@ export interface SearchTraceLogRow {
   ts: string; // date-time
   agent: string;
   query: string;
+  source_class?: string;
   returned_keys: string[];
   returned_scores: number[];
   top_k: number;
@@ -21464,6 +21620,7 @@ export interface StackEntry {
   actor?: string;
   namespace?: string;
   event?: EventFlag | null;
+  source_class?: string;
 }
 
 export interface MemoryStackOutput {
@@ -21584,6 +21741,7 @@ export interface Suggestion {
   target_set_aside?: string;
   reason: string;
   quote?: string;
+  source_class?: string;
   said_by: "user" | "assistant" | "mixed";
   said_by_person?: string;
   said_by_you?: boolean;
@@ -21655,6 +21813,7 @@ export interface MemoryTimelineEntry {
   valid_at?: string | null;
   created_at: string; // date-time
   namespace?: string;
+  source_class?: string;
 }
 
 export interface MemoryTimelineOutput {
@@ -21881,6 +22040,7 @@ export interface UserCorrectionEvent {
   msg_id?: string;
   dismissed?: boolean;
   offer_id: string;
+  source_class?: string;
 }
 
 export interface UserCorrectionOffer {
@@ -21892,6 +22052,7 @@ export interface UserCorrectionOffer {
   stated_key?: string;
   sessions?: UserCorrectionSession[];
   reopened_at?: string | null;
+  source_class?: string;
 }
 
 export interface UserCorrectionSession {
@@ -22423,6 +22584,7 @@ export interface NamespaceGetOutput {
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
+  label_person_writes?: boolean | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -22990,7 +23152,7 @@ export interface NamespaceRegisterInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
-  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off). */
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
   label_person_writes?: boolean | null;
 }
 
@@ -26150,6 +26312,7 @@ export interface LiveSearchHit {
   live?: true;
   source_class?: "external";
   source?: LiveSourceRef | null;
+  audience_label?: "personal";
 }
 
 export interface LiveRowHit {
@@ -26220,6 +26383,7 @@ export interface CatalogSearchHit {
   probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
+  audience_label?: string;
 }
 
 export interface SearchQueryOutput {
@@ -28418,6 +28582,12 @@ export interface WebhookRemoveOutput {
 }
 
 export interface WorkingMemoryAppendInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
   org: string;
   namespace: string;
   agent: string;
@@ -28430,6 +28600,12 @@ export interface WorkingMemoryAppendInput {
 }
 
 export interface WorkingMemoryMutationOutput {
+  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
+  label_unchecked_reason?: string;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
   block_key: string;
   version: number;
   char_limit: number;
@@ -28516,6 +28692,12 @@ export interface WorkingMemoryRenderOutput {
 }
 
 export interface WorkingMemoryReplaceInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
   org: string;
   namespace: string;
   agent: string;
@@ -28528,6 +28710,12 @@ export interface WorkingMemoryReplaceInput {
 }
 
 export interface WorkingMemorySetInput {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
   org: string;
   namespace: string;
   agent: string;
@@ -29877,7 +30065,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes"} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -30116,8 +30304,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.consolidate_apply", group: "memory", method: "consolidateApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 35000, audit: true, readOnly: false },
@@ -30174,7 +30362,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.record.conflicts", group: "memory", method: "recordConflicts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.history", group: "memory", method: "recordHistory", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.record.query", group: "memory", method: "recordQuery", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.record.write", group: "memory", method: "recordWrite", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"if_record_version": "", "audience": "audience"} },
   { name: "memory.redact", group: "memory", method: "redact", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "memory.reindex", group: "memory", method: "reindex", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "memory.reject", group: "memory", method: "reject", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
@@ -30388,12 +30576,12 @@ export const OPS: readonly OpSpec[] = [
   { name: "webhook.list", group: "webhook", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "webhook.register", group: "webhook", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "webhook.remove", group: "webhook", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
+  { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked"}, storesContent: true },
   { name: "working_memory.delete", group: "working_memory", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
   { name: "working_memory.get", group: "working_memory", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "working_memory.render", group: "working_memory", method: "render", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "working_memory.replace", group: "working_memory", method: "replace", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
-  { name: "working_memory.set", group: "working_memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 160, audit: false, readOnly: false },
+  { name: "working_memory.replace", group: "working_memory", method: "replace", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked"}, storesContent: true },
+  { name: "working_memory.set", group: "working_memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 160, audit: false, readOnly: false, appliedFields: {"derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked"}, storesContent: true },
 ] as const;
 
 export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(

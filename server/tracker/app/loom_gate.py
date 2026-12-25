@@ -7,12 +7,15 @@ audience), their derived shadows the caller's label scope admits, no document ro
 label condition leaves out (`label_scope.namespaces_sql`), no document every read of the
 namespaces withholds now (`copy_freshness.withheld`), no link of an extractor version the
 links audit serves as a lead (`link_audits.downgrade_for`) and no row stored under the name
-of a derived rule a read namespace registers. A grant, directory or label verdict that could
-not be verified refuses the read rather than narrowing it in silence. A withhold state that
-cannot be read does not refuse: the read leaves out what it could not judge, such as every
-copy in a namespace whose copy stamps were not read or every document with a `source:` tag
-in one whose withhold cards were not, and notes `copy_stamps_unread` or
-`source_withhold_unread` in its `degraded`.
+of a derived rule a read namespace registers. A grant, directory, label or relation registry
+state that cannot be read refuses the read rather than narrowing it in silence. A withhold
+state that cannot be read does not refuse: the read leaves out what it could not judge, by
+`copy_freshness.withheld`'s rule (every copy in a namespace whose copy stamps were not read;
+where the withhold cards were not, each namespace's last whole answer serves for up to
+`WITHHOLD_CARDS_STALE_S`, and a namespace with none leaves out every document with a
+`source:` tag), and notes `copy_stamps_unread` or `source_withhold_unread` in its
+`degraded`. A links-audit state that cannot be read serves every extractor link as a lead
+and notes `extractor_links_lead`.
 `ReadScope.digest` hashes all of it, so the rows cache never serves one caller's rows to
 another. Every namespace the scope reads counts as one the reply serves from
 (`request_work.note_served`), cache hits included.

@@ -324,12 +324,15 @@ keeps each such field as a filter.
 
 A namespace and a shared collection both take these fields, each from an admin of the
 namespace or of the collection; on a namespace, the owner completing a first write's
-registration also sets every field but the opt-out list. The Tab column names the row of
-the dashboard's settings dialogs ([dashboard](dashboard.md)) that sets each; a field
-without one is set from a terminal. A namespace takes them through `namespace.register`, a
-collection through `collection.settings_set`; `namespace.register` naming a collection is
-refused. `namespace.get` reads them back for both, and `collection.list` for each
-collection. From a terminal, a field is set with its `<field>=<value>` from the table:
+registration also sets every field but the opt-out list and `label_person_writes`. The Tab
+column names the row of the dashboard's settings dialogs ([dashboard](dashboard.md)) that
+sets each; a field without one is set from a terminal. A namespace takes them through
+`namespace.register`, a collection through `collection.settings_set`;
+`namespace.register` naming a collection is refused. `namespace.get` reads them back for
+both, and `collection.list` for each collection. `label_person_writes` reads back as null
+when the label settings could not be read, which the `degraded` of `collection.list` then
+names `label_settings_unread`. From a terminal, a field is set with its `<field>=<value>`
+from the table:
 
 - a namespace: `loom namespace set <namespace> --org <org> <field>=<value> --apply`;
 - a collection: `loom call collection.settings_set org=<org> namespace=<collection> <field>=<value>`.
@@ -344,6 +347,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `preferred_namespaces`                                  | General    | admin | no      | `preferred_namespaces=eng`                |
 | `archived_down_rank_factor`                             | (none)     | admin | no      | `archived_down_rank_factor=0.5`           |
 | `facet_person_grouping`                                 | General    | admin | no      | `facet_person_grouping=deny`              |
+| `label_person_writes`                                   | Governance | admin | no      | `label_person_writes=true`                |
 | `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin | yes     | `attribution_opt_out_add=ana@example.com` |
 
 ## Membership and grants
@@ -433,13 +437,13 @@ the [tokens and grants guide](../guides/tokens-and-grants.md).
 A memory stays in the namespace it was written in. These are the ways to put it, or a
 document, in front of more agents:
 
-| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                        |
-| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
-| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
-| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
-| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
+| To                                       | In the dashboard                                                | Operation                                        | Reviewed                                                                                                                                                                                                                                                                                    |
+| ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                                                                                                                        |
+| Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted.                                                                                             |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A memory written from reads of other namespaces, or one that carries a removal, is not copied (422 `LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
+| Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above. A labelled memory is reported `refused` (`labelled`).                                                                                                                                                                          |
+| Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                   |
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
@@ -466,12 +470,12 @@ Inside a namespace every writer's rows are visible to every reader by default
 (`agent="*"`). Crossing a boundary is always a new row in the other namespace, never a
 shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 
-| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                            |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                           |
-| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
-| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
+| Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.promote`       | admin                | Copy one of the namespace's own rows into its shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                                                                                                                                     |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                                                                                                                                    |
+| `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key, unless it was written from reads of other namespaces or carries a removal (422 `LABELLED_COPY_REFUSED`). Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
+| `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target. It refuses a labelled memory as `memory.copy_to` does.                                                                                                                                                                                                                                                                                                            |
 
 Where a [regression suite is required](regression-suites.md#require-passing-results), `memory.promote` answers 409
 `CHECKS_REQUIRED` while the suite has no passing results for the source's text under the key the shared row would be
@@ -652,6 +656,7 @@ match) and lists each one that is not already copied with a `status` and a `reas
 | `noop`        | `deferred`         | The rule already holds 25 undecided proposals. A run after some are decided proposes it.     |
 | `noop`        | `stopped_matching` | The destination holds a copy the rule proposed, and the rule no longer selects its source.   |
 | `noop`        | `diverged`         | The destination holds a copy, and the source or the copy changed since. The copy is kept.    |
+| `refused`     | `labelled`         | The source memory was written from reads of other namespaces, or carries a removal.          |
 | `refused`     | `collision`        | Another memory in the destination, or an earlier memory of this preview, holds the same key. |
 | `refused`     | `removed`          | Someone deleted the copy from the destination, and the source has not changed since.         |
 | `refused`     | `rejected`         | A reviewer rejected this text in the destination.                                            |
@@ -668,7 +673,10 @@ holds keys, ids and content hashes of source memories, and no memory text. `pend
 the number of the rule's proposals nobody has decided yet.
 
 A rule never reads a deleted memory, a memory filed under a user (`user_id` other than
-`-`), or a memory outside the caller's read scope. None of them is counted.
+`-`), a memory outside the caller's read scope, or a labelled memory the caller is not
+served. None of them is counted. A labelled memory the caller is served is listed
+`refused` with `labelled`: its copy would be served to every reader of the destination
+([labels](../architecture/labels.md#columns)).
 
 ```console
 $ loom copy-rule run runbooks --namespace team-support
@@ -721,9 +729,10 @@ decided some. One run of a rule writes at a time: a run sent while another is wr
 answers 503 `OVERLOADED` and writes nothing, so send it again once the first has answered.
 
 One memory's refusal does not fail the run. A memory whose source changed between the
-evaluation and the write is `refused` with `changed`, a text on the destination's
-blacklist is `refused` with `blacklisted`, a locked key is `refused` with `held`, and a
-write that failed for another reason is `failed` with the error code. A later run tries a
+evaluation and the write is `refused` with `changed`, one found labelled then is `refused`
+with `labelled_copy_refused`, a text on the destination's blacklist is `refused` with
+`blacklisted`, a locked key is `refused` with `held`, and a write that failed for another
+reason is `failed` with the error code. A later run tries a
 `failed` memory again.
 
 #### Schedule a rule
@@ -977,7 +986,11 @@ switch of **Add memory** on, is about the team's namespace and is kept out of it
   `reason: "rollout_incomplete"`.
 
 To give a note to the team, open it in the dashboard and choose **Move to** the team's
-namespace ([private notes on the Memories page](dashboard.md#private-notes)).
+namespace ([private notes on the Memories page](dashboard.md#private-notes)). A note
+written from reads of other namespaces, or one that carries a removal, does not move (422
+`LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). That includes a
+removal of the team itself, such as a note the team's `everyone` removal marked: the team's
+row would carry it, and the team could then not be snapshotted or exported.
 
 ### What a session is given from other namespaces
 
@@ -2346,14 +2359,14 @@ still proposes, through the draft's own op (`namespace.guide_set`,
 `namespace.register_category`) with the arguments and the guard it computed. `results`
 holds one entry per proposal, in the order sent:
 
-| `status`         | Meaning                                                                                                                                                                                                                                                                                            |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                                                                                                    |
-| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                                                                                                   |
-| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                                                                                                         |
-| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                                                                                                           |
-| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, an admin accepts or rejects an ontology draft with `namespace.register_ontology`, and the two deployment settings keep their own route. `detail` says where it is applied. |
-| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up).                                                                                  |
+| `status`         | Meaning                                                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                   |
+| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
+| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
+| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
+| `not_applicable` | The target is not applied by this op, and no read is made for it. `detail` says who applies it ([who applies each kind of draft](#who-applies-each-kind-of-draft)).                                               |
+| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up). |
 
 One proposal's status never stops the next, nothing is rolled back, and the answer counts
 each status. `revision` is the guide's revision after the proposal whenever the guide's
@@ -2388,6 +2401,27 @@ command prints `registered customer (accepted)` or `rejected customer` per draft
 refusal. With `--from`, `--json` prints
 `{"tune_apply": …, "register_ontology": [...]}`: the bodies a dry run would send, or the
 answers once sent.
+
+### Who applies each kind of draft
+
+`namespace.tune_apply` writes the two kinds of draft a writer of the namespace owns, the
+guide and the categories. Every other kind is applied by its owner through the write the
+draft names, and `namespace.tune_apply` answers `not_applicable` for it.
+
+| `target`                            | Who applies it, and how                                                                                                                                                                                                | What refuses a draft read earlier                                                                                                                             | How it is taken back                                                                                                                                       |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace.guide`                   | A writer, with `namespace.tune_apply` (which calls `namespace.guide_set`).                                                                                                                                             | The guide is at another revision than the draft was read at.                                                                                                  | The `undo` its answer carries.                                                                                                                             |
+| `namespace.category`                | A writer, with `namespace.tune_apply` (which calls `namespace.register_category`).                                                                                                                                     | A category of that name was registered after the drafts were read.                                                                                            | It is not removed; registering the name again corrects its description.                                                                                    |
+| `namespace.ontology`                | An admin, with the draft's own `namespace.register_ontology` write: **Accept** and **Reject** on the tune card, or `loom namespace tune <namespace> --from <file> --only <index> --apply`, with `--reject` to decline. | The namespace stored an entry of that kind and name, at any status, after the drafts were read (409 `PRECONDITION_FAILED`, `reason: "ontology_entry_moved"`). | An accepted entry is retired in Settings → Structure or with `loom ontology retire`, and a rejected one is restored there or with `loom ontology restore`. |
+| `extraction_instructions.request`   | Each writer, in the `extraction_instructions` of its own `memory.set_from_messages` requests.                                                                                                                          | Nothing: the instructions apply only to the request that carries them.                                                                                        | The writer stops sending them; nothing stored changes.                                                                                                     |
+| `settings.knowledge_chunking`       | A platform admin, with `settings.set` on `POST /v1/admin/settings.set`.                                                                                                                                                | The value in force is no longer the one the draft was read against (`expected`).                                                                              | `settings.set` of the earlier value.                                                                                                                       |
+| `settings.document_extractors_json` | A platform admin, in the deployment's `LOOM_DOCUMENT_EXTRACTORS_JSON` environment variable, in force once each server and worker restarts.                                                                             | Nothing: an environment setting has no revision, so compare the deployment's value with the draft's `current` first.                                          | The earlier value of the variable and a restart.                                                                                                           |
+
+Extraction instructions are not stored for a namespace. The only stored extraction rules
+are the operator extraction policy, which the org's admin sets, and a rule placed there
+overrides every other instruction and turns off extraction's recovery passes. The document
+window and the extractor routes are the deployment's and apply to every namespace of it,
+so a write authorized on one namespace does not change them.
 
 ### Ontology drafts
 
@@ -2476,12 +2510,19 @@ is read again, when the card closes, or as the page goes; Undo sends nothing.
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
 `reject` the same write with `status: "tombstoned"`, both an admin's and both with the
 drafted description, so a rejected draft restored from Settings → Structure comes back as
-it was drafted. Accepting a verb
+it was drafted. Both send `if_match_sha256: "absent"`: a drafted name is one the namespace
+stores no entry of, so once the namespace stores an entry of that kind and name, at any
+status, the write is refused with 409 `PRECONDITION_FAILED`
+(`reason: "ontology_entry_moved"`, with who changed the entry and when) and nothing is
+written. A repeat of an accept or a reject that landed writes nothing and answers
+`written: false`. A server a release behind stores the entry without the check and names
+`if_match_sha256` in `ignored_args`. Accepting a verb
 draft is refused with 422 `relations_max` once the namespace holds
 `knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
-verb replaces the entry's status, description and cardinality, keeps the relation fields
-stored for the name, and is refused with 422 `relation_unreadable` when this server
-cannot read them ([relation registry](../architecture/links.md#relation-registry)).
+verb stores a new entry with the drafted status and description; over an entry stored
+since the drafts were read it is refused as above, or with 422 `relation_unreadable` when
+that entry holds relation fields this server cannot read
+([relation registry](../architecture/links.md#relation-registry)).
 Accepting changes no stored row; memories written after it are extracted with the new
 entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
@@ -2513,8 +2554,8 @@ only with `LOOM_CODE_SQL_STATEMENT_RECORDS` on ([code index](code-index/overview
   [read without its user info](code-index/repositories.md#how-loom-reads-a-repository-reference).
 - **Names.** A name the namespace holds at any status, of any kind, as a name or an alias,
   is never drafted, and neither is a name a draft from memories holds in the same answer:
-  the two share their ids. An Accept of a pending name would replace the description and
-  refs an admin gave it.
+  the two share their ids. An Accept of a name the namespace stores as an entity type, at
+  any status, would be refused.
 - **Count.** At most `max_code_proposals` drafts (default 20, at most 50). A repository's
   first 20000 candidate types are read, schema types first; past that, `skipped` says so.
   The candidates are read without merging each definition's versions, so one can be

@@ -35,12 +35,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.principals import personal_name
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import copy_freshness, document_reads
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
+from server.memory.api.models_working_memory import WorkingMemoryAppendInput
 from server.memory.app import labels, run_reads, write
 from server.memory.domain import okf_bundle as okf
-from server.memory.domain.labels import Claims, principal_of
+from server.memory.domain.labels import Claims, Pair, principal_of
 from server.memory.domain.run_reads import BeginRow, RunReads
 from server.observability import run_context
 from server.settings import settings
@@ -54,8 +56,13 @@ USER_AUTH = AuthInfo(
     subject="user:u1", org=ORG, namespaces=("*",), roles=(), is_service_account=False
 )
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-STABLE = SimpleNamespace(name="memory.set", maturity="stable")
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+STABLE = SimpleNamespace(name="memory.set", maturity="stable", input_model=MemorySetInput)
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+)
+WM_APPEND = SimpleNamespace(
+    name="working_memory.append", maturity="experimental", input_model=WorkingMemoryAppendInput
+)
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grants to everyone and of a cited document's head, kept before the
 # fixture replaces them.
@@ -358,7 +365,7 @@ async def test_an_experimental_op_refuses_an_undeclared_bot_write(world: World) 
         await _label(op=EXPERIMENTAL)
     assert e.value.to_detail() == {
         "code": "VALIDATION_FAILED",
-        "message": labels.DERIVATION_REQUIRED_TEXT,
+        "message": labels.DERIVATION_REQUIRED_TEXT.format(fields="derived_from, derived_from_run"),
         "reason": "derivation_required",
         "namespaces": [],
     }
@@ -383,6 +390,21 @@ async def test_an_undeclared_write_is_stored_unchecked_while_the_gate_is_not_ope
     world.gate = gate
     got = await _label(op=EXPERIMENTAL)
     assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
+
+
+async def test_a_working_memory_refusal_names_only_the_fields_the_op_takes(
+    world: World,
+) -> None:
+    with pytest.raises(DerivationRequiredError) as e:
+        await _label(op=WM_APPEND)
+    said = e.value.to_detail()["message"]
+    assert said == labels.DERIVATION_REQUIRED_TEXT.format(fields="derived_from_run")
+    world.records["tok:jti-x::"] = _reads("r1")
+    with pytest.raises(DerivationRequiredError) as e:
+        await _label(op=WM_APPEND, names=())
+    assert e.value.to_detail()["message"] == labels.DERIVATION_REQUIRED_READ_TEXT.format(
+        names="r1", fields="derived_from_run"
+    )
 
 
 async def test_a_label_naming_a_namespace_waits_for_every_build_to_store_it(world: World) -> None:
@@ -513,6 +535,20 @@ async def test_every_other_refusal_comes_before_the_fleet_gate(world: World) -> 
     assert len(wide.value.extra["namespaces"]) == 20
     with pytest.raises(DerivationUnknownError):
         await _label(run="never-begun")
+
+
+async def test_a_label_holds_as_many_namespaces_as_the_setting_allows(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label is held to another width than `write_label_max_namespaces`."""
+    monkeypatch.setattr(settings, "write_label_max_namespaces", 3)
+    world.records["tok:jti-x::"] = _reads("r1", "r2", "r3")
+    assert (await _label()).entries == ("r1#0", "r2#0", "r3#0")
+    world.records["tok:jti-x::"] = _reads("r1", "r2", "r3", "r4")
+    with pytest.raises(LabelTooWideError) as e:
+        await _label()
+    assert (e.value.extra["cause"], e.value.extra["limit"]) == ("width", 3)
+    assert e.value.extra["namespaces"] == ["r1", "r2", "r3", "r4"]
 
 
 async def test_a_refusal_names_at_most_as_many_namespaces_as_a_label_may(world: World) -> None:
@@ -837,8 +873,16 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     async def upsert(input: Any, **_: Any) -> Any:
         return KnowledgeUpsertOutput.model_construct(written=written, outcome=outcome, revision=2)
 
+    async def no_document(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def no_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(), live=())
+
     world.records["tok:jti-x::"] = _reads("c")
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
+    monkeypatch.setattr(writes.documents_repo, "get_one", no_document)
     monkeypatch.setattr(writes.audit, "emit_unawaited", emit)
     monkeypatch.setattr(writes, "writer_actor", lambda fallback="": "sa:x")
     monkeypatch.setattr(

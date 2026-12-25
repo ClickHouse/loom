@@ -304,29 +304,38 @@ def _procedure_line(m: Any, label: str, steps: str, avoid: str, due: str = "") -
 
 
 def _trim(text: str, char_budget: int) -> tuple[str, bool]:
+    """`text` cut to `char_budget` (`trim_kept`), and whether it was cut."""
+    return trim_kept(text, char_budget)[0], len(text) > char_budget
+
+
+def trim_kept(text: str, char_budget: int) -> tuple[str, int]:
     """`text` cut to `char_budget` with a truncation mark; never between a decision's line
-    and its check lines (`item_safe_cut`), and never leaving a fence open (`_kept`)."""
+    and its check lines (`item_safe_cut`), and never leaving a fence open (`_kept`). Also
+    how many of `text`'s leading characters the cut keeps: a part of `text` that starts at
+    or past it is left out whole."""
     if len(text) <= char_budget:
-        return text, False
+        return text, len(text)
     if char_budget <= 20:
-        return _kept(text, char_budget), True
-    return _kept(text, char_budget - 16).rstrip() + "\n...[truncated]", True
+        return _kept(text, char_budget)
+    trimmed, kept = _kept(text, char_budget - 16)
+    return trimmed.rstrip() + "\n...[truncated]", kept
 
 
-def _kept(text: str, room: int) -> str:
-    """What a cut of `text` to `room` characters keeps (`item_safe_cut`). A cut that falls
-    inside a fenced section (`fence_section`), its opening marker included, closes the
-    fence inside `room` after the text that fits, or leaves the fence out from its opening
-    marker when no text of it fits, so no fence is left open and none is cut in half."""
+def _kept(text: str, room: int) -> tuple[str, int]:
+    """What a cut of `text` to `room` characters keeps (`item_safe_cut`), and where in
+    `text` the cut falls. A cut that falls inside a fenced section (`fence_section`), its
+    opening marker included, closes the fence inside `room` after the text that fits, or
+    leaves the fence out from its opening marker when no text of it fits, so no fence is
+    left open and none is cut in half."""
     cut = item_safe_cut(text, room)
     fence = _open_fence(text, cut)
     if fence is None:
-        return text[:cut]
+        return text[:cut], cut
     close = f"\n<</data {fence[1]}>>"
     cut = item_safe_cut(text, room - len(close))
     if not text[fence.end() : cut].strip():
-        return text[: fence.start()]
-    return text[:cut].rstrip() + close
+        return text[: fence.start()], fence.start()
+    return text[:cut].rstrip() + close, cut
 
 
 def _open_fence(text: str, cut: int) -> re.Match[str] | None:

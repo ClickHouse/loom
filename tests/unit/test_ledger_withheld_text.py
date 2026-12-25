@@ -1710,6 +1710,7 @@ _SAMPLE_REST: dict[str, dict[str, Any]] = {
 _UNSAMPLED = {
     "org.issuers.set": "reads the issuer its handler wrote",
     "org.scim.revoke": "reads the token its handler found",
+    "org.set_identity_source": "reads the sources its handler designated and ended",
     "org.sso.delete": "reads the connection its handler removed",
     "org.sso.set": "reads the connection its handler wrote",
     "knowledge.suites.add_draft:case.origin[].namespace": "refuses an origin entry that "

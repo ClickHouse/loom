@@ -75,6 +75,7 @@ from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.scope_ended import scoped_ended
+from server.memory.app.scratchpad import carried, note_served_blocks
 from server.memory.app.search import taken_up
 from server.memory.app.search.guidance import hit_trust_row
 from server.memory.app.search.payload import _get_call
@@ -110,7 +111,6 @@ from server.memory.domain.context_layout import (
     _section_budget,
     _stable_prefix,
     _tokens_estimate,
-    _trim,
     added_chars,
     author_label,
     disputed,
@@ -123,6 +123,7 @@ from server.memory.domain.context_layout import (
     place_dispute_items,
     served_item_counts,
     served_rows,
+    trim_kept,
 )
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
@@ -283,7 +284,7 @@ def _has_words(input: ContextPackInput, name: str) -> bool:
 
 
 async def _advisory_health(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store tells the agent when its namespace is being used as something other than a
     memory, at session start, without being asked. Cached per (org, namespace); nothing
@@ -346,7 +347,7 @@ async def _pack_namespace_guide(st: _PackState) -> None:
 
 
 async def _advisory_mentor(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
     session start. Cached per (org, namespace, agent) and calling token; nothing rendered
@@ -511,7 +512,7 @@ class _PackState:
         discussion: list[DiscussionHit | None] | None = None,
         extra_chars: int = 0,
         copied: bool = False,
-    ) -> None:
+    ) -> int:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
@@ -522,11 +523,13 @@ class _PackState:
         budget with them, and the pack to its own (`_added_budget`). `copied` says the
         section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
         body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
-        `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
+        `copied` in its meta, so the rendered pack fences it (`_render_pack`). Answers how
+        many leading characters of `body`, escaped where the section escapes it, the
+        section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
-            return
+            return 0
         self.item_rows[name] = list(rows or [])
         self.item_receipts[name] = (
             [Item(MEMORY, *row) if row else None for row in self.item_rows[name]]
@@ -562,7 +565,8 @@ class _PackState:
             _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
         room = fence_room(name) if copied else 0
-        trimmed, was_truncated = _trim(body, _budget_chars - room)
+        trimmed, kept = trim_kept(body, _budget_chars - room)
+        was_truncated = kept < len(body)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
         self.extra_chars[name] = extra_chars
@@ -581,6 +585,7 @@ class _PackState:
         if extra_meta:
             meta.update(extra_meta)
         self.section_meta[name] = meta
+        return kept
 
     def wanted(self, name: str) -> bool:
         return not self.input.only_sections or name in self.input.only_sections
@@ -715,14 +720,18 @@ async def _pack_working_memory(st: _PackState) -> None:
     input = st.input
     if not st.wanted("working_memory"):
         return
-    blocks, rendered = await _working_memory_layers(input)
-    if rendered:
-        st.put(
-            "working_memory",
-            rendered,
-            citations=[f"working_memory:{b.block_key}" for b in blocks],
-            source_count=len(blocks),
-        )
+    blocks, lines = await _working_memory_layers(input)
+    if not blocks:
+        return
+    kept = st.put(
+        "working_memory",
+        "\n".join(lines),
+        citations=[f"working_memory:{b.block_key}" for b in blocks],
+        source_count=len(blocks),
+    )
+    # A block the section's cut leaves out reached no reader, so its label stays out of
+    # the run's record and off the run's later writes.
+    note_served_blocks(b._row for b in carried(blocks, lines, kept, sep="\n"))
 
 
 async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | None:
@@ -3378,8 +3387,10 @@ async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
     return output
 
 
-async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
-    """The pack's working memory, narrowest scope first, one block per key.
+async def _working_memory_layers(input: Any) -> tuple[list[Any], list[str]]:
+    """The pack's working-memory blocks, narrowest scope first, one per key, and the line
+    each renders as. None is noted for the run's record here: the section notes the blocks
+    its text carries (`_pack_working_memory`).
 
     A pack for a RUN also carries the session's blocks (run `-`). A pack for a SESSION also
     carries the agent's blocks (session `-`, run `-`), where the plugin's "where was I" note
@@ -3417,9 +3428,9 @@ async def _working_memory_layers(input: Any) -> tuple[list[Any], str]:
         blocks.extend(b for b in out.blocks if b.block_key not in seen and _own_bookmark(b, mine))
     # Each block is rendered whole, so a multi-line note (the plugin's session state) keeps
     # its body.
-    rendered = "\n".join(
+    lines = [
         f'<working-memory block="{_esc(b.block_key, quote=True)}">'
         f"{escape_data(b.content)}</working-memory>"
         for b in blocks
-    )
-    return blocks, rendered
+    ]
+    return blocks, lines

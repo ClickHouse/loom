@@ -58,12 +58,16 @@ def git_lines(text: str) -> list[str]:
 
 def unix_time(text: str) -> int | None:
     """`text` as a Unix time, None when it is not one a `DateTime` column holds:
-    `str.isdigit` passes digits `int` refuses and sets no length."""
+    `str.isdigit` passes digits `int` refuses and sets no length. Leading zeros count
+    for no length: git prints a zero-padded time as the commit holds it."""
     digits = text.strip()
-    if digits.isascii() and digits.isdigit() and len(digits) <= len(str(_UNIX_TIME_MAX)):
-        when = int(digits)
-        return when if when <= _UNIX_TIME_MAX else None
-    return None
+    if not (digits.isascii() and digits.isdigit()):
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > len(str(_UNIX_TIME_MAX)):
+        return None
+    when = int(digits)
+    return when if when <= _UNIX_TIME_MAX else None
 
 
 @dataclass(frozen=True, slots=True)

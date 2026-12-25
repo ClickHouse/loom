@@ -5,8 +5,9 @@ restore of either finds them. A preview record lives in ClickHouse alone, and a 
 it did not answer reads as none.
 
 A defect these fail on: a ClickHouse row written ahead of a failed Postgres insert, a
-read that trusts one store alone, an older value of a document winning, and a page that
-skips an item one store holds past the other's page.
+read that trusts one store alone, an older value of a document winning, a page that
+skips an item one store holds past the other's page, and a read by keys that binds more
+keys than one ClickHouse form field carries.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.core.datetimes import naive_utc_now
 from server.erasure.domain.scopes import IdentifiedHashes
 from server.erasure.store import speaker_items
@@ -352,3 +354,45 @@ async def test_the_record_writer_bounds_each_insert_by_write_bytes(
     await writer.add([big])  # a row past the bound goes alone
     await writer.close()
     assert writes == [runs[:1], runs[1:2], runs[2:], [big]]
+
+
+# Keys as a call adding 20 pages of rows sends them: long addresses of one namespace, and
+# the two keys of each memory, about 200 KB rendered, past the field ClickHouse carries.
+_LONG_KEYS = [
+    *(f"drive://acme/shared/finance/2026/quarterly-review-{i:05d}.xlsx" for i in range(1500)),
+    *(
+        json.dumps([NS, "extractor", f"user-{i:05d}", "-", f"owner-of-{i:05d}"])
+        for i in range(1500)
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(
+            lambda ch: speaker_items.values(
+                ORG, PREVIEW_ID, speaker_items.PREVIEW_ADDED, NS, _LONG_KEYS, ch=ch
+            ),
+            id="values",
+        ),
+        pytest.param(
+            lambda ch: speaker_items.preview_keys(
+                ORG, PREVIEW_ID, speaker_items.PREVIEW_DERIVED, _LONG_KEYS, ch=ch
+            ),
+            id="preview_keys",
+        ),
+    ],
+)
+async def test_a_read_by_keys_binds_one_field_at_a_time_and_reads_every_key(
+    stores: Stores, read: Any
+) -> None:
+    """Fails when a read binds a call's whole key list in one parameter: ClickHouse
+    refuses a field past its limit, and the whole preview call fails."""
+    stores.pg_on = False
+    assert not ch_params.fits(_LONG_KEYS)
+    ch = RecordingCH(strict=False)
+    await read(ch)
+    bound = [s.params["keys"] for s in ch.calls]
+    assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
+    assert [k for part in bound for k in part] == sorted(set(_LONG_KEYS))
