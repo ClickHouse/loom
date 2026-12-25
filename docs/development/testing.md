@@ -396,7 +396,34 @@ Omit `--samples` to skip concurrent reads. With it, three readers in one organiz
 one in another request the same symbol at the same path. Their callers differ. Each
 reader checks the answer and times up to 100 requests after a warm-up. The reported p50,
 p95 and p99 measure local HTTP round trips on a small fixture. Fleet sizing needs a
-representative index and load, and replica lag needs a separate replicated stack.
+representative index and load.
+
+### Code index recovery and tenant limits
+
+The recovery drill requires Docker and the code extra.
+
+```bash
+LOOM_ENV_FILE= .venv/bin/python -m scripts.gates.code_recovery --samples 20
+```
+
+The drill starts one private server and one ClickHouse container with embedded Keeper,
+limited to three CPUs and 2400 MiB. It removes both on exit. It uses fake providers.
+
+- Eight changed paths share a queue with room for one. With that repair pending, the
+  drill stops one of two edge replicas from applying writes and checks that
+  `code.callers` reports an empty lower bound with `repair_pending`. After replication
+  resumes, it compares all edge rows and checks the caller again. Both replicas run on
+  one host. The backlog marks the incomplete graph. This does not test detection of lag
+  without a backlog or failover between hosts.
+- A native backup captures edges, unresolved calls and index state before the queue
+  drains. The drill restores those tables after revoking a reader, checks that the
+  reader stays revoked and drains the saved queue one path at a time. It also forces
+  expiry of eight-day-old shipment and compiler parts and checks that one-day-old
+  parts survive.
+- Three readers compete for one request slot in one organization. A reader in another
+  organization must still get its own caller at the same path. The drill reports
+  refusals and the quiet reader's p50, p95 and p99 HTTP latency alone and under load.
+  `--samples` sets the quiet reads per condition, from 1 to 30 (default 10).
 
 ### Against Loom Lite
 
