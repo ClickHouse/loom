@@ -4286,7 +4286,9 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `mode_choices` String DEFAULT '{}',
     `lag_bounds` String DEFAULT '{}',
     `terms_override` String DEFAULT '',
-    `deletion_lag_action` LowCardinality(String) DEFAULT 'flag'
+    `deletion_lag_action` LowCardinality(String) DEFAULT 'flag',
+    `owner_webhook` String DEFAULT '',
+    `derived` Bool DEFAULT false
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)

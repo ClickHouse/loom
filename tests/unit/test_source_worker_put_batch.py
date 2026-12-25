@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import dataclasses
 import hashlib
 import json
 from datetime import timedelta
@@ -38,7 +37,14 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
 )
 from server.knowledge.api.ops_source_worker import knowledge_source_worker_put_batch
-from server.knowledge.app import extractors, ingest_lane, legal_holds, screening, writes
+from server.knowledge.app import (
+    extractors,
+    ingest_lane,
+    legal_holds,
+    screening,
+    source_push_turns,
+    writes,
+)
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import access_list, screen
@@ -46,7 +52,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.sources import mirror_uri_suffix
+from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import held_items
@@ -270,6 +276,33 @@ def test_an_invalid_entry_ends_the_batch_without_repeating_its_payload(
     assert answer.results[1].error_code == "VALIDATION_FAILED"
     assert "page-2" not in answer.model_dump_json()
     assert lane.writes == 2  # the first entry's chunks and its row
+
+
+def test_a_derived_batch_reads_its_card_only_for_an_entry_that_declares_nothing(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a batch whose every entry declares what it came from reads the card's
+    `derived` flag, which cannot change what it stores, or when an entry of a derived
+    table source that declares nothing is not refused, ending the batch."""
+    src = world.assign(reader="table")
+    cards: list[str] = []
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        cards.append(source_id)
+        return True
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    claim = ops._claim(readers=["table"]).claim
+    declared = _batch(claim, _entry("page-1", labels=[]), _entry("page-2", labels=[]))
+    assert (_statuses(declared), cards) == (["stored", "stored"], [])
+    mixed = _batch(claim, _entry("page-3", labels=[]), _entry("page-4"), _entry("page-5"))
+    assert _statuses(mixed) == ["stored", "failed", "not_attempted"]
+    assert (mixed.results[1].error_code, mixed.results[1].reason) == (
+        "VALIDATION_FAILED",
+        "derivation_required",
+    )
+    assert cards == [src.source_id]
+    assert len(lane.copies(src.source_id)) == 3
 
 
 def test_the_cap_counts_each_new_copy_of_the_call(world: ops._World, lane: ops._Library) -> None:
@@ -866,24 +899,30 @@ def test_an_entry_a_required_suite_holds_ends_the_batch_and_is_recorded(
     assert held[ops._key(src, "page-3")]["content_sha256"] == ops._sha(entries[2])
 
 
-def _derived(world: ops._World, src: Any = None) -> Any:
-    """`src`, else a new source of the world, carrying content built from Loom reads."""
-    src = src or world.assign()
-    assert src.worker_history is not None
-    options = json.dumps({"derived": True})
-    history = dataclasses.replace(src.worker_history, options_json=options)
-    return world.write(dataclasses.replace(src, worker_history=history))
+def _derived(world: ops._World, monkeypatch: pytest.MonkeyPatch, **assignment: Any) -> Any:
+    """A new table source of the world, assigned with `assignment`, whose card says it
+    carries content built from Loom reads."""
+    src = world.assign(reader="table", **assignment)
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        return source_id == src.source_id
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    return src
 
 
 def test_a_derived_sources_undeclared_entry_ends_the_batch_before_it_is_read(
-    world: ops._World, lane: ops._Library, extractor: _Extractor
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a derived source's entry that declares nothing is extracted, stored, or
     answered otherwise than its put is refused (VALIDATION_FAILED, `derivation_required`),
     or when an entry after it is written; an entry before it is stored and audited with
     its declaration."""
-    src = _derived(world)
-    claim = ops._claim().claim
+    src = _derived(world, monkeypatch)
+    claim = ops._claim(readers=["table"]).claim
     answer = _batch(
         claim, _entry("page-1", labels=[]), _document("file-2"), _entry("page-3", labels=[])
     )
@@ -1048,13 +1087,16 @@ def test_the_audit_row_names_the_first_labels_not_computed_from_reads(
 
 
 def test_a_mirrored_batch_makes_its_mirror_only_for_a_list_it_accepts(
-    world: ops._World, lane: ops._Library, mirror: mirrored._Mirrors
+    world: ops._World,
+    lane: ops._Library,
+    mirror: mirrored._Mirrors,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a mirrored source with no mirror has one made for a batch whose lists
     are all refused, or that ends before its first entry with a list: a put of each entry
     would make none. The first list accepted makes it, once."""
-    _derived(world, mirrored._mirrored(world))
-    claim = ops._claim().claim
+    _derived(world, monkeypatch, access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    claim = ops._claim(readers=["table"]).claim
     ahead = mirrored._list(age=-timedelta(minutes=10))
     refused = _batch(claim, _entry("page-1", access=ahead, labels=[]), _entry("page-2", labels=[]))
     assert [(r.status, r.reason) for r in refused.results] == [

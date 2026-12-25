@@ -11,9 +11,10 @@ partial document.
 
 Every call ends by its own deadline, `call_timeout_s` after it starts and never past
 the step's. A step of the turn (a page of the listing, a fetch, a removal check) may
-make more than one call: the pages of a listing level, and the follow-ups of a fetch.
-The turn's share of its upstream budget allows a step's first call, and the reader
-awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
+make more than one call: the pages of a listing level, a listing page asked again
+smaller (`page_step.call_stepping`) or read in parts at that size, and the follow-ups of
+a fetch. The turn's share of its upstream budget allows a step's first call, and the
+reader awaits `before_call` before each call after it (`sync_types.CallsPerStep`). The
 mapping's `pacing` spaces every call at the upstream's own rate as well, with at most
 its `concurrency` in flight, so the slower of the two holds, and a call's deadline
 starts once its wait is over. A call whose wait would reach the step's deadline is not
@@ -52,6 +53,7 @@ from collections import abc
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Protocol
 from urllib.parse import quote, urljoin
 
@@ -95,6 +97,7 @@ from ..mapping_read import (
     utc,
     written,
 )
+from ..page_step import NO_STEP, PageStep, call_stepping
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, StepSpent, SyncAccess, SyncDocument
 from ..upstream_http import (
@@ -146,8 +149,8 @@ class Binder(Protocol):
 
     async def verify(self, deadline: float) -> None:
         """Refuse `mapping_changed` unless the upstream serves every call the mapping
-        pins as it pins it, by `deadline`. The reader awaits it inside its first call,
-        under that call's deadline."""
+        pins as it pins it, by `deadline`. The reader awaits it before its first call,
+        ended as a call is."""
         ...
 
     async def call(
@@ -395,36 +398,44 @@ class _Expired(Exception):
 
 
 class _PagesSpent(Exception):
-    """The listing made the calls one call of `list_since` may make."""
+    """The listing read the pages one call of `list_since` may read."""
 
 
 @dataclass(frozen=True, slots=True)
 class _Lister:
-    """One level of a listing as the walk calls it: the listing itself, or one of its
-    levels below it."""
+    """One level of a listing as the walk calls it: the listing itself (`depth` 0), or
+    one of its levels below it. A `sized` level's call sends its page size, so a short
+    page ends an offset or page number level, and a failing page may be asked again
+    smaller."""
 
+    depth: int
     call: Call
     result: Literal["structured", "json_text"]
     items_path: PathSpec
     id_path: PathSpec
     next_cursor_path: PathSpec | None
     pagination: Pagination | None
-    # Whether the call names the page size, so a short page ends an offset or page
-    # number level.
-    names_page_size: bool
+    sized: bool
 
     @classmethod
-    def of(cls, level: Listing | Level) -> _Lister:
+    def of(cls, level: Listing | Level, depth: int) -> _Lister:
         call = level.call() if isinstance(level, Listing) else level.call
+        pagination = level.pagination
         return cls(
+            depth,
             call,
             level.result,
             level.items_path,
             level.id_path,
             level.next_cursor_path,
-            level.pagination,
-            "page_size" in named(call),
+            pagination,
+            pagination is not None and "page_size" in named(call),
         )
+
+    @property
+    def page_size(self) -> int:
+        """The size the mapping declares for the level's pages; 0 without pagination."""
+        return self.pagination.page_size if self.pagination is not None else 0
 
     @property
     def style(self) -> str | None:
@@ -511,6 +522,14 @@ def _read_walk(cursor: str | None, depth: int) -> tuple[list[_Spot], str | None]
     return read, leaf
 
 
+def _listed(value: Any, path: PathSpec) -> list[Any]:
+    """The items a listing answer holds at `path`; `protocol` for anything but a list."""
+    listed = at(value, path)
+    if not isinstance(listed, list):
+        raise ReaderError("protocol")
+    return listed
+
+
 def _number(position: str | None, first: int) -> int:
     """The offset or page number a position holds; `first` for the first page."""
     if position is None:
@@ -525,8 +544,10 @@ class MappedReader:
     selected ids, listed when the mapping has no listing; `scope` is the container a
     listing names; `now` reads the wall clock, the system's by default; `spacing` starts
     and ends each call of a binder that does not space its own requests, by default at
-    the mapping's pacing on the running loop's clock. A reader lives for one turn: what
-    it listed and read is its evidence."""
+    the mapping's pacing on the running loop's clock; `step` is how a failing listing
+    page whose call sends its page size is asked again smaller
+    (`page_step.call_stepping`), its pauses waited on the spacing's clock. A reader
+    lives for one turn: what it listed and read is its evidence."""
 
     budgeted: ClassVar[bool] = True
 
@@ -539,11 +560,17 @@ class MappedReader:
         scope: str,
         now: Callable[[], datetime] | None = None,
         spacing: Spacing | None = None,
+        step: PageStep = NO_STEP,
     ) -> None:
         self._mapping = mapping
         listing = mapping.listing
         self._listers = (
-            [_Lister.of(listing), *map(_Lister.of, listing.levels)] if listing is not None else []
+            [
+                _Lister.of(listing, 0),
+                *(_Lister.of(level, depth) for depth, level in enumerate(listing.levels, 1)),
+            ]
+            if listing is not None
+            else []
         )
         # A version 2 mapping reads its dates in their declared format, and when its
         # listing maps a link a moved link is a new revision of the document.
@@ -557,6 +584,10 @@ class MappedReader:
         self._scope = scope
         self._now = now or _utc_now
         self._spacing = spacing or spacing_of(mapping)
+        self._step = step
+        # The size a level's pages are asked at once one of them answered at a smaller
+        # size: kept for the rest of the turn.
+        self._sizes: dict[int, int] = {}
         # Set by the turn: awaited before each call of a step after its first.
         self.before_call: Callable[[], Awaitable[None]] = _go
         # The calls this reader handed to its binder (`_call`).
@@ -564,7 +595,7 @@ class MappedReader:
         # Whether the turn allowed a step whose first call is still to be sent.
         self._stepped = False
         self._verified = False
-        # The calls `list_since` may make still.
+        # The pages `list_since` may read still; a page's retries and parts count as one.
         self._pages_left = 0
         # What this reader's listing said of each id; a fetch falls back on it.
         self._listed: dict[str, Listed] = {}
@@ -603,13 +634,12 @@ class MappedReader:
             await self.before_call()
         binder = self._binder
         try:
-            async with _slot(self._spacing, binder, deadline) as ends, asyncio.timeout_at(ends):
-                if not self._verified:
-                    await binder.verify(ends)
-                    self._verified = True
+            async with _slot(self._spacing, binder, deadline) as ends:
+                await self._verify(ends)
                 self.calls += 1
                 try:
-                    return await binder.call(call, values, ends, marker=marker, link=link)
+                    async with asyncio.timeout_at(ends):
+                        return await binder.call(call, values, ends, marker=marker, link=link)
                 except ReaderError as e:
                     if e.code == "tool_not_allowed" or isinstance(e, StepSpent):
                         self.calls -= 1
@@ -620,6 +650,23 @@ class MappedReader:
     def paced_s(self) -> float:
         """`sync_types.Paced`, read from the spacing of the mapping's pacing."""
         return self._spacing.paced_s()
+
+    async def _verify(self, deadline: float) -> None:
+        """Verify the mapping's calls (`Binder.verify`) once a turn, ended by `deadline`
+        and, through a binder that does not end its own requests, the spacing's
+        `timeout_s` after it starts at the latest, as a call is."""
+        if self._verified:
+            return
+        binder, spacing = self._binder, self._spacing
+        ends = deadline
+        if not binder.spaces_requests:
+            ends = min(deadline, spacing.clock() + spacing.timeout_s)
+        try:
+            async with asyncio.timeout_at(ends):
+                await binder.verify(ends)
+        except TimeoutError:
+            raise ReaderError("timeout") from None
+        self._verified = True
 
     def _link(self, link: str) -> str:
         """The link when it is https on an approved origin, else no link."""
@@ -636,17 +683,26 @@ class MappedReader:
     ) -> tuple[list[Any], str | None]:
         """The items of the page of `lister` at `position`, None for its first page, and
         the position of the page after it, None at the level's end. A page past the
-        calls the listing has left raises `_PagesSpent`; one read again to resume is
-        not `counted`. An offset or page number level ends at an empty page, or at a
-        short one when its call names the page size."""
+        pages the turn has left raises `_PagesSpent`; one read again to resume is not
+        `counted`. An offset or page number level ends at an empty page, or at a short
+        one when its call names the page size.
+
+        A level whose call names the page size asks a failing page again smaller
+        (`_ask_stepping`). An offset or a cursor holds at any size, and a page number
+        level reads a page asked smaller in parts (`_numbered_page`). A link names its
+        own size: a page after the first is asked again at it."""
         if counted:
             if not self._pages_left:
                 raise _PagesSpent
             self._pages_left -= 1
         style, pagination = lister.style, lister.pagination
+        listing = self._mapping.listing
+        expired = listing.expired_cursor if listing is not None and position else None
+        if style == "page_number" and lister.sized:
+            return await self._numbered_page(
+                lister, values, _number(position, 1), deadline, expired
+            )
         sent: dict[str, Any] = dict(values)
-        if pagination is not None:
-            sent["page_size"] = pagination.page_size
         link = ""
         if style == "cursor":
             sent["cursor"] = position
@@ -656,22 +712,18 @@ class MappedReader:
             sent["page"] = _number(position, 1)
         elif style is not None:
             link = position or ""
-        reply = await self._call(lister.call, sent, deadline, link=link)
-        listing = self._mapping.listing
-        expired = listing.expired_cursor if listing is not None and position else None
-        refuse(self._mapping, reply, expired=expired)
+        ask = partial(self._ask, lister, sent, deadline=deadline, expired=expired, link=link)
+        reply, asked, _ = await self._ask_stepping(lister, ask, deadline, resizable=not link)
         value = _value(reply, lister.result)
-        listed = at(value, lister.items_path)
-        if not isinstance(listed, list):
-            raise ReaderError("protocol")
+        listed = _listed(value, lister.items_path)
         following: str | None = None
+        ended = not listed or (lister.sized and len(listed) < asked)
         if style == "cursor":
             following = next_cursor(value, lister.next_cursor_path) or None
-        elif style in ("offset", "page_number") and pagination is not None:
-            short = lister.names_page_size and len(listed) < pagination.page_size
-            if listed and not short:
-                key = "offset" if style == "offset" else "page"
-                following = str(sent[key] + (len(listed) if style == "offset" else 1))
+        elif style == "offset" and not ended:
+            following = str(sent["offset"] + len(listed))
+        elif style == "page_number" and not ended:
+            following = str(sent["page"] + 1)
         elif style == "link_header":
             following = _resolved(reply.url, reply.next_link)
         elif style == "next_url" and pagination is not None:
@@ -679,6 +731,97 @@ class MappedReader:
         if following is not None and following == position:
             raise ReaderError("protocol")
         return listed, following
+
+    async def _numbered_page(
+        self,
+        lister: _Lister,
+        values: abc.Mapping[str, Any],
+        page: int,
+        deadline: float,
+        expired: Matcher | None,
+    ) -> tuple[list[Any], str | None]:
+        """The items of page `page` of a page number level whose call names the page
+        size, and the position of the page after it, None at the level's end. A page
+        number names a page of the size asked, so a page asked smaller is read whole, in
+        parts: each part is the smaller page that holds the page's next item, less the
+        items before that item and past the page's end. The parts are one page of the
+        turn and share its retries, and the position after them is the next page at the
+        declared size."""
+        declared = lister.page_size
+        listed: list[Any] = []
+        tries = 0
+        while True:
+            item = (page - 1) * declared + len(listed)  # the page's next item to read
+            ask = partial(self._ask, lister, values, deadline=deadline, expired=expired, item=item)
+            reply, asked, tries = await self._ask_stepping(lister, ask, deadline, tries=tries)
+            part = _listed(_value(reply, lister.result), lister.items_path)
+            ended = len(part) < asked
+            if asked == declared:
+                listed = part  # the whole page, at the declared size
+                break
+            skip = item % asked
+            listed += part[skip : skip + declared - len(listed)]
+            if ended or len(listed) == declared:
+                break
+        return listed, None if ended else str(page + 1)
+
+    async def _ask(
+        self,
+        lister: _Lister,
+        values: abc.Mapping[str, Any],
+        size: int,
+        *,
+        deadline: float,
+        expired: Matcher | None,
+        link: str = "",
+        item: int | None = None,
+    ) -> Reply:
+        """The answer to one call of `lister` with `values`, at `size` entries a page,
+        and for a page number level read in parts, the page at that size that holds
+        `item`. An answer the mapping refuses raises (`refuse`)."""
+        sent = dict(values)
+        if lister.pagination is not None:
+            sent["page_size"] = size
+        if item is not None:
+            sent["page"] = item // size + 1
+        reply = await self._call(lister.call, sent, deadline, link=link)
+        refuse(self._mapping, reply, expired=expired)
+        return reply
+
+    async def _ask_stepping(
+        self,
+        lister: _Lister,
+        ask: Callable[[int], Awaitable[Reply]],
+        deadline: float,
+        *,
+        resizable: bool = True,
+        tries: int = 0,
+    ) -> tuple[Reply, int, int]:
+        """`ask`'s answer to a page of `lister`, the page size it answered at and the
+        tries the page asked again, the `tries` its earlier parts spent included. A level
+        whose call names the page size asks a failing page again smaller
+        (`page_step.call_stepping`), from the size its last page answered at, and keeps
+        a smaller size that answered for its later pages of the turn; a page that is not
+        `resizable` is asked again at its size."""
+        declared = lister.page_size
+        if not lister.sized:
+            return await ask(declared), declared, tries
+        # Verified apart from the page: a smaller page does not answer a failure of the
+        # verification, and the level would keep the smaller size for nothing.
+        await self._verify(deadline)
+        reply, asked, tries = await call_stepping(
+            ask,
+            size=self._sizes.get(lister.depth, declared),
+            step=self._step,
+            deadline=deadline,
+            clock=self._spacing.clock,
+            sleep=self._spacing.sleep,
+            resizable=resizable,
+            tries=tries,
+        )
+        if asked < declared:
+            self._sizes[lister.depth] = asked
+        return reply, asked, tries
 
     async def _ids(
         self,
@@ -731,7 +874,7 @@ class MappedReader:
         self, values: abc.Mapping[str, Any], start: str | None, deadline: float
     ) -> AsyncIterator[tuple[list[Any], str | None]]:
         """The pages of the listing's documents from `start`, each with the position
-        after it: None after the last. Past the calls one `list_since` may make, the walk
+        after it: None after the last. Past the pages one `list_since` may read, the walk
         ends with the position it reached, and with levels that may be a page of no
         items."""
         if len(self._listers) == 1:
@@ -777,8 +920,8 @@ class MappedReader:
                 reached = _walk_position(stack, leaf)
                 yield listed, reached
         except _PagesSpent:
-            # The calls spent reading the levels above moved the walk on: the next call
-            # goes on from there, at the first page of a parent it moved to.
+            # The pages read on the levels above moved the walk on: the next call goes on
+            # from there, at the first page of a parent it moved to.
             if _spots(stack) != held:
                 leaf = None
             now = _walk_position(stack, leaf)
@@ -1089,8 +1232,9 @@ def bound_reader(
 ) -> MappedReader:
     """The reader of the source `binding` names, through `mapping` over `binder`, with
     `now` as its clock (`MappedReader`): a listed source lists its one container item,
-    and a selected one reads its items. A source whose selection the mapping does not
-    serve is `mapping_changed`."""
+    and a selected one reads its items. A failing listing page is asked again as the
+    claim's page step says. A source whose selection the mapping does not serve is
+    `mapping_changed`."""
     listed = {"listed": True, "selected": False}.get(binding.selection)
     listing = mapping.listing
     # A listed source needs the mapping's listing, and a selected one a mapping without
@@ -1110,6 +1254,7 @@ def bound_reader(
         scope=binding.items[0] if listed else "",
         now=now,
         spacing=spacing,
+        step=binding.page_step,
     )
 
 

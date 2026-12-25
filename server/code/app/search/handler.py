@@ -176,6 +176,7 @@ async def _single_search(
         path_prefix=input.path_prefix,
         exclude_unit_ids=input.exclude_unit_ids or None,
         user_recent_dirs=recent_dirs or None,
+        focus_paths=input.focus_paths or None,
         rerank_endpoint=rerank,
         embedder=embedder,
         abstain_threshold=abstain_threshold,

@@ -43,7 +43,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -461,6 +461,28 @@ def test_a_service_worker_claims_across_namespaces(world: _World) -> None:
     assert _claim(_service("sa:wiki-sync")).status == "none"
 
 
+def test_a_claim_that_names_a_source_weighs_it_alone(world: _World) -> None:
+    """Fails when a claim that names a source, in any case, is handed another of the
+    caller's due sources or one of that name in another namespace, or when a claim that
+    names a source the caller holds none of takes a turn."""
+    world.assign("notes")
+    world.assign("maps")
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+    for named in ({"namespace": HOME, "name": "absent"}, {"namespace": DOCS, "name": "notes"}):
+        assert _claim(**named).status == "none"
+    # The name is read as knowledge.source.sync_now reads it.
+    named = _claim(namespace=HOME, name="Notes")
+    assert (named.status, named.source.namespace, named.source.name) == ("claimed", HOME, "notes")
+    # Its turn runs, and `maps`, due as well, is not offered in its place.
+    assert _claim(namespace=HOME, name="notes").status == "none"
+    assert _claim().source.name == "maps"
+    # A service worker names one of its sources across namespaces, by its namespace.
+    assert _claim(_service(), namespace=OPS, name="guide").status == "none"
+    theirs = _claim(_service(), namespace=DOCS, name="guide")
+    assert (theirs.source.namespace, theirs.source.name) == (DOCS, "guide")
+
+
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -707,6 +729,20 @@ def test_a_call_with_no_auth_context_or_an_acting_for_token_claims_nothing(world
     assert world.state_writes == writes
     # An agent's own token is the worker beside an account host: it is not refused.
     assert _commit(claim, 2, auth=_worker(agent_principal="scout")).status == "ok"
+
+
+def test_a_claim_names_the_page_step_the_settings_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claimed turn does not carry the floor and the retries a failing
+    listing page is asked again with, as the live settings hold them at the claim."""
+    world.assign()
+    monkeypatch.setattr(settings, "knowledge_page_size_floor", 5)
+    monkeypatch.setattr(settings, "knowledge_page_retries", 3)
+    source = _claim().source
+    assert (source.page_size_floor, source.page_retries) == (5, 3)
+    wire = source.model_dump(mode="json")
+    assert (wire["page_size_floor"], wire["page_retries"]) == (5, 3)
 
 
 def test_one_turn_per_source(world: _World) -> None:
@@ -1080,7 +1116,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
     # diagnostic keeps what a claim was answered with.
     claim_op = OPERATIONS_BY_NAME["knowledge.source.worker.claim"]
     assert claim_op.retains_no_payload and not claim_op.idempotent and not op.idempotent
-    # A claim names no namespace; a commit names one, which the transport gates first.
+    # A claim's namespace only narrows its offers beside a source's name, and the handler
+    # offers a turn only where the caller writes; a commit names one, which the transport
+    # gates first.
     assert (claim_op.row_scoped, op.row_scoped, op.audit, claim_op.audit) == (
         True,
         False,
@@ -1088,7 +1126,8 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         False,
     )
     assert "namespace" in op.input_model.model_fields
-    assert "namespace" not in claim_op.input_model.model_fields
+    assert claim_op.input_model.model_fields["namespace"].default == ""
+    assert claim_op.skip_namespace_authz and not op.skip_namespace_authz
     for model in (claim_op.input_model, op.input_model):
         assert model.model_config.get("hide_input_in_errors") is True
 
@@ -1413,6 +1452,38 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
             _sync_now()
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == refusal
     assert world.state_writes == 1
+
+
+def test_a_full_request_over_a_waiting_plain_one_starts_a_full_turn(world: _World) -> None:
+    """Fails when a full sync request leaves a plain one that waits as it is, so the turn
+    it starts lists only what changed, or takes over the stamp of the plain request a
+    running turn started with, so that turn's commits read it as full."""
+    world.assign()
+    _done(_claim().claim)  # the first turn lists everything
+    world.tick(60)
+    _sync_now()
+    plain = world.detail()["requested_at"]
+    world.tick(60)
+    _sync_now(full=True)
+    asked = world.detail()
+    assert asked["full"] is True and asked["requested_at"] != plain
+    turn = _claim()
+    assert turn.source.full
+    _done(turn.claim)
+    # A plain request a running turn started with keeps its stamp, and the full one
+    # waits beside it until that turn ends.
+    world.tick(60)
+    _sync_now()
+    running = _claim()
+    assert not running.source.full
+    stamp = world.detail()["requested_at"]
+    world.tick(5)
+    _sync_now(full=True)
+    during = world.detail()
+    assert (during["requested_at"], during["full"], during["full_again"]) == (stamp, False, True)
+    _done(running.claim)
+    assert world.detail()["full"] is True
+    assert _claim().source.full
 
 
 def test_list_and_inspect_show_every_viewer_the_turns_state(
@@ -3637,20 +3708,21 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
 
 
 def test_a_derived_sources_upload_declares_what_it_came_from(
-    world: _World, library: _Library
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an upload of a source whose options say `derived` is stored without
-    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, or when
-    its audit row names the copy's address."""
-    src = world.assign()
-    assert src.worker_history is not None
-    options = json.dumps({"derived": True})
-    world.write(
-        dataclasses.replace(
-            src, worker_history=dataclasses.replace(src.worker_history, options_json=options)
-        )
-    )
-    claim = _claim().claim
+    """Fails when an upload of a table source whose card says `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, when its
+    audit row names the copy's address, or when the flag is read for an upload that
+    declares, which it cannot change, or for another reader."""
+    src = world.assign(reader="table")
+    cards: list[tuple[str, str, str]] = []
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        cards.append((namespace, key, source_id))
+        return True
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    claim = _claim(readers=["table"]).claim
     with pytest.raises(LoomServerError) as refused:
         _put(claim, _upload("page-1"))
     assert refused.value.status_code == 422
@@ -3663,6 +3735,12 @@ def test_a_derived_sources_upload_declares_what_it_came_from(
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
     assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+    assert cards == [(HOME, src.name, src.source_id)]
+    # A source of another reader keeps no such flag: its card is not read.
+    world.assign("maps")
+    claim = _claim().claim
+    assert _put(claim, {**_upload("page-1"), "name": "maps"}).status == "stored"
+    assert len(cards) == 1
 
 
 def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(
