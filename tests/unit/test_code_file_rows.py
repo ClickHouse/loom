@@ -1,8 +1,6 @@
-"""`file_rows_for_paths` reads every path's file row in one statement.
-
-Paths spread over a namespace fall in most of its granules, so one statement for 2,000 of
-them reads about the rows one for 200 does; the list is bound in as many parameters as carry
-it (`ch_params.one_of`), and a list one parameter carries keeps the statement it had."""
+"""`file_rows_for_paths` reads every path's file row in one statement, so each granule is
+read once however many of the paths fall in it. The list is bound by `ch_params.one_of`, and
+a list one parameter carries keeps the statement it had."""
 
 from __future__ import annotations
 
@@ -69,14 +67,17 @@ def _file(path: str, *, ns: str = "n", gone: bool = False) -> str:
 @pytest.mark.asyncio
 async def test_every_live_path_of_a_long_list_answers() -> None:
     wanted = _paths(2000)
+    # Live paths in each of the three parameters the list is bound in, the middle one beside
+    # a tombstoned path.
     live, gone = wanted[0], wanted[1000]
     ch = LocalCH(
         ddl("code_files"),
         _file(live),
+        _file(wanted[1001]),
         _file(wanted[-1]),
         _file(gone, gone=True),
         _file(wanted[1], ns="other"),
     )
     rows = await CodeRepo(ch).file_rows_for_paths("o", "n", wanted)  # type: ignore[arg-type]
-    assert set(rows) == {live, wanted[-1]}
+    assert set(rows) == {live, wanted[1001], wanted[-1]}
     assert rows[live]["loc"] == 7 and rows[live]["chunk_count"] == 2

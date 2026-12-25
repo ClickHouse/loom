@@ -900,10 +900,9 @@ class FilesMixin(CodeRepoBase):
         and the index error its ingest recorded ('' for none).
 
         A result requires a live file record. A cited line beyond `loc` is outside that
-        file. One read on the (org, namespace, path) key for every path, bound in as many
-        parameters as carry them (`ch_params.one_of`): paths spread over a namespace fall in
-        most of its granules, so 200 of them read as many rows as 2,000, and a statement per
-        batch would read those rows again."""
+        file. One read on the (org, namespace, path) key, the list bound by
+        `ch_params.one_of`, so each granule is read once however many of the paths fall in
+        it."""
         wanted = list(dict.fromkeys(p for p in paths if p))
         if not wanted:
             return {}
