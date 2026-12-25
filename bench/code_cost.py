@@ -7,7 +7,7 @@ import json
 import math
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,9 @@ USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens
 MEASURES = (
     "dollars",
     "server_dollars",
+    "child_dollars",
+    "task_dollars",
+    "elapsed_seconds",
     "wall_seconds",
     "answered_requests",
     *USAGE,
@@ -39,7 +42,7 @@ MEASURES = (
 
 def overlaps(events: list[Row]) -> int:
     """Count a local read once if it overlaps an earlier delivered range of the same blob."""
-    ranges = defaultdict(list)
+    ranges: dict[tuple[str, ...], list[tuple[int, int]]] = defaultdict(list)
     count = 0
     for event in events:
         if event["kind"] == "reset":
@@ -221,12 +224,16 @@ def stats(rows: list[Row]) -> Row:
     graded = [r for r in rows if r.get("resolved") is not None]
     solved = sum(bool(r["resolved"]) for r in graded)
     out.update(graded=len(graded), solved=solved, solve_rate=ratio(solved, len(graded)))
+    out["ungraded"] = len(rows) - len(graded)
+    out["failed"] = len(graded) - solved
+    out["states"] = dict(Counter(r["state"] for r in rows if r.get("state")))
     for k in MEASURES:
         values = [r[k] for r in rows if r.get(k) is not None]
         if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in values):
             raise ValueError(f"invalid {k}")
         out[k] = {
             "known": len(values),
+            "sum_known": sum(values) if values else None,
             "sum": sum(values) if rows and len(values) == len(rows) else None,
             "median_known": statistics.median(values) if values else None,
         }
@@ -235,6 +242,12 @@ def stats(rows: list[Row]) -> Row:
         if all(r.get("dollars") is not None for r in graded)
         else None
     )
+    for metric in ("task_dollars", "elapsed_seconds"):
+        out[metric + "_per_solve"] = (
+            ratio(sum(r[metric] for r in graded), solved)
+            if all(r.get(metric) is not None for r in graded)
+            else None
+        )
     cost, requests = out["dollars"]["sum"], out["answered_requests"]["sum"]
     out["client_dollars_per_request"] = ratio(cost, requests) if cost is not None else None
     out["no_calls"] = sum(not r["tool_calls"] for r in rows if r.get("stream_complete"))
@@ -282,6 +295,10 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
         ):
             reasons["different listings"] += 1
         for row in (a, b):
+            if row.get("index_verified") is False:
+                reasons["index changed or unavailable"] += 1
+            if any(k in row["tool_calls"] for k in ("Agent", "Task", "collab_tool_call")):
+                reasons["delegation observed"] += 1
             arm, tools, hooks = row["arm"], row.get("listed"), row.get("hooks")
             if (
                 not row.get("stream_complete")
@@ -347,7 +364,15 @@ def _check_controls(by_pair: dict[tuple[str, int], Row]) -> None:
     fixed: dict[Any, Any] = {}
     for (task, _), cell in by_pair.items():
         for arm, row in cell.items():
-            for key in (*FIXED, "version", "long", "multi_file", "known_site", "tool_prefix"):
+            for key in (
+                *FIXED,
+                "protocol",
+                "version",
+                "long",
+                "multi_file",
+                "known_site",
+                "tool_prefix",
+            ):
                 scope = (
                     arm
                     if key in ("version", "tool_prefix")
@@ -416,6 +441,12 @@ def report(rows: list[Row], left: str, right: str, *, historical: bool = False) 
         "baseline": left,
         "candidate": right,
         "excluded_pairs": dict(excluded),
+        "assigned": None
+        if historical
+        else {
+            arm: stats([cell[arm] for cell in by_pair.values() if arm in cell])
+            for arm in (left, right)
+        },
         "excluded_costs": ["indexing", "hosting"],
         "historical": historical,
         "treatment": None if historical else treatment(pairs),
@@ -425,7 +456,8 @@ def report(rows: list[Row], left: str, right: str, *, historical: bool = False) 
 
 def timeline() -> list[Row]:
     root = Path(__file__).parent
-    rows, tasks = read.load(
+    load: Callable[[Path, Path], tuple[list[Row], list[Row]]] = read.load
+    rows, tasks = load(
         root / "results/issue_fix_timeline_sessions.tsv", root / "issue_fix_timeline/tasks.json"
     )
     flags = {t["id"]: (t["long"], t["multi_file"]) for t in tasks}
