@@ -2651,7 +2651,7 @@ def _sections_until(input: ContextPackInput) -> float | None:
     return asyncio.get_running_loop().time() + left
 
 
-async def _sections_by(
+async def _await_sections(
     until: float | None, sections: dict[str, Awaitable[Any]], advisory: Collection[str]
 ) -> tuple[list[Any], list[str], bool]:
     """Each section's result, in the dict's order, once every section but the `advisory`
@@ -2789,7 +2789,7 @@ async def _gather_sections(
     # A pack that runs no other section waits for the advisory ones like any section.
     runs_others = any(_runs(st.wanted, input, n) for n in _PACK_SECTIONS if n not in _ADVISORY)
     advisory = _ADVISORY if runs_others else ()
-    answers, stopped, timed_out = await _sections_by(until, sections, advisory)
+    answers, stopped, timed_out = await _await_sections(until, sections, advisory)
     if timed_out:
         # an unfinished count leaves no section out: the pack answers no count. Nor do the
         # private notes, whose read runs, and is cut, for a caller who has none too.

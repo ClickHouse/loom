@@ -79,8 +79,8 @@ def outside_request() -> contextvars.Context:
     """A copy of the current context for a task that outlives the request or pass
     starting it: outside its best-effort block (`ch.shared_context`) and its refusal block
     (`lease_writes.leave_refusal_block`), its Postgres reads waiting as background work
-    does (`pg.leave_request`). It keeps the request's cut (`cut_deadline.leave_cuts`
-    leaves it)."""
+    does (`pg.leave_request`). It keeps the request's cut, which `cut_deadline.leave_cuts`
+    removes."""
     # Imported here: ch loads the driver, and lease_writes imports leases, which imports
     # this module.
     from server.core import lease_writes, pg

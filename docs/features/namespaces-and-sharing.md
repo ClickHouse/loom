@@ -2753,7 +2753,8 @@ process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background rea
 (8 at the default of 64, at least 1, and 8 when the pool is unbounded), so the reads of a
 burst of new namespaces do not queue ahead of requests. A call that finds that many in
 flight starts none; a later call of the same agent starts it, and its profile hints arrive
-later.
+later. A `context.pack` that stops waiting for a profile's read leaves it running outside
+this bound, one read per agent and token.
 
 A hint from the agent's profile gives counts and names no memory key, on a response, in a
 pack and at the MCP handshake. A hint fired by a call's own arguments can name the key

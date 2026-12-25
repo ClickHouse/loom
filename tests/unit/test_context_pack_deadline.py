@@ -325,7 +325,7 @@ async def test_a_section_cancelled_on_its_own_escapes_once_the_others_stop(
     until = None if deadline_s is None else asyncio.get_running_loop().time() + deadline_s
     sections = {"memories": waits(), "profile": cancels_itself()}
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(context_pack._sections_by(until, sections, advisory=()), 10)
+        await asyncio.wait_for(context_pack._await_sections(until, sections, advisory=()), 10)
     assert sibling_stopped.is_set()
 
 
