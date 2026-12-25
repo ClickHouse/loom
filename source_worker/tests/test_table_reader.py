@@ -284,7 +284,7 @@ async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
         kit = loom.sent("commit")[-1]["table_contract"]["kit"]
         assert (kit["passed"], kit["check"]) == (False, check)
         assert kit["detail"].startswith(detail)
-        assert "listing" not in table.kinds()
+        assert not {"walk", "listing"} & set(table.kinds())
 
 
 def test_a_rows_links_and_facets_are_read_as_a_put_carries_them() -> None:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from loom_source_worker.readers.table import TableSource
+from loom_source_worker.readers.table import MAX_ID_BYTES, TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
@@ -245,8 +245,9 @@ class Table(httpx.AsyncBaseTransport):
             if logical not in ACCESS_COLUMNS
         }
         # The table server's clock in milliseconds, which the clock check and access
-        # freshness read.
-        self.now_ms = START_MS
+        # freshness read; None for that of a table whose rows were written by the time
+        # it is read (`_now`).
+        self.now_ms: int | None = None
 
     def kinds(self, *, kit: bool = False) -> list[str]:
         """The kinds of statements sent, the contract checks' only with `kit`."""
@@ -345,17 +346,25 @@ class Table(httpx.AsyncBaseTransport):
         assert values["skew"] == "300", values
         # `max` of no row is the time's default, 1970.
         newest = max((row.at for row in self._inside(values)), default=0)
-        return [{"ok": int(newest <= self.now_ms + int(values["skew"]) * 1000)}]
+        return [{"ok": int(newest <= self._now() + int(values["skew"]) * 1000)}]
 
     def _unique(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         inside = self._inside(values)
         return [{"n": str(len(inside)), "u": str(len({row.id for row in inside}))}]
 
     def _freshness(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
-        oldest = self.now_ms - int(values["lag"]) * 1000
+        oldest = self._now() - int(values["lag"]) * 1000
         checked = [row.acl_checked_at for row in self._inside(values)]
         stale = sum(at is not None and at < oldest for at in checked)
         return [{"missing": str(checked.count(None)), "stale": str(stale)}]
+
+    def _now(self) -> int:
+        """The clock a test set, else the newest time of a row a listing may name, or
+        START_MS when that is earlier."""
+        if self.now_ms is not None:
+            return self.now_ms
+        named = self._inside({"id_bytes": str(MAX_ID_BYTES)})
+        return max([START_MS, *(row.at for row in named)])
 
     def _stale(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         return [{"stale": int(self.stale), "newest": "2026-01-04 23:00:00.000"}]

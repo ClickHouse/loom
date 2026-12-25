@@ -453,7 +453,7 @@ async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
     table = Table([*_rows(3), *unnamed])
     reader = table.reader(profile(password))
     pages = await _listed(reader)
-    assert _ids(pages) == ["row-1", "row-2", "row-3"] and pages[-1].complete
+    assert _ids(pages) == ["row-3", "row-2", "row-1"] and pages[-1].complete
     assert reader.kit == KitResult(True)
     bound = str(table_reader.MAX_ID_BYTES)
     assert table.of("clock") == [{"skew": "300", "id_bytes": bound}]
