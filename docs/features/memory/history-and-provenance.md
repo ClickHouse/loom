@@ -1376,12 +1376,12 @@ use the source URI with `knowledge.get`. Compare the content with its source and
 person what needs checking. Only a person can record the review. An agent with admin
 access can preview an assignment with `stewardship.assign` and `dry_run: true`.
 
-| Operation            | Role   | Answers                                                                             |
-| -------------------- | ------ | ----------------------------------------------------------------------------------- |
-| `stewardship.assign` | admin  | Name the steward and the interval of a memory or a document, or the fallback.       |
-| `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.             |
-| `stewardship.list`   | viewer | The namespace's items under stewardship, those needing attention first, and counts. |
-| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                  |
+| Operation            | Role   | Answers                                                                                          |
+| -------------------- | ------ | ------------------------------------------------------------------------------------------------ |
+| `stewardship.assign` | admin  | Name the steward and the interval of a memory or a document, or the fallback.                    |
+| `stewardship.review` | writer | Record a person's review of the content they read. It changes no value.                          |
+| `stewardship.list`   | viewer | The namespace's items under stewardship you may read, those needing attention first, and counts. |
+| `stewardship.get`    | viewer | One target's assignment, state and newest reviews.                                               |
 
 ```bash
 loom call stewardship.assign namespace=<ns> target_kind=memory target_key=glossary/sla \
@@ -1429,7 +1429,8 @@ is not a grant: give the account one with `grants.create` first. `target_kind=na
 names the fallback steward, a person who answers for every item whose own steward cannot
 act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the
 item. A namespace holds at most 500 items under stewardship, memories and documents
-together.
+together. The limit counts the items whose memory or document your label scope hides
+too, so an admin refused at it can be listed fewer than 500.
 
 `dry_run:=true` judges an assignment and writes nothing: the answer is the one the call
 would get, with `dry_run: true`, and so is a refusal, such as the 422 for a steward who
@@ -1463,9 +1464,10 @@ steward cannot act:
 `responsible` names who should act: the steward, or the fallback steward when the
 steward is a group or has a problem. `stewardship.list` takes `state`, `problems_only`
 and `mine` (the items the caller is responsible for) as filters; its `counts` cover
-every item whatever the filters. `counts.nobody_to_act` is the number of items that
-have a state and nobody responsible: no steward that can act and no fallback steward
-that can. A document's item carries `open_marks`, the open marks on its sections
+every item the caller is listed, whatever the filters. `counts.nobody_to_act` is the
+number of items that have a state and nobody responsible: no steward that can act and
+no fallback steward that can. A document's item carries `open_marks`, the open marks on
+its sections
 ([stale documents](../living-documents.md#the-stale-list)): null for a memory and when
 the count could not be read, which the answer's `degraded` names as
 `open_marks_unread`. To a writer of the namespace it also carries `open_drafts`, the
@@ -1486,6 +1488,18 @@ A document's item reads `missing` when the document was deleted, belongs to one 
 its row holds no content hash; write such a document again to give it one. A document
 moved to another namespace (`knowledge.move`) detaches the steward as a renamed memory
 does: the assignment names the `source_uri` in the namespace it was made in.
+
+An item whose memory or document your label scope hides
+([labels](../../architecture/labels.md#reading-labelled-rows)), such as a summary a bot
+derived from a namespace you cannot read, is not listed to you and is in none of the
+counts, while it lives and after it is deleted or renamed. `stewardship.get` answers
+`found: false`, `stewardship.assign` answers 404 as for a key nobody holds, and
+`stewardship.review` answers 422 as for an item not under stewardship. Under ClickHouse
+with a memory retention window set, a deleted memory's rows leave when the window
+passes, and its item then reads `missing` to you. A reader of the label sees the item
+as usual, except under the Postgres memory authority, where a memory stored in the
+namespace's derived shadow reads `missing` to a reader of its label
+([stewardship](../../architecture/stewardship.md#how-a-state-is-derived)).
 
 ### Recording a review
 

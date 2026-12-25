@@ -103,6 +103,8 @@ pipecat = ["pipecat-ai>=1.16,<1.17"]
 # DSPy 3.5 has dspy.Tool with async functions and the dspy.retrievers callables the
 # adapter mirrors; DSPy changes its retrieval API between minor versions.
 dspy = ["dspy>=3.5,<3.6"]
+# `loom scip-upload --index`: the SCIP converter's generated bindings need this runtime.
+scip = ["protobuf>=7.35.1"]
 
 [project.urls]
 Homepage = "https://loom.clickhouse.com/docs/"
@@ -119,6 +121,8 @@ testpaths = ["tests"]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.hooks.custom]
+
 [tool.hatch.build.targets.wheel]
 packages = ["loom"]
 
@@ -129,5 +133,6 @@ include = [
   "/examples",
   "/README.md",
   "/LICENSE",
+  "/hatch_build.py",
   "/pyproject.toml",
 ]

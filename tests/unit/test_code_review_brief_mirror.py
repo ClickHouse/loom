@@ -11,6 +11,7 @@ import asyncio
 import json
 import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -64,8 +65,8 @@ def test_merge_title_reads_the_body_for_a_merge_subject_and_the_subject_for_a_sq
     assert review_brief_sources.merge_title("", "") == ""
 
 
-def test_log_records_parse_the_nul_and_rs_separated_format() -> None:
-    text = f"{MIRROR_SHA}\x00Merge pull request #74989 from ClickHouse/fix-ssh\x00Fix SSH\n\x1e\n{SHA}\x00Title (#5)\x00\x1e\n"
+def test_log_records_parse_the_nul_ended_fields() -> None:
+    text = f"{MIRROR_SHA}\x00Merge pull request #74989 from ClickHouse/fix-ssh\x00Fix SSH\n\x00\n{SHA}\x00Title (#5)\x00\x00\n"
     recs = review_brief_sources.parse_log_records(text)
     assert [(s, subj) for s, subj, _ in recs] == [
         (MIRROR_SHA, "Merge pull request #74989 from ClickHouse/fix-ssh"),
@@ -75,6 +76,7 @@ def test_log_records_parse_the_nul_and_rs_separated_format() -> None:
     assert (
         review_brief_sources.parse_log_records("") == []
         and review_brief_sources.parse_log_records("garbage\x00x") == []
+        and review_brief_sources.parse_log_records(f"{SHA}\x00cut short") == []
     )
 
 
@@ -94,6 +96,32 @@ def _git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, env=env, check=True, text=True, capture_output=True
     ).stdout
+
+
+def test_a_message_that_holds_a_record_stays_one_commit(tmp_path: Path) -> None:
+    """Fails when the log's records are split on a character a commit message can hold:
+    a subject that holds it and a sha after it would be read as a commit the repository
+    does not hold, and the commit itself would lose its body and the trailer in it."""
+    from server.code.app import run_links
+    from server.code.app.index import gitrepo
+
+    _git(tmp_path, "init", "-q", "-b", "master")
+    forged = "1" * 40
+    subject = f"Land it\x1e{forged} (#5)"
+    body = f"one\x1e{forged}\nLoom-Run: r-1\n"
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", f"{subject}\n\n{body}")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "plain")
+    plain, held = _git(tmp_path, "rev-list", "HEAD").split()
+    git_dir = str(tmp_path / ".git")
+    log_format = f"--format={review_brief_sources.LOG_RECORD_FORMAT}"
+    text = asyncio.run(gitrepo.run(git_dir, "log", log_format, "HEAD"))
+    assert review_brief_sources.parse_log_records(text) == [
+        (plain, "plain", ""),
+        (held, subject, body),
+    ]
+    # through a caller's own arguments: the trailer of the commit that landed #5
+    marks = asyncio.run(run_links.mirror_trailers(git_dir, "master", datetime(2000, 1, 1)))
+    assert marks == {"r-1": {5}}
 
 
 @pytest.fixture
