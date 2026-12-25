@@ -325,8 +325,8 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "--release-source",
         action="store_true",
         help="With --move, after a move: let this data directory serve again (the target "
-        "thrown away, say): `loom deployment move --release-source` under Lite's settings; "
-        "serves nothing",
+        "thrown away, say): `loom deployment move --release-source` under Lite's settings. "
+        "Written at once: it takes no --apply; serves nothing",
     )
     p_lite.add_argument(
         "--abandon",

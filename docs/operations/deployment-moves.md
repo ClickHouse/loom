@@ -76,7 +76,8 @@ dashboard and the API ([absorb from the dashboard](consolidation.md#absorb-from-
   which creates Loom's reader and analyst users and their row policies: name a user that
   can (on ClickHouse Cloud, the service's `default` user).
 
-Every command below prints its plan and writes nothing without `--apply`.
+Every command below prints its plan and writes nothing without `--apply`, except the
+release (`--release-source`), which writes at once and takes no `--apply`.
 
 ## Loom Lite to a ClickHouse server
 
@@ -155,6 +156,19 @@ refusals below say what settles each; a deleted one takes `--forget-deleted-orgs
 its tokens are revoked). It copies and verifies every scope's memory, writes what
 Postgres holds, and then records the Postgres authority in both stores. The ClickHouse
 tables keep the partitions they had.
+
+A deleted org's tokens are revoked by subject in that org, before the move:
+`loom revoke-token --subject <name> --org <org>`. For a stopped Loom Lite directory, run
+it under the directory's settings with the `loom` CLI, which a pip install of
+`clickhouse-loom-lite` brings and a pipx or uv tool install does not:
+
+```bash
+LOOM_STORAGE=chdb LOOM_CHDB_PATH=<dir> LOOM_ENV_FILE=<dir>/loom.env \
+  loom revoke-token --subject <name> --org <org>
+```
+
+Then move again with `--forget-deleted-orgs`, which `clickhouse-loom-lite --move` and
+`loom lite --move` take too.
 
 Start the deployment again with `LOOM_STORAGE_AUTHORITY=postgres` and `LOOM_PG_DSN`. A
 Postgres with no synchronous standby needs `LOOM_PG_DURABILITY=local`
@@ -298,7 +312,7 @@ same bucket settings.
 | `no move goes from clickhouse+postgres down to clickhouse`                                                       | the ladder goes up only                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `erasures still to run`                                                                                          | start the deployment until they end, then stop it and move                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `this deployment's org directory holds <org> (<state>), ..., which the Postgres authority does not read`         | the Postgres authority reads no org directory, so each org suspended or being deleted there would serve again. With auth on (the org ops refuse with auth off), delete each suspended org with `org.delete`, or reactivate it with `org.update` only when no other deployment serves it (one an absorb gave away is served there), and serve the deployment until each deleting one reads `deleted` (`org.get`). Ten orgs are named and the rest counted (`org.list` with a `state`)           |
-| `this deployment's org directory holds <org> (deleted), ..., whose refusal the Postgres authority does not keep` | a deleted org stays deleted, but Loom keeps no list of the tokens it minted, so an unexpired token of one would serve again: revoke them (`loom revoke-token --subject <name> --org <org>`; for a stopped Loom Lite directory, `LOOM_STORAGE=chdb LOOM_CHDB_PATH=<dir> LOOM_ENV_FILE=<dir>/loom.env loom revoke-token ...`), then run again with `--forget-deleted-orgs` (`loom lite --move` takes it too)                                                                                     |
+| `this deployment's org directory holds <org> (deleted), ..., whose refusal the Postgres authority does not keep` | a deleted org stays deleted, but Loom keeps no list of the tokens it minted, so an unexpired token of one would serve again: revoke them (`loom revoke-token`, [on Loom Lite too](#adding-postgres)), then run again with `--forget-deleted-orgs`                                                                                                                                                                                                                                              |
 | `document ingestion jobs unfinished`                                                                             | let them end, or cancel them                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `the source Postgres belongs to a cell`                                                                          | a cell moves with `loom cell`                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `partition ... kept changing while it was read`                                                                  | a process still writes to the source: stop it                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

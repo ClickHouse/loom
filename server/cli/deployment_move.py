@@ -77,7 +77,8 @@ def add_move_parser(dsub: Any) -> None:
         "move",
         help="Move this deployment onto another ClickHouse, add Postgres, or both, every "
         "row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, "
-        "ClickHouse to ClickHouse and Postgres. Dry run by default.",
+        "ClickHouse to ClickHouse and Postgres. Dry run by default; a release writes at "
+        "once.",
     )
     p.add_argument(
         "--to-clickhouse",
@@ -118,7 +119,8 @@ def add_move_parser(dsub: Any) -> None:
         "--release-source",
         action="store_true",
         help="let this deployment's stores serve again after they were moved away from or "
-        "an absorb took every org they held; the refusal they answer says when",
+        "an absorb took every org they held; the refusal they answer says when. Written at "
+        "once: it takes no --apply",
     )
     p.add_argument(
         "--abandon",
@@ -130,7 +132,7 @@ def add_move_parser(dsub: Any) -> None:
     p.add_argument(
         "--apply",
         action="store_true",
-        help="move; without it the plan is printed and nothing written",
+        help="move, or abandon; without it the plan is printed and nothing written",
     )
     p.set_defaults(func=_cmd_move)
 

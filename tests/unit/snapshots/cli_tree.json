@@ -64489,7 +64489,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "let this deployment's stores serve again after they were moved away from or an absorb took every org they held; the refusal they answer says when",
+           "help": "let this deployment's stores serve again after they were moved away from or an absorb took every org they held; the refusal they answer says when. Written at once: it takes no --apply",
            "metavar": null
           },
           {
@@ -64519,7 +64519,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "move; without it the plan is printed and nothing written",
+           "help": "move, or abandon; without it the plan is printed and nothing written",
            "metavar": null
           }
          ]
@@ -64543,7 +64543,7 @@
         },
         {
          "dest": "move",
-         "help": "Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. Dry run by default.",
+         "help": "Move this deployment onto another ClickHouse, add Postgres, or both, every row with it: Loom Lite to a ClickHouse server, a server to ClickHouse Cloud, ClickHouse to ClickHouse and Postgres. Dry run by default; a release writes at once.",
          "metavar": "move"
         }
        ]
@@ -68702,7 +68702,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --move, after a move: let this data directory serve again (the target thrown away, say): `loom deployment move --release-source` under Lite's settings; serves nothing",
+       "help": "With --move, after a move: let this data directory serve again (the target thrown away, say): `loom deployment move --release-source` under Lite's settings. Written at once: it takes no --apply; serves nothing",
        "metavar": null
       },
       {
