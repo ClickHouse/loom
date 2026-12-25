@@ -1813,10 +1813,10 @@ are not held: those that quote the person go at once, even from a held document.
    documents a hold keeps, the namespaces it reached and the decisions and derived
    records outside the namespaces this erasure could reach, which it records: an org-wide
    admin's confirmation erases them, or a later preview of the person by an admin of their
-   namespace, which lists them; a preview lists those an erasure by upstream ids alone
-   leaves only where it matches one of those ids in a namespace it searches. It ends with
-   `user_erasure_sentence`, what a
-   user erasure erases, which no person erasure does. Find it later by email:
+   namespace, which lists them; those left by an erasure that named the person by
+   upstream ids alone are listed only by a preview that matches one of those ids in a
+   namespace it searches. It ends with `user_erasure_sentence`, what a user erasure
+   erases, which no person erasure does. Find it later by email:
    `loom erasure list --email ana@acme.com`.
 6. For a request that covers all of a Loom user's personal data, once every erasure of
    the person's words has completed and the person has been answered, an org admin also
