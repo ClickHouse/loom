@@ -75,10 +75,13 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its copies were last removed because its connection
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
-  /** Only on an assigned source: when a turn that lists every document last completed its
-   *  listing; "" when none has, and while one has started and not completed. Absent from
-   *  an older server. */
+  /** When a sync pass that lists every document last completed its listing; "" when none
+   *  has, and for an assigned source while one has started and not completed. Absent
+   *  from an older server, which answers it for an assigned source alone. */
   last_full_at?: string;
+  /** When the source's first complete listing ended, set once; "" until then, and absent
+   *  from an older server. */
+  first_full_at?: string;
   /** Only on an assigned source: how many copies its last full listing no longer named
    *  and did not retire, because they were more than the share one turn may retire; 0
    *  when none is held. Absent from an older server. */
@@ -737,6 +740,25 @@ export interface KnowledgeSourceTableContract {
   kit_detail: string;
 }
 
+/** How far a source's current listing has come (`progress` of `knowledge.source.list` and
+ *  `.inspect`). `scope` `admitted`: a source whose copies only some readers may read,
+ *  shown to one who is no platform administrator: only the documents they may read, which
+ *  only the catalogue counts. Every count is null where the server knows none. */
+export interface KnowledgeSourceProgress {
+  engine: string;
+  scope?: "all" | "admitted";
+  pages_listed?: number | null;
+  documents_done?: number | null;
+  documents_total_estimate?: number | null;
+  /** Documents the source's passes wrote in the last hour. */
+  rate_per_hour?: number | null;
+  items_done?: number | null;
+  items_total?: number | null;
+  listing_started_at?: string;
+  /** "" while the listing runs. */
+  listing_ended_at?: string;
+}
+
 export interface KnowledgeSource {
   /** The source's own environment tier, absent when it takes the deployment's, and its
    *  check against the deployment's; both absent while neither states one. A held source's
@@ -892,9 +914,9 @@ export interface KnowledgeSource {
   /** The source's contract: its words, bounds, terms and each data set's mode; null when
    *  the server could not read it, absent from an older server. */
   contract?: ContractView | null;
-  /** How far the source's import has come, in the server's words; a server without the
-   *  field sends none. */
-  progress?: { summary: string } | null;
+  /** How far the source's current listing has come, as the server shows it to this
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */

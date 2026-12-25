@@ -2897,16 +2897,18 @@ in ClickHouse as before.
      295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
      whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
      `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
-     the scan does not list. N-1 reads neither table. `--abort` records `aborting` in
-     `loom.authority` from emptying the copy until it ends, which N-1 never meets, as no
-     replica runs N-1 from the first pass: N's removals from the copy refuse on it, naming
-     the abort, until `--abort`, run again, ends. A document head the mover copies records
-     no chunks (`chunks_revision` and `chunks_version` NULL) until its next write that
-     inserts chunks, a state that lasts: every later build serves such a head by its
-     revision alone (`server/knowledge/domain/serving.py`).
-     `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
-     `tests/unit/test_document_purge_store.py` the purge's,
-     `tests/unit/test_hold_waits_release.py` the release's,
+     the scan does not list. N-1 reads neither table, nor the fence's columns that Postgres
+     migration `170_authority_mover_fence.sql` adds to `loom.authority_mover_copy`, all
+     nullable; the mover reads the row as a whole (`to_jsonb`), so a copy a pass left before
+     them reads as unfenced. `--abort` records `aborting` in `loom.authority` from emptying
+     the copy until it ends, which N-1 never meets, as no replica runs N-1 from the first
+     pass: N's removals from the copy refuse on it, naming the abort, until `--abort`, run
+     again, ends. A document head the mover copies records no chunks (`chunks_revision` and
+     `chunks_version` NULL) until its next write that inserts chunks, a state that lasts:
+     every later build serves such a head by its revision alone
+     (`server/knowledge/domain/serving.py`). `tests/unit/test_authority_copy.py` checks the
+     erasure step and the org's removal, `tests/unit/test_document_purge_store.py` the
+     purge's, `tests/unit/test_hold_waits_release.py` the release's,
      `tests/unit/test_authority_mover.py` the refusal and
      `tests/unit/test_authority_mover_knowledge.py` the migrated head; the mixed-version
      gate does not.
@@ -20844,8 +20846,105 @@ in ClickHouse as before.
      `tests/unit/test_code_result_lessons.py` and `tests/unit/test_code_search_places.py`
      check N's side; the mixed-version gate does not check this rule.
 
-861. **An erasure's audit rows around its ledger rows** (migration
-     `426_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+861. **Every ingestion pass leaves a record once every replica runs the table**
+     (`loom.knowledge_source_passes`, migration `426_knowledge_source_passes.sql`): N
+     writes one row per sync turn, and per worker turn that ends or lapses, only once
+     every live replica runs migration 426 (`source_passes.record`,
+     `machines.fleet_at_cached`): N-1's namespace erasure has no statement for the
+     table, so a row written beside it could outlive the namespace's erasure. Reads wait
+     for the same mark, so before it `knowledge.source.list` and
+     `knowledge.source.inspect` answer with an empty `last_good_pass`, and their
+     `progress` and the catalogue's carry no rate. The listing progress lives in the
+     sync state (`listing`, `turn_started_at`, `turn_estimate`, `listed_items`, and a
+     Slack channel entry's `walk_documents`); N-1 copies keys it does not know when it
+     rewrites a state and never advances them, so while both builds run the progress
+     counts the turns N runs, and a worker turn N-1 claimed that lapses is dated by the
+     last turn N claimed. A source synced before N keeps no listing, and shows none
+     until a turn on N lists it from its start: a turn that lists only what changed
+     since begins none. A Slack channel walk N-1 starts keeps the count of the walk
+     before it, which N's turns of that walk add to until the channel's next walk starts
+     on N. A native turn on N dates the end of a complete full listing in the sync
+     state's `last_full_at`, which N-1 keeps and never moves: while both builds run, a
+     source shows the last complete listing a turn on N ended, and none before one has.
+     N-1 rewrites a mirrored source's namespace row without `last_full_at` and
+     `first_full_at`, which N's next turn copies back from the mirror row. A source
+     worker sends `counts.pages`, `counts.passed` and the commit's `total_estimate`;
+     N-1 drops the two counts and names `total_estimate` in `ignored_args`, and N reads
+     a commit without them, from an older worker, as pages and an estimate unknown and
+     the documents it listed as the ones it passed. A rollback leaves rows nothing
+     reads, which the table's 90-day TTL removes; erasing a namespace on N-1 leaves its
+     rows until then. `tests/unit/test_source_passes.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+862. **A row whose label carries per-item entries is served only once every live build
+     checks each item** (`427_label_item_sets.sql`, `169_label_item_sets.sql`;
+     `label_scope.PER_ITEM_LABEL_MIGRATION`). The migrations add `label_item_sets` and
+     `label_sets.item_set_id` and `item_count`, whose default 0 is a set that carries no
+     items, so N-1 reads every set it wrote as before. N-1 reads a label set by its
+     entries alone and would serve a row whose label carries items to every reader those
+     entries admit, so N writes no such row: only a later build that waits for every
+     live process to run this migration does. N's reads check each item of a set they
+     load, and refuse a set whose items load short or that a whole purge retired. A
+     rollback below the migration is refused by `loom doctor --rollback-to` while a shadow
+     row's label set carries items, and under the Postgres memory authority while any
+     label set carries items.
+     `tests/unit/test_label_scope_per_item.py`, `tests/unit/test_namespace_labels_items.py`
+     and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+863. **A live spec's entity catalogues and an entity kind's live binding are stored once
+     every process reads them** (`428_entity_catalog_gate.sql`, no statement;
+     `entity_catalog.ENTITY_CATALOG_MIGRATION`). N stores a spec's `catalogues` in its
+     header row and in its digest, and an entity kind's `live` binding in its stored spec.
+     N-1 refuses a spec document with `catalogues` as a shape error, recomputes a stored
+     spec's digest without them (so its approve answers 422 `spec_incomplete` for a
+     pending spec that holds some), refuses an entity spec with `live`, null included, as
+     a shape error, and reads a stored kind without its binding. So N answers
+     `live.source.set_spec` with catalogues and `namespace.register_ontology` with an
+     `entity.live` it sets or changes with 503 `OVERLOADED`, reason `rollout_incomplete`,
+     the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, storing nothing,
+     until `machines.fleet_at` says every live process runs migration 428; a spec without
+     catalogues keeps its canonical form and its digest, so it is stored and approved on
+     either build. N keeps a stored binding that an entity spec leaves out, and N's
+     dashboard leaves `live` out of every entity kind save, so that save reaches either
+     build. N's `entity_catalog` worker runs no catalogue until then either. A
+     catalogue's state row is a `loom.code_index_state` row under the `entity_catalog:`
+     prefix, which `CodeRepo.state_generation` leaves out; a key a later build adds to it
+     survives N's rewrite. After a rollback N-1 runs no catalogue, serves a stored kind
+     without its binding and an approved spec without its catalogues, and leaves the
+     state rows and the records catalogues wrote as they are. N in turn reads a stored
+     declaration with a later build's field as absent: the spec's operations still serve,
+     the declaration does not run, and its recomputed digest answers an approve
+     `spec_incomplete`.
+     `tests/unit/test_entity_catalog_validate.py` checks the `live.source.set_spec` gate,
+     `tests/unit/test_namespace_ontology_entity.py` the live binding's, and the
+     mixed-version gate checks that N refuses a live binding while N-1 serves.
+
+864. **A live source's environment tier is stored once every process runs the migration
+     that adds it** (`429_live_source_tier.sql`; `registration_tiers.LIVE_TIER_MIGRATION`).
+     N's `live.source.add` takes `tier` and `tier_override_reason`, and N holds a live
+     source whose tier differs from `LOOM_ENVIRONMENT_TIER` with no override for the
+     pair: each call and search leg on it answers `unavailable` with `tier_mismatch` and
+     sends the target nothing, the check worker contacts nothing, and an admin's check,
+     a rotate or an approval is refused with 422 `tier_mismatch`. N-1 holds no source,
+     and its rewrite of a source row (an add, a rotate, an approval, a check pass) leaves
+     the two columns out, so they read `''` again and a held source would serve. So N
+     answers an add that changes the stored tier or its override with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`), before the checklist contacts anything, and
+     writes nothing until `machines.fleet_at` says every live process runs migration
+     429; an add that keeps both waits for nothing, and no tier or override exists while
+     an N-1 process runs. N-1 serves the two fields as fields it does not know, stores
+     the source with no tier and names them in `ignored_args`, so an SDK that sent one
+     raises its not-applied error (`tier_check`). The list's `tier` and `tier_check` are
+     additions an N-1 client ignores. A `LOOM_ENVIRONMENT_TIER` change rewrites nothing:
+     every call, leg and check pass checks again. Rolled back to N-1 with tiers stored:
+     N-1 holds no source, so a held source serves again, and its next rewrite of the row
+     (a check pass) resets the tier and its override; once N is back a namespace admin
+     sets that source's tier again. `scripts/gates/mixed_version.py` checks the gate
+     (`live_tier_across`).
+
+865. **An erasure's audit rows around its ledger rows** (migration
+     `430_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -20878,14 +20977,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 425: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 429: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 426 when that is later, or from when the last `loom`
+     first process applied migration 430 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -20918,7 +21017,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-862. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+866. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

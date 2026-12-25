@@ -607,6 +607,8 @@ async def _handle(
     _mark(t, page_id, holder, RETRY if read.waited else HANDLED)
     t.seen.add(page_id)
     t.result.documents_seen += 1
+    if before not in (HANDLED, RETRY):  # its generation's first: a listing's next page
+        t.result.documents_walked += 1
     return True
 
 

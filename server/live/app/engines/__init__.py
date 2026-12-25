@@ -96,7 +96,8 @@ class EngineAdapter:
     # (`leg_identity.account_owner`) rather than the registration owner's.
     reads_callers_account: bool = False
     # How a spec of the engine is parsed, and its golden check; None: the engine serves
-    # no spec.
+    # no spec. The parser never sees the document's entity catalogues, which the handlers
+    # read around it for every engine (`spec.with_catalogues`).
     parse_spec: SpecParser | None = None
     check_spec: SpecCheck | None = None
     # The spec and attestations of the set that gives a stored spec again, which an

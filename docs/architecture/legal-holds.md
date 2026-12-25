@@ -344,6 +344,12 @@ records that no active hold covers any more:
    every version; a deleted head is marked removed for the purge.
 4. A hold placed between the read and the delete keeps the record deferred. Unreadable
    holds run nothing in that namespace.
+5. Under the Postgres authority, before the leg cancels a record or marks one removed
+   whose document is not live, it asks, in the read a list delete uses, whether the
+   record's address has a head above the row it read, or a head and no row. With one,
+   the namespace's release fails with 409 (`HeadMoved`) as a failed statement does,
+   those records stay `deferred`, and the namespace is walked again next round
+   ([storage authority](storage-authority.md#knowledge-documents)).
 
 A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
 250,000-document namespace, so a release that lets 200,000 documents go runs in about 200

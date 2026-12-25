@@ -104,6 +104,8 @@ async def test_a_good_user_registers_pending_and_is_listed_without_its_credentia
         "session_id": "-",
         "actor": trust.actor_for(f"admin-{ns}@example.com", is_service_account=True),
         "source_class": "asserted",
+        "tier": "",
+        "tier_override": "",
     }
     assert json.loads(row["limits_json"])["max_series"] == 500
     [described] = json.loads(row["objects_json"])
@@ -444,4 +446,6 @@ _DEFAULTS: dict[str, Any] = {
     "source_class": "asserted",
     "created_at": _AT,
     "updated_at": _AT,
+    "tier": "",
+    "tier_override": "",
 }

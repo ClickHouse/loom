@@ -156,3 +156,44 @@ def test_the_audit_block_holds_the_reason_as_the_audit_digest_only() -> None:
         "human:ada",
     )
     assert o.reason not in json.dumps(block)
+
+
+def test_a_stored_check_reads_its_override_and_holds_on_one_it_cannot_read() -> None:
+    """Fails when the check of a stored row reads its override otherwise than `check`, or
+    lets a mismatch serve on an override this build cannot read."""
+    stored = et.override_json(_override())
+    assert et.check_stored("staging", "production", stored).state == "override"
+    assert et.check_stored("staging", "production", "{").state == "mismatch"
+    assert et.check_stored("", "production", "{").state == "unchecked"
+
+
+@pytest.mark.parametrize(
+    ("deployment", "tier", "kept"),
+    [
+        pytest.param("staging", "production", True, id="binds-the-pair"),
+        pytest.param("", "production", True, id="no-deployment-tier-same-source-tier"),
+        pytest.param("", "development", False, id="no-deployment-tier-other-source-tier"),
+        pytest.param("staging", "staging", False, id="match"),
+        pytest.param("staging", "", False, id="inherited"),
+        pytest.param("development", "production", False, id="another-pair"),
+    ],
+)
+def test_a_tier_write_keeps_an_override_only_while_it_applies(
+    deployment: str, tier: str, kept: bool
+) -> None:
+    """Fails when a write of a source's tier drops an override that still binds the pair,
+    or one the next check of a tiered deployment would read, or keeps one that no longer
+    applies."""
+    stored = _override("production", "staging")
+    c = et.check(deployment, tier, stored)
+    assert et.kept_override(c, stored) == (stored if kept else None)
+
+
+def test_a_read_lists_no_tier_where_nothing_is_checked() -> None:
+    """Fails when a source with no tier on a deployment with none lists a tier or a check,
+    or one with a tier there hides that it is unchecked."""
+    assert et.listed(et.check("", "", None), "", admin=True) == (None, None)
+    tier, shown = et.listed(et.check("", "production", None), "production", admin=True)
+    assert tier == "production" and shown is not None and shown.state == "unchecked"
+    tier, shown = et.listed(et.check("staging", "", None), "", admin=False)
+    assert tier is None and shown is not None and shown.state == "inherited"

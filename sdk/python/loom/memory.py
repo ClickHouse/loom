@@ -1592,6 +1592,7 @@ class MemoryClient:
         *,
         ttl_seconds: int | None = None,
         clear_expiry: bool = False,
+        clear_expiry_at_version: int | str | None = None,
         memory_keys: list[str] | None = None,
         on_expire: Literal["", "tombstone", "demote", "anonymize"] = "",
         expire_reason: str = "",
@@ -1602,14 +1603,18 @@ class MemoryClient:
         entities, conflict state or reinforcement: a new TTL
         (`ttl_seconds`) or none at all (`clear_expiry=True`). Pass one
         `memory_key`, or up to 1,000 `memory_keys` of the same identity in
-        one call.
+        one call. To clear just the version you reviewed, pass one
+        `memory_key` and only `clear_expiry_at_version` with the integer version
+        or its decimal text. A changed or missing row at the read gives a
+        409. A concurrent change during the write can return 503
+        `ADMISSION_CONTENDED`. Both leave the timer alone.
 
         `on_expire` re-declares what the expiry sweep does when the new
         expiry passes: tombstone (default), demote (clear expiry, scale
         confidence down) or anonymize (replace the value with a marker).
 
-        Returns {"touched": bool, "version": int|None, "expires_at": str|None};
-        with `memory_keys`, also "results" (one per key), "touched_count" and
+        Returns the touched flag, version, decimal version_text and expires_at.
+        With `memory_keys`, also "results" (one per key), "touched_count" and
         "skipped_protected" (the keys only a person may end sooner).
         `touched=False` means the key doesn't exist (or is tombstoned), or is one
         of those.
@@ -1619,7 +1624,13 @@ class MemoryClient:
             payload["memory_keys"] = list(memory_keys)
         else:
             payload["memory_key"] = memory_key
-        if clear_expiry:
+        if clear_expiry_at_version is not None:
+            if memory_keys or clear_expiry or ttl_seconds is not None or on_expire or expire_reason:
+                raise ValueError(
+                    "pass only memory_key and clear_expiry_at_version to clear one version"
+                )
+            payload["clear_expiry_at_version"] = clear_expiry_at_version
+        elif clear_expiry:
             payload["clear_expiry"] = True
         else:
             payload["ttl_seconds"] = ttl_seconds

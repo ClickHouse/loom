@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 322 tables + 8 views + 29 materialized views.
+-- Counts: 324 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (322)
+-- Tables (324)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4405,6 +4405,42 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
+-- loom.knowledge_source_passes
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_passes
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `home_namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `pass_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `engine` LowCardinality(String),
+    `trigger` LowCardinality(String),
+    `full` Bool DEFAULT false,
+    `complete` Bool DEFAULT false,
+    `status` LowCardinality(String),
+    `started_at` DateTime64(3, 'UTC'),
+    `ended_at` DateTime64(3, 'UTC'),
+    `listed` UInt64 DEFAULT 0,
+    `written` UInt64 DEFAULT 0,
+    `unchanged` UInt64 DEFAULT 0,
+    `retired` UInt64 DEFAULT 0,
+    `failed` UInt64 DEFAULT 0,
+    `withheld` UInt64 DEFAULT 0,
+    `total_estimate` Nullable(UInt64),
+    `fields_seen` Array(LowCardinality(String)) DEFAULT [],
+    `hint_first` UInt32 DEFAULT 0,
+    `poll_first` UInt32 DEFAULT 0
+)
+ENGINE = MergeTree
+ORDER BY (org, namespace, source_id, ended_at, pass_id)
+TTL toDateTime(ended_at) + toIntervalDay(90)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.knowledge_source_push
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_push
 (
@@ -4616,6 +4652,21 @@ ORDER BY (org, namespace, upload_id)
 TTL toDateTime(expires_at) + toIntervalDay(7)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.label_item_sets
+CREATE TABLE IF NOT EXISTS loom.label_item_sets
+(
+    `org` LowCardinality(String),
+    `item_set_id` UInt64,
+    `mirror` String,
+    `source_uri` String,
+    `first_at` DateTime64(3) DEFAULT now64(3),
+    INDEX item_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX mirror_bloom mirror TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(first_at)
+ORDER BY (org, item_set_id, mirror, source_uri)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
 -- loom.label_removals
 CREATE TABLE IF NOT EXISTS loom.label_removals
 (
@@ -4644,7 +4695,9 @@ CREATE TABLE IF NOT EXISTS loom.label_sets
     `first_at` DateTime64(3) DEFAULT now64(3),
     `actor` String DEFAULT '',
     `removed` UInt8 DEFAULT 0,
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `item_set_id` UInt64 DEFAULT 0,
+    `item_count` UInt32 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, label_set_id)
@@ -4874,7 +4927,9 @@ CREATE TABLE IF NOT EXISTS loom.live_sources
     `actor` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT 'asserted',
     `created_at` DateTime64(3) DEFAULT now64(3),
-    `updated_at` DateTime64(3) DEFAULT now64(3)
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    `tier` LowCardinality(String) DEFAULT '',
+    `tier_override` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)

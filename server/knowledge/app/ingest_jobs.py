@@ -380,9 +380,11 @@ async def open_transcriptions(org: str, namespaces: Sequence[str]) -> int:
 async def oldest_open(lane: Lane, *, refused: Sequence[str]) -> dict[str, datetime]:
     """When the oldest open job of `lane` of each format that a run could take was queued
     (naive UTC; a format with none absent), from the store that holds the jobs: mirrors, a
-    job its namespace's quota or spend share holds back while that wait lasts, and the jobs
-    of an org a pass takes no work of (`org_registry.takes_work` over `refused`, as the
-    fill asks: suspended, being deleted or deleted) are left out."""
+    job its namespace's quota or spend share or its source holds back while that wait lasts
+    (`source_busy`, in the transcribe lane a source paused or held by its environment tier,
+    or a credential checkout that did not answer), and the jobs of an org a pass takes no
+    work of (`org_registry.takes_work` over `refused`, as the fill asks: suspended, being
+    deleted or deleted) are left out."""
     if pg.enabled():
         by_org = await pg_jobs.oldest_open(lane, refused=refused)
     else:

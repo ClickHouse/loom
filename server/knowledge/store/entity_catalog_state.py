@@ -1,0 +1,126 @@
+"""Each entity catalogue's state row (docs/features/knowledge.md#entity-catalogues): one
+`loom.code_index_state` row per catalogue, keyed `entity_catalog:<source_name>:<operation>`,
+its value the spec digest it was last written for and its detail a `CatalogState`. The row
+holds counts, partition names, times and failure codes, never a record value.
+
+Every write is a whole row whose version is the column default. A writer holds the
+catalogue's state lease and reads the row under `sequential_reads()` first, so no writer
+puts back an older copy.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Final
+
+from pydantic import ValidationError as ShapeError
+
+from server.core.ch import decision_reads
+from server.core.datetimes import naive_utc_now_seconds
+from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.entity_catalog import STATE_PREFIX, CatalogState
+from server.knowledge.store.source_governance import STATE_TABLE
+
+# not a setting: the catalogue rows one deployment-wide or namespace read takes
+STATE_SCAN_MAX: Final = 100_000
+
+
+def state_key_of(key: str) -> str:
+    """The row key of the catalogue `key` (`<source_name>:<operation>`)."""
+    return STATE_PREFIX + key
+
+
+def _decoded(detail: str) -> CatalogState:
+    """A stored detail as a state; a row this build cannot read as a first run's."""
+    try:
+        return CatalogState.model_validate_json(detail or "{}")
+    except ShapeError:
+        return CatalogState()
+
+
+async def read_state(
+    org: str, namespace: str, key: str, *, ch: _CHClient | None = None
+) -> CatalogState | None:
+    """The state of the catalogue `key` (`<source_name>:<operation>`); None when it has
+    no row. A read that decides a write: its caller holds the state lease and reads
+    sequentially."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT detail FROM {STATE_TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {key:String} "
+            "LIMIT 1",
+            params={"org": org, "ns": namespace, "key": state_key_of(key)},
+        )
+    return _decoded(str(rows[0]["detail"])) if rows else None
+
+
+async def read_namespace(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, CatalogState]:
+    """{`<source_name>:<operation>`: its state} of every catalogue row of a namespace."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT state_key, detail FROM {STATE_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(state_key, {prefix:String}) LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": STATE_PREFIX, "limit": STATE_SCAN_MAX},
+    )
+    return {
+        str(r["state_key"]).removeprefix(STATE_PREFIX): _decoded(str(r["detail"])) for r in rows
+    }
+
+
+# The text fields of a state a pass decides on (`requested` aside, a flag): which
+# catalogues are due and which to mark removed. A run and a removal read the whole row
+# again under the state lease.
+_PASS_FIELDS: Final = ("spec_digest", "state", "last_attempt_at", "missing_since")
+# What `read_all` selects of each row: its key and the fields a pass decides on.
+_PASS_COLUMNS: Final = ", ".join(
+    [
+        "org",
+        "namespace",
+        "state_key",
+        *(f"JSONExtractString(detail, '{f}') AS {f}" for f in _PASS_FIELDS),
+        "JSONExtractBool(detail, 'requested') AS requested",
+    ]
+)
+
+
+async def read_all(
+    *, ch: _CHClient | None = None
+) -> tuple[dict[tuple[str, str, str], CatalogState], bool]:
+    """(org, namespace, `<source_name>:<operation>`) -> its state, of the catalogue rows of
+    the deployment, from one statement over the prefix, and whether that is every row.
+    Each state holds only the fields a pass decides on, never the partitions or the drop
+    counts; a field the row lacks or cannot hold is at its default. Past STATE_SCAN_MAX
+    rows it keeps the newest written: every catalogue that runs rewrites its row each
+    refresh, so the rows left out are those of catalogues removed long ago or of orgs that
+    take no work."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_PASS_COLUMNS} FROM {STATE_TABLE} FINAL "
+        "WHERE startsWith(state_key, {prefix:String}) "
+        "ORDER BY updated_at DESC LIMIT {limit:UInt32}",
+        params={"prefix": STATE_PREFIX, "limit": STATE_SCAN_MAX + 1},
+    )
+    states: dict[tuple[str, str, str], CatalogState] = {}
+    for r in rows[:STATE_SCAN_MAX]:
+        key = (str(r["org"]), str(r["namespace"]), str(r["state_key"]).removeprefix(STATE_PREFIX))
+        held = {f: str(r[f]) for f in _PASS_FIELDS if r[f]}
+        states[key] = CatalogState.model_validate({**held, "requested": bool(r["requested"])})
+    return states, len(rows) <= STATE_SCAN_MAX
+
+
+def _row(org: str, namespace: str, key: str, state: CatalogState) -> dict[str, Any]:
+    return {
+        "org": org,
+        "namespace": namespace,
+        "state_key": state_key_of(key),
+        "state_value": state.spec_digest,
+        "detail": state.model_dump_json(),
+        "updated_at": naive_utc_now_seconds(),
+    }
+
+
+async def write_state(
+    org: str, namespace: str, key: str, state: CatalogState, *, ch: _CHClient | None = None
+) -> None:
+    """Insert the whole state row of the catalogue `key`; the caller holds its state lease."""
+    await (ch or _default_client()).insert(STATE_TABLE, [_row(org, namespace, key, state)])

@@ -1,7 +1,7 @@
 """A document source's environment tier against the deployment's (the `environment_tier`
 setting; `server.core.environment_tier`): the add's admission, the update of a source's
-tier, and the holds that stop a mismatched source's sync turns, worker claims and
-uploads.
+tier, and the holds that stop a mismatched source's sync turns, media jobs, worker claims
+and uploads.
 
 An add of a source whose tier differs from the deployment's needs a namespace admin's
 override reason, which binds to that pair of tiers. An update stores the tier it is sent,
@@ -49,11 +49,7 @@ class Admitted:
 
 def check_of(src: KnowledgeSource) -> TierCheck:
     """`src`'s check against this deployment's tier, with its stored override."""
-    return environment_tier.check(
-        settings.environment_tier,
-        src.tier,
-        environment_tier.override_from_json(src.tier_override),
-    )
+    return environment_tier.check_stored(settings.environment_tier, src.tier, src.tier_override)
 
 
 def held(src: KnowledgeSource) -> bool:
@@ -150,13 +146,11 @@ async def update(
         c = environment_tier.check(settings.environment_tier, tier, stored)
         # A match or an inherited tier keeps no override; on a deployment that checks
         # nothing, a stored one for the same source tier waits for the next check.
-        o = None
-        if c.state == "mismatch" and text:
-            o = _granted(c, text)
-        elif c.state == "override" or (
-            c.state == "unchecked" and stored is not None and stored.tier == tier
-        ):
-            o = stored
+        o = (
+            _granted(c, text)
+            if c.state == "mismatch" and text
+            else environment_tier.kept_override(c, stored)
+        )
         c = environment_tier.check(settings.environment_tier, tier, o)
         request_work.note_audit(tier_before=before, tier_after=tier)
         row = dataclasses.replace(fresh, tier=tier, tier_override=environment_tier.override_json(o))
@@ -187,8 +181,6 @@ def tier_view(
     `src`'s check `c` (`check_of`), the override's reason for a namespace admin only. A
     held source's `sync` reads `blocked` with `tier_mismatch`, whatever its stored state
     says: a worker source's state is written by no turn of this server."""
-    if c.state == "unchecked" and not src.tier:
-        return None, None
     if environment_tier.held(c) and sync is not None:
         sync.status, sync.reason = "blocked", TIER_MISMATCH
-    return src.tier or None, environment_tier.view(c, admin=admin)
+    return environment_tier.listed(c, src.tier, admin=admin)

@@ -216,7 +216,7 @@ that moves it.
 | --------------------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.authority`                        | singleton                                                  | the recorded authority, its epoch and the deployment id                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `loom.authority_mover_scopes`           | `(org, namespace, source_table, partition_id)`             | each unit's fingerprint (a scope's, or an org's refusals' under namespace `''`) per ClickHouse partition at its last pre-copy, and the partition's part set ([authority migration](authority-migration.md)); truncated at the switch                                                                                                                                                                                                                                                                                                                                                           |
-| `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names ([authority migration](authority-migration.md))                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names, the epoch of `--apply`'s freeze (`frozen_epoch`), and once it fenced Loom's ClickHouse user, that user, its host lists before the lock and the time every server held it (`fenced_user`, `fenced_hosts`, `fenced_at`) ([authority migration](authority-migration.md))                                                                                                                                                                                                                       |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                                                                                                                                                                                              |
@@ -1393,10 +1393,19 @@ landed, since the embedding worker fills a stub by the head ClickHouse holds.
 Read-your-writes: `memory.get` and the other point reads answer from Postgres, current
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
 Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no lane.
-`memory.list`, `memory.history`, `memory.definitions.disputes`, a `memory.get` or
+`memory.list`, `memory.history`, `memory.proposals` (including counts),
+`memory.definitions.disputes`, a `memory.get` or
 `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
-for the lanes, at most a lane pass and an insert after the write. The graph's fences
-project a write's edges and facts only while the row holds its value (`graph_holders`):
+for the lanes, at most a lane pass and an insert after the write.
+A proposal list or count must also see a rejection or deletion that the lanes stopped
+trying to send. It answers 503 `PROJECTION_BEHIND` when a parked delivery in the
+namespace still owes a memory row. For proposals from copy rules, the barrier covers
+the destination and each shadow the caller can read. It checks parked and due deliveries
+in one snapshot. After waiting it checks both again through the same generation before
+confirming replica markers. Releasing a delivery makes it due for publication. A
+delivery published during the wait can leave a marker that the queue must confirm.
+The graph's fences project a write's edges and facts only while the row holds its
+value (`graph_holders`):
 
 - A fence on named values (`versions_held`, `edge_holders`) reads the heads in
   `memory_current`, current at the last commit, so it waits for no publication and sends
@@ -3129,15 +3138,19 @@ list, answers the same and deletes and records nothing, until
 ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A 409
 that repeats after a fresh read of the source is a head not yet published: the caller
 does not retry it. A privacy removal (`document_removals.privacy_remove`) whose call
-holds such a source (one it was given, or the live summary a recording's transcript takes
-with it) is refused with the same 409 before it writes a removal record, a tombstone or
-an audit row for any address of the call; `knowledge.source.set_rules`
+holds such a source (one it was given, or the summary's address of a recording's
+transcript it was given) is refused with the same 409 before it writes a removal record,
+a tombstone or an audit row for any address of the call; `knowledge.source.set_rules`
 answers it for a `document` rule's copy with the rule stored, and a pass, a turn or an
-erasure step that removes for privacy fails where it called. A user or namespace erasure
-deletes such a head; a speaker erasure
-fails its `speaker.rewrite` step while a document it lists has one, and completes once
-the head is published or, for a document whose privacy removal is purged, deleted by the
-reconcile of a Postgres restore. The step fails before it records such a document as
+erasure step that removes for privacy fails where it called. The hold release leg fails
+with the same 409 before it cancels a record, or marks one removed whose document is not
+live, at such a source, and the governance pass's store leg before it cancels a candidate
+it judged on the row it read, or its stale-copy step before it drops a `rule_stale` entry
+without a removal, at one: those records and entries stay as they were. A user or
+namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
+while a document it lists has one, and completes once the head is published or, for a
+document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
+The step fails before it records such a document as
 gone or for
 removal, whether the read answers no row of it, an older deleted row or an older live
 row without the person's turns; a rewrite of an older live row that holds them is
@@ -3792,7 +3805,7 @@ epoch. A replica refuses to start when:
 
 The refusals on a ClickHouse deployment that holds memory name `loom authority migrate`,
 which moves it to the Postgres authority, and a record of `migrating` names its `--apply`
-([authority migration](authority-migration.md)).
+and `--abort` ([authority migration](authority-migration.md)).
 
 A process with `LOOM_BOOT_MIGRATE=0` applies no migration of either store and writes no
 record: it checks the record there is. A ClickHouse one serves without the table when

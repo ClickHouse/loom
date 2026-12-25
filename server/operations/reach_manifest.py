@@ -1163,6 +1163,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "live.query": ("sdk_method",),
     "live.source.add": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "live.source.approve": (
@@ -1175,6 +1176,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "live.source.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "live.source.remove": (

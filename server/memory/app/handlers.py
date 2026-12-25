@@ -3099,6 +3099,11 @@ async def handle_memory_touch(
 
     `failed` collects a failed search mirror for a caller that records its rows' failures
     once (`memory.apply`); without it the touch records its own."""
+    if input.clear_expiry_at_version is not None:
+        if expected_version is not None:
+            raise ValueError("the touch already names a version")
+        expected_version = int(input.clear_expiry_at_version)
+        input = input.model_copy(update={"clear_expiry": True, "clear_expiry_at_version": None})
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:

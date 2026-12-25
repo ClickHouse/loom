@@ -9109,6 +9109,7 @@ export interface CatalogCard {
   live?: LiveCardView | null;
   composite?: CompositeCardView | null;
   mode_advice?: ModeAdvice | null;
+  progress?: KnowledgeSourceProgress | null;
   continued?: boolean;
 }
 
@@ -9313,6 +9314,29 @@ export interface ModeMove {
   reasons?: string[];
   signals?: Record<string, number> | null;
   applicable?: boolean;
+}
+
+export interface KnowledgeSourceProgress {
+  /** How the source is read: native, worker, mapped, table, push or crawl. */
+  engine: string;
+  /** `all`: the listing's own figures, of a source with a shared connection or assigned to a worker subject whose copies every reader of the namespace reads, or of a */
+  scope?: "all" | "admitted";
+  /** Pages the listing's worker turns committed; null for a listing the server's own sync reads, which counts no pages, and once a turn of the listing came from a wo */
+  pages_listed?: number | null;
+  /** Documents the listing has read so far; null before its first turn. */
+  documents_done?: number | null;
+  /** The upstream's estimate of the documents to list; null when unknown. */
+  documents_total_estimate?: number | null;
+  /** Documents the source's passes wrote in the last hour; null with no pass in it. */
+  rate_per_hour?: number | null;
+  /** Items the current listing read whole, of those the caller may see; null for a kind that lists no items. */
+  items_done?: number | null;
+  /** Items the caller may see; null for a kind that lists no items. */
+  items_total?: number | null;
+  /** When the listing's first turn started, ISO UTC; '' before one. */
+  listing_started_at?: string;
+  /** When the listing reached its end, ISO UTC; '' while it runs. */
+  listing_ended_at?: string;
 }
 
 export interface PushedSet {
@@ -13766,8 +13790,10 @@ export interface KnowledgeSourceSync {
   verified_at?: string;
   /** When the source's copies were last retired because its connection had not been verified within the bound, ISO UTC; empty when never. */
   copies_expired_at?: string;
-  /** Only for a source assigned to a worker subject: when a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and while s */
+  /** When a sync pass that lists every document last completed its listing, ISO UTC; empty when none has, and for a source assigned to a worker subject while such a  */
   last_full_at?: string;
+  /** When the source's first complete listing ended, ISO UTC: set once and never changed; empty until then. */
+  first_full_at?: string;
   /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
   absent_held?: number;
   /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
@@ -14310,6 +14336,33 @@ export interface KnowledgeSourceTableContract {
   kit_detail?: string;
 }
 
+export interface KnowledgeSourcePass {
+  /** How the pass read the source, as `progress.engine`. */
+  engine: string;
+  /** The pass's id. */
+  pass_id: string;
+  /** What started it: schedule, request, hint, qualify or full. */
+  trigger: string;
+  /** Whether it listed every document. */
+  full: boolean;
+  /** When it started, ISO UTC. */
+  started_at: string;
+  /** When it ended, ISO UTC. */
+  ended_at: string;
+  /** Documents its listing named. */
+  listed?: number;
+  /** Documents it wrote: new or changed. */
+  written?: number;
+  /** Documents already stored as listed. */
+  unchanged?: number;
+  /** Copies it retired. */
+  retired?: number;
+  /** Documents it could not read or store. */
+  failed?: number;
+  /** Documents it kept back: past the source's limit or with no usable list. */
+  withheld?: number;
+}
+
 export interface KnowledgeSourceDerivation {
   profile_version?: number;
   state?: "current" | "backfill" | "catch_up" | "cancelled";
@@ -14434,6 +14487,10 @@ export interface KnowledgeSourceInspectOutput {
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
   /** Up to five of a chat source's archive import jobs, newest first: its open job, a preview waiting for its confirm and those that changed last; namespace admins o */
   archive_imports?: KnowledgeSourceArchiveImport[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
@@ -14568,6 +14625,10 @@ export interface KnowledgeSourceEntry {
   table_contract?: KnowledgeSourceTableContract | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;
   /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
@@ -14699,6 +14760,14 @@ export interface OrgSourceRow {
   probe?: ProbeOut | null;
   /** Seconds since the source's last successful sync pass, or since it was registered when none has succeeded: a failing source's age runs from its last successful p */
   last_success_age_s?: number | null;
+  /** When the source's first complete listing ended, ISO UTC, as knowledge.source.list's `sync.first_full_at` shows it; empty until then, and for a source whose `syn */
+  first_full_at?: string;
+  /** When a listing of every document last completed, ISO UTC, as knowledge.source.list's `sync.last_full_at` shows it; empty when none has, and for a source whose ` */
+  last_full_at?: string;
+  /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
+  last_good_pass?: KnowledgeSourcePass[];
 }
 
 export interface OrgLiveRow {
@@ -15592,6 +15661,10 @@ export interface KnowledgeSourceWorkerCounts {
   links_capped?: number;
   /** Facet values of the turn's copies their derive did not store, as the puts answered them: a value its rule's type could not read or past a bound, or one declared */
   facets_dropped?: number;
+  /** Listing pages the turn's commits finished; null from a worker that counts none. */
+  pages?: number | null;
+  /** Documents the finished pages named; null from a worker that counts none, whose `listed` stands for it. */
+  passed?: number | null;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -15752,6 +15825,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   failed_reasons?: Record<string, number>;
   /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
   dropped_elements?: Record<string, number>;
+  /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
+  total_estimate?: number | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -17448,6 +17523,10 @@ export interface LiveSourceAddInput {
   account_profile_digest?: string | null;
   /** The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. */
   placement_values?: string[] | null;
+  /** The source's environment tier: production, staging or development, or '' to take the deployment's. Left out, a first add takes the deployment's and a re-add kee */
+  tier?: "" | "production" | "staging" | "development" | null;
+  /** Why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when and shown to namespace admins; used only  */
+  tier_override_reason?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17511,6 +17590,7 @@ export interface LiveSpecDiff {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
 }
 
 export interface LiveOpChange {
@@ -17526,6 +17606,44 @@ export interface LiveHeaderChange {
   fields?: string[];
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
+}
+
+export interface LiveCatalogueChange {
+  operation: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+}
+
+export interface LiveCatalogueState {
+  operation: string;
+  entity_kind: string;
+  state?: string;
+  rows?: number;
+  last_accepted_at?: string;
+  last_run_at?: string;
+  failures?: number;
+  partitions?: LiveCataloguePartition[];
+  last_error?: string;
+  last_error_text?: string;
+  dropped?: Record<string, number>;
+  columns?: CatalogueColumns | null;
+  partition_column?: string;
+}
+
+export interface LiveCataloguePartition {
+  name: string;
+  rows: number;
+  accepted_at: string;
+}
+
+export interface CatalogueColumns {
+  key: string;
+  names?: string[];
+  aliases?: string[];
+  match_keys?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
 }
 
 export interface LiveSourceRow {
@@ -17546,6 +17664,8 @@ export interface LiveSourceRow {
   pending_spec?: string;
   operations?: LiveOperationCard[];
   ad_hoc_sql?: boolean;
+  tier?: string | null;
+  tier_check?: TierCheckView | null;
   checks?: LiveCheckItem[] | null;
   host?: string | null;
   login?: string | null;
@@ -17572,6 +17692,7 @@ export interface LiveSourceRow {
   outcomes_24h?: Record<string, number> | null;
   org_cap?: number | null;
   rate?: KnowledgeSourceRate | null;
+  catalogues?: LiveCatalogueState[];
 }
 
 export interface LiveSourceApproveInput {
@@ -17668,6 +17789,7 @@ export interface LiveSourceSetSpecOutput {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
   hosts_added?: string[];
 }
 
@@ -19951,6 +20073,8 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  version?: number | null;
+  version_text?: string | null;
   audience?: string | null;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
@@ -19980,7 +20104,6 @@ export interface MemoryGetByIdOutput {
   memory_type?: string | null;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   confidence?: number | null;
-  version?: number | null;
   created_at?: string | null;
   expires_at?: string | null;
   valid_at?: string | null;
@@ -21149,12 +21272,19 @@ export interface MemoryPromoteOutput {
   ignored_args?: string[];
 }
 
+export interface ReviewedProposal {
+  memory_id: string;
+  version: number | string;
+  content_sha256: string;
+}
+
 export interface MemoryProposalDecideInput {
   org: string;
   namespace: string;
   memory_keys: string[];
   decision: "accept" | "reject" | "reopen";
   approved_sha256?: Record<string, string>;
+  approved_rows?: Record<string, ReviewedProposal>;
   reason?: string;
 }
 
@@ -21165,6 +21295,7 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  version_text?: string;
   self_accepted?: boolean;
   citation_check?: ProposalCitationCheck | null;
 }
@@ -21218,6 +21349,7 @@ export interface MemoryProposalsInput {
 export interface MemoryProposal {
   memory_key: string;
   memory_id: string;
+  version_text?: string;
   content_sha256?: string;
   agent?: string;
   actor?: string;
@@ -22381,20 +22513,23 @@ export interface MemoryTouchInput {
   memory_keys?: string[];
   ttl_seconds?: number | null;
   clear_expiry?: boolean;
+  clear_expiry_at_version?: number | string | null;
   on_expire?: "" | "tombstone" | "demote" | "anonymize";
   expire_reason?: string;
 }
 
 export interface MemoryTouchResult {
+  version?: number | null;
+  version_text?: string | null;
   memory_key: string;
   touched: boolean;
-  version?: number | null;
   expires_at?: string | null;
 }
 
 export interface MemoryTouchOutput {
-  touched: boolean;
   version?: number | null;
+  version_text?: string | null;
+  touched: boolean;
   expires_at?: string | null;
   results?: MemoryTouchResult[];
   touched_count?: number;
@@ -23553,6 +23688,7 @@ export interface EntitySpec {
   tie_rule?: TieRule;
   suggest_min_score?: number;
   person?: boolean;
+  live?: LiveBinding | null;
 }
 
 export interface MatchKeySpec {
@@ -23563,6 +23699,12 @@ export interface MatchKeySpec {
 export interface TieRule {
   context?: string | null;
   window_s?: number;
+}
+
+export interface LiveBinding {
+  registration: string;
+  operation: string;
+  key_param: string;
 }
 
 export interface OntologyDerivedRule {
@@ -30923,7 +31065,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "live.query", group: "live", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, clientTimeoutMs: 130000, appliedFields: {"audience": "audience"} },
-  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
+  { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "live.source.approve", group: "live", method: "sourceApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 65000, audit: true, readOnly: false, clientTimeoutMs: 90000, appliedFields: {"audience": "audience"} },
   { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000, appliedFields: {"audience": "audience"} },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },

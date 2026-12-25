@@ -559,6 +559,18 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         "puts answered them: a value its rule's type could not read or past a bound, or "
         "one declared under a field no facet rule's id names.",
     )
+    pages: int | None = Field(
+        default=None,
+        ge=0,
+        description="Listing pages the turn's commits finished; null from a worker that "
+        "counts none.",
+    )
+    passed: int | None = Field(
+        default=None,
+        ge=0,
+        description="Documents the finished pages named; null from a worker that counts "
+        "none, whose `listed` stands for it.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):
@@ -913,6 +925,13 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server "
         "does not count refuses the commit. Stored with each commit and shown on the source "
         "as `sync.dropped_elements`; empty when the turn left none out.",
+    )
+    total_estimate: int | None = Field(
+        None,
+        ge=0,
+        le=10**12,
+        description="The upstream's estimate of the documents the turn's listing names, "
+        "when it gives one; null keeps the turn's last.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

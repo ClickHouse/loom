@@ -266,10 +266,18 @@ async def test_a_capped_shadow_summary_its_caller_reads_is_left_as_served(
     carries an entry the caller does not hold is judged as any unread summary."""
     held = "ns#1"
     read = _head("m1", "s:read", ["k1"]).model_copy(
-        update={"namespace": _SHADOW, "label_set_id": 7, "input_namespaces": [held]}
+        update={
+            "namespace": _SHADOW,
+            "label_set_id": label_scope.label_identity([held], 0),
+            "input_namespaces": [held],
+        }
     )
     unread = _head("m2", "s:unread", ["k1"]).model_copy(
-        update={"namespace": _SHADOW, "label_set_id": 8, "input_namespaces": [held, "x#1"]}
+        update={
+            "namespace": _SHADOW,
+            "label_set_id": label_scope.label_identity([held, "x#1"], 0),
+            "input_namespaces": [held, "x#1"],
+        }
     )
     capped = label_scope.LabelScope(
         targets=("ns",),
