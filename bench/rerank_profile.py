@@ -4,20 +4,22 @@ in `docs/operations/reranker.md`.
 
 The protocol: each query of `--queries` is searched once through `knowledge.search` in a
 namespace the token reads, unreranked (`rerank: "none"`, so a deployment default reranker
-does not run during the fetch) and before sections collapse (the reranker reads chunks),
-at the largest head. The head is read from the served order, less the literal matches,
-which lead the page and which a search never sends its reranker (unless every hit is
-one). That order moves noise sections below the last close hit, which a search's head
-does not, so a head can differ from a search's by those sections. Each hit becomes an
-excerpt by the search's own function (`rerank_excerpt`), from what the hit serves: the
-title and section breadcrumb as its context, then its text, cut at `--excerpt-chars`; a
-hit serves no document description, so the excerpt leaves that out. Then, per head,
-every query with at least that many hits sends its first `head` excerpts straight to the
-endpoint in the common shape's body (`common_shape_body`), shortest first as the search
-sends them, after `--warm` calls that are not counted. A row is the head's p50 and p95
-by nearest rank over the measured calls, the pairs a second (head × calls ÷ wall
-seconds), the timeout the page's rule gives (1.5 × p95, rounded up to 10 ms), and the
-largest head `--budget-s` allows at that rate.
+does not run during the fetch), before sections collapse (the reranker reads chunks) and
+with the literal pass a `search.query` section runs (`literal: "auto"`). The head is read
+from the served order, less the literal matches, which lead the page and which a search
+never sends its reranker (unless every hit is one); the fetch asks for twice the largest
+head, within the default `search_top_k_max`, so they leave the head room. That order
+moves noise sections below the last close hit, which a search's head does not, so a head
+can differ from a search's by those sections. Each hit becomes an excerpt by the
+search's own function (`rerank_excerpt`), from what the hit serves: the title and section
+breadcrumb as its context, then its text, cut at `--excerpt-chars`; a hit serves no
+document description, so the excerpt leaves that out. Then, per head, every query with
+at least that many hits sends its first `head` excerpts straight to the endpoint in the
+common shape's body (`common_shape_body`), shortest first as the search sends them, after
+`--warm` calls that are not counted. A row is the head's p50 and p95 by nearest rank over
+the measured calls, the pairs a second (head × calls ÷ wall seconds), the timeout the
+page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s`
+allows at that rate.
 
     export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
     PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \\
@@ -55,10 +57,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Final, Literal, cast, get_args
+from typing import Any, Final, Literal, get_args
 
 import httpx
-from annotated_types import Ge
 
 from bench._http import post_json
 from bench.bench_namespaces import SyncPost
@@ -66,7 +67,12 @@ from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
 from server.knowledge.domain.section_split import SEPARATOR
 from server.memory.app.rerank import common_shape_body
 from server.settings import Settings
-from server.settings.catalog import _RERANK_URL_CARRIES, rerank_url_fault, upper_bound
+from server.settings.catalog import (
+    RERANK_URL_CARRIES,
+    lower_bound,
+    rerank_url_fault,
+    upper_bound,
+)
 
 COLUMNS: Final = (
     "Model",
@@ -84,13 +90,15 @@ COLUMNS: Final = (
 )
 MIN_QUERIES: Final = 100  # fewer calls give no p95 worth a timeout
 DEFAULT_HEADS: Final = (20, 30, 40)
-# The heads `knowledge_search_rerank_top` takes
-HEAD_MIN: Final = next(
-    cast(int, m.ge)
-    for m in Settings.model_fields["knowledge_search_rerank_top"].metadata
-    if isinstance(m, Ge)
-)
+# The heads and excerpt lengths a search's settings take
+HEAD_MIN: Final = lower_bound(Settings, "knowledge_search_rerank_top")
 HEAD_MAX: Final = upper_bound(Settings, "knowledge_search_rerank_top")
+_EXCERPT = "knowledge_search_rerank_excerpt_chars"
+EXCERPT_MIN: Final = lower_bound(Settings, _EXCERPT)
+EXCERPT_MAX: Final = upper_bound(Settings, _EXCERPT)
+# The hits a search serves at most by default: the fetch asks for twice the largest head
+# within it, so a page that leads with literal matches still fills the head
+FETCH_MAX: Final = Settings.model_fields["search_top_k_max"].default
 Placement = Literal["dedicated", "shared"]
 PLACEMENTS: Final[tuple[Placement, ...]] = get_args(Placement)
 URL_ENV: Final = "LOOM_RERANK_PROFILE_URL"
@@ -134,8 +142,8 @@ class HeadRow:
 
 
 def nearest_rank(values: Sequence[float], q: float) -> float:
-    """The `q` quantile of `values` by nearest rank: no interpolation, never the maximum
-    of a handful of values. ValueError on no value."""
+    """The `q` quantile of `values` by nearest rank, with no interpolation. ValueError on
+    no value."""
     if not values:
         raise ValueError("no values to rank")
     rank = math.ceil(round(q * len(values), 9))
@@ -178,11 +186,12 @@ def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
 
 
 def fetch_heads(
-    post: SyncPost, org: str, namespace: str, queries: Sequence[str], top_k: int, chars: int
+    post: SyncPost, org: str, namespace: str, queries: Sequence[str], head: int, chars: int
 ) -> list[list[str]]:
-    """Each query's served hits less its literal matches (`unpinned`) as rerank excerpts,
-    from at most `top_k`: unreranked and before sections collapse. SystemExit when a server
-    ignored a field, so the fetch did not run as sent."""
+    """Each query's first `head` served hits after its literal matches (`unpinned`) as
+    rerank excerpts, from a page of twice `head` within `FETCH_MAX`, so the literal
+    matches leave the head room: unreranked, before sections collapse and with the literal
+    pass. SystemExit when a server ignored a field, so the fetch did not run as sent."""
     out = []
     for query in queries:
         answer = post(
@@ -192,14 +201,15 @@ def fetch_heads(
                 "namespace": namespace,
                 "namespace_scope": "this",
                 "query": query,
-                "top_k": top_k,
+                "top_k": min(2 * head, FETCH_MAX),
                 "rerank": "none",
                 "collapse_sections": False,
+                "literal": "auto",
             },
         )
         if ignored := answer.get("ignored_args"):
             raise SystemExit(f"knowledge.search ignored {ignored}: the fetch did not run as sent")
-        out.append(excerpts(unpinned(answer["results"]), chars))
+        out.append(excerpts(unpinned(answer["results"])[:head], chars))
     return out
 
 
@@ -303,7 +313,7 @@ def _endpoint(url_env: str, token_env: str) -> tuple[str, dict[str, str]]:
     if not url:
         raise SystemExit(f"set {url_env} to the endpoint URL")
     if fault := rerank_url_fault(url):
-        hint = f": a token goes in {token_env}" if fault == _RERANK_URL_CARRIES else ""
+        hint = f": a token goes in {token_env}" if fault == RERANK_URL_CARRIES else ""
         raise SystemExit(f"{url_env} {fault}{hint}")
     token = os.environ.get(token_env, "")
     return url, {"Authorization": f"Bearer {token}"} if token else {}
@@ -374,7 +384,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--excerpt-chars",
         type=int,
-        default=Settings.model_fields["knowledge_search_rerank_excerpt_chars"].default,
+        default=Settings.model_fields[_EXCERPT].default,
+        help=f"{EXCERPT_MIN}-{EXCERPT_MAX}",
     )
     ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--warm", type=int, default=5, help="uncounted calls before each head")
@@ -391,8 +402,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--warm is at least 0")
     if args.budget_s <= 0:
         ap.error("--budget-s is above 0")
-    if args.excerpt_chars < 1:
-        ap.error("--excerpt-chars is at least 1")
+    if not EXCERPT_MIN <= args.excerpt_chars <= EXCERPT_MAX:
+        ap.error(f"--excerpt-chars is {EXCERPT_MIN} to {EXCERPT_MAX}")
     url, endpoint_headers = _endpoint(args.url_env, args.token_env)
     queries = read_queries(args.queries)
     if len(queries) < args.min_queries:

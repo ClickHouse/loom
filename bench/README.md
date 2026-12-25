@@ -189,12 +189,12 @@ built from it is right.
   margin. A class under 300 queries is `unresolved`; exit 0 only when every class
   passes. Offline: it reads the two files.
 - **`rerank_profile.py`** — a rerank endpoint's latency at fixed heads: real heads
-  fetched once through `knowledge.search`, the literal matches dropped, each excerpt
-  built by the search's own function from what a hit serves, posted straight to the
-  endpoint in the common shape; per head the p50 and p95 by nearest rank over at
-  least 100 queries, pairs a second and the timeout 1.5 × p95 gives, as rows of the CPU
-  profile in `docs/operations/reranker.md`. No model provider and no write; `--out`
-  holds timings and counts only.
+  fetched once through `knowledge.search` with the literal pass, its matches dropped,
+  each excerpt built by the search's own function from what a hit serves, posted
+  straight to the endpoint in the common shape; per head the p50 and p95 by nearest
+  rank over at least 100 queries, pairs a second and the timeout 1.5 × p95 gives, as
+  rows of the CPU profile in `docs/operations/reranker.md`. No model provider and no
+  write; `--out` holds timings and counts only.
 - **`window_classes.py`** — the default window of each content class: nDCG@10
   and recall@10 of `knowledge.search` at each token size on a candidate server
   against the character windows of a server of the release before token windows,

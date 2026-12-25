@@ -4,12 +4,12 @@ records, with no server, endpoint or network.
 
 A defect these fail on: an interpolated or maximum p95, a timeout rounded down, warm-up
 calls counted, a body built apart from the search's (unsorted, or a `top_n` other than
-the head), a literal match the search never sends kept in a head, a failed call timed as
-a latency, a fetch a deployment default reranker or a section collapse changes, a run on
-too few queries, a head too few queries fill found only after the smaller heads were
-timed, an out-of-range option, an endpoint URL that carries a credential, a token or URL
-printed, a report that holds query or excerpt text, and a table line the page's docs
-test cannot read."""
+the head), a literal match the search never sends kept in a head or leaving it short, a
+failed call timed as a latency, a fetch a deployment default reranker or a section
+collapse changes, a run on too few queries, a head too few queries fill found only after
+the smaller heads were timed, an out-of-range option, an endpoint URL that carries a
+credential, a token or URL printed, a report that holds query or excerpt text, and a
+table line the page's docs test cannot read."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def test_a_hit_becomes_the_excerpt_the_search_sends() -> None:
 
 
 def test_the_literal_matches_a_search_never_sends_are_dropped() -> None:
-    literal, fused = [{"matched_by": ["literal"], "n": 0}], [{"matched_by": ["vector"], "n": 1}]
+    literal, fused = [{"matched_by": ["literal"], "n": 0}], [{"matched_by": ["meaning"], "n": 1}]
     assert rp.unpinned(literal + fused + [{"n": 2}]) == fused + [{"n": 2}]
     assert rp.unpinned(literal * 2) == literal * 2  # every hit literal: none leads another
 
@@ -168,11 +168,12 @@ class _Wires:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if str(request.url).startswith(LOOM):
             assert request.url.path == "/v1/knowledge.search"
-            self.searches.append(json.loads(request.content))
+            sent = json.loads(request.content)
+            self.searches.append(sent)
             pinned = [
                 {**h, "title": "Pinned", "matched_by": ["literal"]} for h in _hits(self.literal)
             ]
-            results = pinned + _hits(self.hits)
+            results = (pinned + _hits(self.hits))[: sent["top_k"]]
             return httpx.Response(200, json={"results": results, **self.search})
         assert str(request.url) == ENDPOINT
         self.ranked.append(request)
@@ -208,12 +209,14 @@ def _run(
 def test_a_run_fetches_unreranked_heads_and_records_timings_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    wires, out = _Wires(literal=2), tmp_path / "profile.json"
+    # ten literal matches lead each page: a page of the largest head alone would leave
+    # 30 hits for head 40
+    wires, out = _Wires(literal=10), tmp_path / "profile.json"
     assert _run(monkeypatch, tmp_path, wires, "--out", str(out), "--markdown") == 0
     assert len(wires.searches) == 100
-    for body in wires.searches:
-        assert (body["rerank"], body["collapse_sections"], body["top_k"]) == ("none", False, 40)
-        assert (body["org"], body["namespace"], body["namespace_scope"]) == ("acme", "docs", "this")
+    fetch = {"rerank": "none", "collapse_sections": False, "literal": "auto", "top_k": 80}
+    fetch |= {"org": "acme", "namespace": "docs", "namespace_scope": "this"}
+    assert all(body.items() >= fetch.items() for body in wires.searches)
     # each head: five warm-up calls, then each query once, from the hits after the literal
     # matches
     assert [len(json.loads(r.content)["documents"]) for r in wires.ranked[::105]] == [20, 30, 40]
@@ -302,6 +305,15 @@ def test_too_few_queries_or_hits_and_an_ignored_field_refuse_the_run(
     assert short.ranked == [], "a head too few queries fill is refused before any call"
     with pytest.raises(SystemExit, match="ignored .*collapse_sections"):
         _run(monkeypatch, tmp_path, _Wires(search={"ignored_args": ["collapse_sections"]}))
-    for bad in ("--min-queries=99", "--warm=-1", "--budget-s=0", "--excerpt-chars=0"):
+    for bad in (
+        "--min-queries=99",
+        "--warm=-1",
+        "--budget-s=0",
+        f"--excerpt-chars={rp.EXCERPT_MIN - 1}",
+        f"--excerpt-chars={rp.EXCERPT_MAX + 1}",
+        f"--heads={rp.HEAD_MIN - 1},30",
+    ):
+        wires = _Wires()
         with pytest.raises(SystemExit):
-            _run(monkeypatch, tmp_path, _Wires(), bad)
+            _run(monkeypatch, tmp_path, wires, bad)
+        assert wires.searches == [], bad

@@ -9,7 +9,8 @@ output model. `loom settings set` and `loom rechunk` hold the deployment's store
 themselves: here the settings store is a dict and the re-chunk's counts are given. A
 field renamed or dropped by an op the journey crosses fails here; so does a backfill
 setting that no longer changes live, a CLI line a step reads that changed, the page's
-endpoint entry refused by the settings, or a load report the harness no longer writes."""
+endpoint entry refused by the settings, or a load report row or verdict the load harness
+no longer names."""
 
 from __future__ import annotations
 
@@ -51,7 +52,7 @@ NOW = datetime(2030, 3, 1, tzinfo=UTC)
 RECENT = timedelta(days=30)
 # The live settings the operator raises for the backfill with `loom settings set`.
 BACKFILL = {"knowledge_source_sync_concurrency": 16, "knowledge_source_max_documents": 2_000_000}
-# Read once at startup, so the chart's environment sets it.
+# Read once at startup, so it is set in the environment before a restart.
 TURNS = "knowledge_source_worker_turn_concurrency"
 # The org's bucket the worker fleet's writes draw from, raised for the backfill.
 WRITES = ("org=acme", "op_class=source.worker.write", "capacity:=600", "rate:=60")
@@ -234,7 +235,7 @@ def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
         return rc, printed.out, printed.err
 
     # 1. The backfill's settings change live, with no restart. The worker turns are read
-    # at startup, so the CLI refuses them and names the variable the chart sets. The
+    # at startup, so the CLI refuses them and names the environment variable to set. The
     # worker fleet's org bucket is raised.
     for name, value in BACKFILL.items():
         applied = f"✓ set: {name} = {value} (override)\n"
