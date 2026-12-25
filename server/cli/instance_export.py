@@ -194,8 +194,8 @@ def select_namespaces(
         if exported_namespace(r) and (wanted is None or r["namespace"] in wanted):
             out.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
     if wanted is not None:
-        for org, accounts in _accounts_named(rows, grants, out).items():
-            out.setdefault(org, set()).update(accounts)
+        for org, brought in _accounts_named(rows, grants, out).items():
+            out.setdefault(org, set()).update(brought.keys())
     return {org: sorted(names) for org, names in out.items()}
 
 
@@ -595,22 +595,32 @@ async def refuse_label_settings(
 ) -> None:
     """A selected namespace with label settings refuses the export: the bundle carries no
     setting, so the target would serve to every reader a namespace with a default label,
-    which the source's gate refuses to every caller. An account selected only because it
-    owns or holds a grant on a namespace of `content` lands too: its refusal names those
-    namespaces, since an export that names one refuses while the account keeps its settings."""
+    which the source's gate refuses to every caller. An account lands with every namespace
+    of `content` it owns or holds a grant on, whether its own content moves or not: its
+    refusal names those namespaces, the account's own among them when its content moves,
+    since an export that names one refuses while the account keeps its settings."""
     for org, names in selected.items():
         configured = set(await namespace_labels.configured_names(org))
         if not (held := [ns for ns in names if ns in configured]):
             continue
         ns = held[0]
         said = f"{org}/{ns} holds label settings, which a bundle of this release does not carry"
-        if ns in content.get(org, ()):
+        # The namespaces to export that bring the account, its own among them when its
+        # content moves (an account owns itself); a namespace that is no account, alone.
+        leave = _accounts_named(rows, grants, content).get(org, {}).get(ns) or [ns]
+        if leave == [ns]:
             raise TransferRefused(f"{said}. {_LEAVE_IT}")
-        by = _accounts_named(rows, grants, content)[org][ns]
+        why = (
+            "an export brings that account with any namespace it owns or holds a grant on"
+            if ns in content.get(org, ())
+            else "the export brings that account because it owns or holds a grant on a "
+            "namespace to export"
+        )
+        # Counted before the list: a job keeps the first 2000 characters.
+        these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
         raise TransferRefused(
-            f"{said}, and the export brings that account because it owns or holds a grant on "
-            f"a namespace to export. Export any others by name {_BY_NAME} and leave these on "
-            f"the source: {', '.join(f'{org}/{n}' for n in by)}."
+            f"{said}, and {why}. Export any others by name {_BY_NAME} and leave {these} on the "
+            f"source: {', '.join(f'{org}/{n}' for n in leave)}."
         )
 
 
