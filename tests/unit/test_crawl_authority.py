@@ -474,7 +474,6 @@ async def test_the_sync_command_judges_a_crawl_registration_on_the_token_state_i
         result = source_sync.PassResult()
         at_pass["reads"] = (keys.reads, listing.reads)
         at_pass["read"] = (keyring.loaded(), revocation.loaded())
-        at_pass["loops"] = {t.get_name(): t.done() for t in retirement.get_gate().producers}
         try:
             authority = await crawl_authority.resolve(
                 source, deadline=time.monotonic() + 10, bounds=_BOUNDS
@@ -485,6 +484,7 @@ async def test_the_sync_command_judges_a_crawl_registration_on_the_token_state_i
             source_sync._mirror_failure(source, result)
         else:
             seen.append("resolved")
+        at_pass["loops"] = {t.get_name(): t.done() for t in retirement.get_gate().producers}
         return result
 
     loop = asyncio.get_running_loop()
