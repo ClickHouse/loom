@@ -266,11 +266,11 @@ describe("MemoryInspector lifecycle actions", () => {
   // Fails when the copy dialog of a memory no search returns promises that its copy is
   // searchable (the server gives a 'high' copy, and an episodic one, no search document),
   // or says no search returns a profile copy, which loom_search's profile leg finds.
-  const NONE = "No search returns it there, as none returns it here";
+  const NONE = "This copy will stay out of search.";
   it.each([
     ["a 'high' memory", { sensitivity: "high" }, NONE],
     ["an episodic memory", { memory_type: "episodic" }, NONE],
-    ["a profile memory", { memory_type: "profile" }, "It is searchable there as soon as the copy is made"],
+    ["a profile memory", { memory_type: "profile" }, "Agents can search for the copy immediately."],
   ])("says what search returns the copy of %s", async (_, over, said) => {
     vi.mocked(api.getMemory).mockResolvedValue({ ...LIVE, ...over });
     useStore.setState({

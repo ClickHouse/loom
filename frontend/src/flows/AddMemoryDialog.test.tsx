@@ -12,6 +12,8 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   setMemory: vi.fn(),
   getMemory: vi.fn(),
+  getMemoryById: vi.fn(),
+  getNamespace: vi.fn(async () => ({ writer_proposals: "off" })),
 }));
 vi.mock("../lib/tagVocabulary", () => ({ sharedTagVocabulary: vi.fn(async () => []) }));
 vi.mock("../lib/errorWords", async (importOriginal) => ({
@@ -24,7 +26,15 @@ vi.mock("../components/Toast", async (importOriginal) => ({
   toastWithId: vi.fn(),
   toastErrorLine: vi.fn(),
 }));
-import { getMemory, setMemory, type MemoryDetail } from "../api";
+import {
+  getMemory,
+  getMemoryById,
+  getNamespace,
+  setMemory,
+  type MemoryById,
+  type MemoryDetail,
+  type NamespaceInfo,
+} from "../api";
 import { toast, toastErrorLine, toastWithId } from "../components/Toast";
 import { toastCommitted } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
@@ -33,12 +43,12 @@ import { AddMemoryDialog } from "./AddMemoryDialog";
 
 const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
 
-async function mount({ isPrivate = false, namespace = identity.namespace } = {}) {
+async function mount({ isPrivate = false, namespace = identity.namespace, key = "coffee_pref" } = {}) {
   const onAdded = vi.fn();
   const onOpenChange = vi.fn();
   render(<AddMemoryDialog open onOpenChange={onOpenChange} identity={{ ...identity, namespace }} onAdded={onAdded} />);
   const user = userEvent.setup();
-  await user.type(screen.getByLabelText("Key (lower_snake_case)"), "coffee_pref");
+  await user.type(screen.getByLabelText("Key"), key);
   await user.type(screen.getByLabelText("Value"), "oat milk");
   if (isPrivate) await user.click(screen.getByRole("switch", { name: "Private" }));
   await user.click(screen.getByRole("button", { name: "Add memory" }));
@@ -53,7 +63,44 @@ describe("AddMemoryDialog", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
-    useStore.setState({ whoami: null, inspectedMemoryKey: null });
+    useStore.setState({
+      whoami: null,
+      identity: null,
+      inspectedMemoryKey: null,
+      inspectedOwner: null,
+      inspectedScope: null,
+      inspectedAgent: "",
+    });
+  });
+
+  it.each([false, true])(
+    "shows the active rule before sending and lets an exempt admin ask for review (%j)",
+    async (exempt) => {
+      vi.mocked(getNamespace).mockResolvedValueOnce({
+        writer_proposals: "required",
+        writer_proposals_exempt: exempt,
+      } as NamespaceInfo);
+      vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "proposed" });
+      render(<AddMemoryDialog open onOpenChange={vi.fn()} identity={identity} onAdded={vi.fn()} />);
+      const user = userEvent.setup();
+      await user.type(screen.getByLabelText("Key"), "billing/howto/retry");
+      await user.type(screen.getByLabelText("Value"), "Check the confirmation.");
+      if (exempt) {
+        expect(screen.getByRole("button", { name: "Add memory" })).toBeEnabled();
+        await user.click(screen.getByRole("switch", { name: "Request review" }));
+      } else expect(screen.queryByRole("switch", { name: "Request review" })).toBeNull();
+      expect(screen.getByText(/Teammates can read it during review/)).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "Submit proposal" }));
+      expect(vi.mocked(setMemory).mock.calls[0][3]).toMatchObject({ proposed: true, private: false });
+    },
+  );
+
+  it("never asks for review on a personal save", async () => {
+    signedIn(AVAILABLE);
+    vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });
+    await mount({ namespace: "personal-alex" });
+    expect(screen.queryByRole("switch", { name: "Request review" })).toBeNull();
+    expect(vi.mocked(setMemory).mock.calls[0][3]).not.toHaveProperty("proposed");
   });
 
   it("links a writer to the proposal that is waiting for an admin", async () => {
@@ -73,6 +120,71 @@ describe("AddMemoryDialog", () => {
       navigate.mockRestore();
     }
   });
+
+  it("submits the full path and keeps a disputed proposal in Proposals", async () => {
+    vi.mocked(setMemory).mockResolvedValue({
+      version: 1,
+      pinned: false,
+      status: "proposed",
+      conflict_verdict: "conflict",
+    });
+    await mount({ key: "billing/howto/check-retries" });
+    expect(vi.mocked(setMemory).mock.calls[0][1]).toBe("billing/howto/check-retries");
+    const [message, , opts] = vi.mocked(toast).mock.calls[0];
+    expect(message).toMatch(/admin must accept.*may disagree/);
+    expect(opts?.action?.label).toBe("Open proposals");
+  });
+
+  it.each([
+    { status: "", conflict_verdict: "merge", id: "m1", label: "Open existing memory", text: /No new copy or proposal/ },
+    {
+      status: "duplicate",
+      conflict_verdict: "duplicate",
+      id: "m2",
+      label: "Open original",
+      text: /possible duplicate/,
+    },
+    {
+      status: "conflicted",
+      conflict_verdict: "conflict",
+      id: "m1",
+      label: "Open memory",
+      text: /may disagree with another memory.*Conflicts/,
+    },
+  ])(
+    "opens the memory the $conflict_verdict receipt names by ID",
+    async ({ status, conflict_verdict, id, label, text }) => {
+      useStore.setState({ identity });
+      vi.mocked(setMemory).mockResolvedValue({
+        version: 1,
+        pinned: false,
+        memory_id: "m1",
+        status,
+        conflict_verdict,
+        duplicate_of: status === "duplicate" ? "m2" : "",
+      });
+      vi.mocked(getMemoryById).mockResolvedValue({
+        found: true,
+        namespace: "team",
+        agent: "owner",
+        user_id: "u",
+        session_id: "s",
+        memory_key: "customer/decision/drink",
+        memory_id: id,
+      } as MemoryById);
+      await mount();
+      const [message, , options] = vi.mocked(toast).mock.calls[0];
+      expect(message).toMatch(text);
+      expect(options?.action?.label).toBe(label);
+      await options?.action?.run();
+      expect(getMemoryById).toHaveBeenCalledWith(identity.org, id, { omit_high_value: true });
+      const state = useStore.getState();
+      expect(state.inspectedMemoryKey).toBe("customer/decision/drink");
+      expect(state.inspectedAgent).toBe("owner");
+      expect(state.inspectedOwner).toEqual({ user_id: "u", session_id: "s" });
+      expect(state.inspectedScope).toEqual({ namespace: "team", memoryId: id, exact: true });
+    },
+  );
 
   it("confirms a direct shared save", async () => {
     vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, status: "active" });
@@ -229,7 +341,7 @@ describe("AddMemoryDialog", () => {
       const user = userEvent.setup();
       const type = async (key: string) => {
         await user.click(screen.getByRole("button", { name: "New" }));
-        await user.type(screen.getByLabelText("Key (lower_snake_case)"), key);
+        await user.type(screen.getByLabelText("Key"), key);
         await user.type(screen.getByLabelText("Value"), "oat milk");
       };
       await type("coffee_pref");
@@ -238,7 +350,7 @@ describe("AddMemoryDialog", () => {
       await user.click(screen.getByRole("button", { name: "Cancel" }));
       await type("tea_pref");
       await act(async () => land());
-      expect(screen.getByLabelText("Key (lower_snake_case)")).toHaveValue("tea_pref");
+      expect(screen.getByLabelText("Key")).toHaveValue("tea_pref");
       expect(screen.getByRole("button", { name: "Add memory" })).toBeEnabled();
       expect(screen.queryByRole("alert")).toBeNull();
     };
@@ -292,7 +404,7 @@ describe("AddMemoryDialog", () => {
     render(<AddMemoryDialog open onOpenChange={() => {}} identity={identity} onAdded={() => {}} />);
     const user = userEvent.setup();
     const button = screen.getByRole("switch", { name: "Private" });
-    await user.type(screen.getByLabelText("Key (lower_snake_case)"), "coffee_pref");
+    await user.type(screen.getByLabelText("Key"), "coffee_pref");
     await user.type(screen.getByLabelText("Value"), "oat milk");
     await user.click(button);
     act(() => signedIn({ available: false, why: "no_reach", fix: "Create a token." }));
@@ -323,6 +435,8 @@ describe("AddMemoryDialog", () => {
     signedIn(AVAILABLE);
     rerender(<AddMemoryDialog open onOpenChange={() => {}} identity={identity} onAdded={() => {}} />);
     expect(line()).not.toBeChecked();
-    expect(line()).toHaveAccessibleDescription("Your team cannot read it. Your organisation's admins can.");
+    expect(line()).toHaveAccessibleDescription(
+      "With Private on, your team cannot read the note. Your organisation's admins can.",
+    );
   });
 });

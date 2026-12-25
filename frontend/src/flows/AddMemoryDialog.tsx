@@ -4,6 +4,8 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import { memoryKeyError } from "./memoryKeyError";
+import { useSharedWriteRule } from "./useSharedWriteRule";
 import { getMemory, setMemory, type Identity } from "../api";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { DASHBOARD_AGENT } from "../lib/format";
@@ -12,10 +14,11 @@ import { ApiError, isPublicationPending } from "../lib/errors";
 import { isOwnPlace } from "../lib/namespace";
 import { privateSwitch } from "../lib/privateNotes";
 import { useStore } from "../lib/state";
-import { toast, toastErrorLine, toastWithId } from "../components/Toast";
+import { toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
+import { confirmMemoryWrite, proposalSent } from "./confirmMemoryWrite";
 import { openProposals } from "./openProposals";
 
 interface Props {
@@ -65,6 +68,11 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
   const [isPrivate, setIsPrivate] = useState(false);
   const whoami = useStore((s) => s.whoami);
   const canBePrivate = privateSwitch(whoami, identity.namespace);
+  const own = isOwnPlace(identity.namespace, whoami?.subject);
+  const rule = useSharedWriteRule(identity.org, open && !own ? identity.namespace : "");
+  const [askForReview, setAskForReview] = useState(false);
+  const shared = !own && !isPrivate;
+  const proposed = shared && (rule === "review" || askForReview);
   const inspect = useStore((s) => s.inspect);
   // Where a note saved as private is when the server did not keep it private.
   const [exposedIn, setExposedIn] = useState<string | null>(null);
@@ -95,6 +103,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
     setTagsInput("");
     setExpiryIdx(0);
     setIsPrivate(false);
+    setAskForReview(false);
     setExposedIn(null);
     setError(null);
     setBusy(false);
@@ -105,16 +114,16 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
     onOpenChange(v);
   };
 
-  const keyError =
-    memoryKey.trim() === ""
-      ? null
-      : !/^[a-z][a-z0-9_]{0,79}$/.test(memoryKey.trim())
-        ? "Must be lower_snake_case, start with a letter, ≤80 chars"
-        : null;
+  const keyError = memoryKeyError(memoryKey);
 
   // A switch that turned unavailable while it was on sends nothing: the note would be the team's.
   const canSubmit =
-    memoryKey.trim() !== "" && value.trim() !== "" && !keyError && !busy && (!isPrivate || canBePrivate.available);
+    memoryKey.trim() !== "" &&
+    value.trim() !== "" &&
+    !keyError &&
+    !busy &&
+    (!isPrivate || canBePrivate.available) &&
+    (!shared || rule !== "checking");
 
   const onSubmit = async () => {
     if (!canSubmit || reason) return;
@@ -151,16 +160,19 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         tags,
         ttlSeconds: EXPIRY_OPTIONS[expiryIdx].ttlSeconds,
         private: isPrivate,
+        ...(proposed && { proposed: true }),
       });
       if (isPrivate && saved.private !== true) return showExposed(saved.namespace);
       // The answer says who reads the note: two sentences or three, with the time to read them.
       if (isPrivate) toastWithId([saved.next, saved.recorded_conversation_note].filter(Boolean).join(" "), "ok", null);
-      else if (saved.status === "proposed") {
-        const namespace = saved.namespace || identity.namespace;
-        toast(`Proposal sent to ${namespace}. An admin must accept it before it appears in team recall.`, "ok", {
-          action: openProposals(namespace, key),
-        });
-      } else toast("Memory added", "ok");
+      else
+        confirmMemoryWrite(
+          identity.org,
+          saved.namespace || identity.namespace,
+          key,
+          saved,
+          proposed ? "propose" : "add",
+        );
     } catch (e) {
       // Added, with only lists and search behind: the dialog closes as after a success, so
       // it is not sent again.
@@ -173,7 +185,9 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         setBusy(false);
         return;
       }
-      if (!isPrivate || isOwnPlace(identity.namespace, whoami?.subject)) toastCommitted(e);
+      if (proposed)
+        toastCommitted(e, proposalSent(identity.namespace), { action: openProposals(identity.namespace, key) });
+      else if (!isPrivate || own) toastCommitted(e);
       else {
         // This error does not say where the note is, and a server a release behind saves it to
         // the team. Another text under the key is another memory, and one of the team's hides
@@ -228,10 +242,10 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
         <div className="space-y-4">
           <TextField
             id="add-memory-key"
-            label="Key (lower_snake_case)"
+            label="Key"
             value={memoryKey}
             onChange={setMemoryKey}
-            placeholder="user_coffee_preference"
+            placeholder="billing/howto/check-retries"
             {...fieldError("add-memory-key-error", keyError)}
             autoFocus
           />
@@ -240,7 +254,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
             label="Value"
             value={value}
             onChange={setValue}
-            placeholder="User takes coffee black, no sugar."
+            placeholder="Check the failed jobs list before retrying an invoice."
             rows={4}
           />
           <div>
@@ -256,12 +270,33 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
               {withCode(canBePrivate.line)}
             </p>
           </div>
+          {shared && (
+            <div>
+              {rule !== "review" && rule !== "checking" && (
+                <Switch
+                  label="Request review"
+                  checked={askForReview}
+                  onCheckedChange={(on) => setAskForReview(on === true)}
+                  aria-describedby="add-memory-review-help"
+                />
+              )}
+              <p id="add-memory-review-help" className="mt-1 mb-0 text-xs text-text-muted" aria-live="polite">
+                {rule === "checking"
+                  ? "Checking review settings…"
+                  : proposed
+                    ? `An admin of ${identity.namespace} must accept this proposal before agents recall it. Teammates can read it during review.`
+                    : rule === "direct"
+                      ? `Adds this memory to ${identity.namespace} without waiting for review.`
+                      : "The review settings are unavailable. This namespace may require admin approval."}
+              </p>
+            </div>
+          )}
           <TextField
             id="add-memory-tags"
             label="Tags (comma-separated, optional)"
             value={tagsInput}
             onChange={setTagsInput}
-            placeholder="preference, beverage"
+            placeholder="billing, invoices"
             list="loom-existing-tags"
           />
           {existingTags.length > 0 && (
@@ -290,7 +325,7 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
             Cancel
           </Button>
           <Button type="primary" htmlType="submit" disabled={!canSubmit} loading={busy}>
-            Add memory
+            {proposed ? "Submit proposal" : "Add memory"}
           </Button>
         </ModalFooter>
       </form>

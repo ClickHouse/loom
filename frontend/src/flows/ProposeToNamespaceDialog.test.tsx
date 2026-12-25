@@ -21,10 +21,11 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getNamespace: vi.fn(async () => ({ classification: "standard" })),
+    getMemoryById: vi.fn(),
     proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })),
   };
 });
-import { getNamespace, proposeMemoryTo } from "../api";
+import { getMemoryById, getNamespace, proposeMemoryTo, type MemoryById } from "../api";
 import { toast, toastWithId } from "../components/Toast";
 
 const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
@@ -78,7 +79,15 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  useStore.setState({
+    whoami: null,
+    myNamespaces: null,
+    identity: null,
+    inspectedMemoryKey: null,
+    inspectedScope: null,
+    inspectedAgent: "",
+    inspectedOwner: null,
+  });
 });
 
 describe("ProposeToNamespaceDialog", () => {
@@ -107,7 +116,7 @@ describe("ProposeToNamespaceDialog", () => {
     open();
     const dialog = screen.getByRole("dialog", { name: "Propose to namespace" });
     expect(dialog).toHaveTextContent(
-      "An administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, it is served to no agent there.",
+      "An admin decides in its Review queue. Teammates can read it during review. Agents recall it only after approval.",
     );
     expect(screen.getByRole("button", { name: "Propose memory" })).toBeDisabled();
     expect(await axeViolations(dialog)).toEqual([]);
@@ -121,7 +130,7 @@ describe("ProposeToNamespaceDialog", () => {
     expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
-      "Proposed to ops: it waits for an administrator of ops to accept it, and is not served until then.",
+      "Proposal sent to ops. An admin must accept it before it appears in team recall.",
       "ok",
       "Open proposals",
     ]);
@@ -150,15 +159,47 @@ describe("ProposeToNamespaceDialog", () => {
     await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", null, "ops", "deploy/freeze", ROW));
   });
 
-  // A namespace that already holds the fact absorbs the write: no proposal waits.
-  it.each(["duplicate", ""])("says when the namespace already holds the memory (status %j)", async (status) => {
-    vi.mocked(proposeMemoryTo).mockResolvedValueOnce({ version: 1, status });
+  it("opens a restatement in the destination under its real key and writer", async () => {
+    vi.mocked(proposeMemoryTo).mockResolvedValueOnce({
+      version: 1,
+      status: "",
+      conflict_verdict: "merge",
+      memory_id: "m3",
+    });
+    vi.mocked(getMemoryById).mockResolvedValueOnce({
+      found: true,
+      namespace: "ops",
+      agent: "other",
+      memory_key: "deploy/constraint/freeze",
+      memory_id: "m3",
+      user_id: "-",
+      session_id: "-",
+    } as MemoryById);
     open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
-    await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith("ops already holds this memory: nothing waits for review.", "info"),
-    );
+    const [said, , opts] = vi.mocked(toast).mock.calls[0];
+    expect(said).toMatch(/ops already has.*No new copy or proposal/);
+    await opts?.action?.run();
+    const state = useStore.getState();
+    expect(state.inspectedMemoryKey).toBe("deploy/constraint/freeze");
+    expect(state.inspectedScope).toEqual({ namespace: "ops", exact: true, memoryId: "m3" });
+  });
+
+  it("never opens a namesake if the original is gone", async () => {
+    vi.mocked(proposeMemoryTo).mockResolvedValueOnce({
+      version: 1,
+      status: "",
+      conflict_verdict: "merge",
+      memory_id: "m3",
+    });
+    vi.mocked(getMemoryById).mockResolvedValueOnce({ found: false } as MemoryById);
+    open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    await vi.mocked(toast).mock.calls[0][2]?.action?.run();
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(toast).toHaveBeenLastCalledWith(expect.stringContaining("no longer available"), "info");
   });
 
   it("says a proposal committed while only the lists lag, with the same way to it", async () => {
@@ -169,7 +210,7 @@ describe("ProposeToNamespaceDialog", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     const [said, kind, , opts] = vi.mocked(toastWithId).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
-      "Proposed to ops: it waits for an administrator of ops to accept it, and is not served until then.",
+      "Proposal sent to ops. An admin must accept it before it appears in team recall.",
       "info",
       "Open proposals",
     ]);

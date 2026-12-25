@@ -15,8 +15,8 @@ import { ApiError, isPublicationPending } from "../lib/errors";
 import { isCollectionName } from "../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
-import { toast } from "../components/Toast";
 import { openProposals } from "./openProposals";
+import { confirmMemoryWrite, proposalSent } from "./confirmMemoryWrite";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert } from "../components/ui";
 
@@ -25,6 +25,7 @@ interface Props {
   /** Where the memory is read: its org and namespace. */
   source: Identity;
   memoryKey: string;
+  destination?: string;
   /** The row as the drawer read it: its value and fields go into the proposal. */
   row: MemoryDetail;
 }
@@ -50,9 +51,6 @@ export function memoryTargets(
   });
 }
 
-const waits = (namespace: string) =>
-  `Proposed to ${namespace}: it waits for an administrator of ${namespace} to accept it, and is not served until then.`;
-
 /** A refusal of the key in the dialog's words, since the server's words name request fields
  *  and ops. `PRECONDITION_FAILED` answers the `absent` the proposal sends: the key's
  *  namespace-wide row there is not deleted, and the accepted ones answered `KEY_HOLDS_FACT`
@@ -73,11 +71,12 @@ function refusalLine(e: unknown, namespace: string, key: string): string {
   return humanizeError(e);
 }
 
-export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Props) {
+export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row, destination = "" }: Props) {
   const whoami = useStore((s) => s.whoami);
   const { rows, loading } = useNamespaceRoleRead(source.namespace);
   const targets = rows ? memoryTargets(rows, whoami, source.namespace) : [];
-  const [target, setTarget] = useState("");
+  const [selected, setTarget] = useState(destination);
+  const target = targets.some((t) => t.namespace === selected) ? selected : "";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -91,9 +90,7 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
       const from = await getNamespace(source).catch(() => null);
       const named = from?.classification === "standard" ? source.namespace : null;
       const r = await proposeMemoryTo(source.org, named, target, memoryKey, row);
-      // A namespace that already holds the fact absorbs the write as a restatement.
-      if (r.status === "proposed") toast(waits(target), "ok", { action: openProposals(target, memoryKey) });
-      else toast(`${target} already holds this memory: nothing waits for review.`, "info");
+      confirmMemoryWrite(source.org, target, memoryKey, r, "propose");
     } catch (e) {
       // Stored, with only the lists behind: the dialog closes as after a success.
       if (!isPublicationPending(e)) {
@@ -101,7 +98,7 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
         setBusy(false);
         return;
       }
-      toastCommitted(e, waits(target), { action: openProposals(target, memoryKey) });
+      toastCommitted(e, proposalSent(target), { action: openProposals(target, memoryKey) });
     }
     onClose();
   };
@@ -123,8 +120,8 @@ export function ProposeToNamespaceDialog({ onClose, source, memoryKey, row }: Pr
           <p className="text-sm text-text-muted leading-relaxed">
             Proposes <span className="font-mono text-text">{memoryKey}</span> from{" "}
             <span className="font-mono text-text">{source.namespace}</span> to another namespace, under the same key. An
-            administrator of that namespace accepts or rejects it in its Review queue; until it is accepted, it is
-            served to no agent there. The original stays where it is.
+            admin decides in its Review queue. Teammates can read it during review. Agents recall it only after
+            approval. The original stays here.
           </p>
           <Select
             id="propose-target-namespace"

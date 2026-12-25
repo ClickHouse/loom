@@ -154,6 +154,7 @@ const guide = (revision: number): NamespaceGuide => ({
 const auditNamespace = vi.fn(async () => AUDIT);
 const tuneNamespace = vi.fn(async () => TUNE);
 const getNamespaceGuide = vi.fn(async () => guide(2));
+const getNamespace = vi.fn(async () => ({ writer_proposals: "off", writer_proposals_exempt: false }));
 vi.mock("../../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../api")>();
   return {
@@ -167,6 +168,7 @@ vi.mock("../../../api", async (importOriginal) => {
       throw new ApiError({ status: 404, code: "UNKNOWN_OP" });
     },
     tuneNamespace: () => tuneNamespace(),
+    getNamespace: () => getNamespace(),
     getNamespaceGuide: () => getNamespaceGuide(),
   };
 });
@@ -919,6 +921,14 @@ describe("the tune card's actions", () => {
     await userEvent.click(apply);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(applyTune()).toEqual([]);
+  });
+
+  it("keeps the guide read-only when the writer needs admin review", async () => {
+    getNamespace.mockResolvedValueOnce({ writer_proposals: "required", writer_proposals_exempt: false });
+    const review = await openTune();
+    await userEvent.click(within(review).getByRole("button", { name: "Review in the guide editor" }));
+    expect(await screen.findByText("guide at 2")).toBeVisible();
+    expect(screen.queryByLabelText("Guide (Markdown)")).toBeNull();
   });
 
   it("opens a guide draft in the guide editor, on the conflict view when the guide moved since the read", async () => {

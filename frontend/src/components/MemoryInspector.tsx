@@ -498,7 +498,12 @@ export function MemoryInspector({
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
   // A proposal of the memory to another namespace, made in a dialog over the drawer. It holds
   // the row and the key it was opened on, as the stewardship dialog holds its row.
-  const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
+  const [proposing, setProposing] = useState<{
+    source: Identity;
+    key: string;
+    row: MemoryDetail;
+    destination?: string;
+  } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -3032,6 +3037,10 @@ export function MemoryInspector({
           <CopyToNamespaceDialog
             open={copyOpen}
             onOpenChange={setCopyOpen}
+            onPropose={(destination) => {
+              if (detail?.found && !detail.private)
+                setProposing({ source: identity, key: memoryKey, row: detail, destination });
+            }}
             source={identity}
             memoryKey={memoryKey}
             // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
@@ -3043,6 +3052,7 @@ export function MemoryInspector({
               source={proposing.source}
               memoryKey={proposing.key}
               row={proposing.row}
+              destination={proposing.destination}
             />
           )}
           {stewardOf && (
