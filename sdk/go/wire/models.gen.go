@@ -6735,6 +6735,16 @@ type DecisionPartOut struct {
 	ChangedBy         *string          `json:"changed_by,omitempty"`
 }
 
+// DecisionPeopleOut is a model used by Loom operations.
+type DecisionPeopleOut struct {
+	DecisionMaker      *string          `json:"decision_maker,omitempty"`
+	DecisionMakerBasis Optional[string] `json:"decision_maker_basis,omitempty"`
+	Owner              *string          `json:"owner,omitempty"`
+	OwnerBasis         Optional[string] `json:"owner_basis,omitempty"`
+	Due                Optional[string] `json:"due,omitempty"`
+	DueBasis           Optional[string] `json:"due_basis,omitempty"`
+}
+
 // DecisionPrBlockInput is the request to decision.pr_block.
 type DecisionPrBlockInput struct {
 	Audience        Optional[string] `json:"audience,omitempty"`
@@ -6835,6 +6845,9 @@ type DecisionRecordInput struct {
 	Confidence       *float64           `json:"confidence,omitempty"`
 	Stage            *string            `json:"stage,omitempty"`
 	DecisionMaker    *string            `json:"decision_maker,omitempty"`
+	Owner            *string            `json:"owner,omitempty"`
+	Due              Optional[string]   `json:"due,omitempty"`
+	Evidence         *[]EvidenceRef     `json:"evidence,omitempty"`
 	CausedBy         *[]string          `json:"caused_by,omitempty"`
 	InfluencedBy     *[]string          `json:"influenced_by,omitempty"`
 	DependsOn        *[]string          `json:"depends_on,omitempty"`
@@ -6869,6 +6882,7 @@ type DecisionRecordOutput struct {
 	SupersedesSkipped     *[]SupersedeSkipped   `json:"supersedes_skipped,omitempty"`
 	RestingDocuments      *[]RestingDocumentOut `json:"resting_documents,omitempty"`
 	RestingDocumentsTotal *int64                `json:"resting_documents_total,omitempty"`
+	People                *DecisionPeopleOut    `json:"people,omitempty"`
 	Next                  *string               `json:"next,omitempty"`
 }
 
@@ -6942,32 +6956,37 @@ type DecisionReviewQueueOutput struct {
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
-	Origin          *string            `json:"origin,omitempty"`
-	Confirmation    *Confirmation      `json:"confirmation,omitempty"`
-	CheckFlags      *[]CheckFlagOut    `json:"check_flags,omitempty"`
-	MemoryKey       string             `json:"memory_key"`
-	Namespace       *string            `json:"namespace,omitempty"`
-	MemoryID        *string            `json:"memory_id,omitempty"`
-	ContentSHA256   *string            `json:"content_sha256,omitempty"`
-	Version         *int64             `json:"version,omitempty"`
-	Quote           Optional[QuoteOut] `json:"quote,omitempty"`
-	Category        *string            `json:"category,omitempty"`
-	Scenario        *string            `json:"scenario,omitempty"`
-	Reasoning       *string            `json:"reasoning,omitempty"`
-	Outcome         *string            `json:"outcome,omitempty"`
-	Alternatives    *[]string          `json:"alternatives,omitempty"`
-	Confidence      Optional[float64]  `json:"confidence,omitempty"`
-	DecisionMaker   *string            `json:"decision_maker,omitempty"`
-	RunID           *string            `json:"run_id,omitempty"`
-	RealizedOutcome *string            `json:"realized_outcome,omitempty"`
-	Success         Optional[bool]     `json:"success,omitempty"`
-	MadeAt          *string            `json:"made_at,omitempty"`
-	Stage           *string            `json:"stage,omitempty"`
-	Similarity      *float64           `json:"similarity,omitempty"`
-	AnsweredVia     *string            `json:"answered_via,omitempty"`
-	AddressedTo     *string            `json:"addressed_to,omitempty"`
-	QuestionID      *string            `json:"question_id,omitempty"`
-	RecordID        *string            `json:"record_id,omitempty"`
+	DecisionMaker      *string            `json:"decision_maker,omitempty"`
+	DecisionMakerBasis Optional[string]   `json:"decision_maker_basis,omitempty"`
+	Owner              *string            `json:"owner,omitempty"`
+	OwnerBasis         Optional[string]   `json:"owner_basis,omitempty"`
+	Due                Optional[string]   `json:"due,omitempty"`
+	DueBasis           Optional[string]   `json:"due_basis,omitempty"`
+	Origin             *string            `json:"origin,omitempty"`
+	Confirmation       *Confirmation      `json:"confirmation,omitempty"`
+	CheckFlags         *[]CheckFlagOut    `json:"check_flags,omitempty"`
+	MemoryKey          string             `json:"memory_key"`
+	Namespace          *string            `json:"namespace,omitempty"`
+	MemoryID           *string            `json:"memory_id,omitempty"`
+	ContentSHA256      *string            `json:"content_sha256,omitempty"`
+	Version            *int64             `json:"version,omitempty"`
+	Quote              Optional[QuoteOut] `json:"quote,omitempty"`
+	Category           *string            `json:"category,omitempty"`
+	Scenario           *string            `json:"scenario,omitempty"`
+	Reasoning          *string            `json:"reasoning,omitempty"`
+	Outcome            *string            `json:"outcome,omitempty"`
+	Alternatives       *[]string          `json:"alternatives,omitempty"`
+	Confidence         Optional[float64]  `json:"confidence,omitempty"`
+	RunID              *string            `json:"run_id,omitempty"`
+	RealizedOutcome    *string            `json:"realized_outcome,omitempty"`
+	Success            Optional[bool]     `json:"success,omitempty"`
+	MadeAt             *string            `json:"made_at,omitempty"`
+	Stage              *string            `json:"stage,omitempty"`
+	Similarity         *float64           `json:"similarity,omitempty"`
+	AnsweredVia        *string            `json:"answered_via,omitempty"`
+	AddressedTo        *string            `json:"addressed_to,omitempty"`
+	QuestionID         *string            `json:"question_id,omitempty"`
+	RecordID           *string            `json:"record_id,omitempty"`
 }
 
 // DecisionStage is a model used by Loom operations.
@@ -7936,6 +7955,14 @@ type EvidenceEdge struct {
 	Confidence  *float64 `json:"confidence,omitempty"`
 	Explanation *string  `json:"explanation,omitempty"`
 	CreatedAt   *string  `json:"created_at,omitempty"`
+}
+
+// EvidenceRef is a model used by Loom operations.
+type EvidenceRef struct {
+	Namespace *string         `json:"namespace,omitempty"`
+	SourceURI string          `json:"source_uri"`
+	Turn      Optional[int64] `json:"turn,omitempty"`
+	OffsetMs  Optional[int64] `json:"offset_ms,omitempty"`
 }
 
 // ExampleResult is a model used by Loom operations.
@@ -20883,28 +20910,34 @@ type QueueQuote struct {
 
 // QueueRow is a model used by Loom operations.
 type QueueRow struct {
-	Origin            *string               `json:"origin,omitempty"`
-	Confirmation      *Confirmation         `json:"confirmation,omitempty"`
-	CheckFlags        *[]CheckFlagOut       `json:"check_flags,omitempty"`
-	MemoryID          string                `json:"memory_id"`
-	Namespace         string                `json:"namespace"`
-	MemoryKey         string                `json:"memory_key"`
-	Sensitivity       *string               `json:"sensitivity,omitempty"`
-	ContentSHA256     string                `json:"content_sha256"`
-	Version           int64                 `json:"version"`
-	Outcome           string                `json:"outcome"`
-	Category          string                `json:"category"`
-	Scenario          string                `json:"scenario"`
-	Item              QueueItem             `json:"item"`
-	Quote             Optional[QueueQuote]  `json:"quote,omitempty"`
-	MoreQuotesCount   *int64                `json:"more_quotes_count,omitempty"`
-	MoreQuotes        *[]QuoteOut           `json:"more_quotes,omitempty"`
-	ReviewActions     *[]string             `json:"review_actions,omitempty"`
-	ReviewRefusals    *map[string]string    `json:"review_refusals,omitempty"`
-	ReviewRefusalText *map[string]string    `json:"review_refusal_text,omitempty"`
-	CallerParticipant *bool                 `json:"caller_participant,omitempty"`
-	CallerReview      *string               `json:"caller_review,omitempty"`
-	UseGuidance       Optional[UseGuidance] `json:"use_guidance,omitempty"`
+	DecisionMaker      *string               `json:"decision_maker,omitempty"`
+	DecisionMakerBasis Optional[string]      `json:"decision_maker_basis,omitempty"`
+	Owner              *string               `json:"owner,omitempty"`
+	OwnerBasis         Optional[string]      `json:"owner_basis,omitempty"`
+	Due                Optional[string]      `json:"due,omitempty"`
+	DueBasis           Optional[string]      `json:"due_basis,omitempty"`
+	Origin             *string               `json:"origin,omitempty"`
+	Confirmation       *Confirmation         `json:"confirmation,omitempty"`
+	CheckFlags         *[]CheckFlagOut       `json:"check_flags,omitempty"`
+	MemoryID           string                `json:"memory_id"`
+	Namespace          string                `json:"namespace"`
+	MemoryKey          string                `json:"memory_key"`
+	Sensitivity        *string               `json:"sensitivity,omitempty"`
+	ContentSHA256      string                `json:"content_sha256"`
+	Version            int64                 `json:"version"`
+	Outcome            string                `json:"outcome"`
+	Category           string                `json:"category"`
+	Scenario           string                `json:"scenario"`
+	Item               QueueItem             `json:"item"`
+	Quote              Optional[QueueQuote]  `json:"quote,omitempty"`
+	MoreQuotesCount    *int64                `json:"more_quotes_count,omitempty"`
+	MoreQuotes         *[]QuoteOut           `json:"more_quotes,omitempty"`
+	ReviewActions      *[]string             `json:"review_actions,omitempty"`
+	ReviewRefusals     *map[string]string    `json:"review_refusals,omitempty"`
+	ReviewRefusalText  *map[string]string    `json:"review_refusal_text,omitempty"`
+	CallerParticipant  *bool                 `json:"caller_participant,omitempty"`
+	CallerReview       *string               `json:"caller_review,omitempty"`
+	UseGuidance        Optional[UseGuidance] `json:"use_guidance,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.

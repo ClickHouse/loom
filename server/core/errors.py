@@ -1633,7 +1633,8 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a
     `knowledge.ingest` of an audio or video upload, a live source's add, rotate
-    or remove while a live replica lacks the live source tables, and a person erasure
+    or remove while a live replica lacks the live source tables, a `decision.record` that
+    sends `owner`, `due` or `evidence`, and a person erasure
     (`erasure.request`, scope `speaker`) whose preview record holds a derived document,
     memory or shadow row; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
