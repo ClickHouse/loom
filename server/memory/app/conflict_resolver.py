@@ -18,7 +18,6 @@ import httpx
 
 import server.memory.store as memory_repo
 from server.core import shielded
-from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ModelCallRefused, PreconditionFailedError, ProviderUnavailableError
 from server.core.leases import LeaseUnavailable
 from server.core.naming import is_anonymous_user, same_session
@@ -32,6 +31,7 @@ from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import conflict_peer
 from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.sensitivity import reads_high, value_reads_high
+from server.memory.domain.temporal_sql import past_end
 from server.memory.domain.trust import subject_of
 from server.memory.store import conflict_resolver as queue
 from server.memory.store import protection_gate
@@ -187,17 +187,11 @@ async def _head(org: str, namespace: str, memory_id: str) -> Any:
 
 def _live(row: Any) -> bool:
     """Whether a row is live: not retired or deleted, not expired, its fact not ended."""
-    now = naive_utc_now()
-
-    def ended(t: Any) -> bool:
-        return t is not None and to_naive_utc(t) <= now
-
     return (
         row is not None
         and str(row.status) in _LIVE
         and row.tombstoned_at is None
-        and not ended(row.expires_at)
-        and not ended(row.valid_to)
+        and not past_end(row.expires_at, row.valid_to)
     )
 
 

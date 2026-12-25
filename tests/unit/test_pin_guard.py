@@ -532,6 +532,7 @@ def _rows() -> list[dict[str, Any]]:
         {"agent": "a7", "memory_id": 7, "version": 9, "expires_at": now - timedelta(days=1)},
         {"agent": "a8", "memory_id": 8, "version": 9, "tombstoned_at": now, **shared},
         {"agent": "a9", "memory_id": 9, "version": 9, "memory_key": "another", **shared},
+        {"agent": "ended", "memory_id": 10, "version": 9, "valid_to": now - timedelta(days=1)},
     ]
     return [
         build_first_version_row(
@@ -596,6 +597,10 @@ async def test_other_scope_key_passes(store: Any, monkeypatch: pytest.MonkeyPatc
     own = _WRITER.model_copy(update={"agent": "first", "session_id": "-", "user_id": "-"})
     (holder,) = (await pinned_key_holders(store, own, [_KEY], ["everywhere"])).values()
     assert holder.own and holder.content_sha256 == sha256_value("first")
+    # A row past its `valid_to` holds the key for its own writer alone.
+    ended = _WRITER.model_copy(update={"agent": "ended", "session_id": "s-1"})
+    (holder,) = (await pinned_key_holders(store, ended, [_KEY], ["everywhere"])).values()
+    assert holder.own and holder.content_sha256 == sha256_value("ended")
     # What an agent's pinned text may not stand beside: another's row, never the writer's.
     held = await pinned_key_holders(store, own, [_KEY], ["everywhere"], others=True)
     assert held == {}

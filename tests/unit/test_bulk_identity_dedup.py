@@ -327,6 +327,7 @@ def _version_row(
     memory_id: str = "",
     memory_type: str = "semantic",
     removed: str = "",
+    ends: tuple[str, str] = ("NULL", "NULL"),
 ) -> str:
     quoted = value.replace("'", "\\'")
     tombstoned_at = "now()" if tombstoned else "NULL"
@@ -335,10 +336,10 @@ def _version_row(
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, memory_id, value, content_sha256, status, tombstoned_at, version, "
-        "reach_removed) "
+        "reach_removed, expires_at, valid_to) "
         f"VALUES ('test', 'personal', 'cursor', 'u', '{session}', '{key}', '{memory_type}', "
         f"{mid}, '{quoted}', '{sha256_value(value)}', '{status}', {tombstoned_at}, {version}, "
-        f"{reach_removed})"
+        f"{reach_removed}, {ends[0]}, {ends[1]})"
     )
 
 
@@ -391,15 +392,21 @@ async def test_a_key_whose_current_value_holds_the_bytes_is_the_keeper() -> None
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_a_key_deleted_or_retired_since_is_not_a_keeper() -> None:
-    """A key whose newest version is a tombstone or no longer live is not the fact,
-    though its newest version still carries the bytes."""
+async def test_a_key_deleted_retired_or_ended_since_is_not_a_keeper() -> None:
+    """A key whose newest version is a tombstone, no longer live or past its end is not the
+    fact, though its newest version still carries the bytes; one whose end was lifted is."""
+    past = "now() - 60"
     ch = _versions_ch(
         _version_row("user_task_branch", VALUE, 1),
         _version_row("user_task_branch", VALUE, 2, tombstoned=True),
         _version_row("user_task_alt", VALUE, 1),
         _version_row("user_task_alt", VALUE, 2, status="superseded"),
-        _version_row("user_task_note", VALUE, 1, session="s-other"),
+        _version_row("user_task_expired", VALUE, 1),
+        _version_row("user_task_expired", VALUE, 2, ends=(past, "NULL")),
+        _version_row("user_task_ended", VALUE, 1),
+        _version_row("user_task_ended", VALUE, 2, ends=("NULL", past)),
+        _version_row("user_task_note", VALUE, 1, session="s-other", ends=("NULL", past)),
+        _version_row("user_task_note", VALUE, 2, session="s-other", ends=("now() + 60", "NULL")),
     )
     got = await _bulk_set_mod._bulk_identity_dupes(ch, _input())
     assert _keeper_keys(got) == ["user_task_note"]

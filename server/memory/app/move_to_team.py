@@ -39,12 +39,7 @@ from server.memory.domain import fact_scope, lock, memory_stage
 from server.memory.domain.conflicts import ConflictResult, WriteConfig, canonical, conflict_date
 from server.memory.domain.expire_reasons import MOVED_TO_TEAM
 from server.memory.domain.labels import refuse_labelled_copy
-from server.memory.domain.temporal_sql import (
-    LIVE_STATUSES,
-    SERVED_STATUSES,
-    VALUE_STATUSES,
-    past_end,
-)
+from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES, VALUE_STATUSES
 from server.memory.domain.webhook_events import EventType, memory_change
 from server.memory.store.conflict_candidates import pinned_key_holders
 from server.memory.store.lifecycle import finish_followups
@@ -372,7 +367,7 @@ async def _judged(
         cfg_task=config,
         op=OP,
         undecided=memory_stage.row_stage(row) == "undecided",
-        ended=past_end(row["expires_at"], row["valid_to"]),
+        ended=False,  # `_note` finds no note past its end
         new_valid_at=conflict_date(row["valid_at"], row["valid_to"]),
     )
     if verdict.verdict == "merge":

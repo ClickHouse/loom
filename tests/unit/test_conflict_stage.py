@@ -292,7 +292,8 @@ async def test_rows_that_dispute_nothing_are_owed_nothing_inside_a_bulk(monkeypa
 
 async def test_a_row_that_disputes_nothing_retires_no_batch_sibling(monkeypatch) -> None:
     # Under newest_wins the later of two templated statements in one batch retires the
-    # earlier, unless the later one is undecided or a distilled event.
+    # earlier, unless the later one is undecided or a distilled event, or the earlier one is
+    # past its end.
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState
 
@@ -301,13 +302,15 @@ async def test_a_row_that_disputes_nothing_retires_no_batch_sibling(monkeypatch)
 
     monkeypatch.setattr(cf, "namespace_conflict_policy", policy)
 
-    def batch(later_tags: list[str], later_trace: str = "") -> _BulkWriteState:
+    def batch(
+        later_tags: list[str], later_trace: str = "", ends: datetime | None = None
+    ) -> _BulkWriteState:
         state = _BulkWriteState()
         common = {"agent": "a", "user_id": "u", "session_id": "s1", "memory_type": "preference"}
         common |= {"status": "active", "version": 1, "source_class": "asserted"}
         state.memory_rows = [
             {**common, "memory_id": "old", "memory_key": "capital_old", "tags": RULE_TAGS}
-            | {"value": "The capital of Soviet Union is Moscow."},
+            | {"value": "The capital of Soviet Union is Moscow.", "valid_to": ends},
             {**common, "memory_id": "new", "memory_key": "capital_new", "tags": later_tags}
             | {"value": "The capital of Soviet Union is Russellville."}
             | {"source_trace": later_trace},
@@ -316,9 +319,68 @@ async def test_a_row_that_disputes_nothing_retires_no_batch_sibling(monkeypatch)
 
     write = NS(org="o", namespace="ns", agent="a")
     assert await bulk_set._bulk_intra_batch_pairs(None, write, batch(RULE_TAGS)) == [("old", "new")]
-    for state in (batch(IDEA_TAGS), batch(RULE_TAGS, "observe.extract:event:a>b")):
+    for state in (
+        batch(IDEA_TAGS),
+        batch(RULE_TAGS, "observe.extract:event:a>b"),
+        batch(RULE_TAGS, ends=datetime(2020, 1, 1)),
+    ):
         assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
         assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+
+
+async def test_a_batchs_check_skips_the_entries_past_their_end(monkeypatch) -> None:
+    """They are clear without a check, so they take no place under its cap, no commit beside
+    them moves a verdict, and a Postgres batch of nothing else waits for no search."""
+    from server.memory.app import bulk_set, pg_admission
+    from server.memory.app.bulk_rows import _BulkWriteState
+
+    checked: list[str] = []
+    caught_up: list[str] = []
+
+    async def check(*, memory_key: str, **_: Any) -> ConflictResult:
+        checked.append(memory_key)
+        return ConflictResult(verdict="conflict", peers=[])
+
+    async def catch_up(org: str, namespace: str, generations: Any, current: int) -> Any:
+        caught_up.append(namespace)
+        return generations
+
+    async def generation(org: str, namespace: str) -> int:
+        return 0
+
+    async def settled(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(cf, "check_on_commit", check)
+    monkeypatch.setattr(bulk_set.pg, "enabled", lambda: True)
+    monkeypatch.setattr(bulk_set.pg_memory, "generation", generation)
+    monkeypatch.setattr(pg_admission, "catch_up", catch_up)
+    monkeypatch.setattr(bulk_set, "_apply_verdicts", settled)
+    over = datetime(2020, 1, 1, tzinfo=UTC)
+    ends = {"ended": {"valid_to": over}, "expired": {"expires_at": over}, "live": {}}
+    common = {"org": "o", "namespace": "n", "session_id": "s", "memory_type": "semantic"}
+    common |= {"tags": [], "embedding": [0.6, 0.8]}
+
+    async def run(*keys: str) -> _BulkWriteState:
+        state = _BulkWriteState()
+        state.memory_rows = [{**common, "memory_key": k, **ends[k]} for k in keys]
+        state.embedding_rows = state.memory_rows
+        state.entry_metas = [
+            (NS(memory_type="semantic", memory_key=k), "v", [], None, None) for k in keys
+        ]
+        state.pending = [(i, "text", "excerpt", "key text") for i in range(len(keys))]
+        state.conflict_check_cap = 1
+        state.floors = {"semantic": (0.8, 0.2)}
+        write = NS(org="o", namespace="n", agent="a", user_id="u", session_id="s")
+        clock = NS(mark=lambda _stage: None)
+        await bulk_set._bulk_verdicts(write, state, [], [[0.6, 0.8]] * len(keys), clock)
+        return state
+
+    await run("ended", "expired")
+    assert (checked, caught_up) == ([], [])
+    state = await run("ended", "expired", "live")
+    assert (checked, caught_up) == (["live"], ["n"])
+    assert [e.memory_key for e in await bulk_set._reach_of(state)] == ["live"]
 
 
 def test_a_row_that_disputes_nothing_retires_no_value_update_neighbour() -> None:

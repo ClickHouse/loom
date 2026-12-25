@@ -10,7 +10,6 @@ from typing import Any, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import query_step_tag, sequential_reads
-from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.label_scope import LabelScope
 from server.core.vectors.index.classes import Method
@@ -18,7 +17,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.protection import HeldBy
 from server.memory.domain.sensitivity import HIGH
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.store import pg_memory
 from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.rows import Identity
@@ -191,7 +190,9 @@ def pinned_peers_sql(row_clause: str = "") -> str:
 
 # `pinned_skip` and the key's ngram index prune under FINAL, as in `pinned_peers_sql`.
 # Sent through `label_scope.fill` with every row of the namespace: the pin of a row the caller's
-# label scope leaves out still guards its key.
+# label scope leaves out still guards its key. A pin past its end, which no search serves,
+# guards it from no other identity, whose row would stand beside it; past its `valid_to` it
+# still does from its own, whose write would replace its text.
 _PINNED_KEY_SQL = f"""
         SELECT toString(memory_id) AS memory_id, memory_key, namespace, user_id, session_id,
                content_sha256, reach_removed, version, sensitivity,
@@ -207,7 +208,7 @@ _PINNED_KEY_SQL = f"""
           AND user_id IN ({{uid:String}}, '-')
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
-          AND (expires_at IS NULL OR expires_at > now())
+          AND (expires_at IS NULL OR expires_at > now()) AND (own OR {CURRENT_ROWS})
           AND scope_id IN {{scope_ids:Array(String)}}
           AND NOT (own AND {{others:Bool}})
         ORDER BY own DESC, {protection.protected_sql()} DESC, version DESC
@@ -292,7 +293,6 @@ async def _pinned_key_heads(
     heads = await pg_memory.live_key_heads(
         writer.org, writer.namespace, list(keys), scope=WHOLE_NAMESPACE, pinned=True
     )
-    now = naive_utc_now()
 
     def own(h: Mapping[str, Any]) -> bool:
         return (h["agent"], h["user_id"], h["session_id"]) == (
@@ -308,6 +308,6 @@ async def _pinned_key_heads(
         and not (others and own(h))
         and h["user_id"] in (writer.user_id, "-")
         and h["status"] in SERVED_STATUSES
-        and (h["expires_at"] is None or h["expires_at"] > now)
+        and not past_end(h["expires_at"], None if own(h) else h["valid_to"])
     ]
     return sorted(held, key=lambda h: (h["own"], protection.is_protected(h), h["version"]))

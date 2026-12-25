@@ -1,7 +1,8 @@
 """A memory past its `valid_to` or its expiry is served by no search, so it stands for no new
 save: the same words, and nearly the same, are stored and found, by memory.set and by
-memory.bulk_set, and a pinned one refuses nothing. A save that is itself past its end disputes
-no live memory: it is stored beside it, and the live one stays as it was."""
+memory.bulk_set, and a pinned one refuses only its own writer's new text for its key. A save
+that is itself past its end, or a revision of a row that is, disputes no live memory: it is
+stored beside it, and the live one stays as it was."""
 
 from __future__ import annotations
 
@@ -125,6 +126,69 @@ async def test_a_pinned_memory_refuses_a_close_save_only_until_its_end(
         SAVED, OTHER, valid_to=ENDED if how == "live" else None, **SEMANTIC
     )
     assert (out["conflict_verdict"], out["status"]) == ("clear", "active")
+
+
+@pytest.mark.parametrize("how", ["live", "ended"])
+async def test_a_pinned_memory_past_its_end_guards_its_key_from_its_own_writer_alone(
+    agent: Any, how: str
+) -> None:
+    """Another session's save of the key stands beside the pinned row; the writer's own would
+    replace its text."""
+    await _store(agent, how, pinned=True)
+    sessions: tuple[str | None, ...] = (None,)
+    if how == "live":
+        sessions = (None, "another")
+    else:
+        out = await agent.memory.set(STORED, OTHER, session_id="another", **SEMANTIC)
+        assert (out["conflict_verdict"], out["status"]) == ("clear", "active")
+    for session in sessions:
+        with pytest.raises(LoomError) as refused:
+            await agent.memory.set(STORED, OTHER, session_id=session, **SEMANTIC)
+        assert refused.value.code == "PINNED_CONFLICT"
+    assert (await agent.memory.get(STORED))["value"] == FACT
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["set", "bulk_set"])
+async def test_under_newest_wins_a_key_retires_no_row_by_or_past_its_end(
+    agent: Any, batch: bool
+) -> None:
+    """Each session's row of one key: the ended one retires no live one, and the next live one
+    retires the live one before it alone."""
+    await agent.namespaces.register(
+        owner_email="itest@loom", conflict_threshold=0.70, default_conflict_policy="newest_wins"
+    )
+
+    async def save(session: str, value: str, end: datetime | None = None) -> None:
+        if batch:
+            entry = {"memory_key": STORED, "value": value, "valid_to": end and end.isoformat()}
+            await agent.memory.bulk_set([entry | SEMANTIC], session_id=session)
+        else:
+            await agent.memory.set(STORED, value, valid_to=end, session_id=session, **SEMANTIC)
+
+    async def status(session: str) -> str:
+        return (await agent.memory.get(STORED, session_id=session))["status"]
+
+    await save("first", "The deploy port is 8081")
+    await save("over", "The deploy port was 8080", ENDED)
+    assert [await status(s) for s in ("first", "over")] == ["active", "active"]
+    await save("last", "The deploy port is 8082")
+    states = [await status(s) for s in ("first", "over", "last")]
+    assert states == ["superseded", "active", "active"]
+
+
+@texts
+async def test_a_revision_of_an_ended_memory_disputes_no_live_memory(
+    agent: Any, value: str
+) -> None:
+    """The revision keeps the row's end, so it says what held until 2020."""
+    await _store(agent, "live")
+    await agent.memory.set(SAVED, "A ticket was needed once", valid_to=ENDED, **SEMANTIC)
+    out = await agent.memory.update(SAVED, value)
+    assert (out["updated"], out["conflict_verdict"]) == (True, "clear")
+    for key, text in ((STORED, FACT), (SAVED, value)):
+        row = await agent.memory.get(key)
+        assert (row["value"], row["status"]) == (text, "active")
+    assert (await agent.conflicts.list())["rows"] == []
 
 
 @texts

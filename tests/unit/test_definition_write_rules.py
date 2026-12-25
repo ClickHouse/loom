@@ -163,7 +163,7 @@ def test_a_bulk_row_judged_alone_never_folds_into_another_row_of_its_bytes(judge
 
     def folded(memory_type: str) -> dict[str, str]:
         state = _BulkWriteState()
-        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type)
+        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type, valid_to=None)
         dup = Keeper("arr_note", "mid-1", ())  # the same bytes under another key
         _bulk_skip_gate(entry, "sha", state, dup)
         return state.identity_duplicates

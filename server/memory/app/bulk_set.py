@@ -135,6 +135,7 @@ from server.memory.store.pg_memory import (
     PeerErased,
     write_recheck,
 )
+from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
@@ -375,8 +376,7 @@ async def _bulk_identity_dupes(
                 SELECT namespace, argMax(content_sha256, version) AS head_sha, session_id,
                        memory_key, toString(argMax(memory_id, version)) AS memory_id,
                        argMax(memory_type, version) AS memory_type,
-                       argMax(tags, version) AS head_tags,
-                       argMax((expires_at, valid_to), version) AS ends/*newest_label*/
+                       argMax(tags, version) AS head_tags/*newest_label*/
                 FROM loom.memory
                 WHERE {identity}
                   AND (session_id, memory_key) IN (
@@ -387,7 +387,7 @@ async def _bulk_identity_dupes(
                 HAVING head_sha IN {{shas:Array(String)}}
                    AND argMax(tombstoned_at IS NULL, version) = 1
                    AND argMax(status, version) IN {{live:Array(String)}}
-                   AND (ends.1 IS NULL OR ends.1 > now()) AND (ends.2 IS NULL OR ends.2 > now())
+                   AND argMax({CURRENT_ROWS}, version) = 1
                    AND /*label*/
                 ORDER BY head_sha, memory_key, session_id
                 SETTINGS select_sequential_consistency = 1
@@ -562,9 +562,8 @@ async def _bulk_verdicts(
     # Conflict surfacing, the same four verdicts memory.set produces. Runs before the insert
     # so a merge or a pinned rejection never lands a row; duplicate / conflicted are stamped
     # on the rows.
-    # A verdict judged alone reads no peer, so a batch of definitions, requirements,
-    # hypotheses or experiments waits for no search.
-    if pg.enabled() and any(not judged_alone(state.memory_rows[i]) for i, *_ in state.pending):
+    # A batch whose every verdict reads no peer waits for no search.
+    if pg.enabled() and any(not _reads_no_peer(state.memory_rows[i]) for i, *_ in state.pending):
         # Read now, not at capture: commits during the ClickHouse lookups since then
         # widen the gap.
         current = await pg_memory.generation(input.org, input.namespace)
@@ -775,6 +774,8 @@ async def _bulk_intra_batch_pairs(
                     and id(rows[j]) in kept
                     # A row that disputes nothing retires no sibling.
                     and not memory_stage.disputes_nothing(rows[j])
+                    # Nor is one past its end retired: what it says held until then.
+                    and not past_end(rows[i].get("expires_at"), rows[i].get("valid_to"))
                     # Nor does a row of another scope key.
                     and fact_scope.one_scope(rows[i], rows[j])
                 ]
@@ -1072,15 +1073,21 @@ async def _commit_batch(
     return committed
 
 
+def _reads_no_peer(row: Mapping[str, Any]) -> bool:
+    """Whether the verdict on a row is clear without a check: it is judged alone (a
+    definition, requirement, hypothesis or experiment), or past its end (`past_end`)."""
+    return judged_alone(row) or past_end(row.get("expires_at"), row.get("valid_to"))
+
+
 async def _reach_of(state: _BulkWriteState) -> list[pg_admission.BatchEntry]:
     """Each embedded entry's (type, key, vector, how far its conflict check reaches,
     scope key), the reach the verdict phase read for its type, else read here; none for
-    a row judged alone, whose verdict reads no peer."""
+    a row whose verdict reads no peer (`_reads_no_peer`)."""
     from server.memory.app.conflicts import resolve_conflict_floor
 
     out = []
     for r in state.embedding_rows:
-        if judged_alone(r):
+        if _reads_no_peer(r):
             continue
         mt = str(r["memory_type"])
         if mt not in state.floors:
@@ -2210,10 +2217,10 @@ async def _bulk_conflict_verdicts(
     cap: int | None = None,
     ns_row: Mapping[str, Any] | None,
 ) -> dict[int, ConflictResult]:
-    """check_on_commit for every searchable entry but one judged alone, which is clear
-    without a check, concurrency-bounded. Keys are indexes into memory_rows; values are
-    ConflictResults. A bulk past the cap (`cap`, else bulk_conflict_check_max_entries)
-    checks the first N entries that are not judged alone and writes the rest
+    """check_on_commit for every searchable entry but one that reads no peer
+    (`_reads_no_peer`), which is clear without a check, concurrency-bounded. Keys are indexes
+    into memory_rows; values are ConflictResults. A bulk past the cap (`cap`, else
+    bulk_conflict_check_max_entries) checks the first N of those entries and writes the rest
     unchecked (the caller counts them); a check that errors counts as clear — the write
     must not fail because the check could not run — except one the model-call switch
     holds (`customer.HOLDS`), which the write answers as its own embeds would."""
@@ -2231,12 +2238,11 @@ async def _bulk_conflict_verdicts(
         return {}  # nothing checked: `unchecked` stays 0 (`apply_bulk_verdicts`)
     sem = asyncio.Semaphore(int(_settings.bulk_conflict_check_concurrency))
     out: dict[int, ConflictResult] = {}
-    # A row judged alone is clear without a check (`check_on_commit`), so it takes no
-    # place under the cap.
+    # A row clear without a check takes no place under the cap.
     pairs = []
     for item, vec in zip(pending, value_vectors, strict=False):
         idx = item[0]
-        if judged_alone(memory_rows[idx]):
+        if _reads_no_peer(memory_rows[idx]):
             out[idx] = ConflictResult(verdict="clear", peers=[])
         else:
             pairs.append((item, vec))
@@ -2284,9 +2290,6 @@ async def _bulk_conflict_verdicts(
                     write_scope=fact_scope.scope_key(tags, input.session_id),
                     write_tags=tags,
                     undecided=memory_stage.row_stage(memory_rows[idx]) == "undecided",
-                    ended=past_end(
-                        memory_rows[idx].get("expires_at"), memory_rows[idx].get("valid_to")
-                    ),
                 )
             except customer.HOLDS:
                 raise  # held, as the batch's own embeds would be: the write answers it

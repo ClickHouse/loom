@@ -151,11 +151,14 @@ async def _revision_supersession(
     follows: list[Follow],
     *,
     person_attested: bool = False,
+    expires_at: datetime | None = None,
+    valid_to: datetime | None = None,
 ) -> None:
     """Same-key supersession for a revision; `policy` None reads it. `tags`: the
     revision's, which with the row's type, its pin and `person_attested` (the row's
     attestation binds the revised text) give its stage (an undecided row retires
-    nothing)."""
+    nothing). `expires_at`, `valid_to`: the revision's ends (one past them retires nothing
+    either)."""
     from server.memory.app.key_supersession import supersede_same_key_rows
 
     batch = [
@@ -169,6 +172,8 @@ async def _revision_supersession(
             "tags": list(tags),
             "pinned": existing.pinned,
             "verification": "human" if person_attested else "",
+            "expires_at": expires_at,
+            "valid_to": valid_to,
         }
     ]
     await supersede_same_key_rows(
@@ -212,6 +217,8 @@ async def _supersede_and_probe(
                 cfg.policy,
                 follows,
                 person_attested=person_attested,
+                expires_at=memory_row["expires_at"],
+                valid_to=memory_row["valid_to"],
             )
         )
     await after_write.await_followups(jobs)

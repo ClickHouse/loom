@@ -194,7 +194,7 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
     assert calls.embedding_rows[0]["status"] == "active"
     assert not calls.marked and not calls.refined
     # Same-key supersession ran with the value-carrying one-row batch, which carries what
-    # the revision's stage is read from.
+    # the revision's stage is read from, and its ends.
     assert calls.superseded == [
         [
             {
@@ -207,6 +207,8 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "tags": [],
                 "pinned": False,
                 "verification": "",
+                "expires_at": None,
+                "valid_to": None,
             }
         ]
     ]
@@ -283,13 +285,18 @@ async def test_a_distilled_event_revision_disputes_nothing(wired, monkeypatch) -
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("days", "ended"), [(-1, True), (1, False)])
-async def test_a_revision_keeps_the_rows_end_in_its_check(wired, days: int, ended: bool) -> None:
+async def test_a_revision_keeps_the_rows_end_in_its_check(
+    wired, probes, days: int, ended: bool
+) -> None:
     """A revision keeps `valid_to`, so one of a row whose validity ended is checked as a
-    version no search serves; one of a row that ends later is judged as any other."""
+    version no search serves and probes no restatement of the text it replaces; one of a row
+    that ends later is judged as any other."""
     end = _NOW + timedelta(days=days)
     _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(valid_to=end))
     await update_mod.handle_memory_update(_input())
     assert [kw["ended"] for kw in calls.check] == [ended]
+    assert len(probes) == (not ended)
+    assert [row["valid_to"] for (row,) in calls.superseded] == [end]
 
 
 @pytest.mark.asyncio
