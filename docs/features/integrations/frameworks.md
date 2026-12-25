@@ -1187,8 +1187,9 @@ extracted memories and searchable documents in the user's deployment.
 
 ## Agno
 
-`LoomMemoryDb` implements Agno 3.2's `BaseDb` user-memory methods for one user and
-store. Install `pip install 'clickhouse-loom[agno]==1.4.1'` (`agno>=3.2,<3.3`). Pass it to a
+`LoomMemoryDb` implements Agno's `BaseDb` user-memory methods for one user and store.
+Install `pip install 'clickhouse-loom[agno]==1.4.1'`. In `clickhouse-loom` 1.3.0 through
+1.4.2 the extra installs `agno` 3.2.x; later releases allow 3.2.x or 3.3.x. Pass it to a
 `MemoryManager`; configure the agent's session database separately if needed.
 
 ```python

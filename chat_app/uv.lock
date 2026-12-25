@@ -406,7 +406,7 @@ machine = [
 requires-dist = [
     { name = "ag2", marker = "extra == 'ag2'", specifier = ">=1.3,<1.5" },
     { name = "agent-framework-core", marker = "extra == 'agent-framework'", specifier = ">=1.26,!=1.27.*,!=1.28.*,<1.30" },
-    { name = "agno", marker = "extra == 'agno'", specifier = ">=3.2,<3.3" },
+    { name = "agno", marker = "extra == 'agno'", specifier = ">=3.2,<3.4" },
     { name = "anthropic", marker = "extra == 'claude-memory'", specifier = ">=2.11,!=2.12.*,!=2.13.*,!=2.14.*,!=2.15.*,!=2.16.*,!=2.17.*,!=2.18.*,!=2.19.*,!=2.20.*,!=2.21.*,!=2.22.*,!=2.23.*,!=2.24.*,<2.26" },
     { name = "autogen-core", marker = "extra == 'autogen'", specifier = ">=0.7,<0.8" },
     { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.28" },

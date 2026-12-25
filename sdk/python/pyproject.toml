@@ -57,7 +57,8 @@ classifiers = [
 dependencies = ["httpx[http2]>=0.27"]
 
 [project.optional-dependencies]
-agno = ["agno>=3.2,<3.3"]
+# The extra allows only the Agno minors the adapter tests have run against.
+agno = ["agno>=3.2,<3.4"]
 # The document-store protocol this adapter implements, through the 3.x line.
 # 4.0 stays out until the adapter has been run against it. The sdk-python-adapters
 # job installs the lower bound (lowest-direct, Python 3.11) and the newest release
