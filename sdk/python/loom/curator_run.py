@@ -295,7 +295,12 @@ async def _skip_expiry(agent: Any, row: Row, history: list[Row] | None = None) -
     if (
         newest["memory_id"] != row["memory_id"]
         or newest["memory_id"] != prior["memory_id"]
-        or newest["version"] != row["version"]
+        # History omits copies that only add entities. The live head below must
+        # still match the listed version and carry the completed expiry.
+        or (
+            newest["version"] != row["version"]
+            and newest.get("content_sha256") != row["content_sha256"]
+        )
         or not newest.get("content_sha256")
         or newest["content_sha256"] != prior.get("content_sha256")
         or not newest.get("written_at")
@@ -838,72 +843,91 @@ async def _merge_content_matches(agent: Any, name: str, head: Row, member: Row) 
     return False
 
 
+async def _check_merge_member(agent: Any, item: Row, member: Row) -> None:
+    cluster = item["cluster"]
+    key = member["memory_key"]
+    head = await agent.call("memory.get", {**SHARED, "agent": item["agent"], "memory_key": key})
+    if not head.get("found"):
+        problem = "is no longer available"
+    elif (
+        not {
+            "memory_id",
+            "content_sha256",
+            "expires_at",
+            "pinned",
+            "lock_mode",
+            "source_class",
+            "status",
+            "sensitivity",
+        }
+        <= head.keys()
+    ):
+        problem = "could not be verified"
+    elif head.get("namespace") and head["namespace"] != agent.namespace:
+        problem = "is no longer available here"
+    elif head["memory_id"] != member["memory_id"]:
+        problem = "changed since the preview"
+    elif (
+        key == cluster.get("canonical_key")
+        and head.get("source_trace") == "memory.consolidate"
+        and head.get("value") == cluster["canonical_value"]
+        and head["content_sha256"] != member["content_sha256"]
+    ):
+        raise ValueError(
+            f"A summary may already be saved at {json.dumps(key)}. "
+            "Compare it with the remaining originals before retrying this group."
+        )
+    elif head["expires_at"]:
+        problem = "has an expiry"
+    elif head.get("pinned"):
+        problem = "is pinned"
+    elif head.get("lock_mode"):
+        problem = "is locked"
+    elif head.get("protected"):
+        problem = "is protected"
+    elif head.get("memory_type") in JUDGED_ALONE:
+        problem = f"has type {head['memory_type']}"
+    elif reason := _tag_exclusion(head.get("tags", [])):
+        problem = reason
+    elif head.get("source_class") == "external":
+        problem = "is external"
+    elif head.get("sensitivity") == "high":
+        problem = "has high sensitivity"
+    elif head.get("fact_scope", "everywhere") != "everywhere":
+        problem = f"has {head['fact_scope']} scope"
+    elif head["status"] not in ("active", "duplicate", "conflicted"):
+        problem = "is no longer eligible"
+    elif not await _merge_content_matches(agent, item["agent"], head, member):
+        problem = "changed since the preview"
+    else:
+        return
+    raise ValueError(
+        f"Merge skipped. {json.dumps(key)} {problem}. Run --weekly again and review the new group."
+    )
+
+
 async def _check_merge_members(agent: Any, item: Row) -> None:
     cluster = item["cluster"]
     target = cluster.get("canonical_key")
     # A previous apply can save the summary under an original key before retiring
     # the other members. Inspect that key first in case another key is already gone.
     for member in sorted(cluster["members"], key=lambda m: m["memory_key"] != target):
-        key = member["memory_key"]
-        head = await agent.call("memory.get", {**SHARED, "agent": item["agent"], "memory_key": key})
-        if not head.get("found"):
-            problem = "is no longer available"
-        elif (
-            not {
-                "memory_id",
-                "content_sha256",
-                "expires_at",
-                "pinned",
-                "lock_mode",
-                "source_class",
-                "status",
-                "sensitivity",
-            }
-            <= head.keys()
-        ):
-            problem = "could not be verified"
-        elif head.get("namespace") and head["namespace"] != agent.namespace:
-            problem = "is no longer available here"
-        elif head["memory_id"] != member["memory_id"]:
-            problem = "changed since the preview"
-        elif (
-            key == target
-            and head.get("source_trace") == "memory.consolidate"
-            and head.get("value") == cluster["canonical_value"]
-            and head["content_sha256"] != member["content_sha256"]
-        ):
+        try:
+            await _check_merge_member(agent, item, member)
+        except (
+            KeyError,
+            IndexError,
+            TypeError,
+            AttributeError,
+            TimeoutError,
+            LoomError,
+            httpx.HTTPError,
+        ) as e:
+            key = json.dumps(member["memory_key"])
             raise ValueError(
-                f"A summary may already be saved at {json.dumps(key)}. "
-                "Compare it with the remaining originals before retrying this group."
-            )
-        elif head["expires_at"]:
-            problem = "has an expiry"
-        elif head.get("pinned"):
-            problem = "is pinned"
-        elif head.get("lock_mode"):
-            problem = "is locked"
-        elif head.get("protected"):
-            problem = "is protected"
-        elif head.get("memory_type") in JUDGED_ALONE:
-            problem = f"has type {head['memory_type']}"
-        elif reason := _tag_exclusion(head.get("tags", [])):
-            problem = reason
-        elif head.get("source_class") == "external":
-            problem = "is external"
-        elif head.get("sensitivity") == "high":
-            problem = "has high sensitivity"
-        elif head.get("fact_scope", "everywhere") != "everywhere":
-            problem = f"has {head['fact_scope']} scope"
-        elif head["status"] not in ("active", "duplicate", "conflicted"):
-            problem = "is no longer eligible"
-        elif not await _merge_content_matches(agent, item["agent"], head, member):
-            problem = "changed since the preview"
-        else:
-            continue
-        raise ValueError(
-            f"Merge skipped. {json.dumps(key)} {problem}. "
-            "Run --weekly again and review the new group."
-        )
+                f"Merge skipped. Could not verify {key}. "
+                "Retry this group from the saved plan before applying it."
+            ) from e
 
 
 async def _merge(agent: Any, item: Row) -> None:
@@ -935,6 +959,7 @@ async def _merge(agent: Any, item: Row) -> None:
     if status not in ("applied", "already_applied") or reason:
         raise ValueError("Merge incomplete. Check each member before trying again.")
     item["memory_key"] = saved["canonical_key"]
+    item["retired_keys"] = saved["retired_keys"]
 
 
 async def _check_recovery(agent: Any, item: Row) -> None:

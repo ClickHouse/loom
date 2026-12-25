@@ -581,6 +581,76 @@ async def test_a_merge_receipt_distinguishes_skipped_from_partly_applied(
         assert item["memory_key"] == "summary" and item["retired_keys"] == ["a"]
 
 
+@pytest.mark.parametrize(("matching", "marker"), [(True, True), (False, True), (True, False)])
+async def test_an_entity_copy_after_a_completed_preference_expiry(
+    matching: bool,
+    marker: bool,
+) -> None:
+    listed = {
+        "memory_key": "alerts/first",
+        "memory_id": "m",
+        "agent": "operator",
+        "memory_type": "preference",
+        "content_sha256": "value",
+        "version": 12,
+        "expires_at": None,
+    }
+    demoted = {
+        **listed,
+        "version": 11,
+        "written_at": NOW.isoformat(),
+        "content_sha256": "value" if matching else "older",
+    }
+    prior = {**demoted, "version": 10, "expires_at": (NOW - timedelta(minutes=1)).isoformat()}
+    live = {
+        **listed,
+        "found": True,
+        "user_id": "-",
+        "session_id": "-",
+        "status": "active",
+        "expire_reason": "demoted on expiry: Team review - preference" if marker else "",
+    }
+    call = AsyncMock(side_effect=[{"rows": [demoted, prior]}, live])
+    assert await review._skip_expiry(SimpleNamespace(call=call), listed) == (matching and marker)
+    assert call.await_count == (2 if matching else 1)
+
+
+@pytest.mark.parametrize("status", ["applied", "already_applied"])
+async def test_a_complete_merge_keeps_the_keys_retired_by_that_call(status: str) -> None:
+    original = {"memory_key": "map", "memory_id": "a", "content_sha256": "a" * 64}
+    retired = ["map"] if status == "applied" else []
+    saved = {"status": status, "reason": "", "canonical_key": "summary", "retired_keys": retired}
+    call = AsyncMock(side_effect=[_merge_head(original), {"clusters": [saved]}])
+    item: dict[str, Any] = {"action": "merge", "agent": "bot", "cluster": {"members": [original]}}
+    await review._merge(SimpleNamespace(call=call), item)
+    assert item["memory_key"] == "summary" and item["retired_keys"] == retired
+
+
+@pytest.mark.parametrize("operation", ["memory.get", "memory.list"])
+@pytest.mark.parametrize("apply", [False, True])
+async def test_a_merge_read_failure_names_the_original_and_omits_the_error_body(
+    operation: str,
+    apply: bool,
+) -> None:
+    members = [
+        {"memory_key": k, "memory_id": k, "content_sha256": "a" * 64} for k in ("map", "tide")
+    ]
+    cluster = {"canonical_key": "summary", "members": members}
+    item = {"action": "merge", "agent": "bot", "cluster": cluster}
+    replies: list[Any] = [_merge_head(members[0])]
+    if operation == "memory.list":
+        replies.append({**_merge_head(members[1]), "value": {"title": "Tides"}})
+    replies.append(httpx.ReadTimeout("private response"))
+    agent = SimpleNamespace(call=AsyncMock(side_effect=replies))
+    with pytest.raises(ValueError, match='Could not verify "tide"') as error:
+        if apply:
+            await review._merge(agent, item)
+        else:
+            await review._check_merge_members(agent, item)
+    assert "Retry" in str(error.value) and "private response" not in str(error.value)
+    assert agent.call.await_args_list[-1].args[0] == operation
+
+
 async def test_bad_answer_does_not_lose_earlier_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = SimpleNamespace(call=AsyncMock(return_value={}))
     report = {"guide_revision": 1, "notes": []}
