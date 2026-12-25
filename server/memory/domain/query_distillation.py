@@ -49,14 +49,28 @@ class DistilledQuery:
     def embed_text(self) -> str:
         if not self.active:
             return self.original
-        selected: list[str] = []
+        indices = list(range(len(self.terms)))
+        if len(" ".join(self.anchors).encode("utf-8")) > _MAX_EMBED_BYTES:
+            # Earlier paths can fill the byte budget before the concrete
+            # failure at the tail. Allocate space to both ends first, then
+            # emit the retained terms in their original order.
+            head, tail = 0, len(self.anchors) - 1
+            anchor_order: list[int] = []
+            while head <= tail:
+                anchor_order.append(tail)
+                tail -= 1
+                if head <= tail:
+                    anchor_order.append(head)
+                    head += 1
+            indices = anchor_order + indices[len(self.anchors) :]
+        selected: list[int] = []
         used = 0
-        for term in self.terms:
-            size = len(term.encode("utf-8")) + bool(selected)
+        for i in indices:
+            size = len(self.terms[i].encode("utf-8")) + bool(selected)
             if used + size <= _MAX_EMBED_BYTES:
-                selected.append(term)
+                selected.append(i)
                 used += size
-        return " ".join(selected) or self.original
+        return " ".join(self.terms[i] for i in sorted(selected)) or self.original
 
     def score_tokens(self) -> list[str]:
         """Token overlap keeps exact code anchors as well as ordinary lemmas."""

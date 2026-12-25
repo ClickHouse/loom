@@ -180,3 +180,35 @@ def test_explanation_discloses_terms_only_when_requested() -> None:
         _embed_text_and_window(input, [], None, work)
         assert work["query_distilled"]
         assert ("distilled_query_terms" in work) is explain
+
+
+def test_embedding_budget_keeps_tail_anchors_after_many_background_paths() -> None:
+    from server.memory.domain.query_distillation import distill_query
+
+    paths = [
+        "server/memory/app/retrieval/lexical.py",
+        "server/memory/app/search/query_spelling.py",
+        "server/memory/domain/temporal_confidence.py",
+        "server/memory/app/retrieval/fact_rank.py",
+        "server/memory/domain/search_types.py",
+        "server/memory/app/search/vector_legs.py",
+        "server/memory/app/search/shared_definitions.py",
+        "server/memory/app/search/trace.py",
+        "server/memory/store/query_spellings.py",
+        "server/memory/domain/search_sql.py",
+        "server/core/bm25.py",
+    ]
+    query = (
+        "Please follow the instructions. Review existing work and ensure the result "
+        "is correct before you begin. Review background implementation files: "
+        + ", ".join(paths)
+        + ". Actual failure: server/cache/store.py refresh_snapshot TimeoutError CacheManager."
+    )
+    plan = distill_query(query)
+    assert plan.active
+    assert paths[0] in plan.embed_text
+    for anchor in ("server/cache/store.py", "refresh_snapshot", "TimeoutError", "CacheManager"):
+        assert anchor in plan.anchors
+        assert anchor in plan.embed_text
+    assert len(plan.embed_text.encode("utf-8")) <= 384
+    assert plan.embed_text == distill_query(query).embed_text
