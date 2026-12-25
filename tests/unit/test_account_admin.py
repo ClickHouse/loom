@@ -1126,7 +1126,11 @@ def test_delegation_is_not_turned_on_over_consents_given_before(
     consents["acme/triage"] = ["c1"]
     held = dict(world["bots"]["triage"])
     again = _consented_bot(["support=writer"])
-    how = "create it in org 'acme' without delegation, disable it" if moved else "disable it"
+    how = (
+        "create it in org 'acme' without delegation or public_client, disable it"
+        if moved
+        else "disable it"
+    )
     with pytest.raises(ValueError, match=f"in org 'acme' are not all revoked: {how}, which"):
         _create(again, replace=True)
     assert world["bots"]["triage"] == held
@@ -1251,6 +1255,30 @@ def test_one_bot_of_an_org_registers_a_client_id_url(world, documents) -> None:
     assert world["bots"]["notes3"]["client_id_url"] == _CLIENT_URL
     # A replace of the bot that holds the URL is no second registration.
     _create(_public_client("notes3"), replace=True)
+
+
+@pytest.mark.parametrize("again", ["moved", "consented", "plain"])
+def test_a_public_client_keeps_its_consents_only_in_place(
+    world, consents, documents, again: str
+) -> None:
+    """Fails when only a delegating bot's consents are checked on a save: a public client
+    moved to another org, or replaced by a bot that reads as people another way or not at
+    all, leaves the consents people approved in force, and they read as those people again
+    once the bot is a public client of that org again."""
+    world["namespaces"].add("support")
+    _create(_public_client("triage"))
+    consents["acme/triage"] = ["c1"]
+    held = dict(world["bots"]["triage"])
+    saved = {
+        "moved": _public_client("triage", org="globex", namespace_roles=["support=writer"]),
+        "consented": _consented_bot(["triage=writer"]),
+        "plain": _bot(["triage=writer"]),
+    }[again]
+    with pytest.raises(ValueError, match="in org 'acme' are not all revoked: disable it"):
+        _create(saved, replace=True, clear_flags=again != "moved")
+    assert world["bots"]["triage"] == held
+    _create(_public_client("triage", namespace_roles=["triage=viewer"]), replace=True)
+    assert consents == {"acme/triage": ["c1"]}
 
 
 def test_adopting_waits_for_sso_to_be_on(world, monkeypatch) -> None:

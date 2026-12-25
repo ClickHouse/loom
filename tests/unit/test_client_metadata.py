@@ -6,20 +6,20 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from server.auth import client_metadata, oauth
 from server.auth.client_metadata import ClientMetadataRefused
 from server.core import hosts, ttl_cache
 from server.settings import settings
 from tests.unit import _hosts
-from tests.unit.clock_fake import ManualClock
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.no_egress import no_sockets
 
 URL = "https://app.example.com/oauth/client.json"
@@ -257,9 +257,7 @@ async def test_the_issuers_own_url_is_refused_unasked(host: Host) -> None:
     assert host.requests == []
 
 
-async def test_a_host_that_does_not_answer_in_time_is_refused(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_host_that_does_not_answer_in_time_is_refused(host: Host) -> None:
     def slow(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("no answer", request=request)
 
@@ -267,14 +265,19 @@ async def test_a_host_that_does_not_answer_in_time_is_refused(
     assert await _refused() == "fetch_failed"
 
 
-async def test_a_whole_fetch_is_bounded_by_its_timeout(
-    host: Host, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when only each read is bounded: a host that trickles its answer would hold the
-    authorization open for as long as it likes."""
-    import asyncio
+@pytest_asyncio.fixture(loop_scope="function")
+async def idle_clock() -> AsyncIterator[ManualClock]:
+    """Loop time moves only while every task waits, so the fetch's deadline passes at the
+    setting exactly, whatever the host's load, and no test waits for it."""
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, ManualClock(t=loop.time())) as clock:
+        yield clock
 
-    monkeypatch.setattr(settings, "oauth_client_metadata_fetch_timeout_s", 1.0)
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_whole_fetch_is_bounded_by_its_timeout(host: Host, idle_clock: ManualClock) -> None:
+    """Fails when only each read is bounded: a host that trickles its answer would hold the
+    authorization open for as long as it likes (here until the size bound refuses it)."""
 
     class Trickle(httpx.AsyncByteStream):
         async def __aiter__(self) -> Any:
@@ -283,26 +286,29 @@ async def test_a_whole_fetch_is_bounded_by_its_timeout(
                 yield b" "
 
     host.answer = lambda r: httpx.Response(200, stream=Trickle())
-    started = time.monotonic()
+    began = idle_clock.monotonic()
     assert await _refused() == "fetch_failed"
-    assert time.monotonic() - started < 3
+    elapsed = idle_clock.monotonic() - began
+    assert elapsed == pytest.approx(settings.oauth_client_metadata_fetch_timeout_s)
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_slow_name_lookup_is_bounded_by_the_fetch_timeout(
-    host: Host, monkeypatch: pytest.MonkeyPatch
+    host: Host, idle_clock: ManualClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the lookup runs before the deadline starts: a nameserver that never
     answers would hold every registration and authorization open past the setting."""
-    monkeypatch.setattr(settings, "oauth_client_metadata_fetch_timeout_s", 1.0)
 
     async def never_answers(name: str) -> list[str]:
         await asyncio.sleep(30)
         return [PUBLIC]
 
     monkeypatch.setattr(hosts, "_resolve_in_loop", never_answers)
-    started = time.monotonic()
+    began = idle_clock.monotonic()
     assert await _refused() == "fetch_failed"
-    assert time.monotonic() - started < 3 and host.requests == []
+    elapsed = idle_clock.monotonic() - began
+    assert elapsed == pytest.approx(settings.oauth_client_metadata_fetch_timeout_s)
+    assert host.requests == []
 
 
 @pytest.mark.parametrize(

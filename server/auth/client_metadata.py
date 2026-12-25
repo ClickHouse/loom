@@ -189,8 +189,7 @@ def check_url(url: str, *, issuer: str) -> Refusal | None:
         return "not_https_url"
     segments = parts.path.split("/")[1:]
     if (
-        parts.scheme != "https"
-        or not url.startswith("https://")
+        not url.startswith("https://")
         or not parts.hostname
         or "@" in parts.netloc
         or "?" in url

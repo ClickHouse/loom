@@ -928,7 +928,9 @@ moved to another bot since the page, or the org was suspended. Deny records noth
 redeems the code at `/oauth/token` with its `client_id` and PKCE verifier alone. The token
 reads as the person under the consent and names its kind `public_client` in the `ck` claim, so
 its writes follow the person rules ([writer rules](../architecture/labels.md#writer-rules)). It
-comes with no refresh token, so the client authorizes again for the next one.
+comes with no refresh token, so the client authorizes again for the next one. As for a
+consented bot, a disable revokes the consents people gave the bot, and a move to another org
+or a replace that makes it another kind of bot is refused until a disable revokes them.
 `LOOM_AUTH_DELEGATION_ENABLED` governs public clients as it governs every bot that reads as a
 person. `loom bot list` names such a bot's URL as `client <url>` and labels it "public client:
 reads as the people who approve it".

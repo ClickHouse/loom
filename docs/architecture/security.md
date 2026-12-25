@@ -111,13 +111,13 @@ to a host the operator never listed. The host is resolved once, to public addres
 unless the operator lists it in `oauth_client_metadata_private_hosts` too, and the one GET
 goes to the checked address (`webhooks.pinned_target`), follows no redirect and reads a
 bounded, uncompressed answer within one deadline, the lookup included, so a name that
-resolves elsewhere on a second lookup reaches nothing. The document never decides who the client reads as: after
-sign-in, the bot is the one the person's own org registers the URL to
-(`machines.by_client_id_url`), read again under the bot's claim when the person approves.
-Another org's registration of the same URL is never read, shown or used. The page records
-nothing before Approve. The code is a signed artifact for an audience of its own,
-`<LOOM_JWT_AUDIENCE>#delegation-public-code`, that names the client, the redirect URI and the
-PKCE challenge. The client redeems it with the verifier alone, once
+resolves elsewhere on a second lookup reaches nothing. The document never decides who the
+client reads as: after sign-in, the bot is the one the person's own org registers the URL
+to (`machines.by_client_id_url`), read again under the bot's claim when the person
+approves. Another org's registration of the same URL is never read, shown or used. The
+page records nothing before Approve. The code is a signed artifact for an audience of its
+own, `<LOOM_JWT_AUDIENCE>#delegation-public-code`, that names the client, the redirect URI
+and the PKCE challenge. The client redeems it with the verifier alone, once
 (`consent.redeem_public_code`), for a token that reads as the person under the consent and
 carries no refresh token. A build that knows only dynamically registered clients answers
 `invalid_client` to such a `client_id`, and finds no such code in its store.

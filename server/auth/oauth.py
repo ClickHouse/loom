@@ -805,12 +805,13 @@ async def start_oidc_login(
 
 def refreshes(kind: str, data: dict[str, str]) -> bool:
     """Whether a sign-in of `kind` keeps an IdP refresh token: a dashboard's, an owner
-    claim's, an alias proof's and a delegation approval's never refresh; a hand-off's round
-    trip asks as its org host's sign-in does."""
+    claim's, an alias proof's, a delegation approval's and a public client's `mcp` sign-in
+    (its `client_id` a client ID URL) never refresh; a hand-off's round trip asks as its org
+    host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
     if kind == "mcp" and client_metadata.is_url_client(data.get("client_id", "")):
-        return False  # a public client's approval keeps no session to refresh
+        return False
     return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 

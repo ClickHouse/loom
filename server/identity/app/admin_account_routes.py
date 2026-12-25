@@ -343,9 +343,10 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     `delegation: consented` with `redirect_uris` registers a bot that asks people for
     consent to read as them; it needs a key, and a platform-admin or grants-only bot
     answers 422. A save answers 422 while people's consents to the bot are not ended in
-    an org it changes: the org of a delegating bot it moves, creates again after a
-    disable or saves without delegation, and the org it turns delegation on in. A
-    disable there revokes them.
+    an org it changes: the org of a bot that reads as people, delegating or a public
+    client, it moves, creates again after a disable or saves reading as people another
+    way or not at all, and the org it starts reading as people in. A disable there
+    revokes them.
 
     `public_client` with `client_id_url` registers a client on a person's device that
     holds no key: a key, a CI trust, an agent claim, platform_admin or grants-only answers

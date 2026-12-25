@@ -3,9 +3,10 @@
 A bot that serves many people (a help desk, a chat assistant, a review bot) reads Loom as
 each person it answers, within its own roles, only after that person consented, or after an
 org admin consented for a group the person is in. The person approves once, or not at all
-under a group consent; the bot then exchanges its key for tokens that last minutes. Each
-token is the person's for what it may read and the bot's for who sent it, and every request
-checks again that the bot, the person and the consent still stand.
+under a group consent; the bot then exchanges its key for tokens that last minutes. A
+[public client](#public-clients) holds no key, so the person approves it at each sign-in
+instead. Each token is the person's for what it may read and the bot's for who sent it, and
+every request checks again that the bot, the person and the consent still stand.
 
 ## The consent
 
@@ -129,13 +130,30 @@ cut to their view as their own consents are, and the org admin lists the org's l
 consents cut to the admin's view (`delegation.admin_consent.list`). Erasing the admin who
 set a group consent ends it, its tokens first; erasing a member deletes their opt-out.
 
+## Public clients
+
+A public client runs on a person's device and holds no key. An org admin registers the
+https URL of its client ID metadata document as a bot with `public_client`
+([public clients](../operations/sso.md#public-clients)), and the client sends no consent
+link: it starts at `/oauth/authorize` with that URL as its `client_id`. Once the person
+signs in there, the same page shows what the bot the person's own org registers the URL
+to would read as them (`consent.offered`). Approve records exactly that
+(`consent.approve_public`), the registration read again under the bot's claim, and sends
+the browser back with a single-use code. The code is signed for an audience of its own
+(`#delegation-public-code`) and names the client, the redirect URI and the PKCE
+challenge. The client redeems it at `/oauth/token` with the PKCE verifier alone
+(`consent.redeem_public_code`) for an access token as below, of kind `public_client`
+(`ck`), with no refresh grant: the client authorizes again, and the person approves
+again, for the next one. A code whose signature does not verify is refused without
+counting in `loom.auth.delegation`, since a public client proves no key.
+
 ## The tokens
 
-The bot redeems the code at `/oauth/token` with a proof of its key (`private_key_jwt`),
-the PKCE verifier and the redirect URI, all three checked against the code, which is spent
-once. The answer is an access token and a refresh grant. With the refresh grant as
-`subject_token` and a fresh proof of its key as `actor_token`, the bot exchanges for the
-next access token (RFC 8693 token exchange).
+A consented bot redeems the code at `/oauth/token` with a proof of its key
+(`private_key_jwt`), the PKCE verifier and the redirect URI, all three checked against the
+code, which is spent once. The answer is an access token and a refresh grant. With the
+refresh grant as `subject_token` and a fresh proof of its key as `actor_token`, the bot
+exchanges for the next access token (RFC 8693 token exchange).
 
 The access token:
 

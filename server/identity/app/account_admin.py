@@ -868,26 +868,34 @@ def _check_flags(
         raise ValueError("a maximum role is a grants-only bot's (--grants-only writer)")
 
 
+def _reads_as_people(row: machines.Machine) -> str:
+    """How the bot reads as people: `consented` (delegation), `public_client`, or ''."""
+    flags = bot_flags.from_row(row)
+    return flags.delegation or ("public_client" if flags.public_client else "")
+
+
 async def _refuse_unended_consents(
     existing: machines.Machine | None, bot: machines.Machine, *, active: bool
 ) -> None:
     """Refuse a save while people's consents to the bot are not ended in an org it changes:
-    the org of a delegating bot it moves, creates again after a disable or saves without
-    delegation, and the org it turns delegation on in. A save that keeps the active bot
-    delegating in its org keeps them. A disable revokes them, so no consent applies to a
-    delegation turned on after it, one build N-1 cleared included."""
+    the org of a bot that reads as people (`_reads_as_people`) it moves, creates again
+    after a disable or saves reading as people another way or not at all, and the org it
+    starts reading as people in. A save that keeps the active bot reading as people the
+    same way in its org keeps them. A disable revokes them, so no consent applies to a bot
+    that reads as people after it, one build N-1 cleared included."""
     from server.auth import consent
 
     name, org = bot["name"], bot["org"]
-    delegated = existing is not None and bool(bot_flags.from_row(existing).delegation)
-    left = existing["org"] if existing is not None and delegated else ""
-    if left == org and active and bot["delegation"]:
+    reads = _reads_as_people(bot)
+    was = _reads_as_people(existing) if existing is not None else ""
+    left = existing["org"] if existing is not None and was else ""
+    if left == org and active and reads == was:
         return
-    for checked in dict.fromkeys(o for o in (left, org if bot["delegation"] else "") if o):
+    for checked in dict.fromkeys(o for o in (left, org if reads else "") if o):
         if not await consent.unended(checked, name, limit=1):
             continue
         there = existing is not None and existing["org"] == checked
-        how = "" if there else f"create it in org {checked!r} without delegation, "
+        how = "" if there else f"create it in org {checked!r} without delegation or public_client, "
         raise ValueError(
             f"people's consents to bot {name!r} in org {checked!r} are not all revoked: "
             f"{how}disable it, which revokes them, then create it"
