@@ -64,8 +64,8 @@ def test_merge_title_reads_the_body_for_a_merge_subject_and_the_subject_for_a_sq
     assert review_brief_sources.merge_title("", "") == ""
 
 
-def test_log_records_parse_the_nul_and_rs_separated_format() -> None:
-    text = f"{MIRROR_SHA}\x00Merge pull request #74989 from ClickHouse/fix-ssh\x00Fix SSH\n\x1e\n{SHA}\x00Title (#5)\x00\x1e\n"
+def test_log_records_parse_the_nul_ended_fields() -> None:
+    text = f"{MIRROR_SHA}\x00Merge pull request #74989 from ClickHouse/fix-ssh\x00Fix SSH\n\x00\n{SHA}\x00Title (#5)\x00\x00\n"
     recs = review_brief_sources.parse_log_records(text)
     assert [(s, subj) for s, subj, _ in recs] == [
         (MIRROR_SHA, "Merge pull request #74989 from ClickHouse/fix-ssh"),
@@ -75,7 +75,30 @@ def test_log_records_parse_the_nul_and_rs_separated_format() -> None:
     assert (
         review_brief_sources.parse_log_records("") == []
         and review_brief_sources.parse_log_records("garbage\x00x") == []
+        and review_brief_sources.parse_log_records(f"{SHA}\x00cut short") == []
     )
+
+
+def test_a_message_that_holds_a_record_stays_one_commit(tmp_path: Path) -> None:
+    """Fails when the log's records are split on a character a commit message can hold:
+    a subject that holds it and a sha after it would be read as a commit the repository
+    does not hold, and the commit itself would lose its body."""
+    from server.code.app.index import gitrepo
+
+    _git(tmp_path, "init", "-q", "-b", "master")
+    forged = "1" * 40
+    subject = f"Land it (#5)\x1e{forged}"
+    body = f"one\x1e{forged}\nLoom-Run: r-1\n"
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", f"{subject}\n\n{body}")
+    _git(tmp_path, "commit", "-q", "--allow-empty", "-m", "plain")
+    plain, held = _git(tmp_path, "rev-list", "HEAD").split()
+    text = asyncio.run(
+        gitrepo.run(str(tmp_path / ".git"), "log", review_brief_sources.LOG_RECORD_FORMAT, "HEAD")
+    )
+    assert review_brief_sources.parse_log_records(text) == [
+        (plain, "plain", ""),
+        (held, subject, body),
+    ]
 
 
 # ---- the mirror: a real bare repository -------------------------------------

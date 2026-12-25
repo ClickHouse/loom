@@ -1712,7 +1712,7 @@ _LOG_PATHS = 500
 def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
-    author, _, when = rest.partition("\x1f")
+    author, _, when = rest.rpartition("\x1f")  # the time is last: a name may hold the separator
     seconds = unix_time(when)  # a commit may hold a time that is no Unix time
     if not sha or seconds is None:
         return None

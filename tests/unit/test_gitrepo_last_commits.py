@@ -149,8 +149,8 @@ def test_last_commit_names_the_newest_commit_at_a_commit(wt: Path) -> None:
 )
 def test_a_block_whose_time_is_no_unix_time_is_no_commit(when: str) -> None:
     """Fails when a commit line's time is read with `str.isdigit` alone, which passes
-    digits `int` refuses and sets no length: the block would raise out of the log read,
-    where any other block that is no commit line is skipped."""
+    digits `int` refuses and sets no length: the block would raise out of the log read
+    or be read as a commit, where a block that is no commit line is skipped."""
     sha, parent = "a" * 40, "b" * 40
     log = (
         f"\x00{sha}\x1f{parent}\x1fada\x1f1700000000\x00\nsrc/a\x00"
@@ -187,6 +187,14 @@ def test_a_name_that_holds_a_commit_line_stays_a_name(wt: Path) -> None:
     assert {path: (ref.sha, ref.author) for path, ref in found.items()} == dict.fromkeys(
         odd, (changed, "bob")
     )
+
+
+def test_an_author_name_that_holds_the_separator_keeps_its_commit(wt: Path) -> None:
+    """Fails when the author's name is cut at the field separator: what follows it would
+    stand where the time does, and the commit would be dropped as one with no time."""
+    sha = _commit(wt, {"a.py": "1\n"}, author="ev\x1fil")
+    ref = asyncio.run(gitrepo.last_commit(str(wt / ".git"), sha, "a.py"))
+    assert ref is not None and (ref.sha, ref.author) == (sha, "ev\x1fil")
 
 
 def test_commit_meta_reads_each_line_as_git_wrote_it() -> None:

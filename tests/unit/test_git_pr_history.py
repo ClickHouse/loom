@@ -110,7 +110,6 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
         "aaa": (["src/x\ty.py", "logo.png"], 3, 1),
         "bbb": ([], 0, 0),
     }
-    assert parse_numstat("") == {}
 
 
 def test_a_path_that_holds_a_commit_stays_a_path() -> None:
@@ -126,6 +125,7 @@ def test_a_path_that_holds_a_commit_stays_a_path() -> None:
         "aaa": (["\x1estart.py", forged, "zz-last.py"], 7, 1),
         "bbb": (["src/b.py"], 8, 8),
     }
+    assert parse_numstat("") == {}
 
 
 def test_a_unix_time_is_one_a_datetime_column_holds() -> None:
@@ -354,6 +354,23 @@ async def test_git_history_reads_the_window_up_to_the_indexed_head(
     )
     # A number the ledger holds is not read again.
     assert [p.number for p in await _prs(cfg, _repo({}, {41: "x"}), shas["again"])] == [12]
+
+
+@pytest.mark.asyncio
+async def test_a_path_that_holds_a_commit_is_counted_for_its_own_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when git's numstat log is split on a character a path can hold: the path
+    would be cut there, and what follows it read as a commit that changed no file."""
+    work = _init(tmp_path / "w")
+    first = _commit(work, monkeypatch, "Add a (#70)", "a.py", "2026-01-02")
+    odd = f"x\x1e{first}"
+    head = _commit(work, monkeypatch, "Odd name (#71)", odd, "2026-01-03")
+    prs = await _prs(_cfg(work / ".git"), _repo({}), head)
+    assert sorted((p.number, p.files, p.additions) for p in prs) == [
+        (70, ["a.py"], 1),
+        (71, [odd], 1),
+    ]
 
 
 @pytest.mark.asyncio
