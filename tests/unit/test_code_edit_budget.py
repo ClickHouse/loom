@@ -414,3 +414,38 @@ def test_local_read_refuses_a_batch(monkeypatch, kw):
     code_plane_on(monkeypatch)
     with pytest.raises(ValidationError, match="local_read"):
         run_edit_context(EditRepo([]), source_mode="local_read", **kw)
+
+
+def test_required_local_read_strips_the_indirect_caller_but_keeps_the_test():
+    from server.code.app.symbol.edit_budget import local_read
+
+    answer = _answer()
+    test = answer.definitions[0].examples[0]
+    test["via"] = {"path": "wrapper.py", "line": 9, "context": {"text": "return checkout()"}}
+    local_read(answer, "src/cart.py:30")
+    kept = answer.definitions[0].examples[0]
+    assert kept["context"] == "test_checkout()"
+    assert kept["via"] == {"path": "wrapper.py", "line": 9}
+
+
+def test_declaration_clues_trace_the_served_cards(monkeypatch):
+    from server.code.app.symbol import edit_target
+
+    code_plane_on(monkeypatch)
+    rows = [edit_row(k, k, k + ".py", end_line=10) for k in ("a", "b")]
+
+    async def locate(_input):
+        return edit_target.EditTarget(
+            declarations=[
+                edit_target.EditTarget(name=k, rows=[row])
+                for k, row in zip(("a", "b"), rows, strict=True)
+            ]
+        )
+
+    monkeypatch.setattr(edit_target, "locate_edit_target", locate)
+    repo = EditRepo(rows)
+    out = run_edit_context(repo, clues=["def a()", "def b()"], source_mode="local_read")
+    assert len(out.definitions) == 2 and all(not unit.body for unit in out.definitions)
+    (trace,) = [r for r in repo.traces if r["trace_run_id"] == out.trace_run_id]
+    assert trace["args"]["source_mode"] == "local_read"
+    assert trace["tokens_returned"] == out.tokens_returned

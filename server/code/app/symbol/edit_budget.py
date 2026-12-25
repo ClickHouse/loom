@@ -134,6 +134,9 @@ def local_read(answer: CodeSymbolOutput, name: str) -> None:
     for unit in answer.definitions:
         unit.body, unit.body_hash = "", ""
         unit.elided, unit.granularity = True, "card"
+        for example in unit.examples:
+            if isinstance(via := example.get("via"), dict) and "context" in via:
+                example["via"] = {k: v for k, v in via.items() if k != "context"}
     _price(answer)
 
 

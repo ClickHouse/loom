@@ -1203,9 +1203,13 @@ async def _single_edit_context(
         started = time.monotonic()
         target = await locate_edit_target(input)
         if target.declarations:
-            return await _batched_edit_context(
-                input.model_copy(update={"token_budget": 0}), located=target, started=started
+            answer, _ = await _read_batch(
+                input.model_copy(update={"token_budget": 0}),
+                located=target,
+                started=started,
+                pending=pending,
             )
+            return answer
     else:
         target = EditTarget(name=input.name)
     answer = await _edit_context_for_target(input, target, pending=pending)
@@ -1393,6 +1397,7 @@ async def _read_batch(
     started: float | None = None,
     diff_reads: int | None = None,
     runs_of: Counter[str] | None = None,
+    pending: dict[str, Any] | None = None,
 ) -> tuple[CodeSymbolOutput, dict[str, str]]:
     """The answer for a batch of names, each resolved once before any read, and each name
     mapped to the first name that shares its read (`_shared_read_key`). `diff_reads` is
@@ -1473,6 +1478,7 @@ async def _read_batch(
         started,
         op_name="code.edit_context",
         query="\n".join(input.clues if located else read),
+        pending=pending,
         args={
             "names_n": len(names),
             "shape": shape,
