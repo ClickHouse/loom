@@ -213,8 +213,11 @@ Outside the collector a note does nothing, and a repeated (reason, address) coun
 Only the turn that ends a complete full listing records it, at its end and before its
 state is written (`flush`): a full turn that completed, or a Slack turn that dates a new
 `full_listed_at`. A delta turn's notes are partial and are dropped, so the record always
-describes the last complete full listing. A worker source's commit that ends a complete
-full listing records the counts it carried, with no address (`counted`).
+describes the last complete full listing. A Slack listing spans many turns, each walking
+some channels: the turn that ends it notes every channel's reason, but of the items the
+sync gate or a keep-out entry kept out only those that turn saw, so a Slack record's
+`excluded` count is a lower bound. A worker source's commit that ends a complete full
+listing records the counts it carried, with no address (`counted`).
 
 The record has three parts. The summary lives in the source's sync state under `unread`,
 in the namespace row or, for a source whose sync state lives in the mirror, in the mirror
@@ -226,19 +229,25 @@ crowds out another, goes into `loom.knowledge_source_unread`, the shared part's 
 the source's namespace and the private part's under its mirror; the rows expire after 30
 days. Each keep-out entry that held a document gets one line in its part, at most 200 a
 part: the entry's id, its date and how many documents it held, never an address, a title
-or the person. A held document the turn did not fetch, past the source's or the org's
-document bound, is not in the count.
+or the person. `write_document` notes a hold under the source's namespace, whose entries
+every write of the source applies, also where its copies live in the mirror, and the line
+is dated from that namespace's entry. A held document the turn did not fetch, past the
+source's or the org's document bound, is not in the count.
 
-An entry is private when every copy of its source is a private entry (a mirrored source,
-or one whose copies live in the mirror), when the item itself is private (a private
-channel), or, for a keep-out line, when the entry belongs to another namespace (the
-mirror). `knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a
-namespace admin alone (`answers`): a platform admin sees both parts summed, and any other
-admin the shared part alone, byte-identical whether or not the listing noted private
-entries, so nothing such an admin receives is computed from one. Inspect adds the keep-out
-lines and the sampled rows, the mirror's rows only to a platform admin. The mirror row of
-every mirrored source in a list is read once, and only when the caller administers one of
-them. A failed read answers `unread: null` and names `unread_failed` in `degraded`.
+An entry is private when every item of its source is a private entry (a source whose
+copies are not shown to every reader of its namespace, or live in the mirror:
+`all_private`), when the item itself is private (a private channel), or, for a keep-out
+line, when its entry belongs to a namespace other than the source's.
+`knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a namespace admin
+alone (`answers`): a platform admin sees both parts summed, and any other admin the shared
+part alone, byte-identical whether or not the listing noted private entries, so nothing
+such an admin receives is computed from one. For a source whose every item is private
+that admin gets `private_only: true` with no counts, from the source's configuration and
+with no read, so it is never told that the listing read everything. Inspect adds the
+keep-out lines and the sampled rows, the mirror's rows only to a platform admin. Only a
+platform admin's request reads the mirror, once for the progress and the record of every
+source whose sync state lives there (`source_passes.mirror_side`). A failed read answers
+`unread: null` and names `unread_failed` in `degraded`.
 
 The copies past the permission lag are read once per record, for a source whose copies
 carry access lists, from its mirror under `FINAL` within 30 seconds; a failed read leaves
@@ -247,7 +256,8 @@ with no date. The rows are inserted only once every live replica runs migration 
 an older build's namespace erasure has no step for the table; a failed insert keeps the
 summary the source had and never fails the turn. The namespace erasure deletes the rows
 of the namespace and of its mirrors (`knowledge_sources.retire`). The metric
-`loom.source.unread_items` counts the items each record did not read, by `reason`.
+`loom.source.unread_items` counts the items each record did not read, by `reason`, once the
+sync state that holds the record is written (`recorded`).
 
 ### A repository's own documents in a collection
 

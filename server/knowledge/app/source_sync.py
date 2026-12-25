@@ -201,7 +201,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_rules import Fetched, RulesUnreadable, recorded_fields
-from server.knowledge.domain.source_unread import SUMMARY_KEY
+from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
 from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     CHECKS_HELD_RECORDED,
@@ -1262,28 +1262,32 @@ async def _end_turn(
     wait_s: float,
 ) -> list[passes.PassRecord]:
     """What a turn records once it ran: what its gate learned, what its listing did not
-    read when it ended a complete full listing (`_record_unread`), and its sync state, and
-    the records of its pass for the caller to insert. Its read of every copy is dropped
-    then, since only the turn reads it and a pass keeps the turn's result through the
-    next turn."""
+    read when it ended a complete full listing (`_record_unread`, counted once its sync
+    state is written), and its sync state, and the records of its pass for the caller to
+    insert. Its read of every copy is dropped then, since only the turn reads it and a
+    pass keeps the turn's result through the next turn."""
     await _close_gate(gate, turn)
+    summary = None
     if _ends_full_listing(turn, json_object(state.get("detail", ""))):
-        await _record_unread(unread, turn)
+        summary = await _record_unread(unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
+    if summary is not None and recorded:
+        source_unread.recorded(summary)
     turn.copies = None
     return recorded
 
 
-async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> None:
+async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> Summary | None:
     """The summary of what the turn's complete full listing did not read, into the kind
     state its sync state is written with: before the sources lease, so a slow insert holds
-    none. A record that fails leaves the summary the state had."""
+    none. A record that fails leaves the summary the state had (None)."""
     try:
         summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
     except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
         log.warning("knowledge_source_sync: %s: unread not recorded: %s", _cursor_of(unread.src), e)
-        return
+        return None
     turn.kind_state[SUMMARY_KEY] = summary.stored()
+    return summary
 
 
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
@@ -2775,7 +2779,8 @@ async def write_document(
     suppress = suppressor or await discussion_writes.turn_suppressor(src)
     if held := await suppress.holders(uri, title, content):
         for entry in held:
-            source_unread.note_kept_out(entry.entry_id, uri, namespace=namespace)
+            # The suppressor holds the entries of the source's namespace, whatever its home.
+            source_unread.note_kept_out(entry.entry_id, uri, namespace=src.namespace)
         await _retire_kept_out(src, uri)
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing

@@ -2769,8 +2769,9 @@ async def count_copies_by_source(
 
 
 # A copy's time its access list was read, in epoch milliseconds; 0 for none, or for one
-# that does not parse, which the read plan judges no evidence either.
-_LIST_CHECKED_MS = (
+# that does not parse, which the read plan judges no evidence either. Every read of the
+# copies whose lists are stale judges them by it.
+LIST_CHECKED_MS = (
     "ifNull(toUnixTimestamp64Milli(parseDateTime64BestEffortOrNull("
     "JSONExtractString(access_json, 'checked_at'), 3, 'UTC')), 0)"
 )
@@ -2790,7 +2791,7 @@ async def count_stale_lists(
         return {"ids": ids, "cuts": cuts}
 
     stale = (
-        f"countIf({_LIST_CHECKED_MS} < "
+        f"countIf({LIST_CHECKED_MS} < "
         "{cuts:Array(Int64)}[indexOf({ids:Array(String)}, copy_source)])"
     )
     return await _count_by_source(org, mirror, sorted(cutoffs), stale, bind, ch)
@@ -2802,6 +2803,7 @@ __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "GapSource",
+    "LIST_CHECKED_MS",
     "REVISIONS_PAGE",
     "STATES_PAGE",
     "SUBJECT_SOURCES_MAX",

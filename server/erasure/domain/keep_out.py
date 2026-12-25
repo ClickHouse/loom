@@ -149,9 +149,15 @@ def version_held(
     org: str, entries: Iterable[SuppressionEntry], address_sha256: str, title: str, text: str
 ) -> SuppressionEntry | None:
     """The first of `entries` that keeps this version of the document at `address_sha256`
-    out (`holders`), else None."""
-    held = holders(org, entries, address_sha256, title, text)
-    return held[0] if held else None
+    out, else None: it erased the document whole and the title or text writes one of its
+    forms. The text is hashed once for every such entry, until the first form one of them
+    holds; a document no entry erased whole is never read."""
+    erased = [e for e in entries if address_sha256 in e.added and e.forms]
+    if not erased:
+        return None
+    forms = frozenset().union(*(e.forms for e in erased))
+    hit = next((h for h in form_hashes(org, f"{title}\n{text}") if h in forms), None)
+    return None if hit is None else next(e for e in erased if hit in e.forms)
 
 
 __all__ = [

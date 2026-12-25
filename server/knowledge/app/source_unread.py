@@ -6,8 +6,10 @@ A native sync turn binds one `Collector` (`collecting`), and the producers note 
 the sync gate each item a rule or the retention kept out, a chat turn each channel it does
 not read, and `write_document` each document a person erasure's keep-out entry keeps out
 whole. Outside `collecting()` a note does nothing. Only the turn that ends a complete full
-listing records it (`flush`): a delta turn's notes are partial, and dropped. The record is
-the copies whose access lists are past the source's permission lag, a sample of the
+listing records it (`flush`): a delta turn's notes are partial, and dropped. A Slack
+listing spans many turns, and the one that ends it records every channel's reason but,
+of the items a rule, the retention or a keep-out entry kept out, only its own. The record
+is the copies whose access lists are past the source's permission lag, a sample of the
 addresses in `loom.knowledge_source_unread` and the summary the source's sync state keeps,
 in its namespace row or, for a source whose sync state lives in the mirror, in its mirror
 row. A worker source's last commit of a complete full listing records the counts it
@@ -15,7 +17,9 @@ carried, with no address (`counted`).
 
 `knowledge.source.list` and `knowledge.source.inspect` serve the summary to namespace
 admins alone (`answers`): a platform admin both parts, any other admin the shared part
-alone, so nothing it receives is computed from a private entry."""
+alone, so nothing it receives is computed from a private entry, and for a source whose
+every item is a private entry only that its record is shown to platform admins
+(`private_only`)."""
 
 from __future__ import annotations
 
@@ -28,12 +32,12 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth import machines
-from server.core import request_work
 from server.core.ch import query_tag
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.erasure.app import speaker_entries
 from server.knowledge.api.models_source_unread import KnowledgeSourceUnread, UnreadItem
+from server.knowledge.app.source_passes import MirrorSide
 from server.knowledge.domain import catalog_card
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.source_unread import (
@@ -56,10 +60,8 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     KnowledgeSource,
     home,
-    json_object,
 )
 from server.knowledge.store import source_unread as store
-from server.knowledge.store import sources as source_store
 from server.observability import degradations, metrics
 from server.settings import settings
 
@@ -71,11 +73,11 @@ QUERY_TAG = "knowledge.source.unread"
 @dataclass(slots=True)
 class Collector:
     """One listing's notes, in two parts: `private` takes every note of a source whose
-    copies are mirrored (`mirrored`), a private item's, and a hold in a namespace other
-    than the source's own; `shared` the rest."""
+    every item is a private entry (`all_private`), a private item's, and a hold in a
+    namespace other than the source's own; `shared` the rest."""
 
     src: KnowledgeSource
-    mirrored: bool
+    all_private: bool
     shared: Tally = field(default_factory=Tally)
     private: Tally = field(default_factory=Tally)
 
@@ -88,19 +90,19 @@ class Collector:
         rule_id: str = "",
         item_private: bool = False,
     ) -> None:
-        private = item_private or self.mirrored
+        private = item_private or self.all_private
         entry = Entry(reason, address, item_key, rule_id, private)
         (self.private if private else self.shared).note(entry)
 
     def note_counts(self, counts: Mapping[str, int]) -> None:
-        (self.private if self.mirrored else self.shared).add(counts)
+        (self.private if self.all_private else self.shared).add(counts)
 
     def note_kept_out(self, entry_id: str, address: str, *, namespace: str) -> None:
-        private = self.mirrored or namespace != self.src.namespace
+        private = self.all_private or namespace != self.src.namespace
         (self.private if private else self.shared).hold(namespace, entry_id, address)
 
 
-def _mirrored(src: KnowledgeSource) -> bool:
+def all_private(src: KnowledgeSource) -> bool:
     """Whether every item of `src` is a private entry: its copies are not shown to every
     reader of its namespace, or they live in the mirror."""
     return src.access != NAMESPACE_ACCESS or passes.copies_in_mirror(src)
@@ -112,7 +114,7 @@ _CURRENT: ContextVar[Collector | None] = ContextVar("source_unread", default=Non
 @contextmanager
 def collecting(src: KnowledgeSource) -> Iterator[Collector]:
     """Bind a collector of `src`'s listing for the block."""
-    col = Collector(src, mirrored=_mirrored(src))
+    col = Collector(src, all_private=all_private(src))
     token = _CURRENT.set(col)
     try:
         yield col
@@ -166,7 +168,6 @@ async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
         listing_id,
         dict(shared.counts),
     )
-    metrics.record_source_unread(merged(shared, private).counts)
     return summary
 
 
@@ -227,11 +228,15 @@ async def _lines(org: str, tally: Tally) -> list[PersonLine]:
 def counted(src: KnowledgeSource, *, listing_id: str, counts: Mapping[str, int]) -> Summary:
     """The summary of a worker source's complete full listing `listing_id` from the
     counts its last commit carried: no address, so no sample and no line."""
-    col = Collector(src, mirrored=_mirrored(src))
+    col = Collector(src, all_private=all_private(src))
     col.note_counts(counts)
-    shared, private = col.shared.part(), col.private.part()
-    metrics.record_source_unread(merged(shared, private).counts)
-    return Summary(listing_id, _iso(utc_now()), shared, private)
+    return Summary(listing_id, _iso(utc_now()), col.shared.part(), col.private.part())
+
+
+def recorded(summary: Summary) -> None:
+    """Count `summary`'s items by reason (`loom.source.unread_items`), once the sync state
+    that holds it is written: a write that fails counts nothing."""
+    metrics.record_source_unread(merged(summary.shared, summary.private).counts)
 
 
 def _lines_of(part: Part) -> list[UnreadItem]:
@@ -258,26 +263,17 @@ def _row_item(row: Mapping[str, Any]) -> UnreadItem:
     )
 
 
-async def unread_view(
-    src: KnowledgeSource,
-    detail: Mapping[str, Any],
-    *,
-    viewer: catalog_card.Viewer,
-    mirror: str,
-    rows: bool,
+async def _view(
+    src: KnowledgeSource, detail: Mapping[str, Any], *, whole: bool, mirror: str, rows: bool
 ) -> KnowledgeSourceUnread | None:
-    """The summary the sync-state `detail` holds as `viewer` is shown it; None unless a
-    namespace admin, and before a listing was recorded. A viewer shown every item
-    (`catalog_card.visible_item` of a private one) gets both parts merged; any other
-    admin the shared part alone. With `rows` (inspect), the sampled rows follow the lines:
-    the private ones, in `mirror`, only to a viewer shown every item. Raises when the rows
-    cannot be read."""
-    if not viewer.namespace_admin:
-        return None
+    """The summary the sync-state `detail` holds, to an admin shown every item (`whole`:
+    both parts merged) or not (the shared part alone); None before a listing was
+    recorded. With `rows` (inspect), the sampled rows follow the lines: the private ones,
+    in `mirror` ('' for a source whose listing does not live there), only `whole`.
+    Raises when the rows cannot be read."""
     summary = Summary.of(detail.get(SUMMARY_KEY))
     if summary is None:
         return None
-    whole = catalog_card.visible_item(True, mirrored=True, admitted=False, viewer=viewer) == "full"
     part = merged(summary.shared, summary.private) if whole else summary.shared
     items = _lines_of(part)
     if rows:
@@ -296,74 +292,44 @@ async def unread_view(
 
 
 async def answers(
-    org: str,
-    namespace: str,
     srcs: Sequence[KnowledgeSource],
     details: Mapping[str, Mapping[str, Any]],
     *,
     admin: Callable[[KnowledgeSource], Awaitable[bool]],
     platform_admin: bool,
+    side: MirrorSide,
     op: str,
     rows: bool = False,
 ) -> dict[str, KnowledgeSourceUnread | None]:
     """{name: unread} of the sources of `srcs` whose namespace the caller administers
     (`admin`), from their sync states `details` by name; a source whose sync state lives
-    in the mirror reads its mirror row, one read for every such source, which a caller
-    who administers none of them never causes. A source whose summary or rows could not
-    be read answers None, noted as `unread_failed`."""
-    shown = [s for s in srcs if await admin(s)]
-    if not shown:
-        return {}
+    in the mirror reads it from `side`, the mirror the request read once for a platform
+    admin (`source_passes.mirror_side`). An admin shown every item
+    (`catalog_card.visible_item` of a private one) gets both parts; any other admin the
+    shared part alone, or, for a source whose every item is a private entry
+    (`all_private`), `private_only` with nothing else, from its config and no read. A
+    source whose summary or rows could not be read answers None, noted as
+    `unread_failed`."""
     viewer = catalog_card.Viewer(namespace_admin=True, platform_admin=platform_admin)
-    # A platform admin's rows include the private ones, which live in the mirror.
-    mirror, mirrored = await _mirror_states(
-        org, namespace, shown, op=op, rows_in_mirror=rows and platform_admin
-    )
+    whole = catalog_card.visible_item(True, mirrored=True, admitted=False, viewer=viewer) == "full"
     out: dict[str, KnowledgeSourceUnread | None] = {}
-    for src in shown:
+    for src in srcs:
+        if not await admin(src):
+            continue
+        if not whole and all_private(src):
+            out[src.name] = KnowledgeSourceUnread(listing_id="", at="", private_only=True)
+            continue
         in_mirror = passes.listing_in_mirror(src)
-        if in_mirror and mirrored is None:
+        if in_mirror and side.failed:
+            degradations.partial(op, "unread_failed")
             out[src.name] = None
             continue
-        detail = (mirrored or {}).get(src.source_id, {}) if in_mirror else details.get(src.name)
+        detail = side.states.get(src.source_id) if in_mirror else details.get(src.name)
         try:
-            out[src.name] = await unread_view(
-                src, detail or {}, viewer=viewer, mirror=mirror, rows=rows
+            out[src.name] = await _view(
+                src, detail or {}, whole=whole, mirror=side.mirror if in_mirror else "", rows=rows
             )
         except Exception as e:  # noqa: BLE001 — an unread record must not fail the answer
             degradations.partial(op, "unread_failed", e)
             out[src.name] = None
     return out
-
-
-async def _mirror_states(
-    org: str,
-    namespace: str,
-    srcs: Sequence[KnowledgeSource],
-    *,
-    op: str,
-    rows_in_mirror: bool,
-) -> tuple[str, dict[str, dict[str, Any]] | None]:
-    """The namespace's live mirror ('' for none) and, by source id, the sync state each
-    of `srcs` keeps there; ('', {}) unread when none keeps it there and no row is read
-    there (`rows_in_mirror`), and ('', None) when the read fails or the call is unbound,
-    noted as `unread_failed`."""
-    from server.knowledge.app import mirrors  # it reaches the sync modules
-
-    listed = [s for s in srcs if passes.listing_in_mirror(s)]
-    if not listed and not rows_in_mirror:
-        return "", {}
-    try:
-        mirror = await mirrors.live_mirror(org, namespace)
-        if not listed or not mirror:
-            return mirror, {}
-        if not request_work.mark_mirrored():
-            raise RuntimeError("unbound")  # an unbound direct call reads no mirror
-        with private_work():
-            states = await source_store.read_states(
-                org, mirror, {s.source_id: s.source_id for s in listed}
-            )
-    except Exception as e:  # noqa: BLE001 — a failed mirror read leaves those sources' unread null
-        degradations.partial(op, "unread_failed", e)
-        return "", None
-    return mirror, {sid: json_object(row.get("detail", "")) for sid, row in states.items()}

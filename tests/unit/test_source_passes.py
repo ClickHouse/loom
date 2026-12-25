@@ -500,6 +500,43 @@ def test_a_platform_admin_reads_a_mirrored_sources_progress_from_its_mirror(
     assert rows.params["nss"] == sorted([NS, "mirror-1"])
 
 
+def test_coverage_takes_the_mirror_the_request_read_and_never_shows_it_below_platform_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when coverage reads the mirror again beside the read the request made for the
+    unread record (`mirror_side`), or shows a caller below platform admin a mirror's
+    listing it was handed."""
+    from server.knowledge.app import mirrors
+
+    _coverage_ch(monkeypatch, [], [])
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        raise AssertionError("the mirror is read once, by the request")
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    mirrored = _source("private", access=MIRRORED_ACCESS)
+    listing = passes.ListingProgress(T0, "", None, 40, None)
+    side = app.MirrorSide("mirror-1", {"sid-private": {passes.LISTING: listing.stored()}})
+
+    def covered(platform_admin: bool) -> Any:
+        found = asyncio.run(
+            app.coverage(
+                ORG,
+                NS,
+                [mirrored],
+                {"private": {}},
+                platform_admin=platform_admin,
+                op="knowledge.source.list",
+                sync_block_shown=(),
+                side=side,
+            )
+        )
+        return found["private"].progress
+
+    assert covered(True).documents_done == 40
+    assert covered(False).documents_done is None
+
+
 def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

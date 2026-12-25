@@ -1,7 +1,13 @@
 import { cleanup, render, screen } from "../../test/rtl";
 import { afterEach, describe, expect, it } from "vitest";
 import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
-import { ALL_READ, NOT_COUNTED_YET, UNREAD_FAILED, type KnowledgeSourceUnread } from "../../lib/sourceUnread";
+import {
+  ALL_READ,
+  NOT_COUNTED_YET,
+  PRIVATE_ONLY,
+  UNREAD_FAILED,
+  type KnowledgeSourceUnread,
+} from "../../lib/sourceUnread";
 import { axeViolations } from "../../test/axe";
 import { Coverage } from "./Coverage";
 
@@ -110,6 +116,13 @@ describe("Coverage, Not read", () => {
   it("says every item was read when nothing is counted", () => {
     show({ ...DETAIL, unread: { ...UNREAD, counts: {}, uncounted: [], items: [] } });
     expect(heading()!.closest("section")).toHaveTextContent(ALL_READ);
+  });
+
+  it("tells an admin below platform admin that a private source's record is for platform admins, never all read", () => {
+    show({ ...DETAIL, access: "mirrored", unread: { listing_id: "", at: "", counts: {}, private_only: true } });
+    const section = heading()!.closest("section")!;
+    expect(section).toHaveTextContent(PRIVATE_ONLY);
+    expect(section).not.toHaveTextContent(ALL_READ);
   });
 
   it("draws no section for an answer without the field, nor for a reader", () => {

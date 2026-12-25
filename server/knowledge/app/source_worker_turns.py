@@ -176,7 +176,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
-from server.knowledge.domain.source_unread import SUMMARY_KEY
+from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -943,6 +943,7 @@ async def _commit(
         after = holds.observed(
             after, [copy_uri(src, seen.document_id) for seen in input.observations]
         )
+        unread = _unread(src, input, full=full, turn_id=turn_id)
         after.update(
             checkpoint=input.checkpoint,
             turn=turn_id,
@@ -954,7 +955,7 @@ async def _commit(
             # A listing whose absence check did not run to its end clears no held count.
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
-            **_unread(src, input, full=full, turn_id=turn_id),
+            **({SUMMARY_KEY: unread.stored()} if unread is not None else {}),
         )
         recorded = _turn_progress(
             turn, after, state, input, full=full, same_turn=same_turn, held=absent.held, now=now
@@ -978,6 +979,8 @@ async def _commit(
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
         _count_field_profile(after["counts"], state.counts if same_turn else {})
+        if unread is not None:
+            source_unread.recorded(unread)
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -995,12 +998,12 @@ def _unread(
     *,
     full: bool,
     turn_id: str,
-) -> dict[str, Any]:
-    """The sync state's record of what the turn's listing did not read, from the counts
-    its last commit carried, when that commit ends a complete full listing; else none,
-    and the last record stays."""
+) -> Summary | None:
+    """The record of what the turn's listing did not read, from the counts its last
+    commit carried, when that commit ends a complete full listing; else None, and the
+    last record stays."""
     if not (input.done and full and input.listing == "complete" and not input.error):
-        return {}
+        return None
     counts = input.counts
     unread = {
         "too_large": counts.too_large,
@@ -1008,7 +1011,7 @@ def _unread(
         "over_budget": counts.over_budget,
         "acl_stale": counts.acl_stale,
     }
-    return {SUMMARY_KEY: source_unread.counted(src, listing_id=turn_id, counts=unread).stored()}
+    return source_unread.counted(src, listing_id=turn_id, counts=unread)
 
 
 def _turn_progress(

@@ -1,8 +1,9 @@
 """What `knowledge.source.list` and `knowledge.source.inspect` serve of a listing's unread
 record: namespace admins alone see it; a platform admin sees both parts, every other admin
-the shared part, byte-identical whether or not the listing noted private entries; a source
-whose sync state lives in the mirror reads its mirror row, one read for all of them, which
-a caller who administers none of them never causes; a failed read answers null, noted."""
+the shared part, byte-identical whether or not the listing noted private entries, and of a
+source whose every item is private only `private_only`, with no read; a platform admin's
+record of a source whose sync state lives in the mirror comes from the one mirror read the
+request made for all of them; a failed read answers null, noted."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.knowledge.app import mirrors, source_unread
+from server.knowledge.app import mirrors, source_passes, source_unread
 from server.knowledge.domain.source_unread import Part, PersonLine, Summary
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.observability import degradations
@@ -44,13 +45,21 @@ def _src(name: str, sid: str, **over: Any) -> KnowledgeSource:
 
 
 WIKI = _src("wiki", "11111111-2222-4333-8444-555555555555")
+# Its listing lives in the mirror.
 DRIVE = _src("drive", "21111111-2222-4333-8444-555555555555", access=MIRRORED_ACCESS)
-SHARES = _src("shares", "31111111-2222-4333-8444-555555555555", access=MIRRORED_ACCESS)
+DECKS = _src("decks", "41111111-2222-4333-8444-555555555555", access=MIRRORED_ACCESS)
+# Mirrored copies, its listing in the namespace row.
+PAGES = _src("pages", "31111111-2222-4333-8444-555555555555", kind="notion", access=MIRRORED_ACCESS)
 
 
-def _detail(private: Part | None = None) -> dict[str, Any]:
-    summary = Summary("pass-1", "2026-12-20T08:00:00+00:00", SHARED, private or Part())
+def _detail(private: Part | None = None, *, shared: Part = SHARED) -> dict[str, Any]:
+    summary = Summary("pass-1", "2026-12-20T08:00:00+00:00", shared, private or Part())
     return {"unread": summary.stored()}
+
+
+def _private_detail() -> dict[str, Any]:
+    """A summary of a source whose every item is private: its shared part is empty."""
+    return _detail(PRIVATE, shared=Part())
 
 
 def _row(address: str, *, private: bool = False) -> dict[str, Any]:
@@ -67,7 +76,8 @@ def _row(address: str, *, private: bool = False) -> dict[str, Any]:
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The namespace's mirror and the sync states it keeps by source id; each read is
+    """The namespace's mirror and the sync states it keeps by source id, read as the
+    request reads them for a platform admin (`source_passes.mirror_side`); each read is
     logged in `reads`, the mirror state read failing with `fail`. `rows` are the sampled
     rows each namespace holds."""
     state: dict[str, Any] = {
@@ -99,8 +109,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [r for ns in namespaces for r in state["rows"].get(ns, [])]
 
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
-    monkeypatch.setattr(source_unread.request_work, "mark_mirrored", lambda: True)
-    monkeypatch.setattr(source_unread.source_store, "read_states", read_states)
+    monkeypatch.setattr(source_passes.request_work, "mark_mirrored", lambda: True)
+    monkeypatch.setattr(source_passes.source_store, "read_states", read_states)
     monkeypatch.setattr(source_unread.store, "read_listing", read_listing)
     return state
 
@@ -113,16 +123,18 @@ async def _answers(
     platform_admin: bool = False,
     rows: bool = False,
 ) -> dict[str, Any]:
+    """`answers` as list and inspect call it: the mirror read once, for a platform admin."""
+
     async def administers(src: KnowledgeSource) -> bool:
         return admin
 
+    side = await source_passes.mirror_side("acme", "handbook", srcs, platform_admin=platform_admin)
     return await source_unread.answers(
-        "acme",
-        "handbook",
         srcs,
         details,
         admin=administers,
         platform_admin=platform_admin,
+        side=side,
         op=OP,
         rows=rows,
     )
@@ -150,43 +162,64 @@ async def test_an_admin_sees_the_shared_part_byte_identical_with_and_without_pri
     assert after == before
     out = json.loads(after["wiki"])
     assert out["counts"] == {"excluded": 2} and out["truncated"] is False
+    assert out["private_only"] is False
     assert [i["entry_id"] or i["address"] for i in out["items"]] == [
         "e-old",
         "https://docs.example.com/a",
     ]
-    # The rows of the mirror are never read for an admin who is not a platform admin.
-    assert ("rows", ["handbook"]) in world["reads"]
+    # The mirror is never read for an admin who is not a platform admin.
+    assert {r[0] for r in world["reads"]} == {"rows"}
     assert ("rows", [MIRROR, "handbook"]) not in world["reads"]
 
 
-async def test_a_platform_admin_sees_both_parts_merged_with_the_mirror_rows(
+async def test_an_admin_is_told_a_private_source_s_record_is_for_platform_admins_with_no_read(
     world: dict[str, Any],
 ) -> None:
-    world["rows"][MIRROR] = [_row("https://docs.example.com/private", private=True)]
+    """Fails when an admin below platform admin is answered an empty record, which reads as
+    every item read, for a source whose every item is private, or when that answer reads
+    or depends on the record."""
+    srcs, details = [DRIVE, PAGES], {"pages": _private_detail()}
+    world["states"] = {DRIVE.source_id: _private_detail()}
+    with_entries = _dump(await _answers(srcs, details, rows=True))
+    world["states"], world["fail"] = {}, True
+    assert _dump(await _answers(srcs, {}, rows=True)) == with_entries
+    assert world["reads"] == []
+    for name in ("drive", "pages"):
+        out = json.loads(with_entries[name])
+        assert out["private_only"] is True
+        assert (out["listing_id"], out["at"], out["counts"], out["items"]) == ("", "", {}, [])
+
+
+async def test_a_platform_admin_sees_both_parts_merged(world: dict[str, Any]) -> None:
     found = await _answers([WIKI], {"wiki": _detail(PRIVATE)}, platform_admin=True, rows=True)
     out = found["wiki"]
     assert out.counts == {"excluded": 3, "acl_stale": 4}
-    assert out.truncated is True
+    assert out.truncated is True and out.private_only is False
     assert [i.entry_id for i in out.items if i.entry_id] == ["e-mirror", "e-old"]
-    assert {i.address for i in out.items if i.address} == {
+    # A source whose listing is not the mirror's keeps no row there.
+    assert [i.address for i in out.items if i.address] == ["https://docs.example.com/a"]
+    assert ("rows", ["handbook"]) in world["reads"]
+
+
+async def test_a_platform_admin_reads_mirrored_records_and_rows_from_one_mirror_read(
+    world: dict[str, Any],
+) -> None:
+    world["states"] = {DRIVE.source_id: _private_detail(), DECKS.source_id: _private_detail()}
+    world["rows"][MIRROR] = [_row("https://docs.example.com/private", private=True)]
+    # The namespace rows of mirrored sources hold codes and times, no summary.
+    found = await _answers([WIKI, DRIVE, DECKS], {"wiki": _detail()}, platform_admin=True)
+    assert [r for r in world["reads"] if r[0] == "states"] == [
+        ("states", MIRROR, sorted([DRIVE.source_id, DECKS.source_id]))
+    ]
+    assert found["drive"] is not None and found["drive"].listing_id == "pass-1"
+    assert found["drive"].counts == {"excluded": 1, "acl_stale": 4}
+    assert found["wiki"] is not None and found["decks"] is not None
+    found = await _answers([DRIVE], {}, platform_admin=True, rows=True)
+    assert {i.address for i in found["drive"].items if i.address} == {
         "https://docs.example.com/a",
         "https://docs.example.com/private",
     }
     assert ("rows", [MIRROR, "handbook"]) in world["reads"]
-
-
-async def test_a_source_whose_state_lives_in_the_mirror_reads_its_mirror_row_once_for_all(
-    world: dict[str, Any],
-) -> None:
-    world["states"] = {DRIVE.source_id: _detail(PRIVATE), SHARES.source_id: _detail()}
-    # The namespace rows of mirrored sources hold codes and times, no summary.
-    found = await _answers([WIKI, DRIVE, SHARES], {"wiki": _detail()})
-    assert [r for r in world["reads"] if r[0] == "states"] == [
-        ("states", MIRROR, sorted([DRIVE.source_id, SHARES.source_id]))
-    ]
-    assert found["drive"] is not None and found["drive"].listing_id == "pass-1"
-    assert found["drive"].counts == {"excluded": 2}
-    assert found["wiki"] is not None and found["shares"] is not None
 
 
 async def test_a_failed_mirror_read_answers_null_noted_and_leaves_other_sources(
@@ -194,11 +227,11 @@ async def test_a_failed_mirror_read_answers_null_noted_and_leaves_other_sources(
 ) -> None:
     world["fail"] = True
     with degradations.scoped():
-        found = await _answers([WIKI, DRIVE], {"wiki": _detail()})
+        found = await _answers([WIKI, DRIVE], {"wiki": _detail()}, platform_admin=True)
         noted = degradations.current()
     assert found["drive"] is None
     assert found["wiki"] is not None
-    assert noted and all("unread_failed" in n for n in noted)
+    assert any("unread_failed" in n for n in noted)
 
 
 async def test_before_a_listing_was_recorded_an_admin_gets_null(world: dict[str, Any]) -> None:

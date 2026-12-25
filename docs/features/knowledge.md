@@ -3047,16 +3047,19 @@ entry's id, its date and how many documents it held, never an address), then a s
 the addresses, at most 500 a part, drawn evenly across the reasons. `truncated` says the
 sample left some out. A worker source records its counts only, with no address.
 
-A mirrored source's items, a private channel's and a keep-out entry of the mirror are
-private entries: a platform admin sees them summed with the rest, and every other admin
-sees the answer as if the listing had noted none of them. A summary that could not be read
-answers `null` and names `unread_failed` in `degraded`. `loom knowledge source list
---unread` prints one row a source:
+A mirrored source's items and a private channel's are private entries: a platform admin
+sees them summed with the rest, and every other admin sees the answer as if the listing
+had noted none of them. For a source whose every item is private, such an admin gets
+`private_only: true` and no counts, never a record that reads as nothing missed. A Slack
+listing spans many turns, and its `excluded` counts only what the turn that ended it kept
+out. A summary that could not be read answers `null` and names `unread_failed` in
+`degraded`. `loom knowledge source list --unread` prints one row a source:
 
 ```text
 SOURCE       LISTING                    NOT READ
 design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
 orders       —                          —
+shares       —                          platform admins only: every item of the source is private
 ```
 
 `loom knowledge source inspect` prints the summary, the keep-out lines and the first rows

@@ -1787,9 +1787,16 @@ def _print_unread(out: dict[str, Any]) -> None:
         )
 
 
+# What an admin below platform admin is told of a source whose every item is private.
+PRIVATE_ONLY = "platform admins only: every item of the source is private"
+
+
 def unread_counts(unread: dict[str, Any]) -> str:
     """An `unread` summary's counts as `reason=n`, then `reason=unknown` for each reason
-    whose count could not be read; `none` when it counts nothing."""
+    whose count could not be read; `none` when it counts nothing, and `PRIVATE_ONLY` for a
+    record only platform admins are shown (`private_only`)."""
+    if unread.get("private_only") is True:
+        return PRIVATE_ONLY
     counts = unread.get("counts")
     pairs = [
         f"{_one_line(str(reason))}={n:,}"

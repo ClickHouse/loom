@@ -14,15 +14,10 @@ from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.source_unread import UNREAD_SAMPLE_MAX, Entry
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store.sources import LIST_CHECKED_MS
 
 TABLE: Final = "loom.knowledge_source_unread"
 UNREAD_MIGRATION: Final = 407  # the migration that creates the table
-# A copy's time its access list was read, in epoch milliseconds: 0 for none, or for one
-# that does not parse, which a read judges no evidence either.
-_CHECKED_MS: Final = (
-    "ifNull(toUnixTimestamp64Milli(parseDateTime64BestEffortOrNull("
-    "JSONExtractString(access_json, 'checked_at'), 3, 'UTC')), 0)"
-)
 
 
 def unread_row(
@@ -98,7 +93,7 @@ async def stale_copies(
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, count() OVER () AS total FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        f"AND superseded_at IS NULL AND {_CHECKED_MS} < {{cut:Int64}} "
+        f"AND superseded_at IS NULL AND {LIST_CHECKED_MS} < {{cut:Int64}} "
         "ORDER BY source_uri LIMIT {n:UInt32}",
         params={
             "org": org,

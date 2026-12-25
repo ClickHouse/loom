@@ -349,10 +349,13 @@ def _not_read(out: dict[str, Any]) -> list[str]:
     """An admin's `unread` block under "Not read": when the listing was recorded and its
     counts (`unread_counts`), then a line per keep-out entry and the first `SHOWN_ROWS`
     sampled items, each its reason, rule and address, and whether the sample leaves items
-    out. Nothing for an answer that holds none."""
+    out; one line for a record only platform admins are shown. Nothing for an answer that
+    holds none."""
     unread = out.get("unread")
     if not isinstance(unread, dict):
         return []
+    if unread.get("private_only") is True:
+        return [f"Not read: {unread_counts(unread)}"]
     lines = [
         f"Not read (listing {_one_line(str(unread.get('listing_id') or ''))},"
         f" {_one_line(str(unread.get('at') or ''))}): {unread_counts(unread)}"

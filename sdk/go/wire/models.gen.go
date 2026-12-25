@@ -11968,12 +11968,13 @@ type KnowledgeSourceSyncNowOutput struct {
 
 // KnowledgeSourceUnread is a model used by Loom operations.
 type KnowledgeSourceUnread struct {
-	ListingID string            `json:"listing_id"`
-	At        string            `json:"at"`
-	Counts    *map[string]int64 `json:"counts,omitempty"`
-	Uncounted *[]string         `json:"uncounted,omitempty"`
-	Truncated *bool             `json:"truncated,omitempty"`
-	Items     *[]UnreadItem     `json:"items,omitempty"`
+	ListingID   string            `json:"listing_id"`
+	At          string            `json:"at"`
+	Counts      *map[string]int64 `json:"counts,omitempty"`
+	Uncounted   *[]string         `json:"uncounted,omitempty"`
+	Truncated   *bool             `json:"truncated,omitempty"`
+	Items       *[]UnreadItem     `json:"items,omitempty"`
+	PrivateOnly *bool             `json:"private_only,omitempty"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.

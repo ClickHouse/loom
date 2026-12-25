@@ -18,6 +18,7 @@ import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui
 import {
   ALL_READ,
   NOT_COUNTED_YET,
+  PRIVATE_ONLY,
   UNREAD_FAILED,
   UNREAD_FAILED_NOTE,
   allRead,
@@ -135,8 +136,9 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
 
 /** What the source's last complete full listing did not read, from the inspect answer the
  *  dialog read: counts by reason in words with each id after them, then the keep-out lines
- *  and the sampled items. A server that does not count it sends no `unread`, and the
- *  section is not drawn. */
+ *  and the sampled items; for a source whose every item is private, below platform admin,
+ *  that only platform admins are shown it. A server that does not count it sends no
+ *  `unread`, and the section is not drawn. */
 function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
   const unread = detail.unread;
   const failed = (detail.degraded ?? []).some((note) => note.includes(UNREAD_FAILED_NOTE));
@@ -150,6 +152,8 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
           <p>{NOT_COUNTED_YET}</p>
           {failed && <p>{UNREAD_FAILED}</p>}
         </div>
+      ) : unread.private_only ? (
+        <p className="text-sm text-text-muted">{PRIVATE_ONLY}</p>
       ) : allRead(unread) ? (
         <p className="text-sm text-text-muted">{ALL_READ}</p>
       ) : (

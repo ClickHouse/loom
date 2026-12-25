@@ -15,7 +15,8 @@ export interface UnreadItem {
 /** What a source's last complete full listing saw and did not read (`unread` of
  *  `knowledge.source.list` and `.inspect`), as the server answers a namespace admin: exact
  *  counts of the counted reasons, the reasons whose count could not be read, and on inspect
- *  the keep-out lines then a sample of the items. */
+ *  the keep-out lines then a sample of the items. `private_only`: every item of the source
+ *  is private, and only platform admins are shown its record. */
 export interface KnowledgeSourceUnread {
   listing_id: string;
   at: string;
@@ -23,6 +24,7 @@ export interface KnowledgeSourceUnread {
   uncounted?: string[];
   truncated?: boolean;
   items?: UnreadItem[];
+  private_only?: boolean;
 }
 
 /** Each reason the server records (`server.knowledge.domain.source_unread.REASONS`), in its
@@ -41,6 +43,7 @@ export const UNREAD_REASON_WORDS = {
 export const NOT_COUNTED_YET = "Not counted yet: no complete listing has finished since this server started counting";
 export const UNREAD_FAILED = "The count could not be read; it is read again on the next refresh.";
 export const ALL_READ = "Every item the last full listing saw was read";
+export const PRIVATE_ONLY = "Shown to platform admins only: every item of this source is private";
 /** The note an answer's `degraded` carries when the summary could not be read. */
 export const UNREAD_FAILED_NOTE = "unread_failed";
 
@@ -68,9 +71,10 @@ export function unreadLines(unread: KnowledgeSourceUnread): UnreadLine[] {
   return [...counted, ...unknown];
 }
 
-/** Whether the summary says the listing read every item it saw. */
+/** Whether the summary says the listing read every item it saw: never one only platform
+ *  admins are shown. */
 export function allRead(unread: KnowledgeSourceUnread): boolean {
-  return unreadLines(unread).every((line) => line.count === 0) && !(unread.items ?? []).length;
+  return !unread.private_only && unreadLines(unread).every((line) => line.count === 0) && !(unread.items ?? []).length;
 }
 
 /** A keep-out line in words: never a title or an address. */

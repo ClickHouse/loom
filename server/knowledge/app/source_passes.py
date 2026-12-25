@@ -97,20 +97,34 @@ def _iso(value: Any) -> str:
     return at.isoformat(timespec="seconds") if at is not None else ""
 
 
-async def _mirror_side(
-    org: str, namespace: str, srcs: Sequence[KnowledgeSource]
-) -> tuple[str, dict[str, dict[str, Any]]]:
-    """The namespace's live mirror and, by source id, the sync state each of `srcs` keeps
-    there (`source_sync.mirror_state`); ('', {}) with no mirror, for an unbound direct
-    call, and when the read fails, which is noted as `mirror_unread`."""
+@dataclass(frozen=True, slots=True)
+class MirrorSide:
+    """What a request read of its namespace's mirror (`mirror_side`), once for every
+    answer that needs it: the live mirror ('' for none) and, by source id, the sync state
+    each source whose listing lives there keeps there (`source_sync.mirror_state`).
+    `failed`: the read failed, and nothing of the mirror is known."""
+
+    mirror: str = ""
+    states: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    failed: bool = False
+
+
+async def mirror_side(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], *, platform_admin: bool
+) -> MirrorSide:
+    """The mirror side of `srcs`, the namespace's sources: read for a platform admin alone,
+    and only when one of them keeps its copies there (`copies_in_mirror`); empty with no
+    mirror and for an unbound direct call. A failed read is noted as `mirror_unread`."""
     from server.knowledge.app import mirrors  # it reaches the sync modules
 
+    if not platform_admin or not any(passes.copies_in_mirror(s) for s in srcs):
+        return MirrorSide()
     try:
         mirror = await mirrors.live_mirror(org, namespace)
         if not mirror:
-            return "", {}
+            return MirrorSide()
         if not request_work.mark_mirrored():
-            return "", {}  # an unbound direct call reads no mirror
+            return MirrorSide()  # an unbound direct call reads no mirror
         listed = [s for s in srcs if passes.listing_in_mirror(s)]
         with private_work():
             states = (
@@ -122,8 +136,10 @@ async def _mirror_side(
             )
     except Exception:  # noqa: BLE001 — a failed mirror read leaves the mirror's figures out
         degradations.partial("knowledge", "mirror_unread")
-        return "", {}
-    return mirror, {sid: json_object(row.get("detail", "")) for sid, row in states.items()}
+        return MirrorSide(failed=True)
+    return MirrorSide(
+        mirror, {sid: json_object(row.get("detail", "")) for sid, row in states.items()}
+    )
 
 
 async def coverage(
@@ -136,25 +152,26 @@ async def coverage(
     op: str,
     sync_block_shown: Container[str],
     admitted: Mapping[str, int | None] | None = None,
+    side: MirrorSide | None = None,
 ) -> dict[str, Coverage]:
     """{name: Coverage} of `srcs`, the namespace's, from their sync states `details` (by
     name), for a caller who is a platform admin or not. Only the sources `sync_block_shown`
     names, whose sync block the caller is shown, answer their last good passes (of the
     last `GOOD_WINDOW`). `admitted` gives the documents the caller may read of each source
     whose counts it is not shown, by name: the catalogue's cards count them; a source it
-    does not name shows none. The records are read only once every live replica writes
-    them (`record`); records that cannot be read leave the rate and the last good passes
-    out, which is noted (`passes_unread`)."""
+    does not name shows none. A platform admin is shown the mirror's figures, from `side`
+    when the request read it (`mirror_side`), else read here. The records are read only
+    once every live replica writes them (`record`); records that cannot be read leave the
+    rate and the last good passes out, which is noted (`passes_unread`)."""
     if not srcs:
         return {}
     now = utc_now()
     shown = {s.name: platform_admin or passes.counts_shown(s) for s in srcs}
-    in_mirror = [s for s in srcs if passes.copies_in_mirror(s)]
-    mirror = ""
-    mirrored_states: dict[str, dict[str, Any]] = {}
-    mirrored_ids = {s.source_id for s in in_mirror}
-    if platform_admin and in_mirror:
-        mirror, mirrored_states = await _mirror_side(org, namespace, in_mirror)
+    mirrored_ids = {s.source_id for s in srcs if passes.copies_in_mirror(s)}
+    # Below platform admin no mirror is read, and none the caller passed is shown.
+    if side is None or not platform_admin:
+        side = await mirror_side(org, namespace, srcs, platform_admin=platform_admin)
+    mirror, mirrored_states = side.mirror, side.states
     admitted = admitted or {}
     # Where the records a caller is shown live: a platform admin reads a mirror's.
     read_from = {

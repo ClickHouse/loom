@@ -56662,6 +56662,8 @@ pub struct KnowledgeSourceUnread {
     pub truncated: bool,
     #[serde(default = "default_knowledge_source_unread_items")]
     pub items: Vec<UnreadItem>,
+    #[serde(default = "default_knowledge_source_unread_private_only")]
+    pub private_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -129561,6 +129563,9 @@ fn default_unread_item_count() -> Integer {
 }
 fn default_knowledge_source_unread_items() -> Vec<UnreadItem> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_unread_private_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_unread() -> Option<KnowledgeSourceUnread> {
     serde_json::from_str("null").expect("schema default")

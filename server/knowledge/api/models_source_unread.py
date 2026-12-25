@@ -10,9 +10,11 @@ UNREAD_DESCRIPTION = (
     "What the source's last complete full listing saw and did not read, by reason, to an "
     "administrator of the namespace: counts on list, and on inspect also a sample of the "
     "items. A platform admin is shown every item; any other administrator is not shown the "
-    "items of a source whose copies are mirrored, of a private channel or held in the "
-    "mirror. Null before a listing was recorded, when it could not be read (noted in "
-    "`degraded` as `unread_failed`), and to anyone else."
+    "items of a private channel or held in the mirror, and of a source whose copies are "
+    "mirrored only `private_only`. A Slack source's listing spans many turns, and its "
+    "`excluded` counts only what the turn that ended it kept out. Null before a listing was "
+    "recorded, when it could not be read (noted in `degraded` as `unread_failed`), and to "
+    "anyone else."
 )
 
 
@@ -68,4 +70,10 @@ class KnowledgeSourceUnread(BaseModel):
         default_factory=list,
         description="One keep-out line per person erasure's entry that kept documents out, "
         "oldest first; on inspect then the sampled items, at most 500 a part.",
+    )
+    private_only: bool = Field(
+        default=False,
+        description="Whether every item of the source is a private entry, whose record only "
+        "platform admins are shown: then `listing_id` and `at` are '' and nothing is counted. "
+        "Answered to any other administrator, from the source's configuration alone.",
     )

@@ -20,6 +20,8 @@ describe("sourceUnread", () => {
     expect(allRead({ listing_id: "p", at: "", counts: {} })).toBe(true);
     expect(allRead({ listing_id: "p", at: "", counts: {}, uncounted: ["acl_stale"] })).toBe(false);
     expect(allRead({ listing_id: "p", at: "", counts: {}, items: [{ reason: "excluded" }] })).toBe(false);
+    // A record only platform admins are shown never reads as all read.
+    expect(allRead({ listing_id: "", at: "", counts: {}, private_only: true })).toBe(false);
   });
 
   it("words a keep-out line with no title or address", () => {

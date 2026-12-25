@@ -280,6 +280,10 @@ def test_an_admin_s_unread_record_prints_under_not_read(
     ]
     assert not any("unread" in line for line in lines)
     assert not any("Not read" in line for line in _shown(monkeypatch, capsys, _plain()))
+    # A record only platform admins are shown is one line, never "none".
+    private = {"listing_id": "", "at": "", "counts": {}, "private_only": True}
+    lines = _shown(monkeypatch, capsys, _plain(unread=private))
+    assert lines[-1] == "Not read: platform admins only: every item of the source is private"
 
 
 def test_a_list_prints_its_first_50_rows_and_counts_the_rest(

@@ -11205,6 +11205,8 @@ export interface KnowledgeSourceUnread {
   truncated?: boolean;
   /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
   items?: UnreadItem[];
+  /** Whether every item of the source is a private entry, whose record only platform admins are shown: then `listing_id` and `at` are '' and nothing is counted. Answ */
+  private_only?: boolean;
 }
 
 export interface UnreadItem {

@@ -20,7 +20,7 @@ import itertools
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, TypeGuard, get_args
 
 Reason = Literal[
     "excluded",
@@ -142,7 +142,7 @@ class Summary:
         )
 
 
-def _count(value: Any) -> bool:
+def _count(value: Any) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
@@ -152,11 +152,7 @@ def _line(raw: Any) -> PersonLine | None:
     entry_id, created_at, count = raw.get("entry_id"), raw.get("created_at"), raw.get("count")
     if not (isinstance(entry_id, str) and isinstance(created_at, str)):
         return None
-    return (
-        PersonLine(entry_id, created_at, count)
-        if isinstance(count, int) and _count(count)
-        else None
-    )
+    return PersonLine(entry_id, created_at, count) if _count(count) else None
 
 
 def _line_order(line: PersonLine) -> tuple[bool, str, str]:

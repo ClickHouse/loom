@@ -23654,6 +23654,7 @@ class KnowledgeSourceUnread(TypedDict, total=False):
     uncounted: NotRequired[list[str]]
     truncated: NotRequired[bool]
     items: NotRequired[list["UnreadItem"]]
+    private_only: NotRequired[bool]
 
 
 class UnreadItem(TypedDict, total=False):
