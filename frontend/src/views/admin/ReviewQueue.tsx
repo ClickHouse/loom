@@ -1269,6 +1269,8 @@ function ConflictsPanel() {
   const [error, setError] = useState<unknown>(null);
   const [index, setIndex] = useState(0);
   const [reason, setReason] = useState("");
+  const selectedNow = useRef("");
+  const resumeAfterRead = useRef<{ selection: string; limit: number } | null>(null);
   const [busy, setBusy] = useState(false);
   // Bumped by Retry, and when a decision empties the loaded rows while more wait past
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
@@ -1295,6 +1297,7 @@ function ConflictsPanel() {
   const visit = useRef(0);
   if (queueFor !== queueKey) {
     rowsOnlyReload.current = null;
+    resumeAfterRead.current = null;
     visit.current += 1;
     setQueueFor(queueKey);
     setLastDecision(null);
@@ -1327,6 +1330,8 @@ function ConflictsPanel() {
   const decisionKey = (id: string) => `${queueKey}/${id}`;
   const conflictKey = (c: ConflictRow) =>
     JSON.stringify([decisionKey(c.memory_id), c.content_sha256, c.conflict_with, !!c.conflict_with_hidden]);
+  const comparisonVersion = ({ row, peer }: QueuedConflict) =>
+    JSON.stringify([conflictKey(row), row.version, peer && conflictKey(peer), peer?.version]);
   const undecided = (c: ConflictRow) => c.version > (decidedAt.current.get(conflictKey(c)) ?? -1);
   const rememberDecision = (c: ConflictRow) => {
     if (undecided(c)) decidedAt.current.set(conflictKey(c), c.version);
@@ -1365,16 +1370,24 @@ function ConflictsPanel() {
       setUnsettled(new Set());
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
+      const resume = resumeAfterRead.current;
       listConflicts(
         { org: identity.org, namespace: identity.namespace },
-        { limit: CONFLICT_PAGE, signal: queueReadSignal(signal) },
+        { limit: resume?.limit ?? CONFLICT_PAGE, signal: queueReadSignal(signal) },
       )
         .then((r) => {
           if (live()) {
-            setRows(r.rows.filter((c) => undecided(c) && !goneHere.has(decisionKey(c.memory_id))));
+            const nextRows = r.rows.filter((c) => undecided(c) && !goneHere.has(decisionKey(c.memory_id)));
+            // A delayed reply can require a fresh read while someone drafts a
+            // reason. Keep their place only if the exact comparison survives.
+            const selected = resume
+              ? conflictsOf(nextRows).findIndex((q) => comparisonVersion(q) === resume.selection)
+              : -1;
+            resumeAfterRead.current = null;
+            setRows(nextRows);
             setNext(r.next_version_cursor ?? r.next_before_version);
-            setIndex(0);
-            setReason("");
+            setIndex(Math.max(0, selected));
+            if (selected < 0) setReason("");
           }
         })
         .catch((e) => {
@@ -1466,8 +1479,6 @@ function ConflictsPanel() {
     const countHere = { taken: 0, stale: false };
     countsOut.current.add(countHere);
     const fresh = sharedReviewCount({ org: identity.org, namespace: identity.namespace }, true);
-    // The sidebar badge counts fresh after a decision.
-    reviewDecided();
     fresh
       .then((r) => {
         if (visit.current !== myVisit || queueNow.current !== myQueue || request !== countRefresh.current) return;
@@ -1602,6 +1613,7 @@ function ConflictsPanel() {
   const queued = conflictsOf(rows);
   const at = Math.min(index, queued.length - 1);
   const picked = queued[at];
+  selectedNow.current = comparisonVersion(picked);
   const flip = picked.peer !== undefined && swapped === picked.key;
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
@@ -1745,6 +1757,7 @@ function ConflictsPanel() {
         result.resolved ? "ok" : "error",
       );
       if (result.resolved) {
+        reviewDecided();
         setBacklog(null);
         const accepted = result.results.filter((r) => r.status === "resolved");
         // The kept memory is active even if it names a third memory. Only that
@@ -1906,17 +1919,24 @@ function ConflictsPanel() {
         );
       }
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
+      // The tabs and sidebar use the worklist even when the list reads again.
+      if (queueNow.current === myQueue && !queueSignal.current?.aborted) reviewDecided();
       // The answer names IDs, not versions. A peer on an unloaded page could
       // already belong to a new pair by the time this queue is read again.
       if (
         queueNow.current === myQueue &&
         !queueSignal.current?.aborted &&
         res.affected_memory_ids.some(
-          (id) =>
-            !byId.has(id) && (!sameVisit || signal.aborted || rowsNow.current?.some((row) => row.memory_id === id)),
+          (id) => !byId.has(id) && (!rowsNow.current || rowsNow.current.some((row) => row.memory_id === id)),
         )
       ) {
         for (const row of byId.values()) if (gone.has(row.memory_id)) rememberDecision(row);
+        if (rowsNow.current?.length && !sameVisit) {
+          resumeAfterRead.current = {
+            selection: selectedNow.current,
+            limit: Math.min(500, Math.max(CONFLICT_PAGE, rowsNow.current.length)),
+          };
+        }
         rowsOnlyReload.current = null;
         setLastDecision(null);
         setRows(null);

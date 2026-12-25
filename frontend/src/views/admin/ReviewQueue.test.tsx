@@ -1239,7 +1239,8 @@ describe("ReviewQueue", () => {
         results: [{ memory_id: "a", peer_id: "b", status: "resolved" }],
       }),
     );
-    expect(screen.queryByText("Kept a and retired b.")).toBeNull();
+    expect(screen.queryByText(/Kept .* and retired /)).toBeNull();
+    expect(await screen.findByRole("button", { name: "ns-b/a and ns-b/b" }, WAIT)).toBeVisible();
   });
   afterEach(() => {
     cleanup();
@@ -3321,6 +3322,72 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(within(table).queryByRole("button", { name: "a/x" })).toBeNull(), WAIT);
     expect(within(table).getByRole("button", { name: "a/y" })).toHaveAttribute("aria-current", "true");
     expect(screen.getByText("value of a/y")).toBeInTheDocument();
+  });
+
+  it.each(["absent", "visible", "changed"])(
+    "retains a draft only for the same comparison when a late reply names a peer now %s",
+    async (state) => {
+      let reads = 0;
+      vi.mocked(listConflicts).mockImplementation(async (id) => {
+        if (id.namespace === "ns-b") return { rows: [conflict("other")], next_before_version: null };
+        if (++reads === 1) return { rows: pairOf("a", "b", 8).slice(0, 1), next_before_version: 9 };
+        const selected = pairOf("d", "e", state === "changed" && reads > 2 ? 10 : 4);
+        const extra = state === "absent" ? [] : pairOf("b", "c", 7);
+        return { rows: [conflict("other-row"), ...extra, ...selected], next_before_version: null };
+      });
+      let answer: () => void = () => {};
+      vi.mocked(resolveConflict).mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            answer = () => done({ resolved: true, affected_memory_ids: ["id-a", "id-b"] });
+          }),
+      );
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Allow all" }, WAIT));
+      seed("ns-b", "admin");
+      await screen.findByText("value of other", {}, WAIT);
+      seed("ns-a", "admin");
+      await user.click(await screen.findByRole("button", { name: "d and e" }, WAIT));
+      const reason = () => screen.getByRole("textbox", { name: "Reason for the decision" });
+      await user.type(reason(), "only for these versions");
+      await act(async () => answer());
+      const draft = await screen.findByRole("button", { name: "d and e" }, WAIT);
+      if (state !== "changed") expect(draft).toHaveAttribute("aria-current", "true");
+      expect(reason()).toHaveValue(state === "changed" ? "" : "only for these versions");
+      if (state === "absent") expect(reads).toBe(2);
+    },
+  );
+
+  it("refreshes the tab count when the peer loads before a decision answers", async () => {
+    const pair = pairOf("a", "b", 8);
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: [pair[0]], next_before_version: 9 })
+      .mockResolvedValueOnce({ rows: [pair[1]], next_before_version: null })
+      .mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork)
+      .mockResolvedValueOnce(counted({ conflict: 1 }))
+      .mockResolvedValue(counted({}));
+    let answer: () => void = () => {};
+    vi.mocked(resolveConflict).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          answer = () => done({ resolved: true, affected_memory_ids: ["id-a", "id-b"], total: 0 });
+        }),
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const user = userEvent.setup();
+    const tab = () => screen.getByRole("tab", { name: /Conflicts/ });
+    await waitFor(() => expect(tab().textContent).toBe("Conflicts1"), WAIT);
+    await user.click(screen.getByRole("button", { name: "Allow all" }));
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findByRole("button", { name: "a and b" }, WAIT);
+    await act(async () => answer());
+    expect(await screen.findByText("No conflicts", {}, WAIT)).toBeVisible();
+    expect(tab().textContent).toBe("Conflicts");
+    expect(readReviewWork).toHaveBeenCalledTimes(2);
   });
 
   it("a conflict decided while the queue is read again stays out of the read's answer", async () => {
