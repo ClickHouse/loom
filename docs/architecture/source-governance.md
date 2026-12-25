@@ -143,9 +143,13 @@ lists and fetches on its own host, so retention applies in three places:
   pass would remove it. Every other reported copy retires as reported, a held one with
   the reported path's deferral, which retires it once the hold is released whatever
   the retention says then, since the upstream reported it gone. Every copy retires as
-  reported when the controls, the copies' heads or the holds cannot be read. The commit
-  reads the controls for this itself, not from the turn's cache: a retention cleared or
-  lengthened is in force at once.
+  reported when the controls, the copies' heads or the holds cannot be read, and holds
+  that the reported path cannot read either refuse the commit before its checkpoint
+  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last
+  commit that reports revoked access is recorded first: the funnel then removes its
+  reported copies past retention, and its revocation retires the rest. The
+  commit reads the controls for this itself, not from the turn's cache: a retention
+  cleared or lengthened is in force at once.
 
 A worker that follows moves (a sitemap reader that follows redirects) is asked where a
 listed document it sent no put lives only when a full listing leaves a copy unnamed,
@@ -697,6 +701,11 @@ For each source, under its turn lease:
    that reaches the end marks the rule swept and drops its cursor, and the mark and
    cursor of a rule no longer active are dropped. Then each copy a turn or step 2 noted
    under a swept rule (`rule_stale`) is removed, and its entry leaves the sync state.
+   Under the Postgres authority, before an entry whose address holds no live copy of the
+   source leaves, the leg asks, in the read a list delete uses, whether that address has
+   a head above the row it read, or a head and no row; with one the source's pass fails
+   with 409 (`HeadMoved`) and every entry stays
+   ([storage authority](storage-authority.md#knowledge-documents)).
 4. On a recording source that follows the store, remove what Zoom deleted: the
    candidates of an applied `store_check` change and those of its follow sweeps
    ([follow-the-store](#follow-the-store)). With the switch off the leg removes nothing:
@@ -1029,7 +1038,9 @@ Both need a namespace admin.
 A served source whose governed state cannot be read is `blocked`: its sync state's
 `blocked` key lists the reasons, and `sync.status` reads `blocked` with the first reason
 as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
-reads again.
+reads again. A source of any kind whose environment tier differs from the deployment's
+is blocked the same way, first among the reasons
+([environment tiers](security.md#environment-tiers)).
 
 | Reason                       | Cause                                                                                | Remedy                                                               |
 | ---------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -1038,6 +1049,7 @@ reads again.
 | `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read                           | remove the unreadable rules, named with `confirm`; check again       |
 | `suppression_unreadable`     | reserved for the words kept out after erasures                                       | —                                                                    |
 | `optout_unreadable`          | a recording or Drive source's namespace's attribution opt-out list could not be read | check again (a sync request)                                         |
+| `tier_mismatch`              | the source's environment tier differs from the deployment's with no override         | set its tier, or a namespace admin records an override               |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
 at the first turn or pass that reads the state.
@@ -1398,8 +1410,12 @@ removes the candidates (step 4 of [the pass](#the-governance-pass)), decided on 
 document's head. A document whose head is gone is removed (the record closes, with no
 tombstone); a live head is removed only when it still carries the source's tag and, if the
 record names a document id, that id; any other is cancelled, since the sync writes a
-transcript again only when Zoom lists it. A controls version that moved between batches
-stops the leg until the next pass.
+transcript again only when Zoom lists it. Under the Postgres authority, before the leg
+cancels a candidate it asks, in the read a list delete uses, whether its address has a
+head above the row it read; with one the source's pass fails with 409 (`HeadMoved`) and
+the candidate stays a candidate
+([storage authority](storage-authority.md#knowledge-documents)). A controls version that
+moved between batches stops the leg until the next pass.
 
 Each verdict counts on `loom.knowledge.store_check.checked`, by `mode` (`check` or
 `follow`) and `verdict`; the pass's public counts are `checked`, `missing` and `failed`

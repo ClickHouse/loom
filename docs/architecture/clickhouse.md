@@ -780,10 +780,13 @@ flowchart LR
 **Why derive.** A `memory.set` that awaited its graph projection, BM25 update and audit
 fan-out would pay each round trip and fail when any failed. The response path keeps only
 what the caller's next read needs: the `memory` row, its `memory_embeddings` row, the
-same-key supersession and the audit receipt. Projections are fail-open
-(`memory/app/after_write.py`), and a read of the same namespace in the same process waits
-for the graph projection (`after_write.settle`). A derived table lags its source by
-seconds; the BM25 legs merge that lag themselves.
+same-key supersession and the audit receipt. Under ClickHouse alone, a new key's
+`memory_embeddings` row follows the answer with its verdict ([a verdict reached after the
+answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
+namespace in the same process waits for the graph projection and for that verdict
+(`after_write.settle`). A derived table lags its source by seconds; the BM25 legs merge that
+lag themselves.
 
 An embedding row may land under the refresh watermark when its version is more than 5 s
 old once it is in (half the views' 10 s lag). A long embed or judge, or slow inserts, do
@@ -2803,7 +2806,8 @@ is for erasure, documents removed for privacy and the decisions mined from them,
 vector caches, runner state, the supersession rows `knowledge.restore` removes, the retired
 chunk versions of imported documents, an instance transfer's stored bundle and older
 versions, the audit chain's markers of removed receipts once expiry covers their windows,
-and the lineage links `assert_lineage_links` erases.
+the lineage links `assert_lineage_links` erases, and the entity records a catalogue retired
+longer ago than `knowledge_entity_catalog_history_days`.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -3117,6 +3121,27 @@ and the lineage links `assert_lineage_links` erases.
   (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
   `assert_lineage_links` with `erase` runs it
   ([links](links.md#decision-addresses-and-lineage-links)).
+
+- **The catalogue history expiry** (`entity_records.remove_expired`,
+  `server/memory/app/entity_records.py`) removes the entity records a catalogue retired
+  longer ago than `knowledge_entity_catalog_history_days`, 2,000 keys at a time under the
+  kind's lease, after a run that applied and on the worker's pass for a removed catalogue.
+  The link writer tombstones the alias rows each record owns up to its retired version
+  first, so no alias outlives its record. A lightweight `DELETE FROM` then takes every
+  version of each key up to its own retired version, waited for on every replica
+  (`lightweight_deletes_sync = 2`):
+
+  ```sql
+  DELETE FROM loom.entity_records
+  WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
+    AND key IN {keys:Array(String)}
+    AND version <= transform(key, {keys:Array(String)}, {cuts:Array(UInt64)}, toUInt64(0))
+  ```
+
+  The delete names no state: an older live version a merge has not yet replaced would
+  come back under `FINAL`. The cut is per key, so a version written after the read stays.
+  `entity_records` carries no projection
+  ([retired records](entity-identity.md#retired-records)).
 
 - **The privacy purges** delete every version and copy of a document removed for privacy
   (`knowledge_document_purge`, `server/knowledge/store/document_purge.py`) and of the
@@ -3936,7 +3961,8 @@ every ClickHouse statement built in its block
 (`tests/unit/test_cell_scim_precondition.py`; under the Postgres authority, which both
 commands require, its reads are Postgres statements), a mirror's per-row permission check
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
-the source retirement listing, a document source's reads of its stored copies, the reads
+the source retirement listing, a document source's reads of its stored copies, the
+tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out

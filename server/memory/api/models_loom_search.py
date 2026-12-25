@@ -283,7 +283,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     # (`superseded_at`): what was used before, or why it changed.
     # A value its own writer rewrote under the same key leaves no such row: `memory.history`
     # reads it. Default false.
-    include_superseded: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    include_superseded: bool = False
     # A page handle from an earlier answer, to read the hits it left out: the `page` of a
     # cut reply's `cut.next`, or of the memory section's `cut.next`, which reads the memory
     # leg's next page, or of the knowledge section's `cut.next`, which reads the next
@@ -377,8 +377,10 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         default_factory=list, max_length=64, json_schema_extra=MCP_HIDDEN
     )
-    # Only document chunks of these classes, e.g. ["asserted"]; the other sections are
-    # skipped (`filtered_out`). Not with `as_of`. Empty = every class.
+    # Only chunks of documents that store one of these classes, e.g. ["asserted"], and
+    # the other sections are skipped (`filtered_out`); a document that stores no class
+    # matches none, though its hits name `imported`. Not with `as_of`. Empty = every
+    # class.
     source_classes: list[str] = Field(
         default_factory=list, max_length=8, json_schema_extra=MCP_HIDDEN
     )

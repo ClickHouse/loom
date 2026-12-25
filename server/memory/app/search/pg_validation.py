@@ -76,29 +76,40 @@ async def admit_seen(
     owed: int = pg_memory.SEARCHED,
     *,
     parked: pg_memory.Parked | None = None,
+    require_published_history: bool = False,
 ) -> bool:
     """The wait `admit` describes, for what a statement of the barrier's kind saw (`seen`,
     read under `listing`), and whether the rest of the read goes sequentially. The search
     overlay's gap read (`server.memory.app.search.overlay`) waits here too, for the
     namespaces past its cap that hold an owed delivery, and confirms the markers of
-    `namespaces`, those it does not overlay, up to `seen.marked`."""
+    `namespaces`, those it does not overlay, up to `seen.marked`.
+    The proposal queue requires every delivery through that generation, including
+    any that parked while the wait ran."""
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
         return bool(seen.marked)
     started = time.monotonic()
     wait_s = settings.pg_projection_wait_ms / 1000
     deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
+    failure = "deadline"
     try:
         for namespace, through in sorted(seen.behind.items()):
             await wait_searchable(org, namespace, through, deadline=deadline, owed=owed)
+            # A release can publish a parked delivery with a new replica marker.
+            # Check both delivery states before confirming those markers.
+            if require_published_history and await pg_memory.search_backlog(
+                org, namespace, through, owed, include_parked_history=True
+            ):
+                failure = "unpublished"
+                raise ProjectionBehindError(
+                    "A memory delivery has not reached the proposal queue yet."
+                )
         if confirming is not None:
             await wait_confirmed(
                 org, namespaces, seen.marked, seen.behind, confirming, deadline=deadline
             )
     except ProjectionBehindError:
-        # The wait reached its deadline: the op answers 503 PROJECTION_BEHIND, a report
-        # that may skip the projection reads on.
-        pg_pipeline.record_search_wait("deadline", _ms_since(started))
+        pg_pipeline.record_search_wait(failure, _ms_since(started))
         raise
     pg_pipeline.record_search_wait("passed", _ms_since(started))
     if (

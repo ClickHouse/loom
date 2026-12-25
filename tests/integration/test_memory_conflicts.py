@@ -26,7 +26,8 @@ nothing.
 
 Each conflict-triggering write first waits until the prior write's embedding
 is searchable (`_wait_for_embedding`), because conflict detection reads the
-asynchronously inserted memory_embeddings rows.
+asynchronously inserted memory_embeddings rows, and asks for its verdict
+(`wait_for_verdict`), which a new key's write otherwise reaches after its answer.
 """
 
 from __future__ import annotations
@@ -106,6 +107,7 @@ async def test_semantic_conflict_flags_both_rows(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         result = await a.conflicts.list()
         counted = await a.transport.post(
@@ -162,6 +164,7 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
                 "session_id": "s2",
                 "value": "Deploys go out on Thursday",
                 "source_class": "external",
+                "wait_for_verdict": True,
             },
         )
         advice = await a.transport.post(
@@ -204,6 +207,7 @@ async def test_canonical_match_returns_existing_id(
             "style_v2",
             "always use 2-SPACE indentation.",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         assert second["memory_id"] == first["memory_id"], (
             f"canonical-match should return first's id "
@@ -237,7 +241,11 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
         )
         await _wait_for_embedding(a, "aisle seats", "seat_a")
         bob = await a.memory.set(
-            "seat_b", "prefers AISLE seats.", memory_type="semantic", user_id="bob"
+            "seat_b",
+            "prefers AISLE seats.",
+            memory_type="semantic",
+            user_id="bob",
+            wait_for_verdict=True,
         )
         assert bob["conflict_verdict"] == "clear" and not bob.get("noop"), bob
         assert bob["memory_id"] != alice["memory_id"]
@@ -257,7 +265,11 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
         assert (row["duplicate_of"], row.get("conflict_with") or []) == ("", [])
         # The same user's restatement still merges.
         again = await a.memory.set(
-            "seat_a2", "Prefers aisle seats", memory_type="semantic", user_id="alice"
+            "seat_a2",
+            "Prefers aisle seats",
+            memory_type="semantic",
+            user_id="alice",
+            wait_for_verdict=True,
         )
         assert again["memory_id"] == alice["memory_id"], again
 
@@ -305,6 +317,7 @@ async def test_pinned_short_circuits_conflicting_write(
                 "style_v2",
                 "Always use 2-space indentation throughout the project",
                 memory_type="semantic",
+                wait_for_verdict=True,
             )
         msg = str(excinfo.value)
         assert "PINNED_CONFLICT" in msg, msg
@@ -345,6 +358,7 @@ async def test_resolve_revise_supersedes_peers(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         # Both flagged before resolve
         pre = await a.conflicts.list()
@@ -399,6 +413,7 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         before = (await a.conflicts.list())["rows"]
         assert len(before) == 2
@@ -452,6 +467,7 @@ async def test_list_conflicted_only_lists_each_conflicted_row_as_its_own(
             "shared",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
         await a2.memory.set(
             "shared", "The office plants are watered on Fridays.", memory_type="semantic"

@@ -756,7 +756,7 @@ async def _set_entries(
             raise namespace_labels.LabelStateUnavailable() from e
         missing: dict[str, set[int]] = {}
         for shadow, ids in wanted.items():
-            held = dict(sets[shadow].sets) if shadow in sets else {}
+            held = {s.label_set_id: s.entries for s in sets[shadow].sets} if shadow in sets else {}
             for set_id in ids:
                 if set_id in held:
                     out.update(held[set_id])

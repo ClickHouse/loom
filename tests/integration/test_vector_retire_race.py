@@ -492,7 +492,10 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
 
     def older_write() -> Any:
         if older == "memory.set":
-            return write.handle_memory_set(MemorySetInput(**ident, memory_key=key, value=plain))
+            return write.handle_memory_set(
+                # it embeds before its insert, so the newer write lands in between
+                MemorySetInput(**ident, memory_key=key, value=plain, wait_for_verdict=True)
+            )
         if older == "memory.update":
             return update.handle_memory_update(
                 MemoryUpdateInput(org=ORG, namespace=ns, memory_key=key, value=plain)
@@ -526,7 +529,9 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
         try:
             first = f"the {key} vault was rotated by hand on mondays"
             if prior_vector:
-                await write.handle_memory_set(MemorySetInput(**ident, memory_key=key, value=first))
+                await write.handle_memory_set(
+                    MemorySetInput(**ident, memory_key=key, value=first, wait_for_verdict=True)
+                )
                 assert await live_vectors() == 1
             elif older == "memory.update":
                 await _memory_only_row(ch, ns, key, first)
@@ -907,7 +912,9 @@ async def test_a_deleted_memory_restores_searchable(ch: Any) -> None:
 
     try:
         value = f"the {key} vault is audited each quarter"
-        await write.handle_memory_set(MemorySetInput(**ident, memory_key=key, value=value))
+        await write.handle_memory_set(
+            MemorySetInput(**ident, memory_key=key, value=value, wait_for_verdict=True)
+        )
         assert await live_vectors() == 1
         out = await retire_reversibly(MemoryDeleteInput(**ident, memory_key=key))
         assert out.tombstoned and await live_vectors() == 0
@@ -1246,7 +1253,14 @@ async def test_a_touch_during_the_reindex_keeps_the_reindexed_vectors(
     ns = f"itest-{uuid.uuid4().hex[:12]}"
     key = f"reindex_touch_{uuid.uuid4().hex[:6]}"
     await write.handle_memory_set(
-        MemorySetInput(org=ORG, namespace=ns, agent=AGENT, memory_key=key, value=f"{key} is blue")
+        MemorySetInput(
+            org=ORG,
+            namespace=ns,
+            agent=AGENT,
+            memory_key=key,
+            value=f"{key} is blue",
+            wait_for_verdict=True,  # the reindex below reads its vector
+        )
     )
 
     async def touch() -> None:

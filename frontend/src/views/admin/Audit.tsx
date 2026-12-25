@@ -251,9 +251,23 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "conflicts.resolve":
       return `Resolved conflict — kept ${s("kept_memory_key") || s("winner")}`;
     case "grants.create":
-      return `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
+      // A dry run of a grant to public counts what it would open and grants nothing.
+      return subject["dry_run"] === true
+        ? `Previewed granting ${s("role")} on ${s("namespace")} to ${s("subject")}`
+        : `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
+    case "grants.public_preview": {
+      // The dry run's record its confirm reads back: counts only, the place is the row's.
+      // It counts only the documents with no removal entry: a lower bound of what the grant opens.
+      const counts = isRecord(subject["counts"]) ? subject["counts"] : {};
+      const n = Number(counts["items_without_removals"]);
+      const docs = Number.isFinite(n) ? ` (${n} document${n === 1 ? "" : "s"} with no removal entry)` : "";
+      return `Previewed granting a collection to public${docs}`;
+    }
     case "grants.revoke":
-      return `Revoked access for ${s("subject")} on ${s("namespace")}`;
+      // A dry run counts what the revoke would withhold and changes nothing.
+      return subject["dry_run"] === true
+        ? `Previewed revoking access for ${s("subject")} on ${s("namespace")}`
+        : `Revoked access for ${s("subject")} on ${s("namespace")}`;
     case "grants.approve": {
       const decision = s("decision");
       const subject = s("subject");

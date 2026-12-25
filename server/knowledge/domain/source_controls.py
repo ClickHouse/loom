@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
-from server.core.datetimes import iso_utc_ms
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.errors import BadConfigError
 from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
@@ -109,8 +109,12 @@ RULES_UNREADABLE = "exclusion_rules_unreadable"
 HOLDS_UNREADABLE = "holds_unreadable"
 SUPPRESSION_UNREADABLE = "suppression_unreadable"
 OPTOUT_UNREADABLE = "optout_unreadable"  # the namespace's attribution opt-out list
+# The source's environment tier differs from the deployment's with no override for the
+# pair (`server.core.environment_tier`): no turn of it runs until an admin resolves it.
+TIER_MISMATCH = "tier_mismatch"
 # Display priority: the first present is the one shown.
 BLOCK_REASONS = (
+    TIER_MISMATCH,
     RETENTION_UNREADABLE,
     RULES_UNREADABLE,
     HOLDS_UNREADABLE,
@@ -158,6 +162,12 @@ def kind_not_ready(kind: str) -> BadConfigError:
         f"{KIND_NAMES.get(kind, kind)} sources yet.",
         reason="kind_not_ready",
     )
+
+
+def window_anchor(created_at: datetime | None, now: datetime) -> datetime:
+    """Where a source's first-run window counts back from: when the source was added, or
+    `now` for one whose creation time is not known."""
+    return as_aware_utc(created_at) or now
 
 
 def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:

@@ -337,6 +337,7 @@ server/knowledge/app/source_notices.py::namespace_title::1                      
 server/knowledge/app/source_passages.py::CheckedPassages._fallback::1                  noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
 server/knowledge/app/source_passages.py::CheckedPassages.current::1                    fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_passages.py::collect::1                                    noted_by_caller  # agent_rules.served_hits notes knowledge: widened_hits_dropped if the wide pass is needed
+server/knowledge/app/source_passes.py::record::1                                       write  # a turn's pass records, after its state write: a failed insert is counted and logged, and the sync turn, the worker's commit or the worker's claim folding a lapsed turn answers as it would
 server/knowledge/app/source_profile.py::known_numbers::1                               write  # a link derive's or a write's key outputs' read of the highest number stored under a container prefix: unread, the range check of its items abstains (range_unchecked), the links or chunks are stored, and the failure is logged once a call
 server/knowledge/app/source_push.py::_stop_channels::1                                 write  # provider channel cleanup on renewal; expiry and polling recover a failed stop
 server/knowledge/app/source_retirements.py::_expire_unverified::1                      logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed read is counted and expires nothing
@@ -398,12 +399,13 @@ server/knowledge/app/source_sync_slack.py::_screen_refuses::1                   
 server/knowledge/app/source_sync_slack.py::_stored_ts::1                               logged_only_nonanswer  # the sync worker's Slack turn; an unread turn map decides nothing, the day is asked again at its next listing
 server/knowledge/app/source_sync_slack.py::_write::1                                   logged_only_nonanswer  # the sync worker's thread or channel-day write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
+server/knowledge/app/source_worker_turns.py::_fold_lapsed::1                           write  # a claim's fold of a lapsed worker turn into the listing, and its failed pass record: the claim answers as it would, and the listing or the records miss that turn
 server/knowledge/app/source_worker_turns.py::_record::1                                write  # the source's record of a put a required suite holds; the put answers its refusal or its status either way
 server/knowledge/app/source_worker_turns.py::_probe_retired::1                         write  # the last commit's retirement of the access probe after its state write; a probe left behind admits no reader and the source's next claim retires it
 server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
-server/knowledge/app/source_worker_turns.py::_retire_past_retention::1                 write  # the retention retirement of copies the upstream reported gone: unread, every copy takes the reported path; the commit's answer is whole
+server/knowledge/app/source_worker_turns.py::_retire_past_retention::1                 write  # the retention retirement of a turn's copies retired as reported (observed gone, or an access probe): unread, every copy takes the reported path, where holds unread too retire nothing and refuse the commit before its cursor moves, skip the source at the claim with its probe still named, or leave the probe named for the next claim
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
-server/knowledge/app/source_worker_turns.py::_store_upload::refused::2                 answer  # put answers status over_budget: nothing was written and the status says so
+server/knowledge/app/source_worker_turns.py::write_copy::refused::2                    answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
 server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner, listing state or people a source reads, as for a reader without the role
 server/knowledge/app/sources.py::_end_import_jobs::1                                   write  # ending a removed chat source's archive import jobs, after the removal is written; a job left open stalls after seven days and frees its parts
@@ -672,6 +674,7 @@ server/memory/app/kind_edges.py::link_structural::1                             
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
 server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
+server/memory/app/labels.py::supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/parked.py::park_live::1                                  noted_by_caller  # reply_budget._fitted names live_handle_unstored in the reply's degraded when no handle is returned
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
@@ -803,6 +806,7 @@ server/memory/app/served_reads.py::records_served.wrap.handle::1                
 server/memory/app/served_reads.py::schedule_served._write::1                           telemetry
 server/memory/app/session_outcomes.py::distil_contrasts::1                             logged_only_nonanswer
 server/memory/app/session_outcomes.py::label_sessions::1                               logged_only_nonanswer
+server/memory/app/set_after_answer.py::judge_after_answer::1                           write  # the step after the answer: a failure is logged and recorded as a drop
 server/memory/app/set_chunks.py::_embed_chunks::1                                      full_answer_fallback
 server/memory/app/set_chunks.py::_embed_chunks::2                                      write
 server/memory/app/set_chunks.py::tombstone_set_chunks_fail_open::1                     write
@@ -832,7 +836,6 @@ server/memory/app/value_updates.py::link_value_updates._one::1                  
 server/memory/app/value_updates.py::link_value_updates::1                              write
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
-server/memory/app/write.py::_supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error
 server/tracker/app/contract.py::warm_at_boot::1                                        logged_only_nonanswer  # the boot warm-up; a failed source is checked lazily on its first read
 server/tracker/app/dupcheck_candidates.py::_LegRetry.run::timeout::1                   noted_by_caller  # dupcheck_legs.leg_report notes each leg the cut retry leaves unavailable

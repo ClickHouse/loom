@@ -646,7 +646,7 @@ of every listing, and so does `context` alone; it stays callable by name:
 | Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom_search`   | One call searches memory, profile, knowledge, conversations and the tracker records the caller can read, in parallel. It returns the four sections, led by a `tracker` section when the tracker leg found matches or a duplicate-check verdict. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory, and at a record time documents, had recorded then, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                       |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom_activate` | Returns the base primer from the `loom` prompt (profile, preferences, default workspace). A connection that lists `loom_context_pack` may also receive [guides and pins](../features/integrations/mcp-clients.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments; a `query` that is not valid UTF-8 or is past the bound of a name an error repeats ([Errors](#errors)) is refused with `VALIDATION_FAILED` and matched against nothing. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
@@ -685,8 +685,8 @@ part does not list them; a call that sends them is served.
 listing names it; a call that sends it is served.
 
 `include_superseded: true` also serves the memories a later write replaced, each labelled
-as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). No listing
-names it; a call that sends it is served.
+as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). A toolset
+with a `context` part does not list it; a call that sends it is served.
 
 `expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
 as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
@@ -1093,50 +1093,50 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The budget test counts it as 5,686 tokens and `estimate_value` as 6,020.
+The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The budget test counts it as 5,640 tokens and `estimate_value` as 5,981.
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| Default: `core`, `standard` | 9 | 22,677 | 22.7 | 5,669 |
-| `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
-| `core`, `full` | 9 | 106,019 | 106.0 | 26,504 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,541 | 36.5 | 9,135 |
-| `coding`, `standard` | 24 | 42,547 | 42.5 | 10,636 |
-| `coding`, `compact` | 24 | 29,667 | 29.7 | 7,416 |
+| Default: `core`, `standard` | 9 | 22,497 | 22.5 | 5,624 |
+| `core`, `compact` | 9 | 14,062 | 14.1 | 3,515 |
+| `core`, `full` | 9 | 105,839 | 105.8 | 26,459 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,361 | 36.4 | 9,090 |
+| `coding`, `standard` | 24 | 42,499 | 42.5 | 10,624 |
+| `coding`, `compact` | 24 | 29,728 | 29.7 | 7,432 |
 | `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,010 | 16.0 | 4,002 |
-| `coding`, `plugin` | 21 | 26,760 | 26.8 | 6,690 |
-| `coding`, `plugin`, `mode=memory` | 7 | 10,549 | 10.5 | 2,637 |
+| `coding`, `plugin` | 21 | 26,821 | 26.8 | 6,705 |
+| `coding`, `plugin`, `mode=memory` | 7 | 10,610 | 10.6 | 2,652 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,078 | 16.1 | 4,019 |
-| `atomic`, `standard` | 11 | 24,972 | 25.0 | 6,243 |
-| `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
-| `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
-| `readonly`, `standard` | 47 | 59,197 | 59.2 | 14,799 |
-| `assistant`, `standard` | 37 | 68,028 | 68.0 | 17,007 |
-| `all`, `standard` | 80 | 126,220 | 126.2 | 31,555 |
+| `atomic`, `standard` | 11 | 24,792 | 24.8 | 6,198 |
+| `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
+| `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
+| `readonly`, `standard` | 47 | 58,884 | 58.9 | 14,721 |
+| `assistant`, `standard` | 37 | 67,927 | 67.9 | 16,981 |
+| `all`, `standard` | 80 | 126,548 | 126.5 | 31,637 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
-| `core+context`, `standard` | 11 | 30,408 | 30.4 | 7,602 |
-| `coding+context`, `standard` | 26 | 51,751 | 51.8 | 12,937 |
+| `core+context`, `standard` | 11 | 30,202 | 30.2 | 7,550 |
+| `coding+context`, `standard` | 26 | 51,638 | 51.6 | 12,909 |
 
 Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 19,526 | 19.5 | 4,881 |
-| `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
-| `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
-| `readonly`, `compact` | 47 | 45,909 | 45.9 | 11,477 |
-| `assistant`, `compact` | 37 | 54,456 | 54.5 | 13,614 |
-| `all`, `compact` | 80 | 92,945 | 92.9 | 23,236 |
+| `atomic`, `compact` | 11 | 19,548 | 19.5 | 4,887 |
+| `tasks`, `compact` | 16 | 14,148 | 14.1 | 3,537 |
+| `tracker`, `compact` | 16 | 14,914 | 14.9 | 3,728 |
+| `readonly`, `compact` | 47 | 45,931 | 45.9 | 11,482 |
+| `assistant`, `compact` | 37 | 54,496 | 54.5 | 13,624 |
+| `all`, `compact` | 80 | 93,418 | 93.4 | 23,354 |
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
-| `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
-| `coding+context`, `compact` | 26 | 39,528 | 39.5 | 9,882 |
-| `all`, `full` | 80 | 538,022 | 538.0 | 134,505 |
-| `coding+tracker`, `standard` | 34 | 53,605 | 53.6 | 13,401 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 149,092 | 149.1 | 37,273 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 82,069 | 82.1 | 20,517 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 150,127 | 150.1 | 37,531 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,646 | 26.6 | 6,661 |
+| `core+context`, `compact` | 11 | 21,713 | 21.7 | 5,428 |
+| `coding+context`, `compact` | 26 | 39,524 | 39.5 | 9,881 |
+| `all`, `full` | 80 | 544,767 | 544.8 | 136,191 |
+| `coding+tracker`, `standard` | 34 | 53,557 | 53.6 | 13,389 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 149,420 | 149.4 | 37,355 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,756 | 81.8 | 20,439 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,066 | 44.1 | 11,016 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 150,455 | 150.5 | 37,613 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,707 | 26.7 | 6,676 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,964 | 16.0 | 3,991 |
 
 <!-- prettier-ignore-end -->
@@ -1203,6 +1203,10 @@ a partial read keeps `degraded` at the top
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
 score breakdown).
 
+A `memory.set` over MCP answers with its conflict verdict, where the same call over HTTP may
+answer `pending`. `wait_for_verdict: false`, which no listing names, gets that answer here
+too ([who waits](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+
 A document hit of `loom_search` or of `knowledge.search` also leaves out each
 [evidence field](read-envelope.md#evidence-fields) whose value says no more than its
 documented default (`evidence: "discovery"`, `authority: "unrated"`,
@@ -1257,7 +1261,7 @@ result's `_meta.ifc`, beside `content` and `structuredContent`:
 
 | Field              | Meaning                                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept and for a hit whose section names none.           |
+| `source_classes`   | Every distinct `source_class` of the items, `unknown` for an item that names none and for a hit whose section names none.                          |
 | `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                      |
 | `machine_authored` | True when a program wrote any of them.                                                                                                             |
 | `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: its `ref`, `namespace`, and the three.          |

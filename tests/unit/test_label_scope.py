@@ -7,13 +7,16 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from itertools import pairwise
 from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from server.auth import sharing
 from server.core import label_scope, naming
+from server.core.collection_tree import MAX_DEPTH
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from server.core.set_ids import pg_int64
 from tests.unit import clickhouse_local
@@ -438,7 +441,11 @@ def test_admits_keeps_the_rows_the_condition_keeps(
 
 # The property past the bound and on a capped shadow: the shadow's term reads its sets in a
 # subquery of `loom.label_sets`, and `admits` applies the same rule to a head row's entries.
-_SETS = {5: ("r1#0",), 9: ("r1#0", "r2#0"), 11: ("r3#0",)}
+# Each set carries no items, so it is stored under the id of its entries alone.
+_SETS = {
+    label_scope.label_identity(entries, 0): entries
+    for entries in (("r1#0",), ("r1#0", "r2#0"), ("r3#0",))
+}
 _HEAD_ROWS = st.lists(
     st.tuples(st.sampled_from(["c", "c~derived", "d~derived"]), st.sampled_from(sorted(_SETS))),
     min_size=1,
@@ -518,7 +525,76 @@ def test_a_dependent_row_of_a_set_the_loader_did_not_read_is_left_out() -> None:
         org="acme",
         admit=label_scope.AdmitContext(frozenset({"r1#0"})),
     )
-    head = {"namespace": "c~derived", "label_set_id": 5, "input_namespaces": ["r1#0"]}
+    label = label_scope.label_identity(["r1#0"], 0)
+    head = {"namespace": "c~derived", "label_set_id": label, "input_namespaces": ["r1#0"]}
     assert label_scope.admits(head, scope)
     assert not label_scope.admits({**head, "input_namespaces": ["r1#0", "r2#0"]}, scope)
-    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": 5}, scope)
+    assert not label_scope.admits({"namespace": "c~derived", "label_set_id": label}, scope)
+    # A row whose label carries items is never let in by its entries alone.
+    items = label_scope.label_identity(["r1#0"], 7)
+    assert not label_scope.admits({**head, "label_set_id": items}, scope)
+
+
+# --- The facts of a target, from the org's primitives -----------------------------------
+
+_PRIMITIVES = label_scope.Primitives(
+    incarnations={"n": 2},
+    everyone_direct=frozenset({"p"}),
+    public_direct=frozenset({"c"}),
+    parent={"n": "p", "c2": "c"},
+    code=frozenset({"code-a"}),
+    org_readable=frozenset({"code-a"}),
+    default_label={"t": ("k",)},
+)
+
+
+def test_grant_facts_inherits_everyone_and_never_public() -> None:
+    """Fails when a collection under a parent granted to everyone is read as not granted,
+    when a child of a public collection is read as public (a public grant reaches only
+    the collection it names), or when org-readable code is not granted to everyone."""
+    facts = label_scope.grant_facts("t", ["n", "c", "c2", "code-a", "r"], _PRIMITIVES)
+    assert facts.granted_everyone == {"n", "code-a"}
+    assert facts.granted_public == {"c"}
+    assert facts.org_readable == {"code-a"}
+    assert facts.default_label == {"k"}
+    assert dict(facts.incarnations) == {"n": 2, "c": 0, "c2": 0, "code-a": 0, "r": 0}
+    assert not facts.public_reachable
+
+
+def test_grant_facts_walks_no_deeper_than_the_tree_bound() -> None:
+    """Fails when the lapse rule reads a grant further up than the gate inherits it: both
+    walk the tree with `collection_tree.lineage`."""
+    chain = [f"c{i}" for i in range(MAX_DEPTH + 1)]
+    parent = dict(pairwise(chain))
+    granted = replace(_PRIMITIVES, parent=parent, everyone_direct=frozenset({chain[-1]}))
+    assert label_scope.grant_facts("t", [chain[0]], granted).granted_everyone == {chain[0]}
+    deep = replace(granted, parent={**parent, chain[-1]: "p"}, everyone_direct=frozenset({"p"}))
+    assert label_scope.grant_facts("t", [chain[0]], deep).granted_everyone == frozenset()
+    assert sharing.Tree(parent=dict(deep.parent)).lineage(chain[0]) == [*chain]
+
+
+def test_the_public_reaches_a_working_namespace_through_its_whole_default_label() -> None:
+    working = replace(_PRIMITIVES, default_label={"w": ("c", "k")}, working_for=frozenset({"w"}))
+    assert not label_scope.grant_facts("w", [], working).public_reachable
+    both = replace(working, public_direct=frozenset({"c", "k"}))
+    assert label_scope.grant_facts("w", [], both).public_reachable
+    # A namespace that is not a working one is reached only by a grant of its own.
+    assert not label_scope.grant_facts(
+        "w", [], replace(both, working_for=frozenset())
+    ).public_reachable
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        ("n#2:everyone", ("n", 2, "everyone")),
+        ("code-a#0:org_readable", ("code-a", 0, "org_readable")),
+        ("n#2:shared", None),
+        ("n#x:everyone", None),
+        ("n:everyone", None),
+        ("#2:everyone", None),
+        ("n#2", None),
+    ],
+)
+def test_removal_key_reads_a_removal_and_nothing_else(text: str, key: Any) -> None:
+    assert label_scope.removal_key(text) == key

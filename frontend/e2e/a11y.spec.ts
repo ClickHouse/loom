@@ -4,6 +4,7 @@ import {
   ARCHIVE_SOURCE,
   boxOf,
   catalogPages,
+  CODE_REPO,
   codeReposFixture,
   COMPOSITE_FILE,
   DERIVED_LINKS,
@@ -14,6 +15,7 @@ import {
   liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
+  pickOption,
   queuePage,
   queueRow,
   repoGroupsFixture,
@@ -928,6 +930,37 @@ test.describe("open overlays", () => {
     expect(await violations(page)).toEqual([]);
   });
 
+  test("the source form with the tier alert and the override reason field open", async ({ page }) => {
+    // The caller administers the trunk's docs namespace, so it records an override itself.
+    const repos = codeReposFixture().map((r) => ({
+      ...r,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: knowledgeSourcesFixture() });
+    const refused = { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" };
+    await page.route("**/v1/knowledge.source.add", (route) =>
+      route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+    );
+    await page.goto("/repositories");
+    const card = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await card.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    await card.getByRole("group", { name: "Sources" }).getByRole("button", { name: "Add a source" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
+    await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
+    await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
+    await pickOption(dialog, "Environment tier", "staging");
+    await dialog.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(
+      dialog.getByText(/^This source's tier is staging and this deployment's tier is production\./),
+    ).toBeVisible();
+    await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
   test("the task sheet at 1000 px", async ({ page }) => {
     await page.setViewportSize({ width: 1000, height: 900 });
     await open(page, "/tasks");
@@ -1192,6 +1225,32 @@ for (const width of [1400, 375]) {
         await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
       }
+    });
+
+    test("the live source form with the tier alert and the override reason field open", async ({ page }) => {
+      const held = liveSourceRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      });
+      await installApi(page, { knowledgeRows: 4, liveSources: [held] });
+      const refused = { reason: "tier_mismatch", tier: "development", deployment_tier: "staging" };
+      await page.route("**/v1/live.source.add", (route) =>
+        route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+      );
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      await expect(table.getByText(/^Not serving: tier production does not match/)).toBeVisible();
+      await table.getByRole("button", { name: "events", exact: true }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit live source" });
+      await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+      await pickOption(dialog, "Environment tier", "development");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        dialog.getByText(/^This source's tier is development and this deployment's tier is staging\./),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
     });
 
     test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {

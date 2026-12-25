@@ -300,6 +300,26 @@ async def current_document_counts_by_writer(
     return (int(row["n"]), int(row["others"])) if row else (0, 0)
 
 
+async def own_document_counts(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """Current documents of the namespace itself, without its shadow's, that the request
+    reads, and how many of them carry no removal entry. A document that carries none
+    passes every term of any request's condition, so the second count is the same for
+    every reader of the namespace."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    names = label_scope.namespaces_sql(label, params)
+    row = await ch.query_one(
+        "SELECT count() AS n, countIf(empty(reach_removed)) AS bare "
+        "FROM loom.documents FINAL "
+        f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
+        params=params,
+    )
+    return (int(row["n"]), int(row["bare"])) if row else (0, 0)
+
+
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the namespace holds a current document written for no one user
     (`user_id` is '-')."""

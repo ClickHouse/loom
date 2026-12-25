@@ -52,6 +52,11 @@ _SHARED_COUNT = (
     "a count kept once per namespace and served to each of its readers: it counts only "
     "rows that carry no removal entry, which every reader of the namespace reads"
 )
+_SHARED_REPORT = (
+    "the clean-up report's groups, kept once per namespace and served to each of its "
+    "readers: each statement lists only the heads `_heads` keeps, which carry no removal "
+    "entry, and reads other rows only to date those heads or to leave keys out"
+)
 _UPKEEP = (
     "upkeep that serves no caller: index fills, reconciles, purges, garbage collection and "
     "the decision cascade read every row"
@@ -378,6 +383,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:statement",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
+            "server.memory.app.for_file:_naming_file",
             "server.memory.app.for_file:_own_sql",
             "server.memory.app.for_file:_select",
             "server.memory.app.for_file:_taken_up_sql",
@@ -411,6 +417,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.sql:key_match_component_sql",
             "server.memory.app.search.sql:key_match_precheck_sql",
             "server.memory.app.search.sql:key_match_sql",
+            "server.memory.app.search.sql:replaced_facts_sql",
             "server.memory.store.conflict_candidates:_peer_candidates_sql",
             "server.memory.store.conflict_candidates:pinned_peers_sql",
             "server.memory.store.lexical_pool:level_nearest",
@@ -559,6 +566,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.graph_relink:values_of",
             "server.memory.store.graph_support:_backed_sql",
             "server.memory.store.instructions:_drop_refs_of_erased",
+            "server.memory.store.label_removals:count_carriers",
+            "server.memory.store.label_removals:distinct_carried",
             "server.memory.store.pg_memory:_dropped_through",
             "server.memory.store.pg_memory:_gap_journal",
             "server.memory.store.pg_memory:_parked_exists",
@@ -707,6 +716,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.identity.store.namespace_census:unregistered_live",
+            "server.insights.store.analytics_export:_hashed",
             "server.knowledge.store.pg_threads:removal_heads",
             "server.knowledge.app.state_restore:_remove_released",
             "server.knowledge.app.state_restore:_tombstone_namespace",
@@ -791,6 +801,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _UPKEEP,
     ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.store.reads:shadow_set_rows": (
+        "counts a shadow's rows per label set, less those the request's removal entries "
+        "leave out (`removals_and`), which its caller sums over the sets its request's "
+        "label scope admits"
+    ),
     # An item's links, facets and derivation record, which copy the owner head's label
     # columns: the reads that serve them go through the owner's head, and the rest belong
     # to the writes, the sources and the workers that keep them.
@@ -897,11 +912,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.catalog:pushed_sets",
             "server.knowledge.store.catalog:repo_sets",
-            "server.memory.store.clean_up:_heads",
             "server.memory.store.names_replaced:_live_rows_sql",
             "server.memory.store.protected_reads:counts",
         ),
         _SHARED_COUNT,
+    ),
+    **dict.fromkeys(
+        ("server.memory.store.clean_up:_heads", "server.memory.store.clean_up:group_rows"),
+        _SHARED_REPORT,
     ),
     **dict.fromkeys(
         (
@@ -1318,3 +1336,40 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     }
     kept = {name for name, fn in reads.items() if fn.guarded and label_reads.own_term(fn, module)}
     assert kept == {"converted_keeping_its_term", "converted_joining_a_directory_read"}
+
+
+_LISTED_FIXTURE = """
+_DOCUMENTS = "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String}"
+_CHUNKS = "SELECT 1 FROM loom.chunks WHERE org = {org:String}"
+_STATEMENTS = (_DOCUMENTS, _CHUNKS)
+_LISTED = [_CHUNKS]
+_BY_KIND: dict[str, str] = {"documents": _DOCUMENTS, "chunks": _CHUNKS}
+
+
+async def through_a_tuple(ch, org):
+    for sql in _STATEMENTS:
+        await ch.query_all(sql, {"org": org})
+
+
+async def through_a_list(ch, org):
+    return [await ch.query_all(sql, {"org": org}) for sql in _LISTED]
+
+
+async def through_a_dict(ch, org, kind):
+    return await ch.query_all(_BY_KIND[kind], {"org": org})
+"""
+
+
+def test_the_check_reads_through_a_tuple_or_dict_of_statement_names() -> None:
+    """Fails when a read through a module-level tuple, list or dict of statement names is
+    not seen as a read of each statement's table, so a read with no condition would
+    pass."""
+    module = label_reads.parse("server.fixture", "server/fixture.py", _LISTED_FIXTURE)
+    index = label_reads.analyse([module])
+    reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
+    assert {name: fn.tables for name, fn in reads.items()} == {
+        "through_a_tuple": {"documents", "chunks"},
+        "through_a_list": {"chunks"},
+        "through_a_dict": {"documents", "chunks"},
+    }
+    assert not any(fn.guarded for fn in reads.values())

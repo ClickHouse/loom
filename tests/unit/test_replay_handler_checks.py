@@ -1,6 +1,10 @@
 """A stored answer is served to a repeat of its key while the caller holds each role the
 first call's handler was admitted at on a namespace. Where one is not held the call runs
 as one sent with no key: its handler answers, and the stored answer stays as it is.
+A crawl source's operator check that refuses answers as the permit's other refusals do.
+One that refused after a failed grant read answers a 503, retryable where the op asks it
+before it writes (`require_operator`), and with `retryable` left to the op inside
+`crawl_sources.private()`.
 
 The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`: probe
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted` and
@@ -30,16 +34,18 @@ import server.identity.app.namespace_classification as nc
 import server.observability.budgets as budgets
 import tests.unit.test_restricted_access_row_by_id as by_id_cases
 from server.auth import authz, source_registration
+from server.auth.fail_closed import note_unreadable
 from server.auth.jwt import AuthInfo, SigningAuthority
 from server.core import idempotency, request_work
 from server.core.diagnostics import private_work
+from server.core.errors import classified
 from server.identity.api.models_skills import SkillForkedFrom, SkillSaveOutput
 from server.identity.app import invites as invites_app
 from server.identity.app import namespace as namespace_app
 from server.identity.app import skill_fork
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.identity.domain import invites as invite_domain
-from server.knowledge.app import crawl_sources
+from server.knowledge.app import crawl_authority, crawl_sources
 from server.knowledge.domain.sources import KnowledgeSource
 from server.memory.app import blacklist as blacklist_app
 from server.memory.app.blacklist_sweep import SweepResult
@@ -103,6 +109,10 @@ class _Served:
     registers: Operation  # the flags of `namespace.register`, and its admin check
     registered: dict[str, Any]  # the registry row `registers` finds under the name it asks
     operates: Operation  # a writer op whose handler asks for a crawl source's operator
+    operates_once: Operation  # the same op, not idempotent, as `knowledge.source.remove` is
+    # A writer op, not idempotent, that asks for a crawl source's operator inside its private
+    # work (`crawl_sources.private()`), as a registration's add, update and rotate do.
+    registers_crawl: Operation
 
 
 @pytest.fixture
@@ -127,10 +137,15 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
 
     async def _operates(inp: Any) -> _Out:
         handled.append(inp.other)
-        try:
-            await crawl_sources.require_operator(dataclasses.replace(_CRAWL, namespace=inp.other))
-        except PermissionError:  # the permit's role law refused
-            return _Out(found=False)
+        # Its refusal goes out as raised, as the crawl ops' does.
+        await crawl_sources.require_operator(dataclasses.replace(_CRAWL, namespace=inp.other))
+        return _Out()
+
+    async def _registers_crawl(inp: Any) -> _Out:
+        handled.append(inp.other)
+        source = dataclasses.replace(_CRAWL, namespace=inp.other)
+        async with crawl_sources.private():
+            await source_registration.current_permit(crawl_authority.scope(source))
         return _Out()
 
     asks = probe("test.asks_elsewhere", _Asks, _Out, _asks)
@@ -143,7 +158,11 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     operates = dataclasses.replace(
         probe("test.operates_crawl", _Asks, _Out, _operates), required_role=Role.WRITER
     )
-    also = [asks, writes, registers, operates, _FORK, _ACCEPT]
+    operates_once = dataclasses.replace(operates, name="test.operates_crawl_once", idempotent=False)
+    registers_crawl = dataclasses.replace(
+        operates, name="test.registers_crawl", handler=_registers_crawl, idempotent=False
+    )
+    also = [asks, writes, registers, operates, operates_once, registers_crawl, _FORK, _ACCEPT]
     env = _serve(monkeypatch, rows=rows, also=also)
 
     async def _grant(_org: str, namespace: str, _subject: str) -> Role | None:
@@ -159,9 +178,22 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
-    for op in (asks, writes, registers, operates):
+    for op in (asks, writes, registers, operates, operates_once, registers_crawl):
         monkeypatch.setitem(registry.OPERATIONS_BY_NAME, op.name, op)
-    return _Served(env, rows, reach, grants, handled, asks, writes, registers, registered, operates)
+    return _Served(
+        env,
+        rows,
+        reach,
+        grants,
+        handled,
+        asks,
+        writes,
+        registers,
+        registered,
+        operates,
+        operates_once,
+        registers_crawl,
+    )
 
 
 def _the_grant_is_gone(served: _Served, _monkeypatch: pytest.MonkeyPatch, namespace: str) -> None:
@@ -557,6 +589,55 @@ def _a_crawl_operator(served: _Served, monkeypatch: pytest.MonkeyPatch) -> None:
     _sign_in(served.env, monkeypatch, token)
 
 
+def _refused(
+    served: _Served, op: Operation, body: dict[str, Any], transport: str, key: str = ""
+) -> tuple[str, bool, Any]:
+    """The code, whether it is retryable and its `retry_after_s` (None where it has none)
+    of a refused call, sent to `op` over `transport`: on MCP a 4xx is a tool result marked
+    an error, and a 5xx a JSON-RPC error that carries the body HTTP answers. Fails on a
+    call that is not refused."""
+    nc._cache.clear()
+    if transport == "http":
+        response = served.env.wired.post(op, body, key)
+        assert response.status_code != 200, response.text
+        detail = response.json()["detail"]
+    elif "error" in (frame := served.env.wired.frame(op, body, key)):
+        detail = frame["error"]["data"]
+    else:
+        assert frame["result"]["isError"], frame
+        detail = frame["result"]["structuredContent"]
+    detail = classified(detail, int(detail.get("status") or 0))
+    return detail["code"], detail["retryable"], detail.get("retry_after_s")
+
+
+def _a_delegated_crawl_operator(served: _Served, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_a_crawl_operator` on a token `ann` delegated, whose account is active: the role
+    law reads her grant (`authz.creator_grant`) on any namespace, restricted or open."""
+
+    async def _active(_org: str, _creator: str) -> bool:
+        return True
+
+    _a_crawl_operator(served, monkeypatch)
+    monkeypatch.setattr("server.auth.delegation.creator_account_active", _active)
+    _sign_in(served.env, monkeypatch, dataclasses.replace(served.env.wired.auth, creator="ann"))
+
+
+def _unread_on(namespace: str) -> Any:
+    """A grant read that fails on `namespace`, as `grant_role_for` answers one: it notes
+    the failure (`fail_closed.note_unreadable`) and reads no grant. Admin elsewhere."""
+
+    async def _grant(_org: str, asked: str, _subject: str) -> Role | None:
+        if asked == namespace:
+            note_unreadable()
+            return None
+        return Role.ADMIN
+
+    return _grant
+
+
+_NOT_AN_OPERATOR = ("CREDENTIAL_REFUSED", False, None)
+
+
 @_TRANSPORTS
 def test_a_crawl_operators_admin_is_recorded(
     served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
@@ -565,7 +646,8 @@ def test_a_crawl_operators_admin_is_recorded(
     crawl source's operator (`crawl_sources.require_operator`, whose permit asks admin on
     the source's namespace) records no admin check there, or is served to the same
     caller after its direct grant there was lowered to writer, which the role gate still
-    admits: the repeat runs and its handler refuses, as the same call with no key."""
+    admits: the repeat runs and its handler refuses, CREDENTIAL_REFUSED as the same call
+    with no key, and stores nothing."""
     _a_crawl_operator(served, monkeypatch)
     key = f"key-{transport}"
     body = {"org": "o", "namespace": "n", "other": "n"}
@@ -573,10 +655,92 @@ def test_a_crawl_operators_admin_is_recorded(
     assert list(served.env.wired.checks.values()) == [{"n": "ADMIN"}]
     assert _answer(served, served.operates, body, transport, key) == (_FOUND, True)
     served.grants["n"] = Role.WRITER
-    runs = len(served.handled)
-    assert _answer(served, served.operates, body, transport, key) == (_MISSING, False)
-    assert _answer(served, served.operates, body, transport) == (_MISSING, False)
+    stored, runs = dict(served.env.wired.stored), len(served.handled)
+    assert _refused(served, served.operates, body, transport, key) == _NOT_AN_OPERATOR
+    assert _refused(served, served.operates, body, transport) == _NOT_AN_OPERATOR
     assert served.handled[runs:] == ["n", "n"]
+    assert served.env.wired.stored == stored
+
+
+@_TRANSPORTS
+def test_a_crawl_permit_whose_creator_holds_writer_is_answered_as_a_refused_credential(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when a delegated token whose creator holds writer on an open namespace, which
+    the crawl permit's role law (`authz._check_caller` at admin, through the creator's
+    grant) refuses with a plain PermissionError, is answered other than the permit's
+    other refusals (CREDENTIAL_REFUSED, not retryable): a 500 INTERNAL_ERROR, say."""
+    _a_delegated_crawl_operator(served, monkeypatch)
+    served.grants["home"] = Role.WRITER
+    body = {"org": "o", "namespace": "n", "other": "home"}
+    assert _refused(served, served.operates, body, transport) == _NOT_AN_OPERATOR
+    assert served.handled == ["home"]
+
+
+_UNREAD = ("BACKEND_UNAVAILABLE", True, 1)
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize(
+    ("delegated", "gated", "other"), [(False, "home", "n"), (True, "n", "home")]
+)
+def test_a_crawl_permit_refused_after_a_failed_grant_read_is_answered_retryably(
+    served: _Served,
+    monkeypatch: pytest.MonkeyPatch,
+    transport: str,
+    delegated: bool,
+    gated: str,
+    other: str,
+) -> None:
+    """Fails when a crawl permit whose role law refused because a grant read it needed
+    failed (`_unread_on`) is answered as a settled refusal of the credential, or as a
+    500: the caller's direct grant on a restricted namespace, or on an open one the grant
+    of the person who created the caller's delegated token (`authz.creator_grant`). It
+    answers 503 BACKEND_UNAVAILABLE, retryable with a wait, as the crawl's other standing
+    reads that failed do, and a keyed call stores nothing, so a resend runs its handler."""
+    if delegated:
+        _a_delegated_crawl_operator(served, monkeypatch)
+    else:
+        _a_crawl_operator(served, monkeypatch)
+    monkeypatch.setattr(authz, "grant_role_for", _unread_on(other))
+    key = f"key-{transport}"
+    body = {"org": "o", "namespace": gated, "other": other}
+    assert _refused(served, served.operates, body, transport, key) == _UNREAD
+    assert _refused(served, served.operates, body, transport, key) == _UNREAD
+    assert served.handled == [other, other]
+    assert served.env.wired.stored == {}
+
+
+@_TRANSPORTS
+def test_a_crawl_permit_refused_after_a_failed_read_is_retryable_on_an_op_not_idempotent(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the 503 of a crawl permit refused after a failed grant read is answered
+    `retryable: false` by an op that is not idempotent, as `knowledge.source.remove` and
+    `exclude` are (`errors.handler_failure_detail`): every caller of
+    `crawl_sources.require_operator` asks it before it writes, so a resend is safe."""
+    _a_crawl_operator(served, monkeypatch)
+    monkeypatch.setattr(authz, "grant_role_for", _unread_on("n"))
+    body = {"org": "o", "namespace": "home", "other": "n"}
+    assert _refused(served, served.operates_once, body, transport) == _UNREAD
+    assert served.handled == ["n"]
+
+
+@_TRANSPORTS
+def test_a_registrations_permit_refused_after_a_failed_read_is_not_marked_retryable(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the 503 of a crawl permit refused after a failed grant read inside a
+    crawl op's private work (`crawl_sources.private()`, where a registration's add,
+    update and rotate ask it) is answered `retryable: true` by an op that is not
+    idempotent: a registration's commit asks the permit again after its writes, so the
+    op's own class decides, as for a provider failure."""
+    _a_crawl_operator(served, monkeypatch)
+    monkeypatch.setattr(authz, "grant_role_for", _unread_on("n"))
+    body = {"org": "o", "namespace": "home", "other": "n"}
+    refused = ("BACKEND_UNAVAILABLE", False, 1)
+    assert _refused(served, served.registers_crawl, body, transport) == refused
+    assert served.handled == ["n"]
 
 
 def _caller() -> AuthInfo:
@@ -881,7 +1045,13 @@ _NOTES_NOTHING = {
         "a handler that decides with it asks `row_in_scope` at admin next or notes its verdict"
     ),
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
-    "claims_reach": "judges claims no request carries",
+    "claims_reach": (
+        "notes no admission itself: its callers note theirs (the label step inside "
+        "`check_authorized`, `_gate_reads`), judge a copy rule owner's kept claims, or admit "
+        "nobody by themselves (`hidden_names` hides names, `holds` counts whom a label change "
+        "cuts off, and `admits` only refuses before a join rule, the org-wide view or the gate "
+        "decides)"
+    ),
     "audience_withholds": "judges the request's narrowed audience, not the caller",
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",

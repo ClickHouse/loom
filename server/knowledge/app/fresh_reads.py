@@ -36,6 +36,7 @@ from server.knowledge.domain.source_fields import display_link
 from server.knowledge.store.documents import DocumentRow
 from server.live.app import broker, fresh
 from server.memory.domain import prompt_fence
+from server.memory.domain.provenance import fenced_class
 from server.observability import metrics
 from server.observability.budgets import request_time_left_s
 from server.settings import settings
@@ -85,7 +86,8 @@ async def verify(
         return False
     if isinstance(result, Fresh):
         # Over MCP a copied document's fresh text is fenced, and its room holds the fences.
-        fenced = current_budget().fences_copied_text and row.source_class in UNTRUSTED_CLASSES
+        copied = fenced_class(row.source_class) in UNTRUSTED_CLASSES
+        fenced = current_budget().fences_copied_text and copied
         output.fresh = await _served(org, namespace, row.tags, result, fenced=fenced)
         label = outcome(result.state, result.changed)
     else:

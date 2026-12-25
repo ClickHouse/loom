@@ -29,6 +29,7 @@ from server.cli.knowledge_source import (
     _one_line,
     _projection_lines,
     _suite_held_lines,
+    _tier_lines,
 )
 from server.core.hashing import sha256_text
 
@@ -71,7 +72,8 @@ DOCUMENTS_ANSWERED = 200
 # `store_check` is a recording source's Zoom check (to an admin), `time_precision_counts`
 # counts the source's transcripts and chats by how precisely their turns are placed (a line
 # a precision, none for 0), `cascade` and `decisions` the decisions mined from its
-# documents, and the last two, to an admin, its declared upstream rate and its budget.
+# documents, the next two, to an admin, its declared upstream rate and its budget, and
+# the last its tier against the deployment's.
 INSPECT_BLOCKS = (
     "access_rule",
     "follow",
@@ -86,6 +88,7 @@ INSPECT_BLOCKS = (
     "decisions",
     "rate_budget",
     "rate",
+    "tier_check",
 )
 # The lists printed a row a line, in the order they print: the list's name, the block
 # that holds it ("" for the answer itself) and the cells of a row, tab-separated. A
@@ -370,6 +373,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         listed = {"sources": [out]}
         return (
             _held_lines(args, listed)
+            + _tier_lines(args, listed)
             + _suite_held_lines(args, listed)
             + _governance_lines(args, listed)
             + _waiting_lines(args, out)

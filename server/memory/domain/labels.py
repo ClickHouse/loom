@@ -296,6 +296,20 @@ class LabelSet:
         """The person of the label's person entry, whose row it is ('' for none)."""
         return next((person_of(e) for e in self.entries if is_person_entry(e)), "")
 
+    def to_json(self) -> dict[str, Any]:
+        """The label as a JSON object, for a write that stores it later (`from_json`)."""
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_json(cls, raw: Mapping[str, Any]) -> LabelSet:
+        """The label `to_json` gave, its lists read back as tuples; a key of a later build
+        is left out."""
+        known = {f.name for f in dataclasses.fields(cls)}
+        fields: dict[str, Any] = {
+            k: tuple(v) if isinstance(v, list) else v for k, v in raw.items() if k in known
+        }
+        return cls(**fields)
+
 
 def person_entry(audience: str, family: str) -> str:
     """The entry a read for the single-person audience `user:<P>` gives a write of the bot

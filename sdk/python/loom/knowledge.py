@@ -106,8 +106,8 @@ class SearchHit:
     # True when a program wrote a passage the hit cites; False when none did, or none is
     # known.
     machine_authored: bool = False
-    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`;
-    # '' for a document stored before its class was kept.
+    # How the writer came by the text: `asserted`, `derived`, `external` or `imported`,
+    # which a document that stores no class also names.
     source_class: str = ""
 
 

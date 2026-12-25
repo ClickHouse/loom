@@ -296,3 +296,61 @@ async def test_a_row_whose_label_names_a_dropped_person_stays_behind() -> None:
         assert imp._row(run, d, dict(source)) is None
         assert await imp._kept(run, dict(source)) is None
     assert run.counts == {"memories_of_dropped_users": 3}
+
+
+class _Sink:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def __enter__(self) -> _Sink:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        return None
+
+    def write(self, row: dict[str, Any]) -> None:
+        self.rows.append(row)
+
+
+async def test_an_export_leaves_a_row_whose_label_carries_items_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bundle carries a label as its entries alone, so the target would serve a row whose
+    label carries items by them: the export leaves it behind and counts it. It keeps only
+    the rows whose label set it read as one that carries none, so a row whose set was
+    stored after that read stays behind too."""
+    from server.cli import instance_export as exp
+    from server.core import pg
+
+    sink = _Sink()
+    heads = {
+        "team": [{**_head("plain"), "label_set_id": 0}],
+        "team~derived": [
+            {**_head("labelled"), "label_set_id": 7},
+            {**_head("items"), "label_set_id": 8},
+            {**_head("items2"), "label_set_id": 8},
+            {**_head("stored-since"), "label_set_id": 9},
+        ],
+    }
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    async def memory_heads(ch: Any, org: str, ns: str) -> AsyncIterator[dict[str, Any]]:
+        for r in heads[ns]:
+            yield r
+
+    class _CH:
+        async def query_all(
+            self, sql: str, params: dict[str, Any], settings: dict[str, Any]
+        ) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            return [{"label_set_id": 7}]
+
+    monkeypatch.setattr(exp, "memory_heads", memory_heads)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    writer = SimpleNamespace(section=lambda name: sink)
+    _, _, left = await exp._memories(writer, _CH(), {"acme": ["team"]}, {})  # type: ignore[arg-type]
+    assert [r["memory_key"] for r in sink.rows] == ["plain", "labelled"]
+    assert left == [{"kind": "memories_with_items", "org": "acme", "namespace": "team", "n": 3}]
+    # Only the shadow's label sets are read, those that carry no items.
+    ((sql, params),) = asked
+    assert "item_set_id = 0" in sql and params == {"org": "acme", "ns": "team~derived"}

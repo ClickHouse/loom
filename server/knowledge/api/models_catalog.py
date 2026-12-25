@@ -23,6 +23,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Envelope, NextCall
+from server.knowledge.api.models_source_progress import KnowledgeSourceProgress
 from server.knowledge.domain.catalog_card import (
     COST_WINDOW_DAYS,
     DESCRIPTION_MAX,
@@ -44,7 +45,7 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import MAX_CURSOR_CHARS
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, DeletionAction, QualityTier, RungName
-from server.live.domain.model import ProbeState
+from server.live.domain.model import CredentialMode, ProbeState
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyChars
 
@@ -585,6 +586,8 @@ class LiveOperationView(BaseModel):
     probed_at: datetime | None = None
     # Why the last probe failed; "" when it passed or none ran.
     probe_reason: str = ""
+    # Whose credential a call is sent with: the operation's own mode, else the source's.
+    credential_mode: CredentialMode = "service"
     # A `live.query` call with the spec's golden parameters, which can be sent unchanged.
     example: NextCall
 
@@ -739,6 +742,10 @@ class CatalogCard(BaseModel):
     # spend over a window; null when no move holds now or when `fields` leaves
     # `mode_advice` out.
     mode_advice: ModeAdvice | None = None
+    # How far the source's current listing has come, as the reader may see it
+    # (`knowledge.source.list` `progress`); null unless `fields` names `progress`, and when
+    # the sync state was not read.
+    progress: KnowledgeSourceProgress | None = None
     # True on the header of a card an earlier page served (the fields that name it, every
     # other at its default), carrying this page's items or waiting channels of it; left
     # out when false.
@@ -767,7 +774,7 @@ class KnowledgeCatalogInput(ReplyChars, PerItemInput, AudienceInput):
     # Source kinds to keep, such as slack; [] keeps every kind.
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
     # Optional card parts to fill; [] fills every part but `contract`, which repeats the
-    # mode, capabilities and data sets, and a part left out is not read.
+    # mode, capabilities and data sets, and `progress`, and a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
     # Whether each card lists its items; true by default.
     include_items: bool = True

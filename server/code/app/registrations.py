@@ -37,7 +37,13 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
 
-SAME_FIELD, SAME_EVENT, SAME_LIST = REASONS = ("same_field", "same_event", "same_list")
+SAME_FIELD, SAME_EVENT, SAME_LIST, SAME_TARGET = REASONS = (
+    "same_field",
+    "same_event",
+    "same_list",
+    "same_event_target",
+)
+_EVENT_ROLES = {SAME_EVENT: ("emit", "on"), SAME_TARGET: ("dispatch", "listen")}
 FAMILIES = {
     "cpp": "c",
     **dict.fromkeys(("javascript", "typescript", "vue", "svelte", "astro"), "js"),
@@ -59,7 +65,7 @@ LINK_CONFIDENCE = 0.5
 BOUND_S = 0.25  # not a setting: what the reads may add to an answer that does without them
 _NAMED = 21  # not a setting: the rows of one name that are read to count its functions
 
-_REGISTERED = ("table", "on", "list_add")
+_REGISTERED = ("table", "on", "listen", "list_add")
 _OBSERVER_KEYS = frozenset(f"{method}()" for method in OBSERVER_METHODS)
 
 CALLED_INDIRECTLY = (
@@ -92,6 +98,7 @@ class _Door(NamedTuple):
     registered: Sequence[Row]
     common: bool = False  # too many rows share the key to link any
     conditional: Sequence[Row] = ()  # handlers the source registers only in a branch
+    unresolved: Sequence[Row] = ()  # a listener or dispatch with no function symbol
 
 
 class _Facts:
@@ -163,6 +170,8 @@ def _reason(row: Row) -> str:
         return ""
     if _in_struct(row):
         return SAME_FIELD
+    if row["role"] in ("listen", "dispatch"):
+        return SAME_TARGET
     if row["role"] == "emit" or (row["role"] == "on" and row["key"] not in _OBSERVER_KEYS):
         return SAME_EVENT
     return SAME_LIST
@@ -171,7 +180,7 @@ def _reason(row: Row) -> str:
 def _same_object(rows: Iterable[Row], row: Row) -> list[Row]:
     """Those of `rows` whose emitter or list has a token of `row`'s."""
     tokens = set(row["receiver"].split())
-    return [r for r in rows if not tokens.isdisjoint(r["receiver"].split())]
+    return [r for r in rows if not _conditional(r) and not tokens.isdisjoint(r["receiver"].split())]
 
 
 def _any(member: str) -> str:
@@ -180,7 +189,9 @@ def _any(member: str) -> str:
 
 
 def _conditional(row: Row) -> bool:
-    return row["role"] == "on" and str(row["receiver"]).startswith(CONDITIONAL_RECEIVER)
+    return row["role"] in ("on", "listen", "list_add") and str(row["receiver"]).startswith(
+        CONDITIONAL_RECEIVER
+    )
 
 
 def _event_receiver(row: Row) -> str:
@@ -192,25 +203,31 @@ def _event_receiver(row: Row) -> str:
         _, _, module = receiver.partition(" ")
         if module.startswith("module:"):
             return module
+    # Many unrelated elements have the same type. Require a named module object.
+    if row["role"] in ("listen", "dispatch") and not receiver.startswith("module:"):
+        return ""
     return receiver
 
 
 def _event(row: Row, facts: _Facts) -> _Door:
     """The two sides of an event, `common` when one has too many rows of any emitter."""
-    calls, handlers = facts.at(row, "emit"), facts.at(row, "on")
+    reason = _reason(row)
+    dispatch, listen = _EVENT_ROLES[reason]
+    calls, handlers = facts.at(row, dispatch), facts.at(row, listen)
     many = max(len(calls), len(handlers)) > COMMON
-    if many or facts.cut(row, "emit") or facts.cut(row, "on"):
-        return _Door(row, SAME_EVENT, row["key"], (), (), common=True)
+    if many or facts.cut(row, dispatch) or facts.cut(row, listen):
+        return _Door(row, reason, row["key"], (), (), common=True)
     receiver = _event_receiver(row)
     calls = [r for r in calls if _event_receiver(r) == receiver]
-    handlers = [r for r in handlers if _reason(r) == SAME_EVENT and _event_receiver(r) == receiver]
+    handlers = [r for r in handlers if _reason(r) == reason and _event_receiver(r) == receiver]
     return _Door(
         row,
-        SAME_EVENT,
+        reason,
         row["key"],
-        calls,
-        [r for r in handlers if not _conditional(r)],
+        [r for r in calls if r["symbol"]],
+        [r for r in handlers if r["symbol"] and not _conditional(r)],
         conditional=[r for r in handlers if _conditional(r)],
+        unresolved=[r for r in (*calls, *handlers) if not r["symbol"]],
     )
 
 
@@ -229,7 +246,7 @@ async def _calls_of(rows: list[Row], facts: _Facts) -> list[_Door]:
 
 def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
     key, reason = row["key"], _reason(row)
-    if reason == SAME_EVENT:
+    if reason in _EVENT_ROLES:
         yield _event(row, facts)
     elif reason == SAME_FIELD:
         if member := facts.member(row):
@@ -241,7 +258,7 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
             common = any(facts.cut(row, "field_call", k) for k in called)
             yield _Door(row, reason, member, calls, entries, common)
     elif row["role"] == "on":
-        handlers = _same_object((r for r in facts.at(row, "on") if not _conditional(r)), row)
+        handlers = _same_object(facts.at(row, "on"), row)
         for a in _same_object(facts.at(row, "list_add"), row):
             calls = facts.at(row, "list_call", a["container"], a["receiver"])
             yield _Door(row, reason, a["container"], calls, handlers)
@@ -268,8 +285,11 @@ async def _linked_sites(
     """
     known = []
     unresolved = []
+    dynamic = []
     for row in rows:
-        if _reason(row) == SAME_EVENT and not _event_receiver(row):
+        if not row["key"]:
+            dynamic.append((str(row["path"]), int(row["line"])))
+        elif _reason(row) in _EVENT_ROLES and not _event_receiver(row):
             unresolved.append((str(row["path"]), int(row["line"])))
         else:
             known.append(row)
@@ -280,8 +300,20 @@ async def _linked_sites(
         doors = [_event(r, facts) for r in known]
     sites, common = _links(doors, up=up)
     notes = [f"common {r.removeprefix('same_')}, not linked" for r in sorted(common)]
+    if dynamic:
+        notes.append(_location_note("unresolved event name", dynamic))
     if unresolved:
         notes.append(_location_note("unresolved event receiver", unresolved))
+    unknown = {
+        (str(r["path"]), int(r["line"]))
+        for d in doors
+        for r in d.unresolved
+        if r["role"] == ("dispatch" if up else "listen")
+    }
+    if unknown:
+        notes.append(
+            _location_note("unresolved dispatch scope" if up else "unresolved listener", unknown)
+        )
     if not up:
         guarded = {(str(r["path"]), int(r["line"])) for d in doors for r in d.conditional}
         if guarded:
@@ -396,6 +428,9 @@ def _where(row: Row, facts: _Facts) -> str:
     key, container = row["key"], row["container"]
     if row["role"] == "list_add":
         return f"added to `{key.removeprefix('[]')}`"
+    if row["role"] == "listen":
+        event = f"`'{key}'`" if key else "an unresolved event name"
+        return f"listens for {event} on `{container}`"
     if row["role"] == "on":
         if key in _OBSERVER_KEYS:
             return f"handed to `{container}.{key}`"
@@ -425,7 +460,7 @@ def _wire(row: Row, facts: _Facts, *, function: str = "", namesakes: str = "") -
         text += f" (one of {namesakes} functions named `{row['symbol']}`)"
     return RegistrationWire(
         text=text,
-        role=row["role"],
+        role="on" if row["role"] == "listen" else row["role"],
         key=row["key"],
         container=row["container"],
         path=row["path"],
@@ -503,11 +538,13 @@ async def seed_registrations(
                     certain, unsure = await _registered(facts, wanted, namesakes)
                     own = [r for r, _ in certain if not _conditional(r)]
                 else:
-                    calls = await facts.of({s.name for s in wanted}, ("emit",), paths)
+                    calls = await facts.of({s.name for s in wanted}, ("emit", "dispatch"), paths)
                     own = [r for r in calls if (r["symbol"], r["path"]) in wanted]
                 listed = [r for r, _ in (*certain, *unsure)]
                 await facts.load(r["key"] for r in listed if "#" in r["key"] and _in_struct(r))
-                links = [r for r in own if (family(r["path"]), _reason(r)) in linked]
+                links = [
+                    r for r in own if not r["key"] or (family(r["path"]), _reason(r)) in linked
+                ]
                 sites, note = await _linked_sites(links, facts, up=up)
     except Exception as e:  # noqa: BLE001 — a side read never fails the answer
         degradations.partial("code_index", "registrations_unread", e)

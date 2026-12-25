@@ -138,7 +138,8 @@ def combined(
     """The marks a write of `content` stores: `base` (an extraction's, or the head's for
     the same text) without the screen's reasons, which each write computes again, and the
     screen's `spans`, merged where they overlap."""
-    kept = [s for s in base.spans if s.reason not in hidden_text.SCREEN_REASONS] if base else []
+    stripped = hidden_text.without_screen(base)
+    kept = stripped.spans if stripped is not None else ()
     if base is not None and len(kept) == len(base.spans) and not spans:
         return base
     merged = hidden_text.merged(content, [*kept, *spans])

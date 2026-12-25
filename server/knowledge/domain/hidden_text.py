@@ -659,6 +659,18 @@ def carried(prior: Any, content: str) -> HiddenMarks | None:
     return stored(content, prior.hidden_json, prior.hidden_checked)
 
 
+def without_screen(marks: HiddenMarks | None) -> HiddenMarks | None:
+    """`marks` without the write-path screen's spans (`SCREEN_REASONS`), which each write
+    finds again: an extraction's alone, as it marked them. None when no span is left and
+    none was checked, as `stored` answers."""
+    if marks is None:
+        return None
+    spans = tuple(s for s in marks.spans if s.reason not in SCREEN_REASONS)
+    if not spans and not marks.checked:
+        return None
+    return marks if len(spans) == len(marks.spans) else HiddenMarks(spans, marks.checked)
+
+
 def rendering_of(fmt: str, metadata: Mapping[str, Any]) -> Literal["blocks", "markdown"] | None:
     """How a document's text was rendered from an extraction that may have checked it:
     `blocks` for an ingested file, `markdown` for a synced one; None for text no

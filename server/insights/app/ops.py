@@ -1227,6 +1227,7 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         ),
         egress=await egress.egress_state(),
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
+        mirrored_sources=bool(settings.knowledge_mirrored_sources_enabled),
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
         write_labels=await namespace_labels.capability(),

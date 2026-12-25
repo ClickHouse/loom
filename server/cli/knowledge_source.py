@@ -290,6 +290,12 @@ def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect` and `check`."""
     p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
     _common(p_list)
+    p_list.add_argument(
+        "--progress",
+        action="store_true",
+        help="Print a table of each source's first and last complete listing, listing "
+        "progress, write rate and last good pass instead",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
@@ -446,7 +452,96 @@ def _register_add(ssub: Any) -> None:
     _private_teams(p_add)
     _kind_option(p_add)
     _rating(p_add)
+    _tiering(p_add)
     p_add.set_defaults(func=_cmd_add)
+
+
+# The tiers `--tier` takes; `update` takes `inherit` too, which sends ''.
+_TIERS = ("production", "staging", "development")
+_INHERIT = "inherit"
+
+
+def _tiering(p: argparse.ArgumentParser, *, update: bool = False) -> None:
+    """`--tier` and `--tier-override-reason`, each None when not given."""
+    p.add_argument(
+        "--tier",
+        choices=(*_TIERS, _INHERIT) if update else _TIERS,
+        default=None,
+        help=(
+            "The source's environment tier, inherit to take the deployment's; given alone. A "
+            "tier other than the deployment's with no override stops the source's sync"
+            if update
+            else "The source's environment tier; default the deployment's. A tier other than "
+            "the deployment's needs --tier-override-reason"
+        ),
+    )
+    p.add_argument(
+        "--tier-override-reason",
+        default=None,
+        metavar="TEXT",
+        help="A namespace admin's reason the source runs on a deployment of another tier, "
+        "recorded with who gave it and when; used only when the tiers differ",
+    )
+
+
+def _tier_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The tier fields a run sends; `inherit` as ''."""
+    body: dict[str, Any] = {}
+    if args.tier is not None:
+        body["tier"] = "" if args.tier == _INHERIT else args.tier
+    if args.tier_override_reason is not None:
+        body["tier_override_reason"] = args.tier_override_reason
+    return body
+
+
+def _tier_flags(args: argparse.Namespace) -> list[str]:
+    """The run's tier flags, for a command that runs it again."""
+    return [
+        *(option("--tier", args.tier) if args.tier is not None else []),
+        *(
+            option("--tier-override-reason", args.tier_override_reason)
+            if args.tier_override_reason is not None
+            else []
+        ),
+    ]
+
+
+def _tier_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """One line for each listed source whose tier check is a mismatch, with the commands
+    that resolve it (`_tier_line`), and for each one that syncs on an admin's override.
+    An answer without the field, an older server's or one of a source with no tier, names
+    none."""
+    session = session_words(args)
+    lines = []
+    for source in out.get("sources") or []:
+        check = source.get("tier_check") if isinstance(source, dict) else None
+        if not isinstance(check, dict):
+            continue
+        name = str(source.get("name") or "")
+        if check.get("state") == "mismatch":
+            lines.append(_tier_line(args, name, check, session))
+        elif check.get("state") == "override":
+            lines.append(
+                f"{_one_line(name)}: tier {_one_line(str(check.get('tier')))}, override "
+                f"recorded for this {_one_line(str(check.get('deployment_tier')))} deployment"
+            )
+    return lines
+
+
+def _tier_line(
+    args: argparse.Namespace, name: str, check: Mapping[str, Any], session: list[str]
+) -> str:
+    """The `TIER` line of a source whose tier check is a mismatch."""
+    words = ["loom", "knowledge", "source", "update"]
+    words += [*option("--namespace", args.namespace), *option("--name", name)]
+    tier = str(check.get("tier"))
+    inherit = printed_command([*words, "--tier", _INHERIT], session)
+    override = printed_command([*words, "--tier", tier, "--tier-override-reason", "<why>"], session)
+    return (
+        f"TIER {_one_line(name)}: tier {_one_line(tier)} does not match this "
+        f"{_one_line(str(check.get('deployment_tier')))} deployment; sync stopped. Set the "
+        f"tier: {inherit} (or {override}, a namespace admin)."
+    )
 
 
 def _private_channels(p: argparse.ArgumentParser) -> None:
@@ -667,6 +762,7 @@ def _register_update(ssub: Any) -> None:
         help="cancel stops the profile backfill; resume restarts it after a cancel (not "
         "--resume, which resumes a paused source). A namespace admin's, given alone.",
     )
+    _tiering(p_update, update=True)
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -2156,10 +2252,14 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.progress:
+        return _call(args, "knowledge.source.list", {}, show=_print_progress)
+
     def notes(out: dict[str, Any]) -> list[str]:
         return (
             _lifecycle_lines(out.get("sources") or [])
             + _held_lines(args, out)
+            + _tier_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
             + _disabled_lines(out)
@@ -2176,6 +2276,88 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+# What `list --progress` prints for an answer whose sources carry no `progress`.
+_NO_PROGRESS = "This server does not report progress."
+
+
+def _print_progress(out: dict[str, Any]) -> None:
+    """`list --progress`: one row a source, its engine, when its first and its last
+    complete listing ended, how far its current listing has come (`_progress_words`), the
+    documents its passes wrote in the last hour and when its newest good pass ended; '—'
+    for what the answer leaves empty."""
+    sources = [s for s in out.get("sources") or [] if isinstance(s, dict)]
+    if sources and not any("progress" in s for s in sources):
+        print(_NO_PROGRESS, file=sys.stderr)
+        return
+    rows = [
+        (
+            "SOURCE",
+            "ENGINE",
+            "FIRST COMPLETE",
+            "LAST COMPLETE",
+            "PROGRESS",
+            "WRITTEN/H",
+            "LAST GOOD PASS",
+        )
+    ]
+    for source in sources:
+        found, sync = source.get("progress"), source.get("sync")
+        progress: dict[str, Any] = found if isinstance(found, dict) else {}
+        synced: dict[str, Any] = sync if isinstance(sync, dict) else {}
+        passes = [p for p in source.get("last_good_pass") or [] if isinstance(p, dict)]
+        ended = max((str(p.get("ended_at") or "") for p in passes), default="")
+        rate = progress.get("rate_per_hour")
+        rows.append(
+            (
+                str(source.get("name") or ""),
+                str(progress.get("engine") or "—"),
+                str(synced.get("first_full_at") or "—"),
+                str(synced.get("last_full_at") or "—"),
+                _progress_words(progress),
+                f"{rate:,}" if type(rate) is int else "—",
+                ended or "—",
+            )
+        )
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    for row in rows:
+        print(
+            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+        )
+
+
+def _progress_words(progress: dict[str, Any]) -> str:
+    """A source's `progress` in the words the dashboard shows without the rate: its items
+    and documents done, of the upstream's estimate, and the pages a worker committed, "so
+    far" while its listing runs; only the documents the caller may read of a mirrored
+    source. '—' when it says nothing."""
+
+    def number(key: str) -> int | None:
+        value = progress.get(key)
+        return value if type(value) is int else None
+
+    def noun(n: int, singular: str) -> str:
+        return singular if n == 1 else f"{singular}s"
+
+    done, estimate = number("documents_done"), number("documents_total_estimate")
+    if progress.get("scope") == "admitted":
+        return "—" if done is None else f"{done:,} {noun(done, 'document')} you can read"
+    parts = []
+    items, total = number("items_done"), number("items_total")
+    if items is not None and total is not None:
+        parts.append(f"{items:,} of {total:,} {noun(total, 'item')}")
+    if done is not None:
+        parts.append(
+            f"{done:,} of ~{estimate:,} {noun(estimate, 'document')}"
+            if estimate
+            else f"{done:,} {noun(done, 'document')}"
+        )
+    if (pages := number("pages_listed")) is not None:
+        parts.append(f"{pages:,} {noun(pages, 'page')}")
+    if not parts:
+        return "—"
+    return ", ".join(parts) + ("" if progress.get("listing_ended_at") else " so far")
 
 
 _RECORDING_ITEMS = (
@@ -2380,7 +2562,7 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         if profile is None:
             return None
         body["profile"] = profile
-    return body
+    return body | _tier_body(args)
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
@@ -2437,17 +2619,24 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
     return code
 
 
+# Printed after an add refused for a tier other than the deployment's.
+_TIER_OVERRIDE_HINT = 'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+
+
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused add: a config that reads named people sent without the statement prints
-    the notice and the add command with `--participants-notified`; a recording add refused
-    for a config key an older build does not read is followed by `_OLDER_BUILD`. Any other
-    refusal as `_profile_unserved` reads it."""
+    the notice and the add command with `--participants-notified`; a tier other than the
+    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; a recording
+    add refused for a config key an older build does not read is followed by
+    `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
     from server.knowledge.domain.recording_scope import KEYS
 
     if detail.get("reason") == "notice_required":
         notice = str(detail.get("notice") or "")
         command = _again(args, "add", *_replayed_flags(args, {}), confirm=_PARTICIPANTS)
         return _notice_lines(notice, _TELL_PARTICIPANTS, command)
+    if detail.get("reason") == "tier_mismatch":
+        return [line, _TIER_OVERRIDE_HINT]
     newer = KEYS - {"provider", "ids"}
     if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
         return [line, _OLDER_BUILD]
@@ -2642,7 +2831,7 @@ def _replayed_flags(
     flags += _retention_flags(args) + ["--follow-store"] * bool(args.follow_store)
     for rule in args.rule_json:
         flags += option("--rule-json", rule)
-    flags += _rate_flags(args)
+    flags += _rate_flags(args) + _tier_flags(args)
     if args.profile_file is not None:
         flags += option(
             "--profile-file", "<file>" if args.profile_file == "-" else args.profile_file
@@ -3187,6 +3376,8 @@ _UPDATE_CHANGES = (
     "config",
     "participants_notified",
     "recheck_after_s",
+    "tier",
+    "tier_override_reason",
     *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
@@ -3443,6 +3634,27 @@ def _recheck_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def _tier_update(args: argparse.Namespace) -> int:
+    """`update --tier` and `--tier-override-reason`: given alone, as the server takes
+    them. An answer whose tier check is a mismatch prints the `TIER` line too: the
+    source's sync stopped."""
+    tiers = ("tier", "tier_override_reason")
+    others = [d for d in _UPDATE_CHANGES if d not in tiers]
+    if args.paused is not None or any(getattr(args, d) not in (None, []) for d in others):
+        print("--tier and --tier-override-reason are given alone", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, **_tier_body(args)}
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        tier = out.get("tier_check")
+        if isinstance(tier, dict) and tier.get("state") == "mismatch":
+            print(_tier_line(args, args.name, tier, session_words(args)), file=sys.stderr)
+
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=show, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if args.derivation is not None:
         return _derivation_update(args)
@@ -3450,6 +3662,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return _profile_update(args)
     if _card_asked(args):
         return _card_update(args)
+    if args.tier is not None or args.tier_override_reason is not None:
+        return _tier_update(args)
     if args.recheck_after_s is not None:
         return _recheck_update(args)
     if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):

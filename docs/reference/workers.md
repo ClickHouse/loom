@@ -332,6 +332,7 @@ adding its row.
 | `doc_decision_links` | Decision links: marks every document resting on a decision that changed since the document was written or confirmed, within a minute of the change; a namespace whose memory and record writes, edges… | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | 20 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
+| `entity_catalog` | Refresh each entity catalogue an approved live source spec declares, every `knowledge_entity_catalog_refresh_s` (docs/features/knowledge.md#entity-catalogues). | always on |  | fixed | 60 |
 | `entity_communities` | Entity-communities worker (default-off). | `LOOM_ENTITY_COMMUNITIES_ENABLED` | False | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | 21600 |
 | `entity_extractor` | Entity extraction worker. | `LOOM_ENTITY_EXTRACT_ENABLED` | True | `LOOM_ENTITY_EXTRACT_INTERVAL_SECONDS` | 60 |
 | `entity_redecide` | The one-time identity pass (`server.memory.app.entity_redecide`): keys every stored name, repairs graph rows written under joins the map no longer agrees with, then flattens the map, heals the joins… | always on |  | fixed | 60 |
@@ -363,6 +364,7 @@ adding its row.
 | `knowledge_store_check` | Ask Zoom about the stored transcripts of recording sources whose store check runs or which follow the store, even when nobody watches the dialog. | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 300 |
 | `knowledge_transcribe` | Runs the transcribe stage of audio and video jobs (`ingest_run._transcribe`), beside the ingest queue: a call can take hours, and the ingest worker's one-job pass must not wait on it. | `LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED` | True | `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` | 5 |
 | `knowledge_vector_index` | Build, verify and drop the document vector index of each namespace whose method asks for one. | always on |  | fixed | 60 |
+| `label_upkeep` | The label upkeep worker: every 5 minutes, one pass that recounts the label removal summary (docs/architecture/labels.md). | always on |  | fixed | 300 |
 | `link_suggestions` | Make the link and kind suggestions the coding captures' jobs owe: one model call per job, up to `memory_link_suggestions_concurrency` at once (`server.memory.app.link_suggestions.run_job`). | always on; needs a server-side LLM |  | `LOOM_MEMORY_LINK_SUGGESTIONS_INTERVAL_SECONDS` | 15.0 |
 | `link_target_check` | Records whether the target of each link a source's item asserts resolves, in `loom.link_target_checks`. | always on |  | fixed | 300 |
 | `live_registration_check` | Probe each approved operation of a ready live source with its golden parameters every `source_probe_interval_seconds`, then run each live source's checklist again every `live_registration_recheck_s`… | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | True | fixed | 60 |

@@ -19,6 +19,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "assistant.ask": ("sdk_method",),
     "audit.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "audit.reads": (
@@ -302,6 +303,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "collection.delete": (
@@ -1159,9 +1161,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "live.catalogue.confirm": (
+        "sdk_method",
+        "dashboard",
+    ),
     "live.query": ("sdk_method",),
     "live.source.add": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "live.source.approve": (
@@ -1174,6 +1181,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "live.source.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "live.source.remove": (

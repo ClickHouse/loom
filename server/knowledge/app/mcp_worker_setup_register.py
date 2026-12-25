@@ -57,6 +57,7 @@ from server.knowledge.domain.mcp_worker_setup import (
     confirm_worker_setup,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerSourceRefused, encode_worker_source
+from server.knowledge.domain.sources import same_registration
 from server.knowledge.store import sources as source_store
 
 if TYPE_CHECKING:
@@ -136,9 +137,9 @@ async def _replace(
     generation after the held one; evidence for the held generation and selection is the
     same registration sent again, answered as the first time with no write. The plan is
     confirmed against the held registration's ID, next generation and pause flag, so a
-    source paused, resumed or replaced since the preview answers `stale`. The row keeps
-    the held ID, creation time and creator: an owner erasure whose cutoff covered the
-    registration still covers it."""
+    source paused, resumed or replaced since the preview answers `stale`. The row is the
+    held registration's next version (`same_registration`): an owner erasure whose cutoff
+    covered the registration still covers it."""
     if grant.source_id != input.replaces:
         raise EvidenceStale()
     with sequential_reads():
@@ -173,10 +174,7 @@ async def _replace(
             config=plan.config,
             selection=plan.selection,
         )
-        source = held.source
-        await source_store.insert_worker_registration(
-            dataclasses.replace(row, created_at=source.created_at, created_by=source.created_by)
-        )
+        await source_store.insert_worker_registration(same_registration(row, held.source))
     return await _replaced(held, plan.selection)
 
 

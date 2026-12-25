@@ -1720,6 +1720,10 @@
         "live": {
           "class": "LiveOps",
           "methods": {
+            "catalogue_confirm": [
+              "body",
+              "options"
+            ],
             "query": [
               "body",
               "options"
@@ -3305,6 +3309,7 @@
           "namespaces",
           "repo_group",
           "focus_paths",
+          "delivered_ranges",
           "connectivity",
           "include_lessons"
         ],
@@ -3312,6 +3317,7 @@
           "name",
           "symbol_id",
           "include_body",
+          "source_mode",
           "include_history",
           "include_examples",
           "example_context_lines",
@@ -3443,6 +3449,7 @@
           "token_budget",
           "top_k",
           "mode",
+          "startup_pins_only",
           "include_knowledge",
           "include_conversations",
           "include_chunks",
@@ -3992,7 +3999,9 @@
           "replace",
           "field_classes",
           "expires_at",
-          "reason"
+          "reason",
+          "dry_run",
+          "preview_sha256"
         ],
         "list": [
           "limit",
@@ -4002,7 +4011,8 @@
           "subjects"
         ],
         "revoke": [
-          "subject"
+          "subject",
+          "dry_run"
         ]
       }
     },
@@ -4727,6 +4737,7 @@
           "char_limit",
           "relations",
           "dry_run",
+          "wait_for_verdict",
           "proposed",
           "citations",
           "private",
@@ -4776,6 +4787,7 @@
           "memory_key",
           "ttl_seconds",
           "clear_expiry",
+          "clear_expiry_at_version",
           "memory_keys",
           "on_expire",
           "expire_reason",

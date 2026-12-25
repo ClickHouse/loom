@@ -335,10 +335,8 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     same = (was, was_items, _options(held)) == (now, now_items, _options(row))
     if held.access == row.access and same:
         return None
-    # The same registration: its id and creation carry on, so its copies stay its own.
-    return dataclasses.replace(
-        row, source_id=held.source_id, created_at=held.created_at, created_by=held.created_by
-    )
+    # The same registration: its id carries on, so its copies stay its own.
+    return domain.same_registration(row, held)
 
 
 def _options(row: KnowledgeSource) -> tuple[bool, bool, str, GroupEvidence]:
@@ -489,6 +487,10 @@ async def _planned(request: _Request) -> _Plan:
     # with one of their retries. The gate above answers first, before the held row is read.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
+        # A resent mirrored assignment is taken, so its worker keeps its turns.
+        if assigned is None or assigned.access != MIRRORED_ACCESS:
+            if refused := source_ops.mirror_refusal("access: mirrored"):
+                raise refused
         if request.config.changed_since:
             raise BadConfigError(
                 "changed_since: a mirrored source lists every document on each pass, to "

@@ -18,6 +18,8 @@ from loom.errors import LoomError
 
 Row = dict[str, Any]
 CAP = 5
+PAGE_SIZE = 200
+MAX_OFFSET = 10_000
 GRACE = timedelta(days=14)
 SHARED = {"agent": "*", "user_id": "-", "session_id": "-"}
 EXPIRY = "Team review"
@@ -122,25 +124,34 @@ def gaps(result: Row, show: bool) -> Row:
 
 async def _pages(agent: Any, /, op: str, field: str, **filters: Any) -> list[Row]:
     rows: list[Row] = []
+    incomplete = (
+        f"Incomplete {op} scan. Use --prefix with a narrower key prefix "
+        "for proposals and expiry, or --merges-only AGENT for duplicate groups."
+    )
     cursor = ""
     offset = 0
     while True:
         pos = {"offset": offset} if op == "memory.list" else {"cursor": cursor}
-        page = await agent.call(op, {**filters, "limit": 200, **pos})
+        page = await agent.call(op, {**filters, "limit": PAGE_SIZE, **pos})
+        if page.get("total", 0) > MAX_OFFSET + PAGE_SIZE:
+            raise ValueError(incomplete)
+        if prefix := filters.get("prefix"):
+            if any(not row["memory_key"].startswith(prefix) for row in page[field]):
+                raise ValueError(f"{op} returned a key outside the review prefix")
         rows.extend(page[field])
         if (
             op == "memory.list"
             and page.get("truncated")
             and page.get("rows_read")
-            and offset < 10000
+            and offset + page["rows_read"] <= MAX_OFFSET
         ):
             offset += page["rows_read"]
             continue
         after = page.get("next_cursor")
         if not after and not page.get("truncated") and len(rows) >= page.get("total", 0):
             return rows
-        if not after or after == cursor or len(rows) >= 10000:
-            raise ValueError(f"Incomplete {op} scan. Review smaller sets in the dashboard.")
+        if not after or after == cursor or len(rows) >= MAX_OFFSET:
+            raise ValueError(incomplete)
         cursor = after
 
 
@@ -216,7 +227,7 @@ async def _check(agent: Any, row: Row) -> Row:
     return dict(head)
 
 
-async def _expire(agent: Any, item: Row, preview: bool) -> bool:
+async def _expire(agent: Any, item: Row, preview: bool) -> Row | None:
     data = await agent.call(
         "memory.apply",
         {
@@ -230,29 +241,43 @@ async def _expire(agent: Any, item: Row, preview: bool) -> bool:
         },
     )
     if len(data["rows"]) != 1:
-        return False
+        return None
     row = data["rows"][0]
-    return (
+    if (
         row["status"] == ("would_apply" if preview else "applied")
         and row["memory_id"] == item["memory_id"]
         and not any(row[k] for k in ("verified", "pinned", "has_files"))
-    )
+    ):
+        return dict(row)
+    return None
 
 
-async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
+async def _proposals(
+    agent: Any, now: datetime, notes: list[str], prefix: str | None = None
+) -> list[Row]:
     items = []
     withheld = 0
-    for p in await _pages(agent, "memory.proposals", "proposals"):
+    missing_versions = 0
+    for p in await _pages(agent, "memory.proposals", "proposals", prefix=prefix or ""):
         if p["sensitivity"] == "high" or not p["content_sha256"]:
             withheld += 1
+            continue
+        if not p.get("version_text"):
+            missing_versions += 1
             continue
         row = await agent.call("memory.get_by_id", {"memory_id": p["memory_id"]})
         if (
             not row.get("found")
             or row.get("namespace") != agent.namespace
             or not _shared(row)
-            or row["content_sha256"] != p["content_sha256"]
+            or not row.get("content_sha256")
+            or row.get("memory_id") != p["memory_id"]
+            or row.get("memory_key") != p["memory_key"]
+            # Listing hashes cover storage. A full read can omit null fields or
+            # render a whole float as an integer. Match the revision instead.
+            or str(row["version"]) != p.get("version_text")
         ):
+            withheld += 1
             continue
         action = "trial"
         reason = "Await usage or review"
@@ -277,6 +302,11 @@ async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
         elif now - _time(p["created_at"]) >= GRACE:
             reason = "Waiting at least two weeks. Review the evidence"
         items.append(_item(row, action, reason, passes=p["graded_passes"], fails=p["graded_fails"]))
+    if missing_versions:
+        notes.append(
+            f"Skipped {missing_versions} proposals without versions. "
+            "Check the server version before reviewing them."
+        )
     if withheld:
         notes.append(f"Hidden proposals requiring manual review in Proposals: {withheld}")
     return items
@@ -388,7 +418,8 @@ def _rotation(pins: list[Row], count: int) -> list[Row]:
 
 
 async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
-    rows = await _pages(agent, "memory.list", "entries", **SHARED)
+    prefix = report.get("prefix")
+    rows = await _pages(agent, "memory.list", "entries", **SHARED, prefix=prefix or "")
     count = sum(1 for r in rows if r["pinned"])
     keys = Counter(r["memory_key"] for r in rows)
     pins = []
@@ -411,7 +442,11 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
         )
         if item:
             items.append(item)
-        if row["memory_type"] in ("semantic", "fact") and (row["pinned"] or row["verified_by"]):
+        if (
+            not prefix
+            and row["memory_type"] in ("semantic", "fact")
+            and (row["pinned"] or row["verified_by"])
+        ):
             pin = await _pin_candidates(agent, row, now)
             if pin:
                 pins.append(pin)
@@ -420,6 +455,8 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
             "Skipped memories with no key or a passage key. Check each ID with memory.get_by_id "
             + json.dumps(by_id)
         )
+    if prefix:
+        return items
     if (
         report["primer"]["unavailable"]
         or count != report["primer"]["pinned"]
@@ -448,20 +485,31 @@ async def _fresh(agent: Any, item: Row) -> Row:
     return dict(head)
 
 
-async def _decision(agent: Any, item: Row) -> None:
-    await _fresh(agent, item)
+async def _decision(agent: Any, item: Row) -> str:
+    if item["action"] == "reopen":
+        await _check_recovery(agent, item)
+    else:
+        await _fresh(agent, item)
     key = item["memory_key"]
     result = await agent.call(
         "memory.proposal_decide",
         {
             "memory_keys": [key],
             "decision": item["action"],
-            "approved_sha256": {key: item["content_sha256"]},
+            "approved_rows": {
+                key: {k: item[k] for k in ("memory_id", "version", "content_sha256")}
+            },
             "reason": EXPIRY + " - " + item["reason"],
         },
     )
+    decision = result["results"][0]
     if result["decided"] != 1:
+        if decision.get("code") == "changed":
+            raise ValueError("The proposal changed. Review it again.")
+        if decision.get("code") == "hash_required":
+            raise ValueError("Check that this server supports approved_rows before retrying.")
         raise ValueError("Decision refused. Check the proposal's review requirements.")
+    return str(decision["version_text"])
 
 
 async def _set_pin(
@@ -610,7 +658,14 @@ async def _opinions(agent: Any, items: list[Row], notes: list[str]) -> None:
                 item.update(action="trial", reason="Review the guide opinion before deciding")
 
 
-async def _preview(agent: Any, now: datetime, weekly: str | None, questions: bool) -> Row:
+async def _preview(
+    agent: Any,
+    now: datetime,
+    weekly: str | None,
+    questions: bool,
+    prefix: str | None = None,
+    merges_only: str | None = None,
+) -> Row:
     status = await agent.call("curator.status", {"sections": ["primer"]})
     guide = await agent.call("namespace.guide_get")
     report: Row = {
@@ -629,11 +684,25 @@ async def _preview(agent: Any, now: datetime, weekly: str | None, questions: boo
             questions,
         ),
     }
-    items = await _proposals(agent, now, report["notes"])
-    await _opinions(agent, items, report["notes"])
-    report["trials_at_preview"] = sum(i["action"] == "trial" for i in items)
-    items.extend(await _memories(agent, now, report))
-    if weekly:
+    if prefix:
+        report["prefix"] = prefix
+        report["notes"].append(
+            f"Reviewing proposals and expiry candidates under {json.dumps(prefix)}. "
+            "Pins and merges stay unchanged. Primer, review dates and gaps cover the team."
+        )
+    items: list[Row] = []
+    if merges_only:
+        report["merges_only"] = merges_only
+        report["notes"].append(
+            f"Reviewing only merge groups for {json.dumps(merges_only)}. "
+            "Primer, review dates and gaps cover the namespace."
+        )
+    else:
+        items = await _proposals(agent, now, report["notes"], prefix)
+        await _opinions(agent, items, report["notes"])
+        report["trials_at_preview"] = sum(i["action"] == "trial" for i in items)
+        items.extend(await _memories(agent, now, report))
+    if weekly is not None:
         if weekly.strip() in ("", "*", "-"):
             raise ValueError("Give --weekly a single agent name")
         clusters = await agent.call(
@@ -902,7 +971,8 @@ async def _check_merge_member(agent: Any, item: Row, member: Row) -> None:
     else:
         return
     raise ValueError(
-        f"Merge skipped. {json.dumps(key)} {problem}. Run --weekly again and review the new group."
+        f"Merge skipped. {json.dumps(key)} {problem}. "
+        "Use --merges-only AGENT or --weekly AGENT to review a new group."
     )
 
 
@@ -948,7 +1018,9 @@ async def _merge(agent: Any, item: Row) -> None:
             "checks_required": "A source needs regression checks.",
             "unsafe_merge": "The suggested summary did not pass the safety checks.",
         }.get(reason, "The server skipped this group.")
-        raise ValueError(f"Merge skipped. {why} Run --weekly again before applying a new plan.")
+        raise ValueError(
+            f"Merge skipped. {why} Use --merges-only AGENT or --weekly AGENT to prepare a new plan."
+        )
     if status == "applied" and reason == "members_left_live":
         item["memory_key"] = saved["canonical_key"]
         item["retired_keys"] = saved["retired_keys"]
@@ -963,24 +1035,64 @@ async def _merge(agent: Any, item: Row) -> None:
 
 
 async def _check_recovery(agent: Any, item: Row) -> None:
+    # A receipt from a later read can name someone else's write. Gaps in the
+    # history can hide that change even if the last two revisions seem to agree.
+    if item.get("version_source") != "write":
+        raise ValueError("No version from the write. Review this memory manually.")
     head = await _fresh(agent, item)
     if item["action"] == "clear_expiry" and (
         not head["expires_at"] or head["expire_reason"] != EXPIRY + " - " + item["reason"]
     ):
         raise ValueError("Expiry changed")
 
+    # The current receipt and the visible history must agree.
+    rows = (await agent.call("memory.history", {**_identity(item), "limit": 2}))["rows"]
+    reviewed = int(item["reviewed_version"])
+    if (
+        len(rows) != 2
+        or any(r.get("withheld") or r["memory_id"] != item["memory_id"] for r in rows)
+        or str(rows[0]["version"]) != str(item["version"])
+        # The history can omit a copy that only updates entities.
+        or not int(rows[1]["version"]) <= reviewed < int(rows[0]["version"])
+    ):
+        raise ValueError(
+            "Cannot verify the saved change. Check the last two versions before recovery."
+        )
+
 
 async def _change(agent: Any, item: Row, revision: int) -> int:
     action = item["action"]
     if action in ("accept", "reject", "reopen"):
-        await _decision(agent, item)
+        saved = await _decision(agent, item)
+        if action == "reject":
+            if not saved:
+                raise ValueError("Check the rejected proposal before attempting recovery.")
+            item["saved_version"] = saved
+            item["version_source"] = "write"
     elif action == "expire":
         await _check(agent, item)
-        if not await _expire(agent, item, False):
+        change = await _expire(agent, item, False)
+        if change is None:
             raise ValueError("Expiry refused")
+        # A fresh read here could capture another reviewer's timer.
+        if change.get("version") is None:
+            raise ValueError("Check the scheduled expiry before attempting recovery.")
+        item["saved_version"] = str(change["version"])
+        item["version_source"] = "write"
     elif action == "clear_expiry":
         await _check_recovery(agent, item)
-        result = await agent.call("memory.touch", {**_identity(item), "clear_expiry": True})
+        try:
+            result = await agent.call(
+                "memory.touch", {**_identity(item), "clear_expiry_at_version": item["version"]}
+            )
+        except LoomError as error:
+            if error.status == 409:
+                raise ValueError("The expiry changed. Review the current version.") from error
+            if error.status == 422:
+                raise ValueError(
+                    "Check that this server supports clear_expiry_at_version before retrying."
+                ) from error
+            raise
         if not result["touched"] or result.get("expires_at"):
             raise ValueError("Could not clear expiry")
     elif action == "pin":
@@ -991,11 +1103,6 @@ async def _change(agent: Any, item: Row, revision: int) -> int:
         await _merge(agent, item)
     else:
         raise ValueError("No automatic change for this action")
-    if action in ("reject", "expire"):
-        head = await agent.call("memory.get_by_id", {"memory_id": item["memory_id"]})
-        if not head["found"] or head["content_sha256"] != item["content_sha256"]:
-            raise ValueError("Check the saved version before recovery")
-        item["saved_version"] = str(head["version"])
     return revision
 
 
@@ -1023,10 +1130,56 @@ async def _apply(agent: Any, report: Row, choices: list[Row]) -> None:
         report["notes"].append("Could not refresh primer totals after writing")
 
 
+def _review_prefix(prefix: str | None, plan: Row | None, weekly: str | None) -> str | None:
+    if plan is not None:
+        saved = plan.get("prefix")
+        if prefix is not None and prefix != saved:
+            raise ValueError("Use the prefix from the saved review")
+        prefix = saved
+    if prefix is None:
+        return None
+    if not isinstance(prefix, str) or not prefix.strip() or len(prefix) > 256:
+        raise ValueError("Give --prefix a key prefix of 1 to 256 characters")
+    if weekly is not None:
+        raise ValueError("Run --weekly separately. Merge groups can span several prefixes.")
+    if plan is not None:
+        for item in plan["items"]:
+            if item.get("action") not in ("trial", "accept", "reject", "expire") or not item[
+                "memory_key"
+            ].startswith(prefix):
+                raise ValueError("The saved review includes a change outside its prefix")
+    return prefix
+
+
+def _merge_scope(
+    agent: str | None, plan: Row | None, weekly: str | None, prefix: str | None, recover: bool
+) -> str | None:
+    if plan is not None:
+        saved = plan.get("merges_only")
+        if agent is not None and agent != saved:
+            raise ValueError("Use the agent from the saved merge review")
+        agent = saved
+    if agent is None:
+        return None
+    if not isinstance(agent, str) or agent.strip() in ("", "*", "-"):
+        raise ValueError("Give --merges-only a single agent name")
+    if weekly is not None or prefix is not None:
+        raise ValueError("Run --merges-only separately from --weekly and --prefix")
+    if recover:
+        raise ValueError("Merges cannot be undone with --recover")
+    if plan is not None and any(
+        item.get("action") != "merge" or item.get("agent") != agent for item in plan["items"]
+    ):
+        raise ValueError("The saved review includes changes outside this agent's merge groups")
+    return agent
+
+
 async def run(
     agent: Any,
     *,
     now: datetime,
+    prefix: str | None = None,
+    merges_only: str | None = None,
     weekly: str | None = None,
     questions: bool = False,
     plan: Row | None = None,
@@ -1060,7 +1213,11 @@ async def run(
         raise ValueError("Give a JSON file from curator run")
     if weekly and plan is not None:
         raise ValueError("Run --weekly only when preparing a preview")
-    report = await _preview(agent, now, weekly, questions)
+    prefix = _review_prefix(prefix, plan, weekly)
+    merges_only = _merge_scope(merges_only, plan, weekly, prefix, recover)
+    # A saved plan already names the groups to recheck. It never needs another model call.
+    scan = (merges_only or weekly) if plan is None else None
+    report = await _preview(agent, now, scan, questions, prefix, merges_only)
     report["mode"] = "apply" if apply else "preview"
     if plan is not None:
         _validate(plan, report, recover)
@@ -1069,6 +1226,7 @@ async def run(
             choices = [
                 {
                     **row,
+                    "reviewed_version": row["version"],
                     "version": row["saved_version"],
                     "action": undo[row["action"]],
                     "result": "preview",
@@ -1105,6 +1263,11 @@ async def run(
     return report
 
 
+def _failed_previews(report: Row) -> int:
+    # A failed group has no item to mark for review.
+    return int(report.get("weekly", {}).get("clusters_failed", 0))
+
+
 def summary(report: Row) -> str:
     """Only fixed labels and counts cross the webhook boundary."""
     primer = report["primer"]
@@ -1117,8 +1280,11 @@ def summary(report: Row) -> str:
     )
     counted = [i for i in report["items"] if i.get("result") != "check"]
     counts = Counter(i["action"] for i in counted)
-    failed = len(report["items"]) - len(counted)
+    previews = _failed_previews(report)
+    failed = len(report["items"]) - len(counted) + previews
     details = []
+    if previews:
+        details.append(f"Failed merge previews {previews}. Review the originals before retrying.")
     if counts["expire"]:
         # Reasons also appear on recovery receipts. Send only fixed category names.
         expiry = Counter(i["reason"] for i in counted if i["action"] == "expire")
@@ -1126,7 +1292,7 @@ def summary(report: Row) -> str:
             f"Expiry · episodic {expiry['episodic']}, preference {expiry['preference']}, "
             f"direct writes {expiry['bypassed proposal']}"
         )
-    if report["mode"] == "apply":
+    if report["mode"] == "apply" and not report.get("merges_only"):
         trials = report["trials_at_preview"]
         added = sum(
             i["action"] == "convert" and i.get("guide_line_added") is True for i in report["items"]
@@ -1135,11 +1301,20 @@ def summary(report: Row) -> str:
         details.append(
             f"On trial at preview {trials}, pins replaced {removed}, guide lines added {added}"
         )
-    totals = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "No actions"
+    scope = (
+        " · merges only"
+        if report.get("merges_only")
+        else " · filtered review"
+        if report.get("prefix")
+        else ""
+    )
+    totals = ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
+    if not totals:
+        totals = "Review incomplete" if failed else "No actions"
     gap = report["gaps"]
     return "\n".join(
         [
-            "Curator " + report["mode"],
+            "Curator " + report["mode"] + scope,
             totals + f", check {failed}",
             *details,
             budget,
@@ -1157,7 +1332,12 @@ async def command(agent: Any, args: Any) -> int:
         raise ValueError("--choose needs a terminal")
     if args.choose:
         preview = await run(
-            agent, now=datetime.now(UTC), weekly=args.weekly, questions=args.questions
+            agent,
+            now=datetime.now(UTC),
+            weekly=args.weekly,
+            questions=args.questions,
+            prefix=args.prefix,
+            merges_only=args.merges_only,
         )
         await choose(agent, preview)
     plan = (
@@ -1177,12 +1357,20 @@ async def command(agent: Any, args: Any) -> int:
         agent,
         now=datetime.now(UTC),
         weekly=None if args.choose else args.weekly,
+        prefix=args.prefix,
+        merges_only=args.merges_only,
         questions=args.questions,
         plan=plan,
         recover=bool(args.recover),
         apply=not args.dry_run,
     )
-    failed = any(item.get("result") == "check" for item in report["items"])
+    # --choose checks the selection without running the model a second time.
+    # Only carry counts from this command's preview. A saved file is user input.
+    if args.choose and "weekly" in preview:
+        report["weekly"] = preview["weekly"]
+    failed = _failed_previews(report) > 0 or any(
+        item.get("result") == "check" for item in report["items"]
+    )
     if args.post:
         try:
             async with httpx.AsyncClient() as client:

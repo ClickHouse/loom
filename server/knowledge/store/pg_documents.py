@@ -1648,7 +1648,7 @@ async def drop_purged(org: str, namespace: str, floors: Sequence[tuple[str, int]
 
 # A purge's addresses with their floors: every revision below `floor` goes, every
 # dataset catalog row below `vfloor` (`loom.documents` versions), and with `whole` the
-# finished jobs created before `removed_at`.
+# jobs created before `removed_at` and the per-item labels' references to the address.
 _FLOORS = (
     "unnest($3::text[], $4::bigint[], $5::bigint[], $6::bool[], $7::timestamptz[])"
     " AS f(source_uri, floor, vfloor, whole, removed_at)"
@@ -1672,17 +1672,29 @@ _PURGE_STEPS = (
     + _FLOORS
     + " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = f.source_uri AND h.deleted"
     " AND h.revision < f.floor RETURNING h.row->>'doc_id' AS doc_id, NULL::float8 AS left_s",
-    # finished ingestion jobs of whole purges, created before the removal; an open one
-    # stays until a later pass, and one created since is a new write's
+    # the ingestion jobs of whole purges created before the removal, open or finished,
+    # the ones `_RESIDUE` counts; one created since is a new write's. A run of a deleted
+    # job stops at its next read or save (`ingest_run.JobGone`).
     "DELETE FROM loom.knowledge_jobs j USING "
     + _FLOORS
     + " WHERE j.org = $1 AND j.namespace = $2 AND j.source_uri = f.source_uri"
-    " AND f.whole AND j.created_at < f.removed_at AND j.state NOT IN ('pending', 'processing')"
+    " AND f.whole AND j.created_at < f.removed_at"
     " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
     "DELETE FROM loom.knowledge_datasets k USING "
     + _FLOORS
     + " WHERE k.org = $1 AND k.namespace = $2 AND k.source_uri = f.source_uri"
     " AND k.doc_version < f.vfloor RETURNING NULL AS doc_id, NULL::float8 AS left_s",
+    # whole purges: the label items naming the address, by its mirror (the namespace),
+    # each set that held one retired by the marker row (`label_scope.RETIRED_ITEM`) in the
+    # same statement, so no label set that carried it reads again
+    "WITH gone AS (DELETE FROM loom.label_item_sets i USING "
+    + _FLOORS
+    + " WHERE i.org = $1 AND i.mirror = $2 AND i.source_uri = f.source_uri AND f.whole"
+    " RETURNING i.item_set_id)"
+    " INSERT INTO loom.label_item_sets (org, item_set_id, mirror, source_uri)"
+    " SELECT $1, item_set_id, '', '' FROM gone GROUP BY item_set_id"
+    " ON CONFLICT (org, item_set_id, mirror, source_uri) DO NOTHING"
+    " RETURNING NULL AS doc_id, NULL::float8 AS left_s",
 )
 
 
@@ -1700,12 +1712,13 @@ async def delete_pg_knowledge_by_uris(
 ) -> set[str]:
     """Below each address's floor (`floors`, `floor_versions`, `whole` and `removed_at`
     aligned with `uris`), in one transaction under the namespace's document lock: deleted
-    heads (never a live one), deliveries, published copies, finished jobs created before
-    the removal (whole purges only) and dataset catalog rows; every removed `doc_id` and
-    each of `doc_ids` kept as deletion evidence, a live head's aside, so no write built
-    from a purged revision commits. A head the lock finds that the floors did not account for
-    (`locked_floors`) keeps its revision and what is newer. The key of a source left with no
-    head or owed delivery goes too (`DROP_KEYS`), the org marked owed a retirement
+    heads (never a live one), deliveries, published copies, dataset catalog rows and, for
+    whole purges only, the jobs created before the removal and the per-item labels'
+    references to the address; every removed `doc_id` and each of `doc_ids` kept as
+    deletion evidence, a live head's aside, so no write built from a purged revision
+    commits. A head the lock finds that the floors did not account for (`locked_floors`)
+    keeps its revision and what is newer. The key of a source left with no head or owed
+    delivery goes too (`DROP_KEYS`), the org marked owed a retirement
     (`content_keys.mark_deleted`) and the receipt of each erasure of `sagas` raised to
     it. Then the wait for the removed deliveries' publishers. Answers the addresses of a
     whole purge such a head ended: a write since step 0, maybe not yet in ClickHouse. A
@@ -1909,6 +1922,9 @@ _RESIDUE = (
     f" FROM loom.knowledge_jobs j JOIN {_RESIDUE_FLOORS} ON j.source_uri = f.source_uri"
     " WHERE j.org = $1 AND j.namespace = $2 AND f.whole AND j.created_at < f.removed_at"
     " GROUP BY j.source_uri"
+    " UNION ALL SELECT i.source_uri, 'pg:loom.label_item_sets', count(*)"
+    f" FROM loom.label_item_sets i JOIN {_RESIDUE_FLOORS} ON i.source_uri = f.source_uri"
+    " WHERE i.org = $1 AND i.mirror = $2 AND f.whole GROUP BY i.source_uri"
 )
 
 
@@ -1921,9 +1937,9 @@ async def purge_residue(
     removed_at: Sequence[datetime | None],
 ) -> list[tuple[str, str, int]]:
     """What a purge by `delete_pg_knowledge_by_uris` leaves of these addresses: deleted
-    heads, deliveries and published copies below each floor, and every job of a whole
-    purge created before the removal, open ones included. (source_uri, table, rows) for
-    each table with a row left."""
+    heads, deliveries and published copies below each floor, every job of a whole purge
+    created before the removal, open ones included, and a whole purge's label items.
+    (source_uri, table, rows) for each table with a row left."""
     if not uris:
         return []
     rows = await pg.fetch(

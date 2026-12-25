@@ -290,8 +290,13 @@ a last commit sent again after a failure reads the same copy. That write keeps t
 named in `qualify_turn`, and the source's next claim retires it again and drops the
 entry, so a retirement that fails, or a replica that stops before it runs, leaves no
 copy behind; a turn that ends with no last commit has its copy retired at that claim
-too. A probe that fails logs `source leak probe failed` with its case, under the query
-tag `source_leak_probe`.
+too. A claim whose retirement of the copy fails, or is kept back by holds that cannot
+be read or by a hold placed since the read, writes nothing, so the entry stays for the
+next claim. A retirement that fails refuses the claim. Holds that cannot be read, or a
+hold placed since the read, skip only that source, which a claim that starts no turn
+names in `attention` as `blocked` with `holds_unreadable`, and the worker's other
+sources go on. A probe that fails logs `source leak probe failed` with its case, under
+the query tag `source_leak_probe`.
 
 The claim records the canary in the sync state (`qualify_turn`), one write under the
 namespace's sources lease. A spec that runs no qualification sends no report, so while

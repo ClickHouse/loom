@@ -105,7 +105,7 @@ async def test_strong_both_directions_each_once_with_fields(world: LinkWorld) ->
     seed, *others = graph["nodes"]
     assert seed == {
         "address": SEED, "title": "Seed", "kind": "document", "namespace": "pub",
-        "state": "live", "hop": 0, "degree": 2,
+        "source_class": "asserted", "state": "live", "hop": 0, "degree": 2,
     }  # fmt: skip
     assert {n["address"]: (n["title"], n["state"], n["hop"]) for n in others} == {
         "docs/issue.md": ("Issue", "live", 1),
@@ -170,6 +170,26 @@ async def test_each_node_names_its_items_source_class(world: LinkWorld) -> None:
         "docs/copied.md": "external",
         "entity:error_code/62": None,
     }
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_node_of_an_item_that_names_no_class_is_read_as_copied(
+    world: LinkWorld, stored: str
+) -> None:
+    """Fails when the node of an item that stores no class, or one Loom does not know, names
+    the stored class as it is: the seed of one item's read, a linked item's node, and each
+    seed of a read of several items. Over MCP its title would then reach the model
+    unfenced."""
+    world.heads[("pub", SEED)].source_class = stored
+    world.doc("docs/old.md", source_class=stored)
+    world.link(SEED, SEED, "docs/old.md")
+    read_as = {SEED: "imported", "docs/old.md": "imported"}
+
+    graph = await world.get(SEED)
+    assert {n["address"]: n.get("source_class") for n in graph["nodes"]} == read_as
+
+    several = await world.get_many([SEED, "docs/old.md"])
+    assert {n["address"]: n.get("source_class") for n in several["nodes"]} == read_as
 
 
 async def test_direction_and_relations_select_the_stored_pairs(world: LinkWorld) -> None:

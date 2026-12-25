@@ -826,7 +826,9 @@ restores one and rolls back.
 A snapshot holds the labelled rows of the namespace's derived shadow its caller may
 read, each with its label entries and removals, and a restore stores such a row in the
 target's shadow under the same label, with its label set and removal entries stored first
-([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A restored key
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A row whose label
+carries per-item entries is left out of the snapshot, so a restore does not bring it back
+([per-item entries](../architecture/labels.md#per-item-entries)). A restored key
 keeps one current version: its live version under the other name, target or shadow, is
 tombstoned. A restore of a labelled row answers 503 `rollout_incomplete` until every
 replica runs a build that stores labelled rows. A build before that one restores every
@@ -965,6 +967,9 @@ says; then:
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   A server's startup reads the mirror registry alone, never the documents, so this step
+   is what sets the latch for the documents of a mirror the restore took out of the
+   registry.
    Before it runs any erasure again, `--apply` brings the restored store's legal holds up
    to the other store's (the `legal_holds` step below); if that step fails it exits 1 with
    no erasure run, and is run again.
@@ -981,8 +986,11 @@ says; then:
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
-   `conflict` for a write or a delete with `expected_revision`) and a privacy removal that
-   names it (409, with no removal record written); the reconcile publishes it again.
+   `conflict` for a write or a delete with `expected_revision`), a privacy removal that
+   names it (409, with no removal record written), and a hold release, or the store leg or
+   the stale-copy step of a governance pass, that would close a removal record, or drop a
+   stale-copy entry, at its address (the namespace's release or the source's pass fails with
+   the same 409 and runs again after the reconcile); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the
@@ -1024,12 +1032,21 @@ says; then:
    runs every Postgres step the restored ledger row does not record.
 
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
-returns them to the backup's time: a hold placed since is absent, one released since is
-active, and a change of targets since is undone. After the restore, and before any worker
-or deleting request runs, start the server with its workers off
-(`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, list the holds
-(`loom holds list --all-namespaces --include-released`), place again each hold placed
-since the backup and release again each one released since.
+returns the holds of every org to the backup's time: a hold placed since is absent, one
+released since is active, and a change of targets since is undone. After the restore, and
+before any worker or deleting request runs, start the server with its workers off
+(`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
+holds of each org, as its org admin or a platform admin.
+`SELECT DISTINCT org, namespace FROM loom.legal_holds` on the restored ClickHouse names
+each org and namespace that holds one.
+`loom holds list --server <address> --org <org> --namespace <ns> --all-namespaces --include-released`
+lists the holds of every namespace of `<org>` the caller may read, and the server checks
+the admin role on `<ns>`, a namespace of `<org>`. A listing that ends with "Restricted
+namespaces and collections you aren't a member of are not listed." left some out without
+naming them: list each namespace of that org the query names and the listing does not,
+as an admin of it, with
+`loom holds list --server <address> --org <org> --namespace <ns> --include-released`.
+Place again each hold placed since the backup and release again each one released since.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
@@ -1355,12 +1372,14 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
   ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
-- after a Postgres restore: runs the erasures' Postgres steps, the replay answers' and a
-  user erasure's step that blanks the admin who added an attribution opt-out entry
-  (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
-  in no ledger row, so it runs with every such erasure and changes only a list that still
-  names the user on an entry added by the second the erasure completed in) on the
-  restored copy, and every redaction ClickHouse records after the point; a redacted
+- after a Postgres restore: runs the erasures' Postgres steps, the replay answers', a
+  namespace erasure's step over the rows of other namespaces its reach plan admits
+  (`label_reached.erase`) and a user erasure's step that blanks the admin who added an
+  attribution opt-out entry (`namespaces.forget_optout_adder`, which rewrites the
+  registry head and records itself in no ledger row, so it runs with every such erasure
+  and changes only a list that still names the user on an entry added by the second the
+  erasure completed in) on the restored copy, and every redaction ClickHouse records
+  after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
   the copy may still hold. A user erasure's replay ends with the Postgres side of the

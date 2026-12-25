@@ -99,6 +99,7 @@ READS: dict[str, frozenset[str]] = {
             "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
+            "own_document_counts",
             "owner_rows_at",
             "page_documents",
             "prefixes_owed",
@@ -446,6 +447,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
     "knowledge.app.document_reads.note_documents": "audit note",
+    "knowledge.app.document_reads.own_document_counts": "count",
     "knowledge.app.document_reads.shared_document_count": "count",
     "knowledge.app.source_profile.known_numbers": "count",
     # the texts of the items `_readable` served the preview
@@ -606,7 +608,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.turn_backfill._drive_maps": "retirement and sync",
     "knowledge.app.turn_backfill._kept_out_maps": "retirement and sync",
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
-    "knowledge.app.source_worker_turns._keeps_chunks": "worker",
+    "knowledge.app.source_worker_turns.keeps_chunks": "worker",
+    # The head a worker's original is written over: the worker's own copy.
+    "knowledge.app.worker_originals._refresh": "worker",
+    "knowledge.app.media_sources._write_original": "worker",
     # A batch's heads, which its one write stores over: the worker's own copies.
     "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
@@ -672,7 +677,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
     # The label reach step's prose names the table whose rows of a taken version go last;
-    # it holds no statement, and reads and deletes documents through `steps_labels`.
+    # it holds no statement, and reads and deletes documents through `steps_labels` and the
+    # document steps (`hold_waits.run_page` and `run_originals`,
+    # `speaker_documents.purge_revisions`).
     "server/erasure/app/label_reach.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
@@ -835,7 +842,12 @@ TABLE_MODULES: dict[str, str] = {
     # copy included: a copy withheld is not removed, so the decisions mined from it stay.
     # The fingerprints and the orphan check are figures over the namespace.
     "server/memory/store/decision_sources.py": "retirement and sync, count",
+    # The removal summary's upkeep counts the rows of a target and its shadow that carry
+    # each removal entry, and reads which entries they carry; it answers no row.
+    "server/memory/store/label_removals.py": "count",
     "server/memory/store/learnings.py": "count",
+    # A derived shadow's served rows and current documents, counted by label set.
+    "server/memory/store/reads.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/integrity_census.py": "count",
     "server/observability/state_inputs.py": "text",

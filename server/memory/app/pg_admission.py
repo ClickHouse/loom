@@ -32,10 +32,11 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import label_scope, unconfirmed
+from server.core import label_scope, naming, unconfirmed
 from server.core.ch import shared_context
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
+from server.core.listed_names import quoted_name
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.memory.store import embeddings, pg_memory, visibility
@@ -152,7 +153,8 @@ async def wait_searchable(
             return
         if time.monotonic() >= deadline:
             raise ProjectionBehindError(
-                f"earlier writes to {namespace!r} have not reached search yet"
+                f"Earlier writes to {quoted_name(naming.target_of(namespace))} are still being "
+                "published. Try again shortly."
             )
         await asyncio.sleep(pause)
         pause = min(pause * 2, 0.05)

@@ -33,7 +33,7 @@ from server.knowledge.api.models_source_push import (
     PushStatusInput,
     PushStatusOutput,
 )
-from server.knowledge.app import source_draw, sources
+from server.knowledge.app import source_draw, source_tiers, sources
 from server.knowledge.domain import source_push as domain
 from server.knowledge.domain.source_push import DeliveryRefused, PushRegistration
 from server.knowledge.domain.sources import (
@@ -494,8 +494,10 @@ async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:
     """Watch the drive's changes again. Its requests draw from the source's budget as the
     `push` principal, waiting for it only within the timeout they run under, so a refusal
     that outlasts it is the client's rate-limit error rather than that timeout. A paused
-    source's channels are not renewed: they lapse, and the first renewal after its resume
-    watches again. A delivery meanwhile records a request its first turn serves."""
+    source's channels, and those of a source its environment tier holds
+    (`source_tiers.held`), are not renewed: they lapse, and the first renewal after its
+    resume, or once its tier matches, watches again. A delivery meanwhile records a request
+    its first turn serves."""
     created: list[dict[str, Any]] = []
     publication_attempted = False
     token = ""
@@ -510,7 +512,7 @@ async def _renew_drive(reg: PushRegistration, *, initial: bool) -> None:
                     raise DeliveryRefused("setup missing")
                 data = _secrets(current)
                 old = data.get("channels") or []
-                if not initial and src.paused:
+                if not initial and (src.paused or source_tiers.held(src)):
                     return
                 if (
                     not initial

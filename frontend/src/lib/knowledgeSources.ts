@@ -12,6 +12,7 @@ import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
+import { INHERIT, sentTier, type TierCheck, tierLine } from "./environmentTiers";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
@@ -74,10 +75,13 @@ export interface KnowledgeSourceSync {
   /** Only on an assigned source: when its copies were last removed because its connection
    *  had not been verified within the deployment's bound; "" = never. */
   copies_expired_at?: string;
-  /** Only on an assigned source: when a turn that lists every document last completed its
-   *  listing; "" when none has, and while one has started and not completed. Absent from
-   *  an older server. */
+  /** When a sync pass that lists every document last completed its listing; "" when none
+   *  has, and for an assigned source while one has started and not completed. Absent
+   *  from an older server, which answers it for an assigned source alone. */
   last_full_at?: string;
+  /** When the source's first complete listing ended, set once; "" until then, and absent
+   *  from an older server. */
+  first_full_at?: string;
   /** Only on an assigned source: how many copies its last full listing no longer named
    *  and did not retire, because they were more than the share one turn may retire; 0
    *  when none is held. Absent from an older server. */
@@ -736,7 +740,31 @@ export interface KnowledgeSourceTableContract {
   kit_detail: string;
 }
 
+/** How far a source's current listing has come (`progress` of `knowledge.source.list` and
+ *  `.inspect`). `scope` `admitted`: a source whose copies only some readers may read,
+ *  shown to one who is no platform administrator: only the documents they may read, which
+ *  only the catalogue counts. Every count is null where the server knows none. */
+export interface KnowledgeSourceProgress {
+  engine: string;
+  scope?: "all" | "admitted";
+  pages_listed?: number | null;
+  documents_done?: number | null;
+  documents_total_estimate?: number | null;
+  /** Documents the source's passes wrote in the last hour. */
+  rate_per_hour?: number | null;
+  items_done?: number | null;
+  items_total?: number | null;
+  listing_started_at?: string;
+  /** "" while the listing runs. */
+  listing_ended_at?: string;
+}
+
 export interface KnowledgeSource {
+  /** The source's own environment tier, absent when it takes the deployment's, and its
+   *  check against the deployment's; both absent while neither states one. A held source's
+   *  `sync` reads `blocked` with `tier_mismatch`. */
+  tier?: string | null;
+  tier_check?: TierCheck | null;
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
    *  on a hold: answered to a namespace admin alone. */
@@ -886,9 +914,9 @@ export interface KnowledgeSource {
   /** The source's contract: its words, bounds, terms and each data set's mode; null when
    *  the server could not read it, absent from an older server. */
   contract?: ContractView | null;
-  /** How far the source's import has come, in the server's words; a server without the
-   *  field sends none. */
-  progress?: { summary: string } | null;
+  /** How far the source's current listing has come, as the server shows it to this
+   *  caller; null or absent from a server that does not report it. */
+  progress?: KnowledgeSourceProgress | null;
   /** Only on a source worker's registration: how it reads, its refresh interval and how
    *  many resources it selected, as the server answers every reader of the place. Null or
    *  absent on any other source, and on a registration the server cannot read. */
@@ -1477,6 +1505,10 @@ export interface KnowledgeSourceList {
    *  sources; whether the namespace is restricted is `namespace.get`'s. Absent from an
    *  older server. */
   slack_private_channels?: boolean;
+  /** Whether a slack source of private channels may keep them for each channel's members
+   *  here: the deployment also runs sign-in and mirrored sources. Absent from an older
+   *  server. */
+  slack_private_channel_members?: boolean;
   /** Whether a tracker source may keep its private teams for each team's members here,
    *  for a caller who may add sources: the deployment runs sign-in and mirrored sources.
    *  Absent from an older server. */
@@ -1772,6 +1804,8 @@ export interface KnowledgeSourceAddResult {
   notice?: string;
   /** A recording source's recording links as added; absent from an older server. */
   recording_links?: boolean;
+  /** The added source's tier check (a dry run's, as the add would store it). */
+  tier_check?: TierCheck | null;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -2286,17 +2320,20 @@ export const BLOCKED_LINE: Record<string, string> = {
     "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
   optout_unreadable:
     "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
+  tier_mismatch:
+    "Sync stopped: this source's environment tier does not match this deployment's. Set the tier, or have a namespace admin record an override reason.",
 };
 
-/** What an admin does about a source blocked by what Loom could not read: save its
- *  retention or its exclusion rules again, or ask for a sync once the store reads. A map,
- *  so a reason that names an object member has no action. */
-export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync"> = new Map([
+/** What an admin does about a blocked source: save its retention or its exclusion rules
+ *  again, ask for a sync once the store reads, or set its tier in its details. A map, so a
+ *  reason that names an object member has no action. */
+export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync" | "tier"> = new Map([
   ["retention_unreadable", "retention"],
   ["exclusion_rules_unreadable", "rules"],
   ["holds_unreadable", "sync"],
   ["suppression_unreadable", "sync"],
   ["optout_unreadable", "sync"],
+  ["tier_mismatch", "tier"],
 ]);
 
 /** The pending-deletion dialog's title and buttons, which no second "Cancel" sits beside. */
@@ -3055,13 +3092,15 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  says why it failed, by its `reason`, and when it is retried. `withheld` is an
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
- *  its own remedy keeps its badge. */
+ *  its own remedy keeps its badge. A source blocked for its environment tier has its
+ *  `tierCheck`'s line as the tip, which names both tiers. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
   now: number = Date.now(),
+  tierCheck: TierCheck | null = null,
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };
@@ -3086,7 +3125,9 @@ export function syncBadge(
       return {
         text: "Blocked",
         tone: "warn",
-        tip: BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`,
+        tip:
+          (sync.reason === "tier_mismatch" && tierLine(tierCheck)) ||
+          (BLOCKED_LINE[sync.reason ?? ""] ?? `Not synced. Reason: ${sync.reason || "not given"}.`),
       };
     case "revoked":
       return { text: "Access withdrawn", tone: "danger", tip: "Access was withdrawn at the provider." };
@@ -3416,6 +3457,11 @@ export const SLACK_PRIVATE_WORDS = {
   membersHint: "Each copy is readable by the channel's current members only; people who leave lose it.",
   namespace: (title: string) => `Everyone with access to ${title}`,
   namespaceHint: "Includes people who are not members of the channel.",
+  /** Under the choice where the list does not offer member access: sign-in is on, so the
+   *  deployment has mirrored sources off. */
+  membersOff: "Members of each channel needs mirrored sources, which this deployment has off.",
+  /** The same, on a deployment that runs without sign-in. */
+  membersSignInOff: "Members of each channel needs sign-in, which this deployment has off.",
   attest: (title: string) => `The readers of ${title} are the intended audience of these channels`,
   restrict:
     "Private channels need a restricted namespace. A person with a direct admin grant here restricts it with this command, which cannot be undone:",
@@ -3776,6 +3822,10 @@ export interface SourceForm {
   /** Shared recording source: delete the transcripts Zoom deletes, from the first sync
    *  pass. Off for a new source. */
   followStore: boolean;
+  /** Shared or connected: the tier field's value (`INHERIT` for the deployment's), and a
+   *  namespace admin's override reason, sent with a tier only. */
+  tier: string;
+  tierReason: string;
 }
 
 /** Whether the form adds a tracker source of team or workspace items: a shared one. */
@@ -3950,6 +4000,8 @@ export function emptySourceForm(): SourceForm {
     retentionDays: "30",
     retentionScope: "discussions",
     followStore: false,
+    tier: INHERIT,
+    tierReason: "",
   };
 }
 
@@ -5064,6 +5116,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
       ...slackKindOptions(f),
+      ...tierFields(f),
       dry_run: dryRun,
     };
   return {
@@ -5094,6 +5147,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           ...(retention ? { retention } : {}),
         }),
     ...(f.kind === "recording" && !attendeesOnly(f) ? { recording_links: f.recordingLinks } : {}),
+    ...tierFields(f),
     dry_run: dryRun,
   };
 }
@@ -5105,6 +5159,13 @@ function sentConfig(f: SourceForm): Record<string, unknown> {
   return f.kind === "recording" && f.participantsNotified && f.recordingScope !== "ids"
     ? { ...config, participants_notified: true }
     : config;
+}
+
+/** The tier an add sends: none for the deployment's, and the reason only with a tier. */
+function tierFields(f: Pick<SourceForm, "tier" | "tierReason">): { tier?: string; tier_override_reason?: string } {
+  if (!sentTier(f.tier)) return {};
+  const reason = f.tierReason.trim();
+  return { tier: f.tier, ...(reason ? { tier_override_reason: reason } : {}) };
 }
 
 /** A fingerprint of everything the check read: Add stays off until the form it would
@@ -5607,6 +5668,8 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   secret_allow_patterns: "the allow patterns",
   exclude_authors: "the authors to leave out",
   recheck_after_s: "the recheck age",
+  tier: "the environment tier",
+  tier_override_reason: "the tier override reason",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`
@@ -6623,6 +6686,7 @@ export const ASSIGN_WORDS = {
   everyone: "Everyone in this namespace",
   listedPeople: "Only the people each document's list names",
   needsFleet: "Needs every replica on this release",
+  mirroredOff: "Needs mirrored sources, which this deployment has off",
   trust: "Trust each list for",
   trustUnit: "Unit",
   hours: "Hours",

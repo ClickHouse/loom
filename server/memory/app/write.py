@@ -16,7 +16,6 @@ from server.core import audit_label, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     ChecksRequiredError,
@@ -46,6 +45,7 @@ from server.memory.app import (
     pin_guard,
     private_notes,
     scan_ceiling,
+    set_after_answer,
     write_notes,
 )
 from server.memory.app import provenance as app_provenance
@@ -62,6 +62,7 @@ from server.memory.app.set_commit import (
     _set_merge,
     _set_plain_insert,
     _SetWrite,
+    _store_label_state,
     as_said,
     count_attribute_tags,
     count_write,
@@ -127,40 +128,22 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 _WRITE_OUTCOME_UNMAPPED = "error"
 
 
-# The source_trace of the tombstone a keyed write leaves on its key's version under the
-# other name (`_supersede_other_name`).
-SUPERSEDED_TRACE = "superseded:label"
-
-
 async def _supersede_other_name(w: _SetWrite) -> None:
-    """Tombstone the key's live versions under the other name than the row `w` stored,
-    with their vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
-    `superseded:label`): the key lives on in the row, so nothing else derived from it
-    goes. A proposal, sent or made one by the review rule and stored as a duplicate too,
-    retires no fact: an accepted version under the other name stays live, which past the
-    proposal's guard (`_refuse_proposal_over_fact`) is one the caller
-    is not served. A failure is logged and left: the row stands, and reads resolve the two
-    names by the served version. Under Postgres each tombstone is its own commit, after
-    the row's: a commit's idempotency record names every revision it holds, which a
-    replay of the write answers with, and its erasure and refused-value checks judge
-    every row, so a version the caller is not served would be named to it or refuse its
-    write."""
+    """Tombstone the key's live versions under the other name than the row `w` stored
+    (`labels.supersede_other_name`, which logs a failure and leaves it). A proposal, sent
+    or made one by the review rule and stored as a duplicate too, retires no fact: an
+    accepted version under the other name stays live, which past the proposal's guard
+    (`_refuse_proposal_over_fact`) is one the caller is not served. Under Postgres each
+    tombstone is its own commit, after the row's: a commit's idempotency record names
+    every revision it holds, which a replay of the write answers with, and its erasure and
+    refused-value checks judge every row, so a version the caller is not served would be
+    named to it or refuse its write."""
     if w.pair is None:
         return
-    from server.memory.app.handlers import tombstone_unannounced
-
     others = w.pair.others(w.memory_row["namespace"])
     if w.input.proposed:
         others = tuple(r for r in others if not review_policy.holds_fact(r))
-    try:
-        await tombstone_unannounced(
-            others,
-            trace=SUPERSEDED_TRACE,
-            op="memory.set",
-            superseded=True,
-        )
-    except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
-        log.warning("memory.set: a version under the other name was left: %s", error_summary(e))
+    await labels.supersede_other_name(others, MEMORY_SET)
 
 
 def served_sha256(row: Any) -> str:
@@ -337,17 +320,6 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     if person := await labels.person_user(ctx, label, input.user_id):
         input.user_id = person
     return label
-
-
-async def _store_label_state(w: _SetWrite) -> None:
-    """Store the label set and removal entries of the label the write's row stores
-    (`_SetWrite.label`, `labels.record_write`) once the write is judged, right before the
-    row, so a write refused before then leaves none. A dry run stores none."""
-    input = w.input
-    if w.label is not None and not input.dry_run:
-        await labels.record_write(
-            input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
-        )
 
 
 async def handle_memory_set(
@@ -1289,6 +1261,10 @@ async def _set_decided(
     # Searchable: prepare the embedding too, validating its width before calling
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
+    if set_after_answer.answers_before_verdict(w):
+        # An ordinary new memory under ClickHouse alone: its vectors and verdict follow the
+        # answer.
+        return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 
     deadline = time.monotonic() + settings.pg_admission_deadline_ms / 1000

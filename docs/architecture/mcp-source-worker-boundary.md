@@ -470,6 +470,45 @@ source's turns go on under the assigned profile until `worker_assign` approves t
 digest ([revisions](source-contract.md#revisions)); the old profile can be unmounted after
 that.
 
+**Originals.** Once a claim's `server_features` lists `originals`, which a server does
+only once every live process takes them, a put may carry a file the worker read instead of
+its text. The worker first puts the file's name, media type, size and SHA-256 with no
+`upload_id`, and the server answers whether it needs the bytes: `unchanged` for a copy
+read from the same bytes (`stored` when the put names a new title, or new tags at another
+revision: the copy's text is written again under them, with no new extraction), `queued`
+while a transcription of them is open, `extraction_failed` with the code of one that ended
+failed or cancelled and is not submitted again yet (a code a raised bound or the day's
+wait lets through is queued again), `no_extractor` or `too_large` for a file this
+deployment cannot read, `over_cap`, else `upload_required`. Only then does the worker send
+the bytes, as the raw body of `POST /v1/knowledge.upload` with `source=<name>` and the
+claim in the `X-Loom-Source-Claim` header; a lost claim is `409 CLAIM_LOST` there as on
+the turn ops. The request line, which an access log or a proxy records, carries no claim
+and no file name: its `filename` names only the format (`original.pdf`, `original.mp3`,
+`original.transcript.json`), and the file's own name goes in the put's `filename`; the
+upload row keeps such a name whatever the query sends. The server stores the upload where
+the source's copies live, a mirrored source's mirror included, and writes nothing of it
+unless the turn still holds its lease once the body has arrived. A put in that same place
+that names the `upload_id`, which is answered to the uploader alone, reads the upload,
+whichever of the namespace's sources it is for. The put with the `upload_id` then extracts
+a document inside the call (`stored`, `extraction_failed` with the extractor's code,
+`extractor_unavailable`), queues an audio or video file as a source media job whose
+transcript the server writes as the copy under the source's turn lease (`queued`), or
+answers `object_mismatch` for an upload whose size or SHA-256 is not the put's, storing
+nothing. A document whose extraction failed is fetched, uploaded and extracted again at
+each listing that names it, until the file or its row is fixed: no job remembers the
+failure. The copy is labelled from the put's `labels` and `derived_from_run` as a text
+put's is; the probe that asks for the bytes refuses a declaration the put would refuse,
+and a recording's copy is stored with the label computed when its put queued the
+transcription. A source's open transcriptions count toward its `max_documents`, so the
+probe and the put answer `over_cap` before a recording past the cap is transcribed. A put
+may also carry a transcript in Loom's JSON form (`payload_kind` `transcript`). A
+transcript, the worker's or a transcriber's, is written after the namespace's speaker
+suppression and attribution opt-out, and its copy keeps no original: the file holds the
+names and turns those took out. A commit that reports a document gone asks an open
+transcription of it to stop. While the source is paused or its environment tier holds
+it, its open transcriptions wait (`source_busy`) and read and write nothing. A worker
+that does not see the word sends text alone, which every server takes.
+
 **Turns at once.** The worker runs `turn_concurrency` lanes (1 to 16, 1 by default),
 each one turn at a time, in one process that shares the client, the profiles and their
 readers. Each lane claims as a single worker does, and the turn lease a claim takes

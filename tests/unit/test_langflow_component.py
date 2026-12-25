@@ -149,6 +149,7 @@ def test_save_sends_memory_set_and_returns_write_fields(component_mod) -> None:
     assert body["user_id"] == "alice"
     assert body["memory_key"] == "pref.seat"
     assert body["value"] == "aisle seat"
+    assert body["wait_for_verdict"] is True
     assert result.data["action"] == "save"
     assert result.data["memory_id"] == "m-1"
     assert result.data["version"] == 1

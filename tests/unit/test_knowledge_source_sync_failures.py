@@ -76,10 +76,10 @@ def _turns(monkeypatch: pytest.MonkeyPatch, failing: set[str], *, how: str = "st
         return
     write_state = source_sync._write_state
 
-    async def state(src: KnowledgeSource, read: Any, turn: Any, *, wait_s: float) -> None:
+    async def state(src: KnowledgeSource, read: Any, turn: Any, *, wait_s: float) -> Any:
         if src.name in failing:
             raise ConnectionError("state store down")
-        await write_state(src, read, turn, wait_s=wait_s)
+        return await write_state(src, read, turn, wait_s=wait_s)
 
     monkeypatch.setattr(source_sync, "_write_state", state)
 

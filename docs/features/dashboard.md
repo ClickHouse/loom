@@ -924,9 +924,11 @@ read-only and says why. On a server whose sign-in is off, a stored **People only
 
 A signed-in person who creates a namespace gets the same rule as a checkbox, ticked: "Only
 people can change pinned and verified memories". While the rule cannot be stored yet, the
-namespace is created without it, and a notice says to turn it on later. In Memories and in
-the drawer, a memory the rule covers has a **Protected** badge; a pinned memory without it
-is one an agent may change.
+namespace is created without it, and a notice says to turn it on later. A name that
+already exists is not created again: the create dialog changes its settings for a person
+who may change them, and says so; anyone else is refused. In Memories and in the drawer, a
+memory the rule covers has a **Protected** badge; a pinned memory without it is one an
+agent may change.
 
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added
@@ -2178,19 +2180,19 @@ when the next is due:
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                     | The last run                                                                                |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| Waiting: 25 proposals undecided. Decide some and the next run proposes more.             | Proposed nothing, because the rule held its 25 undecided proposals.                         |
-| Stopped: the owner no longer reads the source or writes here by a grant.                 | Was refused: the owner lost a grant on the source or on this namespace.                     |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.         | Was refused: the owner can no longer sign in.                                               |
-| Stopped: a scheduled run never reads a restricted namespace or one with a default label. | Was refused: the source or this namespace is restricted, or the source has a default label. |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                           | Was refused: a run never covers a part of what a rule selects.                              |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.            | Was refused: a condition on recorded reads cannot be checked.                               |
-| Stopped: this server cannot read what the rule selects.                                  | Was refused: the stored conditions hold one this build does not know.                       |
-| Failed: the owner's access could not be checked. It is tried again within the hour.      | Failed while reading the owner's access.                                                    |
-| Failed. It is tried again within the hour.                                               | Failed for another reason. The server log holds it.                                         |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.           | Was refused or failed, and the viewer neither owns the rule nor reads its source.           |
-| Stopped for a reason this dashboard does not know, with the code.                        | Has an outcome or a reason a later build of the server names.                               |
+| Line                                                                                | The last run                                                                      |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
+| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
+| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
+| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
+| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
+| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
+| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -3471,12 +3473,16 @@ tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it
 good**. It holds two tables. **Synced sources** lists each document source with its
-namespace, name, kind, state, last sync, **Success age / bound** (the time since its last
-successful sync against the age its copies may reach before it reads as behind:
-"2h 0m / 3h 0m"; a failing source keeps ageing), upstream rate in a namespace you
-administer, **Failures** (its failed items by class: "3 failed (item) · 5 queued", or
-"none") and **Probe** (how its last probe ended, why, and when: "Failed ×3: credential
-refused"), with the last error under the state. A line above the table totals the sources
+namespace, name, kind, state, last sync, **First complete** (when its first complete
+listing ended; "—" until its first complete listing, and for a source whose sync you are
+not shown), **Progress** (how far its current listing has come, in the words the Library's
+Progress column gives a listing: "40 of ~120,000 documents, 2 pages so far · 1,210/h"; a
+re-derivation's progress, which that column shows while no listing is counted, is not
+shown here), **Success age / bound** (the time since its last successful sync against the
+age its copies may reach before it reads as behind: "2h 0m / 3h 0m"; a failing source keeps
+ageing), upstream rate in a namespace you administer, **Failures** (its failed items by
+class: "3 failed (item) · 5 queued", or "none") and **Probe** (how its last probe ended,
+why, and when: "Failed ×3: credential refused"), with the last error under the state. A line above the table totals the sources
 and the failing ones among them ("7 sources · 2 failing"). **Live sources** lists live
 sources with their engine, breaker and outcomes of the last 24 hours, the three largest
 first. For an org or platform admin a line above the
@@ -3498,7 +3504,10 @@ last 7 days.
 A namespace admin reads the namespaces they administer five at a time, with **Show more**,
 from each namespace's own lists, and the totals line counts the rows loaded. Those lists
 give a source's state, success age and bound only when it is shown to every reader of its
-namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. The
+namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. Both
+paths show the first complete listing and the progress that the source's
+`knowledge.source.list` entry answers the caller; a server that does not report them shows
+"—". The
 live table lists the live sources registered in those namespaces, up to 1,000 of each: a
 line above the table names a namespace that answered 1,000. The tab reads the rows shown
 again every 30 seconds, only the first five namespaces on a namespace admin's tab, and a

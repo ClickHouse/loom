@@ -644,28 +644,32 @@ without changing any symbol. Loom follows live `includes` edges back to importer
 each changed module. This can revisit an importer after a body-only edit. It cannot
 find an import that never resolved to a file.
 
-`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up
-to 1,000 targets at a time. A file that calls a target thousands of times takes
-one place on the page. When the closure pass fills its site limit, the same walk
-checks the remaining declined sites for the names it considered. The commit
-spends up to eight reverse reads on 5,000 paths, with one path of lookahead per
-read. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
-input and memory, and 16 MiB for the result. A read that exceeds a limit fails
-the step and leaves the work owed.
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
+targets at a time. A file that calls a target thousands of times takes one place on the
+page. When the closure pass fills its site limit, the same walk checks the remaining
+declined sites for the names it considered. The commit makes up to eight lookups on 5,000
+paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
+rows, 256 MiB each for input and memory, and 16 MiB for the result. A read past its row,
+input or memory limit reads each half of its targets instead, down to reads of one target: a
+batch whose rows pass the limit k times over takes at most about 20k reads, two for each
+refused read in at most ten halvings. A target whose read alone passes the limit stays a
+saved lookup in `dependents_scans`, which the drain reads again in turn, so graph answers
+stay lower bounds until its read fits. A read past its time limit fails the step and leaves
+the work owed.
 
-`server/code/app/index/dependents.py` re-extracts the affected files' edges at the
-same commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` and drains through reconciliation, or on every `code_ingest`
-pass while reconciliation is off. The `dependents_pending` queue keeps up to
-`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans`
-holds the lookup keys and the last path covered. A drain with an empty queue
-stores one page of paths before advancing its cursor, staging one path at a
-time with the queue limit at zero. A restart can repeat a page. The drain
-puts failed paths behind outstanding lookups so a broken file cannot block
-other callers. Files the deadline left unstarted stay at the front of the
-path queue. Before the first index publishes `git_head`, each slice can
-drain two pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget
-with a minimum of one path.
+`server/code/app/index/dependents.py` re-extracts the affected files' edges at the same
+commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
+`code_index_state` and drains through reconciliation, or on every `code_ingest` pass while
+reconciliation is off. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans` holds the
+lookup keys and the last path covered. A drain with an empty queue stores one page of paths
+before advancing its cursor, staging one path at a time with the queue limit at zero. A
+restart can repeat a page. The drain reads the page outside the queue's claim and stores it
+only if the queue is still empty and the same lookup is still first. The drain puts failed
+paths behind outstanding lookups so a broken file cannot block other callers. Files the
+deadline left unstarted stay at the front of the path queue. Before the first index
+publishes `git_head`, each slice can drain two pages under a shared
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
 
 The cursor record has a 2 MiB limit including room for paths and retries.
 When only part of a commit fits, Loom saves the batches that fit and keeps
@@ -992,15 +996,17 @@ C and C++:
 
 JavaScript, TypeScript and Python:
 
-| `role`      | The file states                                                                                             | `key`                                                            |
-| ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`, `addEventListener`; Python also `@r.on("k")` | the event `k`, a string without a computed part                  |
-| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                                  | `signal:sig`                                                     |
-| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                              | `m()`                                                            |
-| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                                    | `k`, or `signal:sig`                                             |
-| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                                       | `Class.F`, or `[]name` for a list of a module                    |
-| `list_add`  | the same with a parameter of the enclosing method                                                           | `m()`, the method; `container` is the list and `symbol` is empty |
-| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`                 | `Class.F`, or `[]name`                                           |
+| `role`      | The file states                                                                                | `key`                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `on`        | `r.on("k", f)`, also `once`, `addListener`, `prependListener`; Python also `@r.on("k")`        | the event `k`, a string without a computed part                  |
+| `listen`    | JavaScript and TypeScript `r.addEventListener("k", f)`                                         | the literal event name or an empty key                           |
+| `dispatch`  | JavaScript and TypeScript `r.dispatchEvent(new Event("k"))` or `new CustomEvent("k", options)` | the literal event name or an empty key                           |
+| `on`        | Python: `sig.connect(f)`, `@receiver(sig)`                                                     | `signal:sig`                                                     |
+| `on`        | `r.m(f)`, for a method `m` such as `subscribe`                                                 | `m()`                                                            |
+| `emit`      | `r.emit("k")`; Python: `sig.send()`, `sig.send_robust()`                                       | `k`, or `signal:sig`                                             |
+| `list_add`  | `this.F.push(f)`, `self.F.append(f)`, also `add`, `unshift`, `insert`                          | `Class.F`, or `[]name` for a list of a module                    |
+| `list_add`  | the same with a parameter of the enclosing method                                              | `m()`, the method; `container` is the list and `symbol` is empty |
+| `list_call` | `for (const l of this.F) l()`, `this.F.forEach(l => l())`; Python: `for cb in self.F: cb()`    | `Class.F`, or `[]name`                                           |
 
 In every language a `file` row, whose key is empty, says that the file was read.
 
@@ -1109,7 +1115,7 @@ carry them, and this deployment has no mirror to read them from.
 #### Registrations in an answer
 
 `code.symbol`, for the first definition it serves, and `code.callers`, for the first five
-functions of its name, list the `table`, `on` and `list_add` rows that name the function as
+functions of its name, list the `table`, `on`, `listen` and `list_add` rows that name the function as
 `registrations`, each with a sentence and its place. `code.impact` with the verdict
 `no_static_callers` and `code.verify` for an `unused` claim without a caller edge list them
 for the first five functions too, and `code.edit_context` for a name that resolved to one
@@ -1141,14 +1147,23 @@ tier's qualified name or `symbol_id` reads that tier's row alone and leaves them
 calls that can reach the function through it, and, for an event, back from the call that
 sends it for `code.callees`:
 
-| The function's row    | The calls                                                                                        | `reason`     |
-| --------------------- | ------------------------------------------------------------------------------------------------ | ------------ |
-| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field` |
-| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field` |
-| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`  |
-| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event` |
-| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`  |
-| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`  |
+| The function's row    | The calls                                                                                        | `reason`            |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------------------- |
+| `table` at `T.member` | `field_call` at `T.member`, and at `*.member` when one struct of the namespace has such a member | `same_field`        |
+| `table` at `T#i`      | the same, for the member that the `field` row of `T#i` names                                     | `same_field`        |
+| `table` at `name[]`   | `list_call` at `name[]` with the same `receiver`                                                 | `same_list`         |
+| `listen` at an event  | `dispatch` at the event on the same named module object                                          | `same_event_target` |
+| `on` at an event      | `emit` at the event on the same receiver                                                         | `same_event`        |
+| `on` at `m()`         | `list_call` at the list that `m` adds to, by a `list_add` row with a shared token                | `same_list`         |
+| `list_add` at a list  | `list_call` at the list with the same `receiver`                                                 | `same_list`         |
+
+JavaScript and TypeScript EventTarget listeners appear as `on` in answers. Their
+stored `listen` role keeps them separate from `emit`. The `same_event_target`
+rule is available for labeling only. It requires matching module objects, even
+when the two receivers have the same type. A computed event name, an event
+variable or a shadowed constructor leaves an empty key. The site keeps its line
+and bypasses the key lookup. A closure without a function symbol retains a site
+with an empty symbol. It contributes no link to the enclosing function.
 
 An event matches by its literal key and the receiver's full module path and name.
 An import alias keeps that identity. Two buses of the same type named `orders` and
@@ -1160,12 +1175,21 @@ leaves these ambiguous keys out of event matches in both directions.
 
 A handler registered inside an `if` branch, a conditional expression, a switch or
 match case, or a loop body or increment keeps the qualifier `conditionally`.
-The same applies on the right side of a short-circuit expression or assignment
-and to an optional member access such as `bus?.on("paid", bill)`. The `receiver` field prefixes the
-emitter tokens with `conditional:`. The handler contributes no candidate in either
-direction. A matching emitter reports the first conditional registration's path and
-line and a count of any others. An unguarded registration on that bus still counts.
-The check stops at a function boundary and does not infer conditions from early exits.
+The same applies to exception handlers, a Python `try` statement's `else` branch,
+the right side of a short-circuit expression or assignment and an optional member
+access such as `bus?.on("paid", bill)`.
+
+An earlier statement in the same block can skip a registration. For example,
+`if (!enabled) return;` can skip the next call to `bus.on`. The check follows
+explicit returns and raises or throws up to the function boundary. A JavaScript
+`catch` or bare Python `except` stops an exception from the `try` body. A typed
+handler might let it through. An exit from the body still runs `finally`.
+
+These checks also apply to additions to callback lists. The `receiver` field
+prefixes the emitter or list tokens with `conditional:`. The handler contributes
+no candidate in either direction. A matching emitter reports the first conditional
+registration's path and line and a count of any others. An unguarded registration
+on that bus still counts.
 
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such
@@ -1533,6 +1557,17 @@ unlimited. With an explicit symbol request budget, source definitions take prece
 whole linked lessons fit in the remainder and `lessons_left_out` counts omissions.
 Under either budget the changed code a lesson names (`dependencies_changed`) takes the
 room that the lessons leave.
+A `code.search` page's `token_budget` caps its lessons the same way, after the read: those
+that fit what the page leaves of it are kept whole, in rank order, and a page that leaves
+nothing counts every one. Over MCP the op answers a call that lists places with no budget of
+its own, so the reply shaping gives the lessons what the places leave of a budget the call
+names (`code_lean._lessons_within`). It keeps the longest run of them that fits and strips
+no changed code, since the read receipts follow a span of the list. The reply budget comes
+last for an answer that lists its lessons beside its rows, which all but a symbol's and a
+task briefing's do (a briefing's cut pages its lessons): the transport fits it without its
+lessons, then puts back the first that the reply has room for (`ReplyShape.spare`) and adds
+the others to `lessons_left_out` when it has room for that too, so such a reply never fails
+for lessons.
 
 `bench/replay_code_lessons.py` compares recorded lesson order with query-aware order
 from an evaluation's native memory certificates and grep answers. It retains every

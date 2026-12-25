@@ -610,6 +610,7 @@ async with Agent(org="acme", namespace="agent-nightly-triage", agent="nightly-tr
         "Times out against the storage mock.",
         tags=["failure", "ingest"],
         labels=[],
+        wait_for_verdict=True,  # answers once a search finds the memory
     )
     hits = await a.memory.search("flaky tests in the ingest suite", top_k=5)
     ans = await a.memory.ask("which suites flaked this week?")

@@ -1844,6 +1844,8 @@
            "dests": [
             "help",
             "namespace",
+            "prefix",
+            "merges_only",
             "weekly",
             "questions",
             "post",
@@ -1860,6 +1862,14 @@
           }
          ],
          "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "prefix",
+            "merges_only",
+            "weekly"
+           ]
+          },
           {
            "required": false,
            "dests": [
@@ -1907,6 +1917,36 @@
            "required": true,
            "help": "a shared memory namespace",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--prefix"
+           ],
+           "dest": "prefix",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "review only proposals and expiry candidates whose keys start with KEY",
+           "metavar": "KEY"
+          },
+          {
+           "option_strings": [
+            "--merges-only"
+           ],
+           "dest": "merges_only",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "check this agent's merge groups only (may call the model)",
+           "metavar": "AGENT"
           },
           {
            "option_strings": [
@@ -16316,7 +16356,7 @@
     "holds": {
      "prog": "loom holds",
      "usage": null,
-     "description": "`loom holds`: a namespace's legal holds.\n\n  loom holds place --namespace eng --reason \"Matter 2026-14\" --source weekly-planning [--repository REPO]... [--document ADDRESS_OR_LINK]... [--dry-run]\n  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason \"...\"] [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]\n  loom holds list (--namespace eng | --all-namespaces) [--include-released] [--limit N] [--cursor C]\n\nA legal hold keeps a source's documents, a repository's document set, or named documents,\nfrom being deleted or moved until a namespace admin releases it. A hold on a source synced\ninto the namespace's mirror keeps its copies there too; those are not counted. Releasing\nit, or removing a target, lets deletions and erasures that waited start within 15 minutes,\nand they cannot be undone. When something waits, --dry-run prints what would run and the\nexact command that applies it, with the hold id and the preview's hash; at a terminal the\ncommand previews and asks for the hold id instead. When nothing waits, update and release\napply at once. show --waiting lists the documents whose deletion or erasure waits on a\nhold, and with --if-removed-source, --if-removed-repository or --if-removed-document,\nthose that removing these targets lets go. A repository is named by its repo:<id> tag,\nits id or its git remote.\nlist --all-namespaces lists the holds of every namespace of the org, for an org admin, and\ntakes no --namespace.\nThe sources a hold can name, and adding one, are the server CLI's `loom knowledge source`\n(`loom knowledge source list --namespace eng`).\n--json prints the operation's answer on stdout and every other line (a preview, the\nprompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a\nconfirmation, 2 on a usage error.\n",
+     "description": "`loom holds`: a namespace's legal holds.\n\n  loom holds place --namespace eng --reason \"Matter 2026-14\" --source weekly-planning [--repository REPO]... [--document ADDRESS_OR_LINK]... [--dry-run]\n  loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason \"...\"] [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]\n  loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]\n  loom holds list (--namespace eng | --all-namespaces [--namespace eng]) [--include-released] [--limit N] [--cursor C]\n\nA legal hold keeps a source's documents, a repository's document set, or named documents,\nfrom being deleted or moved until a namespace admin releases it. A hold on a source synced\ninto the namespace's mirror keeps its copies there too; those are not counted. Releasing\nit, or removing a target, lets deletions and erasures that waited start within 15 minutes,\nand they cannot be undone. When something waits, --dry-run prints what would run and the\nexact command that applies it, with the hold id and the preview's hash; at a terminal the\ncommand previews and asks for the hold id instead. When nothing waits, update and release\napply at once. show --waiting lists the documents whose deletion or erasure waits on a\nhold, and with --if-removed-source, --if-removed-repository or --if-removed-document,\nthose that removing these targets lets go. A repository is named by its repo:<id> tag,\nits id or its git remote.\nlist --all-namespaces lists the holds of every namespace of the org, for an org admin or a\nplatform admin. The server checks the admin role on --namespace, else on the token's\ndefault namespace; for an org other than the default namespace's, pass --namespace with a\nnamespace of that org.\nThe sources a hold can name, and adding one, are the server CLI's `loom knowledge source`\n(`loom knowledge source list --namespace eng`).\n--json prints the operation's answer on stdout and every other line (a preview, the\nprompt) on stderr. Exit 0 on success, 1 when the server refuses or a change needs a\nconfirmation, 2 on a usage error.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -17368,7 +17408,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "the namespace of the holds (--all-namespaces needs none)",
+           "help": "the namespace of the holds; with --all-namespaces, the one your admin role is checked on (default: the token's)",
            "metavar": null
           },
           {
@@ -17443,7 +17483,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "every namespace of the org (org admins)",
+           "help": "every namespace of the org (org admins, platform admins)",
            "metavar": null
           },
           {
@@ -22408,7 +22448,7 @@
     "live": {
      "prog": "loom live",
      "usage": null,
-     "description": "`loom live`: connect a live source and run one of its named operations.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-env LIVE_PASSWORD\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n  loom live source approve --namespace analytics --name events --digest <digest>\n  loom live source list --namespace analytics\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `loom live source`\nregisters, checks, rotates and removes a live source and stores and approves its spec, as\na namespace admin; its `list` and `loom live query` need a reader of the namespace. A\ncredential is read from a file, standard input or an environment variable, never from an\nargument. Each command prints the server's own words for a refusal and the fix it names.\n",
+     "description": "`loom live`: connect a live source and run one of its named operations.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-env LIVE_PASSWORD\n  loom live source set-spec --namespace analytics --name events --spec-file spec.json\n  loom live source approve --namespace analytics --name events --digest <digest>\n  loom live source list --namespace analytics\n  loom live catalogue confirm --namespace analytics --name events --operation services\n  loom live query analytics/events/errors_by_service start=now-1h service=checkout\n\nSigns in with the `loom login` session (pip install clickhouse-loom). `loom live source`\nregisters, checks, rotates and removes a live source and stores and approves its spec, and\n`loom live catalogue confirm` confirms a held partition of one of its entity catalogues, as\na namespace admin; `loom live source list` and `loom live query` need a reader of the\nnamespace. A\ncredential is read from a file, standard input or an environment variable, never from an\nargument. Each command prints the server's own words for a refusal and the fix it names.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -22520,7 +22560,7 @@
             "add": {
              "prog": "loom live source add",
              "usage": null,
-             "description": "Register a live source, or re-add one to change it (live.source.add). Loom runs its\nchecklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,\nwhat failed and the statement that fixes it, and nothing is stored. The connection is\nfield tokens: host=…, login=…, port:=8443, 'objects:=[\"logs.events\"]',\n'limits:={\"max_execution_s\": 20}'. The credential is read from --credential-file PATH\n(- reads standard input) or --credential-env NAME; --credential or a credential=… token\nexits 2 with nothing sent, the value shown nowhere, and so does any argument that is no\noption of this command and no field of the op, a misspelt one included, since it may be\nthe credential. A re-add that keeps the host and the login may leave the credential out.\nNeeds a namespace admin.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-file -\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, or an argument that\nis no option and no field, also exits 2.\n",
+             "description": "Register a live source, or re-add one to change it (live.source.add). Loom runs its\nchecklist before it stores anything; a failing check prints `failed: <item>: <sentence>`,\nwhat failed and the statement that fixes it, and nothing is stored. The connection is\nfield tokens: host=…, login=…, port:=8443, 'objects:=[\"logs.events\"]',\n'limits:={\"max_execution_s\": 20}'. The credential is read from --credential-file PATH\n(- reads standard input) or --credential-env NAME; --credential or a credential=… token\nexits 2 with nothing sent, the value shown nowhere, and so does any argument that is no\noption of this command and no field of the op, a misspelt one included, since it may be\nthe credential. A re-add that keeps the host and the login may leave the credential out.\nA mapped source (--engine mapped, with worker_id=… and profile_digest=…) holds no\ncredential in Loom: a credential option for it exits 2 with nothing read or sent.\n--tier names the source's environment tier (inherit takes the deployment's); a tier\nother than the deployment's needs --tier-override-reason. A re-add with --tier and no\ncredential option changes the tier alone: every field it leaves out keeps its stored\nvalue. Needs a namespace admin.\n\n  loom live source add --namespace analytics --name events host=ch.example.com \\\n      login=loom_reader 'objects:=[\"logs.events\"]' --credential-file -\n  loom live source add --namespace analytics --name events --tier inherit\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send. A credential given as an argument, or an argument that\nis no option and no field, also exits 2.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": false,
@@ -22553,6 +22593,8 @@
                 "server",
                 "profile",
                 "engine",
+                "tier",
+                "tier_override_reason",
                 "credential_file",
                 "credential_env",
                 "credential"
@@ -22688,6 +22730,41 @@
                "required": false,
                "help": "the database engine (default: the server's)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development",
+                "inherit"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the source's environment tier, inherit to take the deployment's (default: the stored one, on a first add the deployment's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "a namespace admin's reason the source serves a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               },
               {
                "option_strings": [
@@ -23198,7 +23275,7 @@
             "list": {
              "prog": "loom live source list",
              "usage": null,
-             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when its checks last passed, its host and login to a namespace admin, and each\noperation you may call with its probe state. A namespace admin also reads the spec a\nsource waits to approve: who set it, what approving it changes and the command that\napproves it.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+             "description": "List the namespace's live sources (live.source.list): each with its engine, whether it\nserves and when its checks last passed, its environment tier where it has one or the\ndeployment checks tiers, its host and login to a namespace admin, each operation you may\ncall with its probe state, and each entity catalogue with its state, its records and when\nits last run was accepted. A namespace admin also reads each catalogue's last failure and\nheld partitions, with the command that reviews one, and the spec a source waits to\napprove: who set it, what approving it changes and the command that approves it. A `TIER`\nline names each source whose tier does not match the deployment's, which serves no call,\nwith the command that sets its tier.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -23731,6 +23808,265 @@
           }
          ]
         },
+        "catalogue": {
+         "prog": "loom live catalogue",
+         "usage": null,
+         "description": "An entity catalogue refreshes the records of one entity kind from an operation of a live\nsource's approved spec. A refresh that returns fewer of a partition's rows than the keep\nratio of its last accepted count holds that partition: its previous records stay current\nuntil a namespace admin confirms the new count.\n\nExit 0 when the server answered; 1 when it refused, did not answer, or did not apply a\nfield the command sent; 2, before any request, for flags that do not go together or a\nfield token the command cannot send.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "catalogue_cmd"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "catalogue_cmd",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "confirm": {
+             "prog": "loom live catalogue confirm",
+             "usage": null,
+             "description": "Confirm a held partition of a live source's entity catalogue (live.catalogue.confirm).\nWithout --preview-sha256 it prints the partition's accepted and proposed rows, about how\nmany records the next refresh retires, and the command that confirms, and changes nothing;\nwith the hash that preview printed it confirms, and the next refresh applies the new count.\nLeave --partition out for a catalogue that declares no partition column. Needs a namespace\nadmin.\n\n  loom live catalogue confirm --namespace analytics --name events --operation services \\\n      --partition eu\n\nExit 0 when the server answered, or when the partition is not held (already confirmed, or\nits count recovered); 1 when it refused, the preview changed since it was printed (the new\none is printed), it did not answer, or it did not apply a field the command sent; 2,\nbefore any request, for a flag it does not know or one it needs and was not given.\n",
+             "epilog": null,
+             "formatter_class": "argparse:RawDescriptionHelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "command": "loom live catalogue confirm"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "name",
+                "operation",
+                "partition",
+                "preview_sha256",
+                "namespace",
+                "json",
+                "org",
+                "server",
+                "profile"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the live source's name",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--operation"
+               ],
+               "dest": "operation",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "the catalogue's operation",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--partition"
+               ],
+               "dest": "partition",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the held partition; leave it out for a catalogue with no partition column",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--preview-sha256"
+               ],
+               "dest": "preview_sha256",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "the hash the preview printed",
+               "metavar": "H"
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its namespace (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "print the operation's answer",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "its org (default: the token's)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server"
+               ],
+               "dest": "server",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "confirm": "loom live catalogue confirm"
+           },
+           "choices_help": [
+            {
+             "dest": "confirm",
+             "help": "review and confirm a held partition",
+             "metavar": "confirm"
+            }
+           ]
+          }
+         ]
+        },
         "query": {
          "prog": "loom live query",
          "usage": null,
@@ -23937,6 +24273,7 @@
        },
        "aliases_of": {
         "source": "loom live source",
+        "catalogue": "loom live catalogue",
         "query": "loom live query"
        },
        "choices_help": [
@@ -23944,6 +24281,11 @@
          "dest": "source",
          "help": "register, approve, check, list, rotate and remove a live source",
          "metavar": "source"
+        },
+        {
+         "dest": "catalogue",
+         "help": "confirm a held partition of a live source's entity catalogue",
+         "metavar": "catalogue"
         },
         {
          "dest": "query",
@@ -53799,7 +54141,8 @@
                 "org",
                 "server_url",
                 "token",
-                "profile"
+                "profile",
+                "progress"
                ]
               }
              ],
@@ -53896,6 +54239,21 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--progress"
+               ],
+               "dest": "progress",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
+               "metavar": null
               }
              ]
             },
@@ -54274,7 +54632,9 @@
                 "kind_option",
                 "declared_rps",
                 "burst",
-                "class_rps"
+                "class_rps",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -54887,6 +55247,40 @@
                "required": false,
                "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
                "metavar": "CLASS=RPS"
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier; default the deployment's. A tier other than the deployment's needs --tier-override-reason",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -54961,7 +55355,9 @@
                 "dry_run",
                 "apply",
                 "json",
-                "derivation"
+                "derivation",
+                "tier",
+                "tier_override_reason"
                ]
               }
              ],
@@ -55763,6 +56159,41 @@
                "required": false,
                "help": "cancel stops the profile backfill; resume restarts it after a cancel (not --resume, which resumes a paused source). A namespace admin's, given alone.",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier"
+               ],
+               "dest": "tier",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "production",
+                "staging",
+                "development",
+                "inherit"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The source's environment tier, inherit to take the deployment's; given alone. A tier other than the deployment's with no override stops the source's sync",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tier-override-reason"
+               ],
+               "dest": "tier_override_reason",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
+               "metavar": "TEXT"
               }
              ]
             },
@@ -74731,6 +75162,7 @@
            "dests": [
             "help",
             "precopy",
+            "abort",
             "status",
             "threads",
             "fingerprint_timeout",
@@ -74745,6 +75177,7 @@
            "required": true,
            "dests": [
             "precopy",
+            "abort",
             "status"
            ]
           }
@@ -74779,6 +75212,21 @@
            "type": null,
            "required": false,
            "help": "copy every scope, and every org's refusals, changed since its last copy into Postgres and verify it; online and repeatable; it writes only its marker and pass event to ClickHouse",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--abort"
+           ],
+           "dest": "abort",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "undo the pre-copy, and --apply's freeze and fence before the switch: empty its Postgres copy, give Loom's ClickHouse user back the hosts it could connect from, record clickhouse again, delete its ClickHouse marker; repeatable after a stop",
            "metavar": null
           },
           {
@@ -78545,6 +78993,171 @@
            "metavar": null
           }
          ]
+        },
+        "retention": {
+         "prog": "loom tracker-feed retention",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.tracker_feed:_command"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org",
+            "writer_user",
+            "writer_password_env",
+            "source",
+            "repo",
+            "follow",
+            "clear"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "follow",
+            "clear"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-user"
+           ],
+           "dest": "writer_user",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "ClickHouse user that writes the record",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer-password-env"
+           ],
+           "dest": "writer_password_env",
+           "action": "_StoreAction",
+           "default": "LOOM_TRACKER_FEED_WRITER_PASSWORD",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Environment variable holding the writer's password (default LOOM_TRACKER_FEED_WRITER_PASSWORD)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--source"
+           ],
+           "dest": "source",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "Name of the tracker source",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--repo"
+           ],
+           "dest": "repo",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "A configured repository of the source: owner/name, or workspace/TEAM",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--follow"
+           ],
+           "dest": "follow",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The knowledge table source of the record's organization that reads the repository's documents",
+           "metavar": "NAMESPACE/NAME"
+          },
+          {
+           "option_strings": [
+            "--clear"
+           ],
+           "dest": "clear",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Stop following a source's retention; the repository keeps its history",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
@@ -78552,7 +79165,8 @@
         "configure": "loom tracker-feed configure",
         "sync": "loom tracker-feed sync",
         "documents": "loom tracker-feed documents",
-        "ignore": "loom tracker-feed ignore"
+        "ignore": "loom tracker-feed ignore",
+        "retention": "loom tracker-feed retention"
        },
        "choices_help": [
         {
@@ -78579,6 +79193,11 @@
          "dest": "ignore",
          "help": "Leave out of the feed's documents the issues with these labels, the issues and comments by the logins of --login, and the comments by the logins of --comment-login, keeping the issues those logins opened. The tracker's own rows keep everything.",
          "metavar": "ignore"
+        },
+        {
+         "dest": "retention",
+         "help": "Follow, for one repository, the retention and first-run window of the knowledge table source that reads its documents: each sync of the repository then retires the issues and pull requests last updated before the source's retention, and starts a stream with no cursor at the later of the retention's cut-off and the window's start, or at the cut-off for a stream whose rows the repository holds. The writer needs ALTER DELETE on the record.",
+         "metavar": "retention"
         }
        ]
       }

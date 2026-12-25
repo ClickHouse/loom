@@ -10,10 +10,10 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from server.auth import aliases, bot_flags, field_access
+from server.auth import aliases, bot_flags, field_access, namespace_labels
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, pg, pg_grants, pg_registry
+from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
@@ -25,7 +25,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import check_defined, defined
 from server.core.listed_names import quoted_name
-from server.core.principals import PUBLIC, is_public
+from server.core.principals import EVERYONE, PUBLIC, is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -39,6 +39,8 @@ from server.identity.api.models_grants import (
     GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
+    PublicGrantOpened,
+    WithheldTarget,
     _GrantEntry,
     _PendingForMeEntry,
     _ResolvedGrant,
@@ -47,6 +49,7 @@ from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
+from server.identity.store import public_previews
 from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
@@ -60,9 +63,14 @@ log = logging.getLogger(__name__)
 
 # A revoke that finds the grant made admin under it starts over this many times.
 _REVOKE_TRIES = 3
-# The refusal of a grant written under the reserved subject `public`
-# (`principals.is_public`), however it would be written.
-PUBLIC_RESERVED = "public is a reserved subject: no grant is written under it"
+# What every refusal of the reserved subject `public` (`principals.is_public`) starts with.
+_PUBLIC_IS_RESERVED = "public is a reserved subject"
+# The refusal of a grant written under `public` by any path but a collection's confirmed
+# public grant.
+PUBLIC_RESERVED = (
+    f"{_PUBLIC_IS_RESERVED}: no grant is written under it but a collection's confirmed "
+    "public grant (grants.create with its dry run's preview_sha256)"
+)
 
 
 def public_reserved(message: str = PUBLIC_RESERVED) -> ValidationError:
@@ -96,7 +104,7 @@ async def adopt_namespace(
     from server.core.ch import get_client
 
     if is_public(new_admin):
-        raise public_reserved(f"{PUBLIC_RESERVED}: name the person who adopts the namespace")
+        raise public_reserved(f"{_PUBLIC_IS_RESERVED}: name the person who adopts the namespace")
     if is_collection(namespace):
         raise ValidationError("a collection is not adopted; a platform admin can grant on it")
     ch = get_client()
@@ -252,10 +260,54 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
     (`bot_flags.check_grant_change`). Field classes are checked before anything is
-    written (`_classes`); [] clears them at any time. An expiry must be in the future."""
+    written (`_classes`); [] clears them at any time. An expiry must be in the future.
+    A grant to `public` takes its own path: a dry run, then a confirm with its hash
+    (`public_grant`). Any other grant has nothing to preview, so `dry_run` or
+    `preview_sha256` refuses it, 422 `nothing_to_preview`, and nothing is written."""
     refuse_past(input.expires_at)
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
+    if is_public(input.subject):
+        from server.identity.app.public_grant import handle_public_grant  # it imports this
+
+        return await handle_public_grant(input)
+    if input.dry_run or input.preview_sha256:
+        raise ValidationError(
+            "only a grant to public has a dry run: send the grant without dry_run and "
+            "preview_sha256",
+            reason="nothing_to_preview",
+        )
     return await create_grant(input, check)
+
+
+def grants_create_audit_subject(
+    input: GrantsCreateInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What `grants.create`'s audit row records: the input, as any op's
+    (`audit.input_subject`); for `public` also whether it granted, the hash keyed as the
+    dry run's record holds it (`public_previews.keyed`), and on a confirm what the dry run
+    and the grant counted as opened (`PublicGrantOpened`), which every reader of the
+    collection is told as stored."""
+    subject = audit.input_subject(input)
+    if not is_public(input.subject):
+        return subject
+    preview = response.get("preview") or {}
+    answered = preview.get("preview_sha256") or input.preview_sha256
+    return {
+        **subject,
+        "subject": PUBLIC,
+        "dry_run": not response.get("granted"),
+        "preview_hmac": public_previews.keyed(answered) if answered else "",
+        "previewed": _opened(response.get("previewed")),
+        "applied": _opened(response.get("applied")),
+    }
+
+
+def _opened(counts: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What `counts` holds of what a public grant opens that every reader may be told: the
+    counts the caller's reach, read scope or removal entries decide are left out."""
+    if counts is None:
+        return None
+    return PublicGrantOpened.model_validate(counts).model_dump(mode="json")
 
 
 async def create_grant(
@@ -771,7 +823,8 @@ async def revoke_grant(
     revoke, checked before any change and again on the row read under the
     grant's claim. Every live row of the person's (`_live_grant_rows`) goes. The
     rows and the admin count are read before any claim, past a write another
-    replica just made, as the reads under the claims are."""
+    replica just made, as the reads under the claims are. With `dry_run` the same
+    refusals run, then `_revoke_preview` answers and nothing is written."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -786,6 +839,8 @@ async def revoke_grant(
         admins = [row for _, row in rows if _active_admin(row)]
         if admins:
             await _refuse_last_admin(input, admins)
+    if input.dry_run:
+        return await _revoke_preview(input, held=bool(rows))
     revoked_at = None
     taken: list[str] = []
     try:
@@ -806,6 +861,23 @@ async def revoke_grant(
     if revoked_at is None:
         return GrantsRevokeOutput(revoked=False)
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
+
+
+async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevokeOutput:
+    """A dry run's answer, after every refusal the revoke itself makes: the rows a revoke
+    of `everyone` or `public` would withhold, per place the caller reads; nothing for
+    another subject, whose grant no removal rests on, or for a grant not `held`."""
+    subject = input.subject.strip().lower()
+    if subject not in (EVERYONE, PUBLIC) or not held:
+        return GrantsRevokeOutput(revoked=False, dry_run=True)
+    change = label_scope.GrantChange("revoke", input.namespace, subject=subject)
+    withheld, cut = await namespace_labels.lapse_preview(input.org, change)
+    return GrantsRevokeOutput(
+        revoked=False,
+        dry_run=True,
+        withheld=[WithheldTarget.of(w) for w in withheld],
+        withheld_truncated=cut,
+    )
 
 
 async def _invitation_gone(org: str, email: str) -> None:

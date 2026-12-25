@@ -376,6 +376,62 @@ async def test_cursor_keeps_scan_coverage_and_recovers_from_page_deadline(
     assert second.contexts[0]["text"] == "before\ntarget\nafter\n"
 
 
+async def test_split_line_check_names_its_own_cut(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The split-line check reads through the same verified read as the context recovery
+    and records its own cut, so `partial_reason` says which of the two stopped."""
+    from server.code.app import grep_source
+    from server.code.domain.symbol_body import CONTINUED_LINE_SUFFIX
+
+    clock = ManualClock(t=10)
+    monkeypatch.setattr(code_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    budget = code_deadline.Budget(200, started=9)
+    row = {**_chunk("src/a.py", 2, "", "x" + CONTINUED_LINE_SUFFIX), "indexed_commit": "a" * 40}
+    out = await grep_source.recover_split_lines(
+        _Repo(), "org", "ns", [row], max_chars=10_000, budget=budget
+    )
+    assert out == [row]
+    assert budget.cut == ["grep split line check skipped"]
+
+
+async def test_split_line_check_names_its_own_timeout_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the split-line check's read, cut by the deadline while it runs, is not
+    recorded as "grep split line check timed out", or when a read that fails notes any
+    degradation but `split_line_check_dropped`, such as the context recovery's."""
+    from server.code.app import grep_source
+    from server.code.domain.symbol_body import CONTINUED_LINE_SUFFIX
+    from server.observability import degradations
+
+    clock = ManualClock(t=10)
+    monkeypatch.setattr(code_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    row = {**_chunk("src/a.py", 2, "", "x" + CONTINUED_LINE_SUFFIX), "indexed_commit": "a" * 40}
+
+    async def hangs(*_: Any, **__: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", hangs)
+    budget = code_deadline.Budget(20, started=10)
+    out = await grep_source.recover_split_lines(
+        _Repo(), "org", "ns", [row], max_chars=10_000, budget=budget
+    )
+    assert out == [row]
+    assert budget.cut == ["grep split line check timed out"]
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("source unavailable")
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fails)
+    budget = code_deadline.Budget(200, started=10)
+    with degradations.scoped():
+        out = await grep_source.recover_split_lines(
+            _Repo(), "org", "ns", [row], max_chars=10_000, budget=budget
+        )
+        noted = degradations.current()
+    assert out == [row] and budget.cut == []
+    assert [note.partition(" (")[0] for note in noted] == ["code_index: split_line_check_dropped"]
+
+
 # --------------------------------------------------------------- message fallback
 
 

@@ -98,7 +98,8 @@ The component needs a reachable Loom server (the
    to the end-user id, Memory key to a stable key such as `pref.seat`, and Org,
    API key, and Loom URL from the quickstart.
 4. Run the flow with a message such as "aisle seat". The Result is a JSON object
-   with `action`, `memory_id`, `version`, and `content_sha256`.
+   with `action`, `memory_id`, `version`, `content_sha256`, `conflict_verdict`, and
+   `noop`.
 5. Add a second Loom component with the same Org, Namespace, User, API key, and
    URL, Action `search memory`, and Query from Chat Input. Run with "which
    seat". The Result is a JSON object with `action`, `abstain`, and `hits`

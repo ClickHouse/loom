@@ -541,6 +541,9 @@ _WORKERS: tuple[_Worker, ...] = (
         900,
         behind_interval="copy_rule_runs_behind_interval_seconds",
     ),
+    # Always on: recounts the label removal summary, an estimate no read is decided by.
+    # A pass with no entry due a count is one statement an org.
+    _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -1083,6 +1086,18 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_attr="MAX_PASS_SECONDS",
         behind_interval="knowledge_source_governance_behind_interval_seconds",
     ),
+    # Refreshes each entity catalogue an approved live source spec declares once it is
+    # due by knowledge_entity_catalog_refresh_s, checked every minute: the operation's
+    # rows become entity records of the declared identity columns only. Removals run
+    # first: a catalogue two complete reads missed, a refresh apart, is marked removed.
+    _Worker(
+        "entity_catalog",
+        "server.knowledge.workers.entity_catalog",
+        None,
+        60,
+        # no run starts that could not finish inside it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Backfills the lineage edge of each standing mined decision that has none, and retires,
     # deletes or keeps the mined decisions whose document left every read; a delete for a
     # provider's terms first purges the rows any writer derived from the decision. A
@@ -1613,6 +1628,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
+    "label_upkeep": _picks(
+        "server.memory.store.label_removals.orgs", "server.memory.workers.label_upkeep._pass"
+    ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,
     # and the check sends one an org holds back to wait a pass.
@@ -1747,6 +1765,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.knowledge.app.mode_advice.run_pass",
         )
     ),
+    "entity_catalog": _picks("server.knowledge.workers.entity_catalog.run_pass"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     "knowledge_item_derive": _picks("server.knowledge.app.item_derive.run_pass"),
     # the pick read takes `refused`; each namespace is checked with org_registry.takes_work
