@@ -2084,6 +2084,12 @@ type ExperimentRecordInput = wire.ExperimentRecordInput
 // ExperimentRecordOutput is the response from experiment.record.
 type ExperimentRecordOutput = wire.ExperimentRecordOutput
 
+// ExportMatchedID is a model used by Loom operations.
+type ExportMatchedID = wire.ExportMatchedID
+
+// ExportPersonScope is a model used by Loom operations.
+type ExportPersonScope = wire.ExportPersonScope
+
 // ExposureSummaryInput is a model used by Loom operations.
 type ExposureSummaryInput = wire.ExposureSummaryInput
 
@@ -15851,7 +15857,7 @@ var operationPolicies = map[string]operationPolicy{
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
-	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},
+	"erasure.export":                         {idempotent: true, readOnly: false, replays: false},
 	"erasure.list":                           {idempotent: true, readOnly: true, replays: true},
 	"erasure.request":                        {idempotent: true, readOnly: false, replays: true},
 	"erasure.speaker_preview":                {idempotent: true, readOnly: false, replays: false},

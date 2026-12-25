@@ -7092,13 +7092,15 @@ export interface ErasureExportInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "speaker";
   scope_value: string;
   /** email or service account requesting the export */
   requester: string;
   /** Include tombstoned memory and conversation rows. Default True: subject has the right to know what was held about them, even if pending deletion. */
   include_tombstoned?: boolean;
   section_limit?: number;
+  cursor?: string;
+  last_cursor?: string;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7106,22 +7108,45 @@ export interface ErasureExportSection {
   rows: Array<Record<string, unknown>>;
   count: number;
   truncated?: boolean;
+  next?: NextCall | null;
+}
+
+export interface ExportMatchedId {
+  kind: string;
+  id_sha256: string;
+  step: string;
+}
+
+export interface ExportPersonScope {
+  namespaces: string[];
+  user_ids?: string[];
 }
 
 export interface ErasureExportOutput {
   audience?: string | null;
   exported_at: string; // date-time
+  as_of: string; // date-time
   org: string;
-  scope_type: "user_id" | "namespace" | "namespace_list";
+  scope_type: "user_id" | "namespace" | "namespace_list" | "speaker";
   scope_value: string;
   requester: string;
   counts: Record<string, number>;
-  memory: ErasureExportSection;
-  knowledge: ErasureExportSection;
-  conversations: ErasureExportSection;
-  conversation_threads: ErasureExportSection;
-  agent_events: ErasureExportSection;
-  audit_log: ErasureExportSection;
+  memory?: ErasureExportSection | null;
+  knowledge?: ErasureExportSection | null;
+  conversations?: ErasureExportSection | null;
+  conversation_threads?: ErasureExportSection | null;
+  agent_events?: ErasureExportSection | null;
+  audit_log?: ErasureExportSection | null;
+  read_receipts?: ErasureExportSection | null;
+  items?: ErasureExportSection | null;
+  derived_rows?: ErasureExportSection | null;
+  decisions?: ErasureExportSection | null;
+  added_rows?: ErasureExportSection | null;
+  matched_ids?: ExportMatchedId[] | null;
+  unchecked?: string[] | null;
+  scope?: ExportPersonScope | null;
+  scope_sentence?: string | null;
+  user_erasure_sentence?: string | null;
 }
 
 export interface ErasureListInput {
@@ -30115,7 +30140,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "entity.decide", group: "entity", method: "decide", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
   { name: "entity.history", group: "entity", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "entity.suggestions", group: "entity", method: "suggestions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000, appliedFields: {"audience": "audience"} },
+  { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000, replays: false, appliedFields: {"audience": "audience"} },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"person_email": "", "reply_offset": ""} },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.speaker_preview", group: "erasure", method: "speakerPreview", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 20000, audit: true, readOnly: false, clientTimeoutMs: 60000, replays: false, appliedFields: {"audience": "audience"} },

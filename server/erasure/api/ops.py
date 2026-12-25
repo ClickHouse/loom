@@ -88,10 +88,15 @@ erasure_export = Operation(
     output_model=ErasureExportOutput,
     handler=handle_erasure_export,
     idempotent=True,
+    # A page holds the subject's rows (a person's passages and identifiers): a replay kept
+    # in loom.idempotency would outlive their erasure. A retry reads the page again from
+    # its cursor.
+    replays=False,
     required_role=Role.ADMIN,
     audit=True,
-    # One answer runs seven section reads in turn, each within `ch_timeout_read_s` (30 s
-    # by default), after the reads that authorize it.
+    # A first page reads each section of its scope in turn, seven or for a person up to
+    # eleven, each statement within `ch_timeout_read_s` (30 s by default), after the reads
+    # that authorize it; a continuation reads one section.
     client_timeout_s=300,
 )
 

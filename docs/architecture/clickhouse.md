@@ -3036,14 +3036,17 @@ and the lineage links `assert_lineage_links` erases.
   statement's tables, so a table given a projection fails it too until the test's
   `_PROJECTED` names the table. A module-level function whose statement deletes from the
   table its caller passes is a helper (`run_lightweight_delete`), and so is one that
-  passes its own table on to a helper (`delete_counted`), unless it does so only under
+  passes its own table on to a helper, as it took it or as `f"loom.{table}"`
+  (`delete_counted`), unless it does so only under
   `if table in LIGHTWEIGHT_PURGE_TABLES` (`count_then_mutate`, which sends any other
   table a mutation; the test reads only the guard). The test fails on a call that
   passes a helper a table that carries a projection when it can read the table: a
-  constant, a loop over constants, the helper's default. It does not see the table of
-  a call it cannot read, nor what a method or a nested function passes on, nor a table
-  added to a list a listed loop walks (`decision_purge._DERIVED_DELETES`), so none of
-  those may be a table of `_PROJECTED`.
+  constant, a loop over constants, the helper's default. It fails on a call whose table
+  it cannot read (a parameter of a method or a nested function, a loop over a list it
+  does not follow) unless the test's `_UNREAD_HELPER_CALLS` lists the call with its
+  reason, and on a listed call it now reads or that is gone. It does not check a listed
+  call's tables, nor a table added to a list a listed loop walks
+  (`decision_purge._DERIVED_DELETES`), so none of those may be a table of `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
