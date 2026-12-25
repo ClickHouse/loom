@@ -13,7 +13,11 @@ const LAYER = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="list
  *  pressed inside an open dialog, menu or listbox belongs to that layer; and a key a
  *  focused widget already handled (a menu trigger's ArrowDown) is not handled twice.
  *  A binding that returns `false` declines the key, which keeps its default (scrolling). */
-export function useKeyboard(bindings: Record<string, () => boolean | void>, enabled: boolean = true): void {
+export function useKeyboard(
+  bindings: Record<string, () => boolean | void>,
+  enabled: boolean = true,
+  scope?: HTMLElement | null,
+): void {
   useEffect(() => {
     if (!enabled) return;
     const isTyping = (): boolean => {
@@ -31,20 +35,23 @@ export function useKeyboard(bindings: Record<string, () => boolean | void>, enab
         (el.matches(INTERACTIVE) || (el.tabIndex >= 0 && el.hasAttribute("tabindex")))
       );
     };
-    const insideLayer = (e: KeyboardEvent): boolean => {
+    const outsideScope = (e: KeyboardEvent): boolean => {
       const t = e.target;
-      return t instanceof Element && !!t.closest(LAYER);
+      if (!(t instanceof Element)) return !!scope;
+      const layer = t.closest(LAYER);
+      // A list in a dialog owns its rows, but not a menu opened over one.
+      return scope ? !scope.contains(t) || scope.closest(LAYER) !== layer : !!layer;
     };
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isTyping()) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return; // skip when modifiers
-      if (activatesFocusedControl(e) || insideLayer(e)) return;
+      if (activatesFocusedControl(e) || outsideScope(e)) return;
       const handler = bindings[e.key];
       if (handler && handler() !== false) e.preventDefault();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [bindings, enabled]);
+  }, [bindings, enabled, scope]);
 }
 
 /** A data effect whose read is cancelled when its view moves on. `run` gets an

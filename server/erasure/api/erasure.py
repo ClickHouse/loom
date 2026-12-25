@@ -223,6 +223,28 @@ class HeldDerived(BaseModel):
     source_uri: str
 
 
+class AddedOutcome(BaseModel):
+    # A row the requester added from the identifier search, as the erasure left it:
+    # `erased` (with every version), `units_removed` (the person's item: only their units),
+    # `head_kept` (a repository's document: its current text kept, versions below it
+    # purged), `held` (until its legal hold is released) or `already_removed`.
+    namespace: str
+    key: str  # a document's address, or a memory's id
+    kind: str  # document | memory
+    # The preview's label, or `head_clear`: a repository's document whose head no longer
+    # names the person, purged below it and recorded `erased` while its current text stays.
+    label: str
+    outcome: str
+    # The outcome's fixed words, `head_clear`'s by its label: the same on the dashboard
+    # and the CLI.
+    words: str
+    repo_file: bool = False
+    # Beside a repository's document whose current text keeps the person's forms.
+    follow_up: str = ""
+    # The source a synced document came from: it holds the item upstream.
+    source: str = ""
+
+
 class MemoriesWrittenLeft(BaseModel):
     # A namespace holding memories the erased user wrote under their own account.
     namespace: str
@@ -510,6 +532,20 @@ class ErasureStatusOutput(BaseModel):
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.
     held_derived: list[HeldDerived] | None = None
+    # A `speaker` erasure's rows its requester added from the identifier search (None
+    # for other scopes): the first 500 it kept that you read, in (namespace, key) order,
+    # with no cursor.
+    added_rows: list[AddedOutcome] | None = None
+    # Every added row it kept, listed or not: the CLI and the dashboard print how many
+    # added_rows does not list.
+    added_rows_total: int | None = None
+    # The added rows erased by kind (`document`, `memory`; a held document once its hold
+    # is released).
+    added_erased: dict[str, int] | None = None
+    # The namespaces its preview did not search where it erased an added row, under
+    # added_namespaces_label.
+    added_namespaces: list[str] | None = None
+    added_namespaces_label: str | None = None
     # What a legal hold keeps of the derived documents and when the census covers them:
     # the same words on every person receipt.
     held_sentence: str | None = None

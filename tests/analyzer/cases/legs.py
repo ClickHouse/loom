@@ -73,6 +73,16 @@ async def _search_trace(ch: RecordingCH, c: dict[str, Any]) -> None:
     await vector_search_trace(_q(entity_filter=["nate"] if c["entities"] else []), ch=ch)
 
 
+async def _search_trace_log(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The read of the search trace log, each row with the class of its query, and with
+    the agent and run filters a caller names."""
+    from server.memory.api.models_search import SearchTraceLogInput
+    from server.memory.app.search.trace import handle_memory_search_trace_log
+
+    named = {"agent": "a", "run_id": "r1"} if c["filtered"] else {}
+    await handle_memory_search_trace_log(SearchTraceLogInput(org=ORG, namespace=NS, **named))
+
+
 async def _lexical(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval.side_legs import _lexical_recall_fallback
 
@@ -353,7 +363,6 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
         include_expired=not c["as_of"],
         include_tombstoned=c["as_of"],
-        include_usage_totals=c["as_of"],
         scope=WHOLE_NAMESPACE,
     )
     await M.get_by_id(
@@ -1435,6 +1444,12 @@ def cases() -> list[Case]:
             f"{MS}.search",
             _search_trace,
             {"entities": (False, True)},
+        ),
+        Case(
+            "search_trace_log",
+            "server.memory.app.search.trace",
+            _search_trace_log,
+            {"filtered": (False, True)},
         ),
         Case(
             "lexical_fallback",

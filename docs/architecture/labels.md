@@ -53,6 +53,50 @@ a document read through it, among others. `tests/unit/test_label_table_census.py
 for a content table in none of the three, and for a labelled table whose columns
 `schemas/schema.sql` lacks.
 
+`memory.copy_to`, `memory.cross_promote`, a copy rule's run and `memory.move_to_team` copy
+no labelled row out of its namespace. The copy would be stored in the destination itself,
+whose reads check no label set, so every reader there would be served it. A removal the row
+carries was judged for the readers of the row's namespace, and can be wrong for the
+destination from its first read: an `everyone` removal says that every reader of the row's
+namespace reads the removed one, which the readers of a public destination need not. The
+destination's summary lists none of the row's removals either, so none of them would lapse
+there. `label_scope.copy_widens` decides, and `refuse_labelled_copy` in
+`server/memory/domain/labels.py` refuses with 422 `LABELLED_COPY_REFUSED` before anything is
+written: a row stored in a shadow, one that holds a label set or entries, and one that
+carries a removal, unless the copy stays in the row's own namespace, whose summary tests
+its removals. A removal of the destination itself is refused too. No reader of the
+destination needs it, but a row that carries it is labelled, so the destination's
+`namespace.snapshot` (`labels_not_in_release`) and an instance export that selects it would
+refuse from then on. Moving a private note that carries its team's removal into that team
+therefore answers 422.
+
+A copy rule's evaluation reports such a row `refused`, reason `labelled`, before the bound of
+undecided proposals counts the new matches, so labelled rows take none of its slots. Its
+candidates are the source's own rows, read in the call's label scope: a row whose removal
+lapsed for the caller is no candidate, as for a missing row, so a preview never names it. A
+row of the source's shadow is never one, since a rule never copies it, so an owner's run and
+the worker's scheduled run, which has no caller and reads no shadow, count the same rows
+toward the bound of 1,000 candidates. A run's write reads its source again and refuses it as the other paths do,
+so a row found labelled only then is `refused`, reason `labelled_copy_refused`; a read that
+finds another row under the key than the one evaluated, such as a newer row of the shadow at
+the same identity, is `refused`, reason `changed`.
+`memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
+served, where its read of the home alone would answer it as missing; one the caller is not
+served answers as missing. A row whose only label column is `derived_from_run` is copied
+with that column cleared, since no read checks it, so the destination's snapshot takes the
+copy.
+
+`knowledge.move` copies a document's row, chunks and tables with every column
+(`build_document_row`, `chunks.copy_revision`), so it moves no labelled document either. A
+document that holds a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, which names every such document of the call (`labelled`), before
+anything moves (`_refuse_labelled` in `server/knowledge/app/move.py`). A removal of the
+destination refuses too, as on a memory copy: on a document's copy it would leave the
+document out of the destination's pushed and repository sets, answer its tables as missing
+to a source profile's dictionaries and refuse the destination's export. The move reads only
+the namespace it names, never its derived shadow, so a document stored there answers
+`not_found`. A moved document keeps `derived_from_run`, which no read checks.
+
 Under the Postgres memory authority, the `row` of `memory_current` and of
 `knowledge_heads` holds the fields in its `jsonb`, and `working_memory` holds them as
 columns. A Postgres `knowledge_reports` head holds none: an update there leaves the
@@ -467,7 +511,10 @@ The label is gathered from:
   (`token_run_excluded`, counted as `loom.write.token_run_excluded`);
 - for a person, the same run reads only in a target whose label settings turn on
   `label_person_writes`, which a namespace admin sets with `namespace.register`
-  (`loom namespace set <ns> label_person_writes=true --apply`); elsewhere the person's own
+  (`loom namespace set <ns> label_person_writes=true --apply`) and a collection's admin
+  with `collection.settings_set` or the Governance tab of its settings dialog: the
+  write-label path reads it by the target's name, a collection's as a namespace's;
+  elsewhere the person's own
   reach stands in for them, and nothing of the run is looked up. In such a target a run
   that lost reads refuses the write 503 `derivation_pending` until the person writes from
   a new run, and a personal agent's write that names no run of its own and sends no
@@ -703,7 +750,10 @@ An org-wide read never serves a shadow row, an org admin's included: a labelled 
 through a read that names its target. A keyed memory read over a key the target and its
 shadow both hold answers one row, a served one before a retired or proposed one and then
 the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
-`memory.bulk_get` pick the same row, under either authority.
+`memory.bulk_get` pick the same row, under either authority. A past-time read by key,
+`memory.history` and `memory.changes` judge the key by that row too
+(`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
+authority), so `memory.changes` lists and counts the key once.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

@@ -1267,10 +1267,11 @@ def test_a_graph_is_measured_as_the_fence_sends_it() -> None:
     copied = Graph(nodes=[*trusted.nodes, node("b", "external", 1)], edges=[])
     plain = units.reply_chars(copied.model_dump(mode="json"))
 
-    assert item_links_read.graph_chars(copied, "asserted", fenced=False) == plain
-    fenced = item_links_read.graph_chars(copied, "asserted", fenced=True)
+    mcp = ReplyBudget(fences_copied_text=True)
+    assert item_links_read.graph_chars(copied, "asserted", ReplyBudget()) == plain
+    fenced = item_links_read.graph_chars(copied, "asserted", mcp)
     assert fenced > plain + len(prompt_fence.UNTRUSTED_NOTE)
-    assert item_links_read.graph_chars(trusted, "asserted", fenced=True) == units.reply_chars(
+    assert item_links_read.graph_chars(trusted, "asserted", mcp) == units.reply_chars(
         trusted.model_dump(mode="json")
     )
 

@@ -1356,9 +1356,8 @@ class ClickHouseSettings(BaseModel):
     # view stopped, for a refresh still running on any replica; past it the file
     # fails unrecorded and the view stays stopped until a retry.
     migrate_view_drain_timeout_s: int = 900
-    # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads
-    # of the request ledger and the audit rows, and the labelled state's read of every row of
-    # each labelled table. Past it the line fails; raise it where a scan runs longer.
+    # Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads,
+    # the labelled tables' full reads) waits; past it the line fails.
     doctor_rollback_scan_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     # --- vector search ---
@@ -10105,12 +10104,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.query": 1500,
     "knowledge.reads": 500,
     "knowledge.search": 250,
-    # add: a short-id resolve and a probe, each under knowledge_source_probe_timeout_s;
-    # update: at most two such bounds (the added items and, on an `include` change, the
-    # kept file items, or a short-id resolve and a probe); rotate: one probe; each op
-    # then waits up to 5 s once for the namespace's lease and makes a few reads and
-    # inserts; check: the probe alone, writing nothing. parse_links reads no store,
-    # only the links it is sent.
+    # add: a short-id resolve and a probe, each under knowledge_source_probe_timeout_s; a
+    # dry run's transcription projection runs inside the probe's bound; update: at most
+    # two such bounds (the added items and, on an `include` change, the kept file items,
+    # or a short-id resolve and a probe); rotate: one probe; each op then waits up to 5 s
+    # once for the namespace's lease and makes a few reads and inserts; check: the probe
+    # and its transcription projection, both inside one knowledge_source_probe_timeout_s,
+    # writing nothing. parse_links reads no store, only the links it is sent.
     "knowledge.source.add": 60000,
     "knowledge.source.check": 30000,
     # One read of the named copies, the list's row and one knowledge.bulk_delete of

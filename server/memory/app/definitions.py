@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Mapping
-from datetime import datetime
 from typing import Any
 
 import server.memory.store as memory_repo
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.hashing import served_content_sha256
+from server.core.ifc import copied_class
 from server.core.past_time import (
     Gap,
     Instants,
@@ -37,6 +37,7 @@ from server.memory.domain.definition_check import (
     SharedDefinition,
     Source,
     copy_lapse,
+    holds_text,
     lost_names,
     sensitivity_lapse,
     source_lapse,
@@ -131,9 +132,10 @@ async def _list_at(
         answer = None if sources is None else sources.answers.get(d.memory_key)
         row = None if answer is None or answer.refused else answer.row
         source = _source(row) if row is not None else None
+        lapse = source_lapse(d, source, now=at)
         if row is not None and source is not None:
-            _name_class(classes, d, source, row.source_class)
-        reason = _reason_at(d, answer, source, at)
+            _name_class(classes, d, source, lapse, row.source_class)
+        reason = _reason_at(answer, lapse)
         if reason is None and answer is not None and answer.row is not None:
             text = await decoded_text(answer.row.value)
             level = await detect_level(text, read_before=read_before)
@@ -160,18 +162,13 @@ async def _list_at(
     )
 
 
-def _reason_at(
-    d: SharedDefinition, answer: KeyAnswer | None, source: Source | None, at: datetime
-) -> LapseReason | None:
-    """Why `d` is not governed given what its source answers at the record bound
-    (`source`, as `answer` serves it), or None. A source the guards withhold, or that held
-    no version then, is `gone`."""
-    if answer is None or source is None:
-        return "gone"
-    reason = source_lapse(d, source, now=at)
-    if reason is None and answer.verdict != "value":
+def _reason_at(answer: KeyAnswer | None, lapse: LapseReason | None) -> LapseReason | None:
+    """Why a definition is not governed given what its source answers at the record bound,
+    or None. `lapse` is `source_lapse` of the source `answer` serves: `gone` for a source
+    the guards withhold, or that held no version then."""
+    if lapse is None and answer is not None and answer.verdict != "value":
         return "ended" if answer.verdict == "ended" else "not_active"
-    return reason
+    return lapse
 
 
 def _coverage_at(
@@ -217,8 +214,8 @@ async def source_reasons(
     raises TimeoutError before oversized sources are hydrated or hashed. `reviewed`, when
     given, gains for each definition key whether the source head read here is one a
     search that keeps reviewed rows only serves (`copy_rules.served_reviewed`). `classes`,
-    when given, gains the `source_class` of each source head read here that holds the
-    text its copy holds."""
+    when given, gains the copied class (`ifc.copied_class`, "" for Loom's own text) of
+    each source head read here that holds the text its copy holds."""
     heads = await memory_repo.get_many_by_keys(
         memory_repo.Identity(org=org, namespace=namespace, agent="-"),
         [d.memory_key for d in definitions],
@@ -235,9 +232,9 @@ async def source_reasons(
         source = _source(head) if head is not None else None
         if reviewed is not None:
             reviewed[d.memory_key] = head is not None and served_reviewed(head)
-        if classes is not None and head is not None and source is not None:
-            _name_class(classes, d, source, head.source_class)
         reason = source_lapse(d, source, now=now)
+        if classes is not None and head is not None and source is not None:
+            _name_class(classes, d, source, reason, head.source_class)
         if reason is None and head is not None:  # a governed copy has a head
             # The value itself is graded, whatever its label: an import or a restore
             # leaves the label empty.
@@ -270,13 +267,18 @@ def _source(head: MemoryRow) -> Source:
 
 
 def _name_class(
-    classes: dict[str, str], d: SharedDefinition, source: Source, source_class: str
+    classes: dict[str, str],
+    d: SharedDefinition,
+    source: Source,
+    lapse: LapseReason | None,
+    source_class: str,
 ) -> None:
-    """Name `d` by its source's class (`fenced_class`) when the source holds the text the
-    copy holds: a copy whose source changed since its promotion holds text the source no
-    longer vouches for."""
-    if source.served_sha256 == served_content_sha256(d.value):
-        classes[d.memory_key] = fenced_class(source_class)
+    """Name `d` by its source's copied class when the source holds the copy's text
+    (`holds_text`), given `lapse`, what `source_lapse` answered for the two: a copy
+    `source_lapse` passes is held by its source, and a changed copy is not, so a copy's
+    text is hashed once, here only for a source another reason lapses."""
+    if lapse is None or (lapse != "changed" and holds_text(d, source)):
+        classes[d.memory_key] = copied_class(fenced_class(source_class))
 
 
 def _entry(
@@ -285,8 +287,8 @@ def _entry(
     lost: dict[str, list[tuple[str, str]]],
     classes: Mapping[str, str],
 ) -> DefinitionEntry:
-    """The entry of `d`, named by its source head's class in `classes`, `imported` when
-    none is named: a copy whose source is unknown is fenced as copied text."""
+    """The entry of `d`, named by its source head's copied class in `classes`, `imported`
+    when none is named: a copy whose source is unknown is fenced as copied text."""
     names = written_names(d.value)
     return DefinitionEntry(
         memory_key=d.memory_key,

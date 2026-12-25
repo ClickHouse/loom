@@ -111,6 +111,8 @@ import {
   unshareFields,
   unshareLine,
   unshareSeconds,
+  transcriptionLines,
+  type KnowledgeSourceTranscription,
 } from "./knowledgeSources";
 import { listTimeTitle } from "./format";
 
@@ -1208,6 +1210,13 @@ describe("a rolling Drive source", () => {
     expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3 } })).toBe(
       "Copies re-derived before they are 14 days old; 3 re-derived",
     );
+    // Media copies handed to transcription again, which no turn writes itself.
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederived_total: 3, rederive_queued: 2 } })).toBe(
+      "Copies re-derived before they are 14 days old; 3 re-derived; 2 handed to transcription again",
+    );
+    expect(rollingLine({ ...shared, kind_options: options, sync: { rederive_queued: 1_200 } })).toBe(
+      "Copies re-derived before they are 14 days old; 1,200 handed to transcription again",
+    );
     expect(rollingLine({ ...shared, kind_options: { ...options, rolling_rederive: false } })).toBe(
       "14-day window; copies are not re-derived",
     );
@@ -1323,6 +1332,169 @@ describe("a page store source's unshare bound", () => {
     ).toBe("The unshare bound 2 h is below the smallest the server's sync turns hold (2 h 40 min).");
     expect(unshareLine({ sync: { unshare: null } })).toBeNull();
     expect(unshareLine({ sync: null })).toBeNull();
+  });
+});
+
+describe("a transcription projection", () => {
+  // The CLI prints the same sentences (tests/unit/test_cli_knowledge_source.py).
+  const drive: KnowledgeSourceTranscription = {
+    audio_hours_per_window: 2,
+    window_days: 28,
+    daily_quota_hours: 1,
+    fits: true,
+    files_counted: 3,
+    estimated: false,
+    cut: false,
+    backfill_hours: 2,
+    backfill_days: null,
+    backfill_days_at_quota: 2,
+    cost_usd_per_window: null,
+    backfill_cost_usd: null,
+    route: "local",
+  };
+  const recording: KnowledgeSourceTranscription = {
+    ...drive,
+    audio_hours_per_window: 1234.5,
+    window_days: 30,
+    daily_quota_hours: 24,
+    fits: false,
+    backfill_hours: 3703.5,
+    backfill_days: 90,
+    backfill_days_at_quota: 155,
+    cost_usd_per_window: 444.42,
+    backfill_cost_usd: 1333.26,
+    route: "remote",
+  };
+  const noRoute = (item: string) =>
+    `No transcriber serves audio or video on this deployment, so nothing is transcribed: each ${item} is ` +
+    "counted no_extractor. An operator enables one (the chart's transcriber.enabled, or audio and video " +
+    "routes in document_extractors_json).";
+
+  it("says a Drive source's window and first sync", () => {
+    expect(transcriptionLines(drive)).toEqual([
+      {
+        text: "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+        warning: false,
+      },
+      { text: "First sync: about 2.0 h of audio, about 2 days at the daily quota.", warning: false },
+    ]);
+  });
+
+  it("says a recording source's backfill and cost, and warns when the quota does not cover a window", () => {
+    expect(transcriptionLines(recording)).toEqual([
+      {
+        text:
+          "About 1,234.5 h of audio to transcribe every 30 days, about $444.42; this namespace transcribes up to " +
+          "24.0 h a day.",
+        warning: false,
+      },
+      {
+        text:
+          "First backfill: about 3,703.5 h of audio over the last 90 days, about 155 days at the daily quota, " +
+          "about $1,333.26.",
+        warning: false,
+      },
+      {
+        text:
+          "That is more than the daily quota transcribes in 30 days (knowledge_stt_daily_audio_seconds): meetings " +
+          "wait longer and longer for a transcript.",
+        warning: true,
+      },
+    ]);
+  });
+
+  it("says a floor as at least, and a quota of 0 as nothing transcribed", () => {
+    expect(transcriptionLines({ ...drive, cut: true, backfill_hours: 0.5, backfill_days_at_quota: 1 })).toEqual([
+      {
+        text: "At least 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+        warning: false,
+      },
+      { text: "First sync: at least 0.5 h of audio, about 1 day at the daily quota.", warning: false },
+    ]);
+    const none = transcriptionLines({ ...drive, daily_quota_hours: 0, fits: false, backfill_days_at_quota: null });
+    expect(none.map((l) => l.text)).toEqual([
+      "About 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 0.0 h a day.",
+      "First sync: about 2.0 h of audio, and this namespace transcribes nothing until " +
+        "knowledge_stt_daily_audio_seconds is raised.",
+      "That is more than the daily quota transcribes in 28 days (knowledge_stt_daily_audio_seconds): copies " +
+        "expire before they are transcribed again.",
+    ]);
+    expect(none.map((l) => l.warning)).toEqual([false, false, true]);
+  });
+
+  it("says only a warning when no transcriber or no price takes the media", () => {
+    expect(transcriptionLines({ ...drive, route: "none" })).toEqual([
+      { text: noRoute("audio or video file"), warning: true },
+    ]);
+    expect(transcriptionLines({ ...recording, route: "none" })).toEqual([
+      { text: noRoute("meeting without a transcript"), warning: true },
+    ]);
+    expect(transcriptionLines({ ...drive, route: "unpriced" })).toEqual([
+      {
+        text:
+          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
+          "each job ends stt_unpriced. A platform admin sets the price.",
+        warning: true,
+      },
+    ]);
+  });
+
+  it("says the hours of an unread route and that its cost is not known", () => {
+    const lines = transcriptionLines({ ...drive, route: "unread", estimated: true });
+    expect(lines.map((l) => l.text)).toEqual([
+      "At least 2.0 h of audio to transcribe every 28 days; this namespace transcribes up to 1.0 h a day.",
+      "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+      "The transcriber could not be read just now, so its cost is not known.",
+    ]);
+    expect(lines.some((l) => l.warning)).toBe(false);
+    expect(transcriptionLines(null)).toEqual([]);
+    expect(transcriptionLines(undefined)).toEqual([]);
+  });
+
+  it("says a source that transcribes each file once projects its first sync alone", () => {
+    const once = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      backfill_hours: 30,
+      backfill_days_at_quota: 30,
+      backfill_cost_usd: 10.8,
+      route: "remote" as const,
+    };
+    expect(transcriptionLines(once)).toEqual([
+      {
+        text: "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 1.0 h a day.",
+        warning: false,
+      },
+      { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },
+    ]);
+  });
+
+  it("says a recording source keeping the store's meeting transcripts counts at most its hours", () => {
+    const kept = { ...drive, window_days: 30, backfill_days: 30, meeting_transcripts: true };
+    const why =
+      "These hours count meetings without a transcript file; one the store has a meeting transcript for is " +
+      "written from it and not transcribed (transcripts: all).";
+    expect(transcriptionLines(kept).map((l) => l.text)).toEqual([
+      "At most 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
+      "First backfill: at most 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
+      why,
+    ]);
+    // A floor stays a floor: the line says why the meetings counted may be fewer.
+    expect(transcriptionLines({ ...kept, cut: true }).map((l) => l.text)).toEqual([
+      "At least 2.0 h of audio to transcribe every 30 days; this namespace transcribes up to 1.0 h a day.",
+      "First backfill: at least 2.0 h of audio over the last 30 days, about 2 days at the daily quota.",
+      why,
+    ]);
+  });
+
+  it("says when the projection could not be read", () => {
+    expect(transcriptionLines(null, true)).toEqual([
+      {
+        text: "The audio and video this source transcribes could not be counted just now; a later dry run or check counts them.",
+        warning: false,
+      },
+    ]);
   });
 });
 

@@ -275,7 +275,8 @@ def reply_budget(
     """The lowest of the call's `reply_chars`, the connection's and, over MCP, the live
     `mcp_reply_max_chars`, read per call. A tie names the call, then the connection. With no
     bound at all (HTTP without `reply_chars`) there is no budget. Over MCP the budget says
-    the reply is sent fenced (`ReplyBudget.fences_copied_text`), and holds how the reply
+    the reply is sent fenced (`ReplyBudget.fences_copied_text`) with the coverage sentence
+    on a line of its own (`ReplyBudget.writes_coverage_line`), and holds how the reply
     writes an answer before it sends it and what it adds from the request (`sent_form`,
     `sent_adds`, `ReplyBudget.as_sent`)."""
     ceiling = settings.mcp_reply_max_chars if mcp else None
@@ -294,6 +295,7 @@ def reply_budget(
         bound_by,
         clamped,
         fences_copied_text=mcp,
+        writes_coverage_line=mcp,
         sent_form=sent_form,
         sent_adds=sent_adds,
     )

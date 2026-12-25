@@ -21,6 +21,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.auth.authz as authz
+from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
 from server.core import leases, rmt_carry
@@ -473,12 +474,9 @@ def test_a_folder_config_naming_docx_is_stored_in_the_table_s_order_and_probed(
     assert fake.probes[-1][1]["include"] == ["pdf", "docx"]
 
 
-def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a source's revocation purge is left out of its sync block, when its
-    deferring holds are shown to a caller who is not an admin of the namespace, or when
-    a mirrored source's counts are shown to anyone but such an admin."""
+def _purged_source(fake: _Store) -> KnowledgeSource:
+    """A listed source whose revocation purge is done: 14 copies removed, 12 purged for
+    good and 2 that hold 3 defers."""
     asyncio.run(app.handle_knowledge_source_add(_add()))
     src = fake.rows[(ORG, NS, "design-decks")]
     learned = datetime(2026, 4, 1, 9, 0, tzinfo=UTC)
@@ -501,6 +499,16 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         hold_ids=(3,),
         done_at=datetime(2026, 4, 1, 9, 40, tzinfo=UTC),
     )
+    return src
+
+
+def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source's revocation purge is left out of its sync block, when its
+    deferring holds are shown to a caller who is not an admin of the namespace, or when
+    a mirrored source's counts are shown to anyone but such an admin."""
+    src = _purged_source(fake)
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
     for admin in (True, False):
@@ -528,6 +536,47 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         )
         assert revocation is not None
         assert (revocation.removed, revocation.purged, revocation.deferred) == counts
+
+
+def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_purge(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source read narrowed to an audience names the holds that defer a
+    revocation purge, in a source's sync block or on a source the list no longer holds,
+    when it answers the purge's state, times or counts otherwise, or when an admin's
+    read for the caller alone names no hold."""
+    src = _purged_source(fake)
+    done = fake.revocations[src.source_id]
+    # A source the list no longer holds, whose purge is pending again under the hold.
+    fake.revocations["s-stopped"] = dataclasses.replace(
+        done, name="old-drive", source_id="s-stopped", state="pending", done_at=None
+    )
+    monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=True))
+    monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=True))
+    listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
+
+    def read() -> dict[str, dict[str, Any]]:
+        """Each revocation block answered, whole."""
+        out = asyncio.run(app.handle_knowledge_source_list(listed))
+        shown = asyncio.run(app.handle_knowledge_source_inspect(inspected))
+        blocks = {
+            "list": out.sources[0].sync.revocation,
+            "inspect": shown.sync.revocation,
+            **{f"revoked {r.name}": r.revocation for r in out.revoked_sources},
+        }
+        return {where: block.model_dump() for where, block in blocks.items() if block is not None}
+
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        narrowed = read()
+    alone = read()
+    assert {w: (b["state"], b["deferred"], b["hold_ids"]) for w, b in alone.items()} == {
+        "list": ("done", 2, ["H-3"]),
+        "inspect": ("done", 2, ["H-3"]),
+        "revoked old-drive": ("pending", 2, ["H-3"]),
+    }
+    assert narrowed == {where: {**block, "hold_ids": None} for where, block in alone.items()}
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
@@ -644,7 +693,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
-    assigned_only |= {"profile_changed", "fields"}
+    assigned_only |= {"profile_changed", "fields", "identities"}
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
     derived = {"revoked_purge_at", "window_phase", "window_end"}
@@ -5769,6 +5818,51 @@ def test_an_account_probe_reads_one_users_page_when_the_store_answers_a_total(
     dry = asyncio.run(app.handle_knowledge_source_add(_add_account(dry_run=True)))
     assert dry.probe is not None and dry.probe.users == 9_000
     assert account_store.user_listings() == [""] and len(account_store.listings()) == 1
+    assert dry.transcription is None  # the source transcribes nothing
+
+
+def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_bound(
+    fake: _Store, scoped: dict[str, Any], account_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Scaled down tenfold, as above: the 9,000 users counted from one users page, the
+    projection lists the people after the first until the probe's bound of 2 s ends, then
+    answers the hours of the people it read, scaled to the account, as a floor. It never
+    lists the store's users again nor the first person's month."""
+    from server.auth import machines
+    from server.clients import _vendor
+    from server.knowledge.app import extractors
+
+    async def _no_draw(what: str, documented: Any = None) -> None:
+        return None
+
+    async def _fleet_at(migration: int) -> bool:
+        return True
+
+    async def _route(fmt: str, media_type: str = "") -> Any:
+        return SimpleNamespace(backend="local")
+
+    for k in range(9_000 - 3):
+        account_store.add_user(f"s-{k}", f"staff{k}@example.com")
+    started = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for user in ("u-0", "u-1"):
+        meeting = account_store.meeting(f"m-{user}", started, transcript=False)
+        account_store.add_meeting(user, meeting | {"duration": 60})
+    account_store.latency_s = 0.1
+    monkeypatch.setattr(_vendor, "draw", _no_draw)
+    monkeypatch.setattr(machines, "fleet_at_cached", _fleet_at)
+    monkeypatch.setattr(extractors, "media_route", _route)
+    monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
+    body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)
+    dry = asyncio.run(app.handle_knowledge_source_add(body))
+    assert dry.probe is not None and dry.probe.users == 9_000
+    t = dry.transcription
+    assert t is not None and t.cut and t.route == "local" and t.files_counted == 2
+    listed = [user for user, *_ in account_store.listings()]
+    assert account_store.user_listings() == [""]
+    assert listed[:3] == ["u-0", "u-1", "u-2"] and 3 < len(listed) < 20
+    assert len(set(listed)) == len(listed)
+    # Two hours among the people read, for every one of the 9,000.
+    assert t.audio_hours_per_window == round(2 * 9_000 / len(listed), 1)
 
 
 def test_a_check_of_an_account_says_about_when_it_may_count_excluded_people(

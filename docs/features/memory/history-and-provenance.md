@@ -190,7 +190,7 @@ the field.
 | Operation               | Role   | Answers                                                                                                                        |
 | ----------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------ |
 | `memory.history`        | viewer | Every version of a key, newest first, including tombstoned and redacted versions.                                              |
-| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no text.                                      |
+| `memory.changes`        | viewer | The keys that changed between two record times, with the kind of each change and no memory text.                               |
 | `memory.provenance`     | viewer | Where the live row came from: source trace, writer, source class, the conversation it was extracted from.                      |
 | `memory.evidence`       | viewer | The source turns a fact was extracted from, with the supporting span and how each link was made.                               |
 | `memory.backlinks`      | viewer | What points at a row: versions, digests, typed links in and out, evidence count, entity neighbours.                            |
@@ -303,14 +303,18 @@ live and offers no Restore for it.
 
 `memory.history` lists a revision, a delete aside, only where a read of that version
 would serve it or answer with its marker, and returns its text only where that read
-would. A key with no row today, a key an unfinished erasure may reach, a key
-past the namespace's retention window and a key labelled `high` in any version whose
-row is past its expiry list no revisions. Neither does a key whose newest write has not
-reached the version history yet: a read of one of its versions answers `pending` until
-it has. A key deleted and written again lists no revision of the earlier life once the
-retention window has removed that life. Every revision of a key an expiry anonymized is
-listed as its redaction marker, with no text or hash. A revision whose text matches a
-deletion is listed with `withheld: "refused"` and no text.
+would. A key with no row today, a key an unfinished erasure may reach, a key past the
+namespace's retention window and a key labelled `high` in any version whose row is past
+its expiry list no revisions. Neither does a key whose newest write has not reached the
+version history yet: a read of one of its versions answers `pending` until it has. A key
+deleted and written again lists no revision of the earlier life once the retention
+window has removed that life. Every revision of a key an expiry anonymized is listed as
+its redaction marker, with no text or hash. The anonymized revision's `redaction_reason`
+is `expired:anonymize`, followed by `|<expire_reason>` when its write gave one; an
+earlier revision it redacts names `expired:anonymize` alone: the expiry reason may be
+text copied from outside Loom, and only the anonymized revision names the class it was
+written under. A revision whose text matches a deletion is listed with
+`withheld: "refused"` and no text.
 
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
@@ -383,8 +387,11 @@ before and after with the time each was recorded, `changed_at`, the `actor`,
 `source_class` and `source_trace` of the after version, `text_changed` and
 `versions_in_window`. The `actor` is who wrote the value the after version holds: for a
 `deleted` change it is the writer of the version that was removed, and
-[the audit log names who removed it](#who-removed-a-memory). No entry carries a text:
-read the two versions with `memory.get` and `version`, which applies that read's guards.
+[the audit log names who removed it](#who-removed-a-memory). The `source_trace` is free
+text its writer sent, so the op is a content read: it takes `audience` and answers only
+what the caller and the audience both read, like `memory.history`. No entry carries the
+memory's text: read the two versions with `memory.get` and `version`, which applies that
+read's guards.
 The kind is the first of these that
 holds, where in force means the status is `active` or `conflicted`:
 
@@ -402,14 +409,24 @@ as `revised` with `text_changed: false`. `memory.touch`, `memory.lock`, `memory.
 `memory.unpin`, an attestation (`memory.verify`) and the `entity_extractor` worker tagging
 the row each write such a version.
 
+A key a read by key would not serve has no entry and is not counted, as in
+`memory.history`: its head is gone or one you may not read, an erasure stamped it
+deleted, the retention window passed it, it is `high` and past its own expiry, or the
+history has not reached its current version yet. A count then never says that a key you
+cannot read changed. A head that changes while the read runs is one exception: such a
+key can be counted with no entry, and a page can then hold fewer entries than `limit`.
+A `high` key whose own expiry passes between two pages, with no retention window in
+force, is the other: the later page keeps the first page's counts, so the key stays
+counted and in `cut`, and no later page lists it.
+
 `counts` holds the number of changed keys of each of the five kinds over the whole
 window. It is the same on every page, and neither `kinds` nor `limit` narrows it.
 Under a retention window each page counts again, without the keys that have passed
 their deadline since the page before: no later page lists them.
 `kinds` keeps the entries to those kinds. Entries are in key order, 500 a page by
 default and at most 5,000. While `truncated` is true, send `next_cursor` back as
-`cursor` with the same `since`, `until`, identity fields and `kinds`; a read that sent
-no `until` keeps the first page's time on every page.
+`cursor` with the same `since`, `until`, identity fields, `kinds` and audience; a read
+that sent no `until` keeps the first page's time on every page.
 
 `coverage` is on every answer and names each reason the list may be incomplete: `since`
 is before the history the namespace keeps, keys past the retention window may have
@@ -465,7 +482,13 @@ LOOM_PAST_TIME_KEYS=100000 pytest tests/integration/test_memory_changes.py -k ma
 The server sets `actor` (`human:<subject>` or `process:<subject>`) and `source_class`
 on every row from the token and the operation. The `source_class` values are in
 [memory concepts](../../concepts/memory.md). A request may only downgrade its class to
-`external`, `imported` or `derived`.
+`external`, `imported` or `derived`. `memory.history` and `memory.changes` name
+`imported` for a version that stores no class, written before rows stored one, or a
+class Loom does not know, so over MCP such a version is fenced as copied text
+([provenance](../provenance.md)): its `source_trace` on both, and on `memory.history`
+its `value` (the keys of an object too), `tags`, `redaction_reason`, `rejection_reason`
+and `lock_reason` as well. The dashboard's comparison of two versions names the source
+of such a version `imported`.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
@@ -1275,11 +1298,33 @@ A snapshot is not a deployment backup; see
 
 ## Stewardship
 
-A shared memory or a document can have a steward: the account or group that answers for
-it, and an interval in days at which it is reviewed. A namespace admin assigns one, a
-person who can write the namespace records a review of the content they read, and every
-viewer reads who maintains what. A state says whether an item's review is current; it
-changes nothing about how the memory or the document is served, ranked or expired.
+Use a recurring review for information that people still act on and that can go out of
+date. For example, a support team might check its refund policy every 90 days. A summary
+of one support call rarely needs another review.
+
+In **Review queue → Browse → Owners & review dates**, a namespace admin selects **Add for review**,
+finds the shared memory or document and chooses the owner and interval. The same settings
+are in the item's **Owners & review dates** menu. Saving an interval adds that item to
+the queue. Age, use and conflicts never add items automatically. A backup owner covers
+items already on the list when their owner cannot act.
+
+Search by any part of a document's path, in any case, or by words in the document.
+For a memory, check the writer and preview before choosing. A default writer and an
+unnamed writer can hold different memories with the same key.
+
+The first review is due immediately. A signed-in writer or admin selects **Review** to
+read the content and confirm it, request a correction or ask for evidence. Confirmation
+starts the interval. A content change calls for another review. **Review history** shows
+who reviewed the item and when. It shows a document's revision or the time a memory
+version was written. Expand that time for the exact version number. The reviewer can differ
+from the owner. The review state changes nothing about how Loom serves, ranks or expires
+the item.
+
+An agent can call `stewardship.list` to find work and `stewardship.get` to read its history.
+For a memory, carry both the key and the writing agent into `memory.get`. For a document,
+use the source URI with `knowledge.get`. Compare the content with its source and show the
+person what needs checking. Only a person can record the review. An agent with admin
+access can preview an assignment with `stewardship.assign` and `dry_run: true`.
 
 | Operation            | Role   | Answers                                                                             |
 | -------------------- | ------ | ----------------------------------------------------------------------------------- |
@@ -1306,16 +1351,18 @@ files the report a correction request needs.
 A memory target is addressed by the row's agent and key: `agent` is the agent that wrote
 the memory, as `memory.list` returns it. `loom call`, the Python SDK and MCP send the
 caller's own agent on a call that leaves `agent` out, which names another row, and an
-assignment of a key that agent does not hold answers 404. The namespace target is one
-row whatever `agent` the call carries.
+assignment of a key that agent does not hold answers 404. If `loom stewardship list`
+shows `''` in the writer column, pass `--agent ''` to open that memory. In a report
+command, keep the empty `agent=` field. A dash names a different writer. The namespace
+target is one row whatever `agent` the call carries.
 
 A document target is `target_kind=document` with the document's `source_uri` as
 `target_key`; `agent` is not read. It names a document of the namespace itself, the kind
 every reader of the namespace sees. A document that belongs to one user takes no steward
-and answers 404, as a missing one does. A copy of a
-[connected source](../knowledge.md#document-sources) takes no steward either and answers
-the same 404: `knowledge.list` shows it among the namespace's documents, and Loom stores
-it apart from them.
+and answers 404, as a missing one does. A shared copy from a
+[connected source](../knowledge.md#document-sources) can have an owner when the namespace
+stores the copy. A copy stored only in a source mirror can appear in `knowledge.list` but
+answers 404 on assignment. Edit a synced document at its source.
 
 ```bash
 loom call stewardship.assign namespace=<ns> target_kind=document \
@@ -1323,7 +1370,11 @@ loom call stewardship.assign namespace=<ns> target_kind=document \
 ```
 
 A steward is a Loom account that holds a direct grant of writer or above on the
-namespace, or `group:<id>` of a live group with a member. A role carried only by a token
+namespace, or `group:<id>` of a live group with a member. The picker lists people
+from Members. For a team that rotates reviews, enter the ID of an existing group
+provisioned through SCIM, for example `group:support`. A group names the team.
+Members need their own access to review from the full list. Only the backup owner
+sees the group’s items under Mine. A role carried only by a token
 is not a grant: give the account one with `grants.create` first. `target_kind=namespace`
 names the fallback steward, a person who answers for every item whose own steward cannot
 act. The interval is 30 to 730 days; `review_every_days:=0` ends stewardship of the

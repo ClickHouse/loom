@@ -2279,6 +2279,9 @@ class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
+    # Match a literal part of the document address in any case. Empty matches
+    # every address. Not with delimiter or deleted_only.
+    uri_contains: str = Field(default="", max_length=2048)
     # Also list soft-deleted and superseded documents (their `superseded` is True). A
     # replaced document is live and listed whatever this says; see `exclude_replaced`.
     include_superseded: bool = False
@@ -2448,7 +2451,8 @@ class _KnowledgeListEntry(ProjectedRow):
     # does.
     replaced_by: ReplacedByOut | None = None
     # Whether a legal hold preserves the document, and which ("H-7"); namespace admins
-    # only. Both ride whatever `fields` names on a document a hold preserves.
+    # only, and on no read narrowed to an audience. Otherwise both ride whatever `fields`
+    # names on a document a hold preserves.
     on_hold: bool | None = None
     hold_ids: list[str] | None = None
 
@@ -2591,7 +2595,11 @@ class KnowledgeMoveInput(BaseModel):
     Each keeps its chunks and their vectors, its original file, its tables, its title,
     description and tags, its author and its date, and takes the sharing of the place it
     goes to. Where it was, it is deleted, and `knowledge.restore` there answers `moved`: it is
-    restored, or moved back, from the place it went to. Needs writer on both namespaces."""
+    restored, or moved back, from the place it went to. Needs writer on both namespaces. A
+    document with a label set, entries or any removal refuses the whole call (422
+    `LABELLED_COPY_REFUSED`, naming each such document), and nothing moves. A document
+    stored in the namespace's derived shadow answers `not_found`: the move reads only
+    `namespace`."""
 
     org: str
     # Where the documents are.

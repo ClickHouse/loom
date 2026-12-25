@@ -3031,8 +3031,14 @@ and the lineage links `assert_lineage_links` erases.
   `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
   masked before an upgrade can keep them in its projection.
   `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
-  `DELETE FROM` that names such a table, in the statement or through a constant of its
-  module; it does not see a table that a caller passes in or another module names.
+  `DELETE FROM` that names such a table, in the statement or through a constant its
+  module assigns or imports, and on one whose table it cannot name (a caller passes it
+  in, a loop picks it) unless the test lists that statement with its reason. It does not
+  check a listed statement's tables, so a table given a projection fails it too until the
+  test's `_PROJECTED` names the table. Nor does it see the table a caller passes to a
+  listed helper (`run_lightweight_delete`) or to a function that passes it on to one
+  (`delete_counted`), nor a table added to a list a listed loop walks
+  (`decision_purge._AFTER_GRAPH`), so none of those may be a table of `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
@@ -3539,31 +3545,36 @@ Best-effort work a request adds beside its own reads runs in a lane of its own
 (`best_effort()`). Its statements hold at most their kind's pool slots and never wait for a
 pool slot: a statement past them, or one that finds no slot free at once, raises `BusyError`
 before it is sent and the work reads as not done. Every claim caps the slots its caller's
-statements hold at once (`width`). There are two kinds: the code ops' `lead` block
-(`lead.lead_slots`) and the count of what an audience withheld from a `code.search` over
+statements hold at once (`width`). There are three kinds: the code ops' `lead` block
+(`lead.lead_slots`), the count of what an audience withheld from a `code.search` over
 several namespaces ([audiences and code](sharing.md#audiences-and-code),
-`search_fanout._count_slots`). Each kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at
-least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), apart from the
-other kind's, so best-effort work holds at most a quarter of a pool of 8 or more. One call's
-or one count's width is half its kind's slots, at least one, and a count's at most
-`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the default pool size (64) 8 slots and 4, so
-two calls or two counts fit; with a pool below 16 one call or count takes them all and a
-second is refused. A statement past its caller's width waits for one of that caller's slots.
-What is left of the lane's deadline caps each statement's bound (the class default or a
-`statement_timeout()`; an unbounded class gets what is left), on the server and in the
-client. A task that outlives the block, such as a load other requests join or a deferred
-write, runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
-inline of three caches that would keep a refused read as every request's answer: the schema
-guard's ledger read and the code index's override-edge and constructor-edge probes
-(`shared_work()`). A reconnect's vector probe runs outside the lane as well, since the
-statements waiting on that reconnect may hold every width slot of their caller. The
-tracker-link snapshot and the tracker source registry refresh outside the lane too: a
-refused refresh keeps nothing, but it would log a warning each time and leave its call on
-the previous snapshot. A cache that keeps only reads that answered, such as the code index's
-coverage positive control, fills inside the lane. The history policy gate a `lead` leg
-passes runs before the leg enters the lane, and the tracker binding gate its history leg's
-op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
-are never refused as best-effort work.
+`search_fanout._count_slots`), and the lookup of a `memory.get` key under any agent that the
+op sends beside the caller's own row (`handlers._fallback_slots`), one statement of width
+one, read after a miss when it was refused. Each kind's slots (`ch.best_effort_limit`) are
+an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool is unbounded
+(`LOOM_CH_POOL_MAXSIZE=0`), apart from the other kinds', so best-effort work holds at most
+three eighths of a pool of 8 or more. One call's or one count's width is half its kind's
+slots, at least one, and a count's at most `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the
+default pool size (64) 8 slots and 4, so two calls or two counts fit; with a pool below 16
+one call or count takes them all and a second is refused. A statement past its caller's
+width waits for one of that caller's slots. What is left of the lane's deadline caps each
+statement's bound (the class default or a `statement_timeout()`; an unbounded class gets
+what is left), on the server and in the client. A task that outlives the block, such as a
+load other requests join or a deferred write, runs outside the lane and its deadline
+(`shared_context()`). So do the fills awaited inline of three caches that would keep a
+refused read as every request's answer: the schema guard's ledger read and the code index's
+override-edge and constructor-edge probes (`shared_work()`). A reconnect's vector probe runs
+outside the lane as well, since the statements waiting on that reconnect may hold every
+width slot of their caller. The tracker-link snapshot and the tracker source registry
+refresh outside the lane too: a refused refresh keeps nothing, but it would log a warning
+each time and leave its call on the previous snapshot. A cache that keeps only reads that
+answered, such as the code index's coverage positive control, fills inside the lane. The
+history policy gate a `lead` leg passes runs before the leg enters the lane, and the tracker
+binding gate its history leg's op runs reads outside it (`shared_work()`), so their
+statements hold ordinary pool slots and are never refused as best-effort work. A
+`memory.get` builds its label scope before its any-agent lookup enters the lane, for the
+same reason. That lookup stays in the lane after an own-row hit: it runs to its end and
+holds its slot past the answer, since a cancelled statement closes its pooled connection.
 
 `stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
 cancelled task closes its statement's connection, and ClickHouse stops a statement whose

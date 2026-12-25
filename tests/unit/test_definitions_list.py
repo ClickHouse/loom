@@ -321,31 +321,53 @@ async def test_past_the_ceiling_the_oldest_are_capped_and_not_read(
 async def test_each_definition_is_named_by_the_class_of_the_source_that_holds_its_text(
     namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An entry carries its source head's class while the head holds the definition's
-    text, and `imported` otherwise, so the fence reads a copy whose origin is unknown as
-    copied text. Fails when an entry carries no class: the fence then serves a restored
-    definition's names as the namespace's own."""
-    monkeypatch.setattr(settings, "memory_shared_definitions_max", 4)
+    """An entry carries its source head's copied class while the head holds the
+    definition's text, `""` for one written in Loom, and `imported` otherwise, so the fence
+    reads a copy whose origin is unknown as copied text. A source another reason lapses is
+    named by its class while it holds the text, and `imported` once edited. Fails when an
+    entry carries no class: the fence then serves a restored definition's names as the
+    namespace's own; or when a source another reason lapses is named by its class after
+    an edit, which no longer vouches for the copy's text."""
+    monkeypatch.setattr(settings, "memory_shared_definitions_max", 7)
     mrr, rate, gone = {"term": "MRR"}, {"term": "Run rate"}, {"term": "Gone"}
+    ended, dropped, edited = {"term": "Ended"}, {"term": "Dropped"}, {"term": "Edited"}
     namespace["rows"] = [
         _row(KEY, VALUE, NOW),
         _row("definition/mrr", mrr, NOW - timedelta(days=1)),
         _row("definition/rate", rate, NOW - timedelta(days=2)),
         _row("definition/gone", gone, NOW - timedelta(days=3)),
-        _row("definition/old", {"term": "OLD"}, NOW - timedelta(days=4)),
+        _row("definition/ended", ended, NOW - timedelta(days=4)),
+        _row("definition/dropped", dropped, NOW - timedelta(days=5)),
+        _row("definition/edited", edited, NOW - timedelta(days=6)),
+        _row("definition/old", {"term": "OLD"}, NOW - timedelta(days=7)),
     ]
+    past = datetime(2026, 1, 1, tzinfo=UTC)
     namespace["heads"] = {
         KEY: _head(KEY, VALUE, source_class="asserted"),
         "definition/mrr": _head("definition/mrr", mrr, source_class="imported"),
         # A source edited since its promotion no longer vouches for the copy's text.
         "definition/rate": _head("definition/rate", {"term": "Rate"}, source_class="asserted"),
+        # Expired sources that hold the copy's text: each is named by its own class.
+        "definition/ended": _head(
+            "definition/ended", ended, source_class="external", expires_at=past
+        ),
+        "definition/dropped": _head(
+            "definition/dropped", dropped, source_class="asserted", expires_at=past
+        ),
+        # An expired source edited since its promotion: it holds the copy's text no more.
+        "definition/edited": _head(
+            "definition/edited", {"term": "Edit"}, source_class="asserted", expires_at=past
+        ),
     }
     out = await _list()
     assert [(e.memory_key, e.lapse_reason, e.source_class) for e in out.definitions] == [
-        (KEY, None, "asserted"),
+        (KEY, None, ""),
         ("definition/mrr", None, "imported"),
         ("definition/rate", "changed", "imported"),
         ("definition/gone", "gone", "imported"),
+        ("definition/ended", "expired", "external"),
+        ("definition/dropped", "expired", ""),
+        ("definition/edited", "expired", "imported"),
         ("definition/old", None, ""),  # capped: no names served
     ]
 
@@ -458,8 +480,9 @@ async def test_a_source_labelled_high_since_lapses_at_a_record_time(then: dict[s
 async def test_a_definition_at_a_record_time_is_named_by_the_class_of_its_source_then(
     then: dict[str, Any],
 ) -> None:
-    """At a record time the class is the source version's served then, and `imported`
-    for a source the guards withhold. Fails when the past read names no class."""
+    """At a record time the class is the copied class of the source version served then,
+    `""` for one written in Loom, and `imported` for a source the guards withhold. Fails
+    when the past read names no class."""
     then["rows"] = [_row(KEY, VALUE, NOW)]
     served: Decision[MemoryRow] = Decision("value", row=_head(KEY, VALUE, source_class="imported"))
     then["answer"] = lambda _key: past_time.KeyAnswer(served)
@@ -468,7 +491,7 @@ async def test_a_definition_at_a_record_time_is_named_by_the_class_of_its_source
     native: Decision[MemoryRow] = Decision("value", row=_head(KEY, VALUE, source_class="asserted"))
     then["answer"] = lambda _key: past_time.KeyAnswer(native)
     (entry,) = (await _list_then()).definitions
-    assert entry.source_class == "asserted"
+    assert entry.source_class == ""
     then["answer"] = lambda _key: past_time.KeyAnswer(native, refused=True)
     (entry,) = (await _list_then()).definitions
     assert (entry.lapse_reason, entry.source_class) == ("gone", "imported")
