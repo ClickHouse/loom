@@ -1264,8 +1264,8 @@ working memory, profile, pins or a guide change.
   quarter of the deadline, and for no more than half of the time the sections have left when its home answer is built; a
   namespace with no answer by then is left out and `degraded` names it. The checks a `knowledge` or `memory_stack`
   section runs after the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the
-  deadline; without one the pack waits for every section. With or without a deadline, a pack waits for `mentor` and
-  `namespace_health` only until its other sections finish, if it runs any (below).
+  deadline; without one the pack waits for every section, except that, with or without a deadline, it waits for `mentor`
+  and `namespace_health` only until its other sections finish, if it runs any (below).
 - `vocabulary` holds the namespace's [team vocabulary](./team-vocabulary.md#delivery): at startup an index of the
   terms agents are told, at most 100 tokens; in the other modes the lines of up to five terms `query` names, within
   `vocabulary_section_tokens` (250) or the caller's `section_token_budgets["vocabulary"]`, never under 80. It is
@@ -1275,16 +1275,16 @@ working memory, profile, pins or a guide change.
   search.
 - `coverage` lists one leg per section the request asked for (`only_sections`, and `include_knowledge`,
   `include_conversations` or `include_runs` for the sections served under one), in pack order, except `skills`,
-  `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or session, which does
-  not run them, and `vocabulary`, which has none. A leg is `searched`; `partial` with `sources_unread` for knowledge when its sources' states could
-  not be read; `cut_off` with `deadline` for a section the deadline left out, or with `not_ready` for `mentor` or
-  `namespace_health` when the other sections finished before its read did; `unavailable` with the error code for
-  one that failed; or `skipped`, with `filtered_out` for one `reviewed_only` leaves out, with `identity` for
-  `conversations` and `runs` under a narrowed request, which runs neither, and with `no_query` for a section
-  without the words it searches by: `memories` outside a startup pack and `knowledge` without a query,
-  `procedures` without a situation or a query, `conversations` without a query word long enough to index. It
-  lists the sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search`
-  does, in the summary view.
+  `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or session, which does not
+  run them, and `vocabulary`, which has none. A leg is `searched`; `partial` with `sources_unread` for knowledge when
+  its sources' states could not be read; `cut_off` with `deadline` for a section the deadline left out, or with
+  `not_ready` for `mentor` or `namespace_health` when the other sections finished before its read did; `unavailable`
+  with the error code for one that failed; or `skipped`, with `filtered_out` for one `reviewed_only` leaves out, with
+  `identity` for `conversations` and `runs` under a narrowed request, which runs neither, and with `no_query` for a
+  section without the words it searches by: `memories` outside a startup pack and `knowledge` without a query,
+  `procedures` without a situation or a query, `conversations` without a query word long enough to index. It lists the
+  sources of the namespaces the knowledge section searched and the copies it withheld, as `loom_search` does, in the
+  summary view.
 - `mentor` and `namespace_health` render only when they have something to say (`LOOM_MENTOR_TTL_SECONDS=0` /
   `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off). Each server process reads the advice when a pack finds no fresh
   answer and caches it for the packs that share it (the health per namespace, the mentor's profile per agent, window,
