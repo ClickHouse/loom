@@ -62,6 +62,7 @@ from server.core.read_envelope import (
 )
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
+from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.live.api.models import (
     PAGE_LIMIT_DEFAULT,
     LiveCallEstimate,
@@ -785,10 +786,15 @@ def _handle_ttl_s(requested: int | None, applied: list[Applied]) -> float:
 
 
 def _envelope_chars(
-    request_id: str, ids: Sequence[str], calls: Sequence[LiveCallIn], applied: list[Applied]
+    request_id: str,
+    ids: Sequence[str],
+    calls: Sequence[LiveCallIn],
+    applied: list[Applied],
+    budget: ReplyBudget,
 ) -> int:
     """The reply with every call as its `not_found` answer and no rows, measured as the
-    reply budget measures it: what routed calls share is what this leaves."""
+    reply is fitted (`_measure`), with the room a page keeps (`_margin`): what routed
+    calls share is what this leaves of the budget."""
     empty = [not_found(ids[i], c.address) for i, c in enumerate(calls)]
     out = LiveQueryOutput(
         request_id=request_id,
@@ -797,7 +803,7 @@ def _envelope_chars(
         coverage=_coverage(empty),
         truncated=True,
     )
-    return units.reply_chars(out.model_dump(mode="json"))
+    return _measure(out, budget) + _margin(budget)
 
 
 async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
@@ -838,7 +844,7 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         share = (
             None
             if chars is None or not routed
-            else max(0, chars - _envelope_chars(request_id, ids, requested, applied))
+            else max(0, chars - _envelope_chars(request_id, ids, requested, applied, budget))
             // len(requested)
         )
         # The first error cancels the legs and the other routers, and escapes once they
@@ -1215,7 +1221,7 @@ async def _plan(
     bound_by = budget.bound_by or "call"
     skeleton = _measure(
         _fill(out, done, reason, placeholder=store is not None), budget, noted=fenced
-    )
+    ) + _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
         first = d.prefix[1] if len(d.prefix) > 1 else 0
@@ -1234,7 +1240,7 @@ async def _plan(
             d.inline = bisect.bisect_right(d.prefix, share) - 1
     await _store_cuts(done, store)
     fitted = _fill(out, done, reason)
-    over = _measure(fitted, budget) - budget.chars
+    over = _measure(fitted, budget) + _margin(budget) - budget.chars
     for _ in range(_TRIMS):
         if over <= 0:
             return fitted
@@ -1242,7 +1248,7 @@ async def _plan(
             return fitted  # only routed calls or refusals hold what is over
         await _store_cuts(done, store)
         fitted = _fill(out, done, reason)
-        over = _measure(fitted, budget) - budget.chars
+        over = _measure(fitted, budget) + _margin(budget) - budget.chars
     if over > 0:
         for d in done:
             d.inline = 0
@@ -1265,24 +1271,43 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
 
 
 def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
-    """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's, with
-    what the transport adds after the handler: the clamp of the call's `reply_chars` in
-    `applied` and the request's `degraded` notes. When the transport fences copied text
-    (`ReplyBudget.fences_copied_text`, MCP), the reply is measured fenced, as a page of a
-    search cut's live hits is sent (`prompt_fence.fence_untrusted`), with the line before
-    the text block that says what the markers mean; with `noted`, that line is counted
-    though `out` holds no fenced text, as for the skeleton of a reply whose rows are."""
+    """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's: as
+    dumped, which MCP's sent form only shortens, with what the transport adds after the
+    handler. Over MCP that is what `ReplyBudget.sent_adds` writes from the request, each
+    cut call's `next` as the listing names it (through `loom_op` 34 characters longer
+    than its dump), the audience echoed, the keys the op does not read and the request's
+    notes and `degraded` notes among it, and the coverage sentence on its own line
+    before the JSON (`ReplyBudget.writes_coverage_line`); over HTTP, the `degraded`
+    notes. Then the clamp of the call's `reply_chars` in `applied`. When the transport
+    fences copied text (`ReplyBudget.fences_copied_text`, MCP), the reply is measured
+    fenced, as a page of a search cut's live hits is sent (`prompt_fence.fence_untrusted`),
+    with the line before the text block that says what the markers mean; with `noted`,
+    that line is counted though `out` holds no fenced text, as for the skeleton of a reply
+    whose rows are. The mentor's hint follows from the answer: the room `_margin` keeps
+    holds it."""
     payload = out.model_dump(mode="json")
+    if budget.sent_adds is not None:
+        payload = budget.sent_adds(payload)
+    elif notes := degradations.current():
+        payload["degraded"] = notes
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
-    if notes := degradations.current():
-        payload["degraded"] = notes
-    note = 0
+    lead = 0
     if budget.fences_copied_text:
         nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
         payload, count = prompt_fence.fence_untrusted(payload, nonce)
-        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count or noted else 0
-    return units.reply_chars(payload) + note
+        lead = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count or noted else 0
+    coverage = out.coverage
+    if budget.writes_coverage_line and coverage is not None and coverage.summary:
+        lead += len(coverage.summary) + 1
+    return units.reply_chars(payload) + lead
+
+
+def _margin(budget: ReplyBudget) -> int:
+    """The room a reply keeps beyond its measure (`fetch_page.PAGE_MARGIN_CHARS`): over
+    MCP, for the mentor's hint and a note taken after the reply is planned; none over
+    HTTP, which adds no hint."""
+    return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
 
 
 def _add_fences(done: Sequence[_Done], chars: int) -> bool:
