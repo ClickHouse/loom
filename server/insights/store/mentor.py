@@ -273,21 +273,27 @@ class ProfileReads:
 
     async def late_duplicates(self) -> int:
         """The agent's writes in the window answered `pending` whose rows their check then
-        marked a duplicate, matched by session and key. A key a write answered `duplicate`
-        on the request is left to the ledger's `duplicate_of` count."""
+        marked a duplicate, matched by session and key, of the rows the caller may read. A
+        key a write answered `duplicate` on the request is left to the ledger's
+        `duplicate_of` count."""
+        # The rows take the whole condition after FINAL; the ledger beside them holds no
+        # label column, so its calls take the names alone.
+        names, key = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
+        sets = (
+            f"FROM {MASKED_EVENTS} WHERE org = {{org:String}} AND {key} "
+            f"AND agent = {{agent:String}} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL} "
+            "AND operation = 'memory.set'"
+        )
         r = await self._one(
             f"""
             SELECT count() AS late_dup_sets
             FROM loom.memory FINAL
-            WHERE {_SCOPE} AND agent = {{agent:String}} AND status = 'duplicate'
-              AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
+              AND status = 'duplicate' AND tombstoned_at IS NULL
               AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
-              AND (session_id, memory_key) IN (SELECT session_id, memory_key {_LEDGER_AGENT}
-                                               AND operation = 'memory.set'
+              AND (session_id, memory_key) IN (SELECT session_id, memory_key {sets}
                                                AND args['out_conflict_verdict'] = 'pending')
-              AND memory_key NOT IN (SELECT memory_key {_LEDGER_AGENT}
-                                     AND operation = 'memory.set'
-                                     AND args['out_duplicate_of'] != '')
+              AND memory_key NOT IN (SELECT memory_key {sets} AND args['out_duplicate_of'] != '')
             """
         )
         return int(r.get("late_dup_sets") or 0)
