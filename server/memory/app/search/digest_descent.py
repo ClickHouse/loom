@@ -15,6 +15,7 @@ from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _digest_descent_where, digest_descent_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
 from server.observability import degradations
@@ -142,6 +143,8 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                     created_at=str(row.get("created_at") or ""),
                     source="fact",
                     source_resource_id=str(row.get("source_resource_id") or ""),
+                    source_class=fenced_class(str(row.get("source_class") or "")),
+                    verified=bool(int(row.get("verified") or 0)),
                     namespace=ns,
                     session_id=sid,
                     score_components={

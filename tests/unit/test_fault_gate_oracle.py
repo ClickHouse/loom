@@ -1,9 +1,13 @@
 """The fault gate's oracle on synthetic ledgers and store snapshots: one case per violation,
-each failing with the request named, and the clean shapes that must pass."""
+each failing with the request named, and the clean shapes that must pass. Under
+ClickHouse-only the oracle judges one store: every read as under the Postgres authority, and
+in place of the two stores' reconciliation, the replicas against each other."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -22,6 +26,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     VectorRow,
     Write,
     judge,
+    settle,
 )
 
 A = "fg-a"
@@ -59,6 +64,7 @@ class World:
     docs: dict[tuple[str, str, str], ReadBack] = field(default_factory=dict)
     snapshot: Snapshot = field(default_factory=Snapshot)
     released: list[Released] = field(default_factory=list)
+    two_stores: bool = True
 
     def stored(self, w: Write, **kw: object) -> None:
         """`w` read back as written, and held by both stores."""
@@ -89,6 +95,7 @@ class World:
             self.snapshot,
             set(),
             self.released,
+            two_stores=self.two_stores,
         )
 
 
@@ -585,3 +592,153 @@ def test_a_stale_terms_fenced_write_that_lands_fails() -> None:
     _passes(world)
     world.released.append(Released(fenced, "UPDATE 2"))
     _fails(world, "F6", "UPDATE loom.erasure_ledger")
+
+
+def _clickhouse_only() -> World:
+    """A ClickHouse-only world: two replicas holding the same rows, no Postgres heads."""
+    world = _world()
+    world.two_stores = False
+    world.snapshot.pg_heads.clear()
+    return world
+
+
+def test_one_store_has_no_reconciliation() -> None:
+    """Under ClickHouse-only the replicas hold heads Postgres never had: no Postgres R."""
+    world = _clickhouse_only()
+    _passes(world)
+    world.two_stores = True
+    _fails(world, "R", "k-1")
+
+
+def test_clickhouse_only_reads_see_every_write_acknowledged_before_them() -> None:
+    """Every server reads replica 1, so a read gets no replication window."""
+    world = _clickhouse_only()
+    older = Hit(A, NS, "k-1", 50, ("fg:fg-a:1",))
+    world.reads.append(Read(70, "memory.get", A, 10.2, 10.4, hits=(older,), asked=_ident("k-1")))
+    _fails(world, "I1", "request 70")
+    world.reads[-1] = replace(world.reads[-1], sent=10.05)
+    _passes(world)
+
+
+def test_clickhouse_only_reads_an_open_deletes_tombstone_on_replica_1() -> None:
+    """With no Postgres head, replica 1's head gives the tombstone's version: every write
+    lands there. Replica 2, still at the last write, fails R alone."""
+    world = _clickhouse_only()
+    last = _set(3, "k-3", at=50.0, version=50_050_000_000)
+    timed_out = _set(
+        4, "k-3", at=5.0, answered=65.0, op="memory.delete", sentinel="", status=0, version=0
+    )
+    world.writes += [last, timed_out]
+    world.stored(last)
+    world.snapshot.pg_heads.clear()
+    world.readback[_ident("k-3")] = ReadBack(False)
+    heads = world.snapshot.ch_heads
+    heads[0][_ident("k-3")] = ("m-3", 60_000_000_000, True)
+    report = world.judge()
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-3")))]
+    heads[0][_ident("k-3")] = heads[1][_ident("k-3")]
+    _fails(world, "I1", "request 3")
+
+
+@pytest.mark.parametrize("held", ["missing", "older"])
+def test_a_head_replica_2_lacks_or_holds_at_another_version_fails(held: str) -> None:
+    """A write lost or diverged on the replica no server reads fails R alone: I1 reads
+    replica 1."""
+    world = _clickhouse_only()
+    if held == "missing":
+        del world.snapshot.ch_heads[1][_ident("k-1")]
+    else:
+        world.snapshot.ch_heads[1][_ident("k-1")] = ("m-1", 50, False)
+    report = world.judge()
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-1")))]
+    assert "on replica 2" in report.violations[0].detail
+
+
+def test_a_search_document_or_document_replica_2_lacks_fails() -> None:
+    world = _clickhouse_only()
+    del world.snapshot.ch_embeddings[1][_ident("k-2")]
+    _fails(world, "R", "k-2")
+    world = _clickhouse_only()
+    doc = _set(3, "doc-1", op="knowledge.upsert", version=5, memory_id="")
+    world.writes.append(doc)
+    world.docs[(A, NS, "doc-1")] = ReadBack(True, 5, "", "", (doc.sentinel,))
+    world.snapshot.ch_docs[0][(A, NS, "doc-1")] = 5
+    _fails(world, "R", "doc-1")
+    world.snapshot.ch_docs[1][(A, NS, "doc-1")] = 5
+    _passes(world)
+
+
+def _stub_then_fill(world: World) -> list[Snapshot]:
+    """The reads `settle` takes of `world`'s replicas, k-1's search document written twice
+    while the gate reads: its stub lands between replica 1's read and replica 2's, its fill
+    between them in the next read. Replica 2 lost k-2's head; from the second read on, both
+    hold k-1's head at a later version."""
+    fill, lost = _ident("k-1"), _ident("k-2")
+    del world.snapshot.ch_heads[1][lost]
+    reads: list[Snapshot] = []
+    stages: list[tuple[tuple[int, int] | None, tuple[int, int]]] = [
+        (None, (100, 0)),
+        ((100, 0), (100, 1024)),
+        ((100, 1024), (100, 1024)),
+    ]
+    for n, docs in enumerate(stages):
+        snap = deepcopy(world.snapshot)
+        for rows, doc in zip(snap.ch_embeddings, docs, strict=True):
+            if doc is None:
+                del rows[fill]
+            else:
+                rows[fill] = doc
+        if n:
+            for heads in snap.ch_heads:
+                heads[fill] = ("m-1", 900, False)
+        reads.append(snap)
+    return reads
+
+
+def _reader(reads: list[Snapshot]) -> tuple[Callable[[Snapshot], None], list[Snapshot]]:
+    """A `read` for `settle` that serves `reads` in turn, and the list of those it served."""
+    served: list[Snapshot] = []
+
+    def read(snap: Snapshot) -> None:
+        later = reads[len(served)]
+        snap.ch_heads[:] = deepcopy(later.ch_heads)
+        snap.ch_embeddings[:] = deepcopy(later.ch_embeddings)
+        snap.ch_docs[:] = deepcopy(later.ch_docs)
+        served.append(later)
+
+    return read, served
+
+
+def test_a_key_written_during_two_reads_in_a_row_settles_and_a_lost_head_does_not() -> None:
+    """Workers still run while the gate reads, so a key's search document can differ
+    between the replicas in two reads in a row. The third read settles it; a head replica
+    2 lost differs in every read, and a key both held alike keeps its first read."""
+    world = _clickhouse_only()
+    read, served = _reader(_stub_then_fill(world))
+    settle(world.snapshot, read)
+    assert len(served) == 3
+    report = world.judge()
+    assert [(v.invariant, v.ref) for v in report.violations] == [("R", "/".join(_ident("k-2")))]
+    assert world.snapshot.ch_heads[1][_ident("k-1")] == ("m-1", 100, False)
+    assert world.snapshot.ch_embeddings[0][_ident("k-1")] == (100, 1024)
+    # Two reads leave the second write between the replicas' reads.
+    world = _clickhouse_only()
+    read, _ = _reader(_stub_then_fill(world))
+    settle(world.snapshot, read, passes=2)
+    _fails(world, "R", "/".join(_ident("k-1")))
+
+
+def test_replicas_that_agree_are_read_once() -> None:
+    world = _clickhouse_only()
+    read, served = _reader([deepcopy(world.snapshot)] * 3)
+    settle(world.snapshot, read)
+    assert len(served) == 1
+    _passes(world)
+
+
+def test_rows_the_workload_did_not_write_are_not_compared() -> None:
+    """R compares the keys and documents the workload wrote alone."""
+    world = _clickhouse_only()
+    world.snapshot.ch_heads[0][_ident("extracted")] = ("m-9", 900, False)
+    world.snapshot.ch_docs[0][(A, NS, "summary")] = 2
+    _passes(world)

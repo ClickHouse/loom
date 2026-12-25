@@ -4006,10 +4006,13 @@ function HiddenForCode({
 
 /** The code the memory is linked to, each with whether that code still matches it. */
 function CodeLinks({ links }: { links: CodeLink[] }) {
+  const titleId = useId();
   if (links.length === 0) return null;
   return (
-    <section className="rounded-xl border border-border bg-surface px-4 py-3">
-      <div className="text-xs font-medium text-text-muted mb-2">Linked code</div>
+    <section aria-labelledby={titleId} className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div id={titleId} className="text-xs font-medium text-text-muted mb-2">
+        Linked code
+      </div>
       <ul className="space-y-1.5">
         {links.map((l) => {
           const state = CODE_STATE[l.state] ?? CODE_STATE.fresh;

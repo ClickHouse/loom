@@ -1226,15 +1226,20 @@ names; a replica at migration 394 and below 408 stores a working-memory block un
 `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until every live
 replica runs migration 408, the first that labels each of these writes, and `enforced`
 after. A bot whose labelled writes must wait builds its client with
-`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
-working-memory writes until it reads `enforced`; every other write of content, such as
-`knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
+`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes and the bulk writes (`memory.bulk_set`, `memory.import`,
+`knowledge.bulk_add`) until it reads `enforced`; every other write of content, such as
+`knowledge.add`, is stored unlabelled whatever the option
 ([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
 migration 394 and below 408 answers `enforced` once every live replica runs 394, and the
 client keeps that answer: during an upgrade from such a release, finish the upgrade
 before relying on the option for working-memory writes, or send a label field, which
 such a replica names in `ignored_args`, so the client raises its not-applied error with
-the block stored. Do not roll back below migration 408 once a working-memory block is
+the block stored. A replica of a release that computes no label for a bulk write's
+entries also answers `enforced`: during an upgrade from such a release, finish the
+upgrade before relying on the option for bulk writes, or send a label field on each
+entry, which such a replica answers no `labels_applied` for, so the client raises its
+not-applied error with the entries stored. Do not roll back below migration 408 once a working-memory block is
 stored in a shadow: a build below it keeps only its own text when it appends to that
 block, so the block's earlier text is lost
 ([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
@@ -2632,6 +2637,25 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
    on the same stores.
 
+   Under the Postgres authority the step `texts_copied:knowledge_published` ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 816) reads every document
+   head in key order, keeps the text of each committed within the restore horizon as a
+   published copy and stores every head without its text. It rewrites every head and writes
+   a copy for each one within the horizon, so its time and write volume grow with all the
+   heads, not only the horizon's. This query on Postgres sizes it before the stop
+   (`49 hours` is the horizon at the default daily backup interval: twice
+   `LOOM_CH_BACKUP_INTERVAL_MINUTES` plus an hour):
+
+   ```sql
+   SELECT count(*) AS heads,
+          count(*) FILTER (WHERE committed_at > now() - interval '49 hours') AS copied,
+          pg_size_pretty(sum(pg_column_size(row))) AS stored
+   FROM loom.knowledge_heads
+   ```
+
+   The boot's seal walk and its `VACUUM FULL` run after the step, rewrite the table once
+   more and return the space the heads' text held.
+
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
    fetch tokens, which only step 5's ClickHouse backup holds afterwards.
@@ -3242,7 +3266,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 816). A namespace erasure the previous build runs leaves the
+(rule 819). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

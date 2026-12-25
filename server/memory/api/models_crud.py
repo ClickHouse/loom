@@ -45,12 +45,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
@@ -378,7 +373,8 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores no class or an unknown one
+    # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -810,16 +806,7 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this write was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
-            "Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
     # Not on the wire: the row's `source_trace` when the server writes one of the
     # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
     # move marker, as memory.move does. The field's validator runs for a model the server
@@ -843,6 +830,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
+    # an entry of a bulk write that reinforces nothing (memory.import) written alone.
+    _reinforce: bool = PrivateAttr(default=True)
+    # Not on the wire: the op its audit row names; a bulk write's entry written alone for
+    # its label is audited as the bulk op.
+    _audited_as: str = PrivateAttr(default="memory.set")
 
     @field_validator("expire_reason")
     @classmethod
@@ -984,6 +977,10 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # Not on the wire: the label the write stored, or would store: its own with the
     # replaced version's added (`labels.stored_label`), which the answer names.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: the detail of the refusal the write raises where its dry run answers
+    # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
+    # protected memory); None for any other answer.
+    _refusal: dict[str, Any] | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):
@@ -1555,7 +1552,8 @@ class _MemoryListEntry(
     # (`valid_to`), only on an entry of a list at another time; how its content came to
     # be held (`source_class`, `server.core.ifc`) there, and on an entry of today's list
     # when the row was copied from outside Loom (`imported`, `external`), by which the
-    # prompt fence tells its text.
+    # prompt fence tells its text. A row that stores no class, or one this build does not
+    # know, names `imported` (`provenance.fenced_class`).
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1776,7 +1774,8 @@ class MemoryGetByIdOutput(
     # Who wrote the live version and how it entered memory.
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores no class or an unknown one
+    # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
     # Lock in force and expiry post-action.
     lock_mode: str = ""

@@ -25,7 +25,9 @@ from typing import Any
 from server.core import pg
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row, record_row_key
+from server.memory.domain.trust import attests
 from server.memory.store import pg_memory
 from server.memory.store.dedup import CanonicalRow, DuplicateStatus
 from server.observability import degradations
@@ -58,8 +60,9 @@ def _excerpt_of(value: Any, memory_key: str) -> str:
 
 
 def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
-    """The canonical in the duplicate's slot: its key, text and lifecycle
-    fields, the duplicate's scores (the slot is the duplicate's), and
+    """The canonical in the duplicate's slot: its key, text, lifecycle fields, class
+    (`imported` for none or an unknown one, `provenance.fenced_class`) and whether an
+    attestation binds its text, the duplicate's scores (the slot is the duplicate's), and
     `resolved_from` naming the row it answers for."""
     key = row.memory_key
     valid_at = row.valid_at
@@ -72,9 +75,9 @@ def _substitute(h: Any, row: CanonicalRow, ns: str) -> Any:
         "created_at": row.created_at,
         "valid_at": "" if valid_at.startswith("1970-01-01") else valid_at,
         "session_id": row.session_id,
-        "source_class": row.source_class,
+        "source_class": fenced_class(row.source_class),
         "entities": [],
-        "verified": False,
+        "verified": attests(row.verified_by, row.verified_sha256, row.content_sha256),
         "namespace": getattr(h, "namespace", "") or "",
         "resolved_from": str(h.memory_key),
     }

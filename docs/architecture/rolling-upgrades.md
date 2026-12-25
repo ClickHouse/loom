@@ -6808,9 +6808,12 @@ in ClickHouse as before.
      too, `table_copied:person_aliases`, which copies every person's email alias, removed
      ones too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
      document catalog's and upload records' copies (rule 417),
-     `queue_carried:memory_projection_failures`, which copies the active and abandoned
-     projection failures (rule 423), `queue_carried:memory_webhook_outbox`, which copies the
-     webhook events of the last 3 days not yet delivered (rule 432),
+     `texts_copied:knowledge_published`, which keeps the text of each document head
+     committed within the restore horizon as its published copy and stores every head
+     without its text (rule 816), `queue_carried:memory_projection_failures`, which copies
+     the active and abandoned projection failures (rule 423),
+     `queue_carried:memory_webhook_outbox`, which copies the webhook events of the last 3
+     days not yet delivered (rule 432),
      `queue_carried:code_coverage_watches`, which copies the live undelivered coverage
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
@@ -18828,6 +18831,11 @@ in ClickHouse as before.
      no query and its `memory_stack` section) add the other claims the guidance
      carries, each at its version, beside the revision the listing read of each row;
      N-1's name the served rows alone, as its answers carry no other claim.
+     The text those reads print (the `rendered` block of `memory.for_file`, the
+     `memory_stack` section of `context.pack` and the `memories` section of a pack with
+     no query) says a disputed definition's lead, other claims and closing note on N
+     and the definition alone on N-1, each for the read it serves, as the text is
+     derived on each read and parked nowhere.
      Nothing runs after the rollout, and a rollback needs no step.
      `tests/unit/test_dispute_mark.py`, `tests/unit/test_memory_for_file.py`,
      `tests/unit/test_memory_stack.py`, `tests/unit/test_context_pack_startup.py` and
@@ -19638,7 +19646,91 @@ in ClickHouse as before.
      checks that an N-1 that refuses a switch asks no retry and that N reads the field
      (`tracker_store_switch_across`).
 
-816. **A recheck time on a memory** (migration `409_memory_recheck.sql`: `recheck_at` and
+816. **A document head holds no text, and a published document's text is kept for the
+     restore horizon** (Postgres migration `162_knowledge_published.sql`; the one-time step
+     `texts_copied:knowledge_published`; no wire change; Postgres authority only): N's
+     commit stores a head without its text, N's reads take a document's text from its
+     version's delivery or ClickHouse row (`document_text.text_at`), and N's settle of a
+     publication inserts the version's copy into `loom.knowledge_published`, whose
+     partition N's boot and `loom migrate` add before anything serves. N-1 reads a head's
+     text and writes heads that hold it, so N ships in the full-stop release (above) and
+     never serves beside N-1. `loom migrate` or N's first boot runs the step before it
+     serves: it keeps the text of each head committed within the restore horizon as its
+     copy, sealed, and stores every head without its text, so no read of N meets a head
+     holding text and a reconcile after a ClickHouse restore to a point within the
+     horizon still has each document's text. A rollback restores the backups of the
+     stop's step 5, taken before the step. ClickHouse-only mode is unchanged.
+     `tests/unit/test_knowledge_head_text.py`, `tests/unit/test_knowledge_pg_commit.py`
+     and `tests/unit/test_restore_reconcile.py` check N's side, and
+     `tests/integration/test_knowledge_heads_no_text.py` the step and the reads on a
+     Postgres; the mixed-version gate does not check this rule.
+
+817. **A memory read names `imported` for a row that names no class** (no migration; no
+     wire field added or removed). On `memory.get`, `memory.bulk_get`, `memory.get_by_id`,
+     `memory.list`, `memory.for_file`, `memory.provenance` and `memory.search`, N names
+     the class a row stores, and `imported` for one that stores none, written before rows
+     stored one, or a class N does not know (`provenance.fenced_class`); N-1 names the
+     stored value, `""` for none. So over MCP N fences such a row's value, excerpt, trace
+     and other text, and the line `memory.for_file`'s block prints for it, and N-1 serves
+     them unfenced. N's anchor pool, key-match arm and digest descent select each row's
+     class and attestation (`verified`) and name them on their hits, its `anchor_first`
+     and `recent_first` rows name their row's class and attestation (`trust.attests`), and
+     a set chunk N makes the hit of its row names that row's class and attestation, read
+     with the row; N-1 names no class and no attestation on them, so it serves a copied
+     row they reach unfenced. A canonical N seats in a hidden duplicate's slot names its
+     class as those reads do and whether an attestation binds its text, read with the
+     canonical; N-1 names its stored class and no attestation. Under shared scope N does
+     not read the promoted row a set chunk becomes the hit of, so it names `imported` and
+     no attestation on that hit. N names on a governed definition its source's copied
+     class, `imported` when its source was not read and `""` for Loom's own text, and
+     whether an attestation binds its source's text, and `imported` on a shared copy a
+     search at another time serves, whose history keeps no class; N-1 names `""` on both.
+     `memory.ask` holds an unattested `external` row out of the hits of the question's own
+     search (`memory_ask_exclude_unverified_external`, on by default): on N that covers
+     such a row only that search's legs, the tiers, a set chunk or a governed definition
+     found, which N-1, naming no class there, used, and N keeps an attested one, a seated
+     canonical too, which N-1 held. A review record of a decision version that names no
+     class names `imported` on N and `""` on N-1. A `memory.search` page N-1 parked and N
+     continues serves its hits with the class N-1 stored in the page, but for a governed
+     hit, whose class N reads again with its text. The dashboard's pin and its edit of a
+     definition's scope send back the class they read, and a bundle `loom export` writes
+     declares it, so a version written from such a row read on N, or imported from a
+     bundle exported on N, stores `imported`, where from N-1 the write stores the class it
+     derives, `asserted` for a direct write. Nothing else is stored in another form, so a
+     rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_term_leg.py`, `tests/unit/test_set_chunk_rows_sql.py`,
+     `tests/unit/test_duplicates_not_served.py`,
+     `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
+     `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
+     does not check this rule.
+818. **Entity types take a parent type** (`409_ontology_types.sql`: `parent_type` and
+     `source` on `loom.namespace_ontology`, both `DEFAULT ''`). N-1 writes every column it
+     knows, so its register over a row resets both to `''`. N stores a non-empty
+     `parent_type` only once `machines.fleet_at` says every live process runs the
+     migration (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until
+     then); `parent_type: ""` and every other write are not gated, since N-1 stores the
+     same row. No build writes `source` yet: N keeps the stored value. While both serve:
+     - N-1 ignores a register's `parent_type` and names it in `ignored_args`; the SDKs
+       raise `NotAppliedError`, the term dialog says the rest was saved, and
+       `loom ontology` says the server stored the call without it.
+     - N-1's closed `namespace.try_ontology` model refuses `entry.parent_type` (422); the
+       term dialog and `loom ontology set` ask again without it and say the line leaves
+       the parent type out.
+     - N's `parent_type` on each listed entity type, its `parent_type_chain_broken`
+       warning and the `ontology_warnings` check of `namespace.validate` are absent from
+       N-1's answers, which the dashboard and the SDKs read at their defaults.
+     - N's delivered lines name an entity type's parent type while the type tree links
+       it, so not one N-1 retired, and a relation's inverse; a relation that follows the
+       seed is shown and matched with the seed's aliases, and
+       N's full startup index drops notes before names; N-1's lines, matches and index
+       read as before, so a session started on one build and served by the other sees
+       both forms.
+       A rollback to N-1 keeps the stored parent types, which N-1 neither reads nor serves,
+       until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
+       checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
+       checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
+
+819. **A recheck time on a memory** (migration `410_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -19734,7 +19826,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 816);
+  recheck columns (rule 819);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

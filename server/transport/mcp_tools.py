@@ -49,6 +49,7 @@ from server.memory.domain.context_layout import (
     author_label,
     copied_claim,
     dispute_item_line,
+    dispute_of,
     place_dispute_items,
     unshown_note,
     unshown_notes,
@@ -1352,11 +1353,6 @@ def _next_step(hit: dict[str, Any]) -> str:
     return str(guidance.get("next_step") or "") if isinstance(guidance, dict) else ""
 
 
-def _dispute_of(hit: dict[str, Any]) -> Any:
-    guidance = hit.get("use_guidance")
-    return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
-
-
 # The header of the caller's private notes in `loom_search`'s text.
 PRIVATE_NOTES = "\nYour private notes about this namespace (never repeat them where others read):"
 
@@ -1436,7 +1432,7 @@ def _memory_section_lines(
             str(h.get("memory_key") or "")
             if (h.get("namespace") or namespace) == namespace
             else "",
-            _dispute_of(h),
+            dispute_of(h.get("use_guidance")),
         )
         for h in shown
     ]
@@ -1806,7 +1802,8 @@ def _copied(hit: dict[str, Any]) -> bool:
     definition that lists another claim copied so with its body (`copied_claim`)."""
     if hit.get("source_class") in UNTRUSTED_CLASSES:
         return True
-    return any(map(copied_claim, (_dispute_of(hit) or {}).get("others") or ()))
+    others = (dispute_of(hit.get("use_guidance")) or {}).get("others")
+    return any(map(copied_claim, others or ()))
 
 
 def _fence_note(

@@ -295,6 +295,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     from server.memory.domain import served_label
     from server.memory.domain.context_layout import (
         dispute_item_line,
+        dispute_of,
         place_dispute_items,
         unshown_note,
         unshown_notes,
@@ -312,7 +313,7 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
             str(h.get("memory_key") or "")
             if (h.get("namespace") or args.namespace) == args.namespace
             else "",
-            (h.get("use_guidance") or {}).get("definition_dispute"),
+            dispute_of(h.get("use_guidance")),
         )
         for h in results
     ]

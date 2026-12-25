@@ -2219,12 +2219,14 @@ async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vocabulary cache's reads: whether a namespace may hold a deliverable entry, the
-    deliverable entries a build compiles, and the state of each of their code refs."""
+    deliverable entries a build compiles, the state of each of their code refs, and the
+    accepted entity types the type tree of their parent types is built from."""
     from server.identity.store import ontology, ontology_refs
 
     await ontology.any_vocabulary(ORG, NS, ch=ch)
     await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
     await ontology_refs.delivery_states(ORG, NS, ch=ch)
+    await ontology.read_type_parents(ORG, NS, ch=ch)
 
 
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -44,6 +44,7 @@ from server.memory.domain.definition_check import (
 )
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX, written_names
 from server.memory.domain.provenance import fenced_class
+from server.memory.domain.trust import attests
 from server.memory.store import past_time as past_time_store
 from server.memory.store import shared as shared_repo
 from server.memory.store.rows import MemoryRow
@@ -207,6 +208,7 @@ async def source_reasons(
     max_value_chars: int | None = None,
     reviewed: dict[str, bool] | None = None,
     classes: dict[str, str] | None = None,
+    attested: set[str] | None = None,
 ) -> dict[str, LapseReason | None]:
     """Why each of `definitions` (copies `copy_lapse` passed) is not governed given its
     source, read from the memory authority, or None when it is governed. `strong` reads
@@ -215,7 +217,9 @@ async def source_reasons(
     given, gains for each definition key whether the source head read here is one a
     search that keeps reviewed rows only serves (`copy_rules.served_reviewed`). `classes`,
     when given, gains the copied class (`ifc.copied_class`, "" for Loom's own text) of
-    each source head read here that holds the text its copy holds."""
+    each source head read here that holds the text its copy holds. `attested`, when given,
+    gains the key of each definition whose source holds its copy's text under an
+    attestation that binds that text (`trust.attests`)."""
     heads = await memory_repo.get_many_by_keys(
         memory_repo.Identity(org=org, namespace=namespace, agent="-"),
         [d.memory_key for d in definitions],
@@ -235,6 +239,9 @@ async def source_reasons(
         reason = source_lapse(d, source, now=now)
         if classes is not None and head is not None and source is not None:
             _name_class(classes, d, source, reason, head.source_class)
+        if attested is not None and reason is None and head is not None:
+            if attests(head.verified_by, head.verified_sha256, head.content_sha256):
+                attested.add(d.memory_key)
         if reason is None and head is not None:  # a governed copy has a head
             # The value itself is graded, whatever its label: an import or a restore
             # leaves the label empty.

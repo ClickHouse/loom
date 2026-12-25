@@ -128,6 +128,44 @@ of these reads:
 | `memory.stack`, and the `memory_stack` section of a `context.pack`                                 | Its pinned and recent entries. The stack lists the rows saved under the `agent`, `user_id` and `session_id` it is asked for, so it serves a definition saved for the whole namespace only when all three are `-`.                                  |
 | A `context.pack` with no query                                                                     | The rows its `memories` section lists.                                                                                                                                                                                                             |
 
+The text three of these reads print for an agent says a disputed definition's dispute as
+the `loom_search` text does
+([reading the memory section](../unified-search.md#reading-the-memory-section)): the
+`rendered` block of `memory.for_file`, the `memory_stack` section of a `context.pack` and
+the `memories` section of a pack with no query. A definition whose state is `suspected` or
+`confirmed` starts with the `DISPUTED with` lead when the other definition is a row of
+the same text or is printed after an earlier row of it; otherwise each definition in
+`others` follows it as `- [<other key> by=<writer>] <lead> <text>`, and the first such
+line ends with `(every claim: memory.definitions.disputes)`. A row is the other
+definition only when it is that definition's memory: a row saved for one agent, user or
+session under the same key takes no lead, and the other definition is still printed after
+the definition that lists it. `memory.for_file` prints that line indented under the
+definition's row, with the other definition's text on one line of at most 220
+characters, ending with `…` when it was cut, as a row's own text does.
+The two pack sections print it as an item of its own after the definition's item, with
+the text whole and its later lines indented under the item, as the later lines of every
+stored value are, so no line of a stored value can pass as another definition. The
+`memories` section labels the item with its citation,
+`- [memory:<namespace>/<other key> by=<writer>]`, as it does with a query. Such an item
+is no row of the section, whether or not the listing read the row it names: the
+section's citations name it as `memory:<namespace>/<other key>`, it adds no served row
+and no `use_guidance` entry, and the read's receipt names the other definition through
+the definition's guidance, as it does when the text prints none. The rows of the text are
+chosen first, as they are with no dispute, and the other definitions' lines are printed
+in the room those rows left of the text's budget (`token_budget`, or the section's
+budget). A line that does not fit is left out, and the definition it belongs to then
+ends with `(disputed: the definitions of this name may not all be shown in full)`, on
+its own line or on the last line printed for its other definitions, as a text does when
+the object reads `incomplete`. No row is cut or left out for a dispute: when the rows
+left less room than the lead and the note need, the text is longer than its budget by
+the rest. A pack cut to its own budget keeps no definition without the items printed
+after it for its other definitions: a cut that would fall between them falls before the
+definition, as it does for a decision and its check lines, unless the definition's own
+line starts with a lead. A definition that reads `none` or `unknown`, and one whose
+other definition stands beside it (`alternatives`, `allowed`), prints as it does with no
+object. `memory.stack` and the lessons of a code answer serve rows and no text, so they
+carry the dispute in `use_guidance` alone.
+
 A definition reads `unknown`, with no object, on every read:
 
 - when it is saved for one agent, user or session, or is a chunk of a row;

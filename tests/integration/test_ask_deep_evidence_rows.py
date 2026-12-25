@@ -50,6 +50,7 @@ async def _remember(
     fact: str = "",
     turn: str = "",
     key: str = KEY,
+    agent: str = "a",
 ) -> str:
     """One user's fact under `key`, linked to the turn it came from, then revised:
     the revision keeps the row's id, so the link still names it. Answers that id."""
@@ -57,7 +58,7 @@ async def _remember(
     from server.memory.app.evidence import EvidenceInput, link_belief_sources, write_evidence_rows
     from server.memory.app.write import handle_memory_set
 
-    who: dict[str, str] = {"org": org, "namespace": ns, "agent": "a", "user_id": user}
+    who: dict[str, str] = {"org": org, "namespace": ns, "agent": agent, "user_id": user}
     fact, turn = fact or FACTS[user], turn or TURNS[user]
     row = MemorySetInput(**who, memory_key=key, value=f"Not settled: {fact}")
     written = await handle_memory_set(row)

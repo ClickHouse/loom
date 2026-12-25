@@ -1968,6 +1968,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:identity_duplicates"
     );
     assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.bulk_set:labels_applied"
+    );
+    assert_eq!(
         encoded["stage_ms"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.bulk_set:stage_ms"
@@ -2064,6 +2069,11 @@ fn memory_append_batch() {
         encoded["identity_duplicates"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.append_batch:identity_duplicates"
+    );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.append_batch:labels_applied"
     );
     assert_eq!(
         encoded["stage_ms"],
@@ -4531,6 +4541,11 @@ fn memory_import() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.import:skipped_protected"
     );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.import:labels_applied"
+    );
 }
 #[test]
 fn memory_link() {
@@ -6173,6 +6188,11 @@ fn knowledge_bulk_add() {
         encoded["replaces_linked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.bulk_add:replaces_linked"
+    );
+    assert_eq!(
+        encoded["labels_applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:labels_applied"
     );
 }
 #[test]
@@ -10822,6 +10842,11 @@ fn conflicts_resolve() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["affected_versions"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "conflicts.resolve:affected_versions"
+    );
     assert_eq!(
         encoded["resolved_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

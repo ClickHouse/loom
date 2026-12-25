@@ -1535,6 +1535,28 @@ One that nothing keeps waits on its detach, which waits for every snapshot older
 the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
 `pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
 
+## LoomPublishedPartitionRefused
+
+No published document copies partition (`loom.knowledge_published`) has been added for at
+least 6 hours: the partitions run less than 42 of their 48 hours ahead, or no process has
+read them in the last 6 hours. The `knowledge_pg_retention_sweep` worker adds them at each
+pass, as the journal's worker does for the journal (LoomJournalPartitionRefused), so a
+caught-up table runs between 48 and 49 hours ahead.
+
+First step: the `knowledge_pg_retention_sweep` worker's status in
+`/v1/admin/workers.status`, then its `published copies partition ... lock refused` or
+`partitions not kept` warning, and what holds the lock as for LoomJournalPartitionRefused,
+on `loom.knowledge_published`.
+
+## LoomPublishedPartitionsShort
+
+The published document copies' partitions have run less than 24 hours ahead of the Postgres
+clock for 5 minutes. A document publication whose hour has no partition fails and leaves its
+delivery owed, so documents stop reaching ClickHouse.
+
+First step: the `knowledge_pg_retention_sweep` worker's status and passes in
+`/v1/admin/workers.status`, then LoomPublishedPartitionRefused.
+
 ## LoomTaskEventLateCommit
 
 Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
