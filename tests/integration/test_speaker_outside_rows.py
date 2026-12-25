@@ -45,17 +45,8 @@ from loom.erasure import speaker_request_from_preview
 from server.erasure.domain.scope_sentences import OUTSIDE_LINE
 from server.erasure.store import derived_rows
 from server.erasure.store.derived_rows import MemoryEdge
-from server.knowledge.app import discussion_writes
-from server.knowledge.domain.discussion import (
-    DiscussionItem,
-    ItemMeta,
-    Participant,
-    Turn,
-    TurnMap,
-)
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
-from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage, _speakers
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
@@ -161,40 +152,24 @@ def _seed(org: str, meeting_in: list[str], decisions_in: list[str]) -> tuple[str
 
 def _seed_issue(org: str, namespaces: list[str], decisions_in: list[str]) -> dict[str, str]:
     """A tracker source reading issues alone, whose authors it keys by user id, in each
-    namespace of `namespaces`; an issue of the first that Ana opens and Ben answers,
-    written as the tracker's sync writes it; and a decision mined from that issue, quoting
-    Ana's comment, in each namespace of `decisions_in`: namespace -> the decision's key."""
+    namespace of `namespaces`; an issue of the first that Ana opens and Ben answers; and a
+    decision mined from that issue, quoting Ana's comment, in each namespace of
+    `decisions_in`: namespace -> the decision's key."""
     home = namespaces[0]
-    uri = f"https://linear.app/acme/issue/ENG-{uuid.uuid4().int % 10_000}"
-    lines = (("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO))
-    text, turns = "", []
-    for n, (who, words) in enumerate(lines):
-        passage, start = f"{who}: {words}", len(text)
-        text += passage + "\n\n"
-        said = datetime(2026, 11, 3, 14, n, tzinfo=UTC)
-        turns.append(Turn(n + 1, who, n, None, None, said, start, start + len(passage), "", None))
-    stamp = datetime(2026, 11, 3, 14, tzinfo=UTC)
-    issue = TurnMap(
-        "chat", "issue_thread", stamp, "turn", None, "", "", TRACKER_PEOPLE, tuple(turns), (), False
-    )
 
     async def seed() -> dict[str, str]:
+        issue = ""
         for ns in namespaces:
             src = _speakers.source(org, ns, "Tracker", "linear")
             src = replace(src, items=[{"type": "workspace", "include": ["issues"]}])
             await sources_store.insert_source(src)
             if ns == home:
-                f = {"id": uri, "name": "Export date", "modifiedTime": stamp.isoformat()}
-                meta = ItemMeta(uri, uri, "issue_thread", stamp, "Export date")
-                item = DiscussionItem(meta, "Export date", text, issue, {})
-                with pipeline_actor(SYNC_WORKER_ACTOR):
-                    assert await discussion_writes.write_item(
-                        src, f, item, ingested_format="markdown"
-                    )
+                lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
+                issue = await _speakers.issue(src, "Export date", lines, TRACKER_PEOPLE)
         keys: dict[str, str] = {}
         for ns in decisions_in:
             keys[ns], _ = await _speakers.mined(
-                org, ns, home, uri, scenario="export date", speaker="Ana Ruiz", words=SHIP,
+                org, ns, home, issue, scenario="export date", speaker="Ana Ruiz", words=SHIP,
                 turn_id=1,
             )  # fmt: skip
         return keys

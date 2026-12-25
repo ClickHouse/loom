@@ -885,9 +885,11 @@ def _owed_refusal(
             f"with no record that finds them: export {_each(unjudged)} once an admin whose "
             "reach holds it has confirmed the person's erasure again with the identifiers its "
             "first request gave (`erasure.list` with `person_email` finds a person's erasures "
-            "by an email; an org admin's confirmation reaches every namespace, and only a "
-            "preview that matches one of the ids, such as an org admin's, lists the copies an "
-            "erasure by upstream ids alone left)."
+            "by an email; an org admin's confirmation reaches every namespace). A preview lists "
+            "the copies an erasure by upstream ids alone left only where it searches a "
+            "namespace that holds a source of one of the ids' kinds, or for a login a "
+            "repository; while none does, no confirmation judges them and the namespace stays "
+            "on the source."
         )
     if set(owed) & set(unjudged):
         said.append(
