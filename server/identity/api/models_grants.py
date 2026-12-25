@@ -11,9 +11,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from server.core.field_classes import CLASS_PATTERN, MAX_GRANT_CLASSES
+from server.identity.domain.grants import kept_expiry, kept_reason
 from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
@@ -23,6 +24,11 @@ FieldClassName = Annotated[str, Field(pattern=CLASS_PATTERN, max_length=64)]
 
 # not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
 RESOLVE_MAX_SUBJECTS: Final = 500
+# not a setting: the longest reason a grant keeps, stated in grants.create's input schema
+GRANT_REASON_MAX: Final = 500
+# A grant's expiry and reason as a request sends them: what both stores keep.
+GrantExpiry = Annotated[datetime | None, AfterValidator(kept_expiry)]
+GrantReason = Annotated[str, Field(max_length=GRANT_REASON_MAX), AfterValidator(kept_reason)]
 
 
 class GrantsCreateInput(BaseModel):
@@ -37,11 +43,10 @@ class GrantsCreateInput(BaseModel):
     # Ignored under auth: the server stamps the authenticated caller. Honoured
     # only with auth off (dev), where no caller exists.
     granted_by: str = "admin"
-    # The table replaces on (org, namespace, subject), so a
-    # create below the subject's current active role would lower it silently.
-    # Default refuses that with 409 GRANT_WOULD_DOWNGRADE; `replace=true` is
-    # the explicit "yes, lower it". Same-role re-creates and upgrades never
-    # need it.
+    # The table replaces on (org, namespace, subject), so a create below the subject's
+    # current active role would lower it silently. Default refuses that with 409
+    # GRANT_WOULD_DOWNGRADE; `replace=true` is the explicit "yes, lower it", and writes
+    # the expiry and reason as sent. Same-role re-creates and upgrades never need it.
     replace: bool = False
     # The field classes this grant lets its subject read unmasked: contact, customer_id,
     # security_posture or a class the deployment defines. Unset keeps the grant's
@@ -49,6 +54,12 @@ class GrantsCreateInput(BaseModel):
     field_classes: list[FieldClassName] | None = Field(
         default=None, max_length=MAX_GRANT_CLASSES, fail_fast=True
     )
+    # When the grant ends (UTC, kept to the second), in the future and before 2100; unset,
+    # it never ends, or over a live grant keeps that grant's (not with `replace`).
+    expires_at: GrantExpiry = None
+    # Why the grant is given, shown in grants.list: at most 500 characters, no NUL; empty
+    # over a live grant, it keeps that grant's (not with `replace`).
+    reason: GrantReason = ""
 
 
 class GrantsCreateOutput(BaseModel):
@@ -63,6 +74,8 @@ class GrantsCreateOutput(BaseModel):
     granted_at: datetime
     # The field classes the grant now lists.
     field_classes: list[str] = Field(default_factory=list)
+    # When the grant ends (UTC), as written; None when it never ends.
+    expires_at: datetime | None = None
 
 
 class GrantsListInput(ReplyResume):
@@ -90,6 +103,10 @@ class _GrantEntry(ProjectedRow):
     pending_since: datetime | None = None
     granted_at: datetime
     granted_by: str
+    # When the grant ends (UTC); None when it never ends.
+    expires_at: datetime | None = None
+    # Why the grant was given; "" when the granter gave none.
+    reason: str = ""
     # The person's other spellings whose rows folded onto
     # this one (a login handle's verified email, or the reverse).
     also: list[str] = Field(default_factory=list)
@@ -98,8 +115,8 @@ class _GrantEntry(ProjectedRow):
 
 
 class GrantsListOutput(BaseModel):
-    # Live grants on the namespace, active and pending (revoked ones excluded), newest
-    # first; one row per person, their other spellings in `also`.
+    # Live grants on the namespace, active and pending (revoked and expired ones excluded),
+    # newest first; one row per person, their other spellings in `also`.
     rows: list[_GrantEntry]
     # Pass as `cursor` for the next page; None when this page is the last.
     next_cursor: str | None = None
@@ -278,6 +295,11 @@ class GrantsInviteInput(BaseModel):
     to: str = Field(min_length=1, max_length=320)
     # `viewer`, `writer` or `admin`; a code namespace takes only `viewer` and `admin`.
     role: GrantRoleStr
+    # When a grant made at once ends (UTC, kept to the second), as grants.create takes it;
+    # an invitation link carries none, so an email that would get one is refused (422).
+    expires_at: GrantExpiry = None
+    # Why a grant made at once is given, as grants.create takes it; refused with a link.
+    reason: GrantReason = ""
 
 
 class GrantsInviteOutput(BaseModel):
@@ -297,7 +319,8 @@ class GrantsInviteOutput(BaseModel):
     link_path: str = Field(default="", repr=False)
     # On "invited": `link_path` on the server's public_base_url; "" when that is unset.
     url: str = Field(default="", repr=False)
-    # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
+    # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was
+    # made; on "granted", when the grant ends, None when it never ends.
     expires_at: datetime | None = None
     # True when the mail server took an email to `to`: the link, on "invited", or a notice
     # of the grant, on "granted" by a verified email. False when no one in the org holds the

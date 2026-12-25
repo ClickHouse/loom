@@ -57,11 +57,14 @@ async def glossary_terms(org: str, namespace: str) -> tuple[str, ...]:
 
 async def entity_names(org: str, namespace: str, candidates: Sequence[str]) -> tuple[str, ...]:
     """The canonical texts among `candidates` that the namespace's entity graph types as
-    a person, organisation, location or place: one `entity_type_rows.entity_types` read.
-    Raises what the read raises."""
+    a person, organisation, location or place: one `entity_type_rows.entity_types` read
+    over the types the namespace accepts. Raises what the reads raise."""
+    from server.identity.app.namespace_ontology import load_snapshot
+
     if not candidates:
         return ()
+    accepted = (await load_snapshot(org, namespace)).types.accepted
     types = await entity_type_rows.entity_types(
-        get_client(), org=org, namespace=namespace, entities=candidates
+        get_client(), org=org, namespace=namespace, entities=candidates, accepted=accepted
     )
     return tuple(name for name, kind in types.items() if kind in NAME_TYPES)

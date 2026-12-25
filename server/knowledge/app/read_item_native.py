@@ -33,8 +33,8 @@ from server.knowledge.domain.kinds import linear as linear_kind
 from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     KnowledgeSource,
-    item_ids,
     mirror_synced,
+    names_teams,
 )
 from server.settings import settings
 
@@ -183,17 +183,24 @@ async def linear_issue_item(
 async def linear_document_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
-    """A document's state and, while it is in one of the source's projects, its last
+    """A document's state and, while the source reads its project's documents, its last
     update and link; its text only when asked and its revision differs from the copy's,
-    so an unchanged document costs one request. A document moved to another project
-    reads `moved`, and its sync judges its retirement."""
+    so an unchanged document costs one request. The source reads a project's documents
+    as its turn does (`reads_project`): a project item's own; on a team or workspace
+    source, those of a project that a team it reads documents through reaches. A
+    document moved to a project out of that reach reads `moved`, and its sync judges its
+    retirement. If its project has more teams than the request reads, it reads `unknown`
+    when none of those read is such a team. An archived document reads as its turn
+    treats the copy: `gone` on a source of project items, which retires it, and on a team
+    or workspace source, which keeps it marked archived, `present` with status
+    `archived`."""
     document_id, key = opts.upstream_id, opts.credential
     if not linear.valid_id(document_id):
         return _UNKNOWN
     if not key:
         return _CREDENTIAL
     try:
-        state = await linear.document_state(key, document_id)
+        state = await linear.document_reach(key, document_id)
     except linear.NotFound:
         return _GONE
     except linear.RateLimited:
@@ -204,10 +211,13 @@ async def linear_document_item(
         return _NO_ACCESS if e.refused else _UNAVAILABLE
     if state.get("trashed"):
         return _GONE
-    if state.get("archivedAt"):
+    archived = bool(state.get("archivedAt"))
+    if archived and not names_teams(src.items):
         return ItemRead(state="gone", status="archived")
-    project = state.get("project")
-    if not isinstance(project, dict) or project.get("id") not in item_ids(src.items, "project"):
+    reached = linear_kind.reads_project(src, state.get("project"))
+    if reached is None:
+        return _UNKNOWN
+    if not reached:
         return ItemRead(state="moved")
     revision = _value(state.get("updatedAt"))
     text = None
@@ -221,6 +231,7 @@ async def linear_document_item(
         state="present",
         revision=revision,
         source_modified_at=parse_iso_aware(revision),
+        status="archived" if archived else None,
         permalink=_value(state.get("url")),
         text=text,
     )

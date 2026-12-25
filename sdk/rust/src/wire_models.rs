@@ -3135,9 +3135,27 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("person_email", ""), ("reply_offset", "")],
     ),
     (
+        "facts.list",
+        &[
+            ("object_type", ""),
+            ("subject_type", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
+        "facts.related",
+        &[
+            ("neighbor_type", ""),
+            ("reply_offset", ""),
+            ("audience", "audience"),
+        ],
+    ),
+    (
         "facts.traverse",
         &[
             ("closure", ""),
+            ("node_types", ""),
             ("reply_offset", ""),
             ("audience", "audience"),
         ],
@@ -3195,6 +3213,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "namespace.list_ontology",
         &[
+            ("counts", ""),
             ("names", ""),
             ("reply_offset", ""),
             ("audience", "audience"),
@@ -3964,15 +3983,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("experiment.record", &[("audience", "audience")]),
     ("extraction_policy.get", &[("reply_offset", "")]),
     (
-        "facts.list",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
         "facts.path",
-        &[("reply_offset", ""), ("audience", "audience")],
-    ),
-    (
-        "facts.related",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("grants.list", &[("reply_offset", "")]),
@@ -51350,6 +51361,18 @@ pub struct FactsListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub subject_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub object_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl Default for FactsListInput {
@@ -51378,6 +51401,8 @@ impl FactsListInput {
             min_co_occur: None,
             as_of: None,
             provenance: None,
+            subject_type: None,
+            object_type: None,
             include_per_item: None,
         }
     }
@@ -51495,6 +51520,22 @@ impl FactsListInput {
     }
     pub fn provenance_null(mut self) -> Self {
         self.provenance = Some(None);
+        self
+    }
+    pub fn subject_type(mut self, subject_type: impl Into<String>) -> Self {
+        self.subject_type = Some(Some(subject_type.into()));
+        self
+    }
+    pub fn subject_type_null(mut self) -> Self {
+        self.subject_type = Some(None);
+        self
+    }
+    pub fn object_type(mut self, object_type: impl Into<String>) -> Self {
+        self.object_type = Some(Some(object_type.into()));
+        self
+    }
+    pub fn object_type_null(mut self) -> Self {
+        self.object_type = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -51775,6 +51816,8 @@ pub struct RelatedEntity {
     pub entity: String,
     pub co_occur: Integer,
     pub role: RelatedEntityRole,
+    #[serde(default = "default_related_entity_entity_type")]
+    pub entity_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51786,6 +51829,8 @@ pub struct FactsRelatedOutput {
     #[serde(default = "default_facts_related_output_entity_type")]
     pub entity_type: String,
     pub related: Vec<RelatedEntity>,
+    #[serde(default = "default_facts_related_output_truncated")]
+    pub truncated: bool,
     #[serde(default = "default_facts_related_output_identity")]
     pub identity: Option<Vec<IdentityEntry>>,
     #[serde(default = "default_facts_related_output_coverage")]
@@ -51855,6 +51900,12 @@ pub struct FactsRelatedInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub neighbor_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl FactsRelatedInput {
@@ -51870,6 +51921,7 @@ impl FactsRelatedInput {
             entity: entity.into(),
             top_k: None,
             as_of: None,
+            neighbor_type: None,
             include_per_item: None,
         }
     }
@@ -51933,6 +51985,14 @@ impl FactsRelatedInput {
         self.as_of = Some(None);
         self
     }
+    pub fn neighbor_type(mut self, neighbor_type: impl Into<String>) -> Self {
+        self.neighbor_type = Some(Some(neighbor_type.into()));
+        self
+    }
+    pub fn neighbor_type_null(mut self) -> Self {
+        self.neighbor_type = Some(None);
+        self
+    }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
         self.include_per_item = Some(Some(include_per_item));
         self
@@ -51981,6 +52041,8 @@ pub struct TraversalNode {
     pub valid_to: String,
     #[serde(default = "default_traversal_node_community_id")]
     pub community_id: Option<Integer>,
+    #[serde(default = "default_traversal_node_entity_type")]
+    pub entity_type: String,
     #[serde(default = "default_traversal_node_path")]
     pub path: Vec<String>,
     #[serde(default = "default_traversal_node_chain")]
@@ -52143,6 +52205,12 @@ pub struct FactsTraverseInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub node_types: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl FactsTraverseInput {
@@ -52167,6 +52235,7 @@ impl FactsTraverseInput {
             hub_share: None,
             rank_by: None,
             closure: None,
+            node_types: None,
             include_per_item: None,
         }
     }
@@ -52280,6 +52349,14 @@ impl FactsTraverseInput {
     }
     pub fn closure_null(mut self) -> Self {
         self.closure = Some(None);
+        self
+    }
+    pub fn node_types(mut self, node_types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.node_types = Some(Some(node_types.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn node_types_null(mut self) -> Self {
+        self.node_types = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -52556,6 +52633,8 @@ pub struct GrantsCreateOutput {
     pub granted_at: String,
     #[serde(default = "default_grants_create_output_field_classes")]
     pub field_classes: Vec<String>,
+    #[serde(default = "default_grants_create_output_expires_at")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52604,6 +52683,18 @@ pub struct GrantsCreateInput {
         deserialize_with = "present_nullable"
     )]
     pub field_classes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
 }
 impl GrantsCreateInput {
     pub fn new(subject: impl Into<String>, role: GrantsCreateInputRole) -> Self {
@@ -52615,6 +52706,8 @@ impl GrantsCreateInput {
             granted_by: None,
             replace: None,
             field_classes: None,
+            expires_at: None,
+            reason: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52642,6 +52735,18 @@ impl GrantsCreateInput {
     }
     pub fn field_classes_null(mut self) -> Self {
         self.field_classes = Some(None);
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
     pub async fn send(
@@ -52732,6 +52837,18 @@ pub struct GrantsInviteInput {
     pub namespace: Option<String>,
     pub to: String,
     pub role: GrantsInviteInputRole,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
 }
 impl GrantsInviteInput {
     pub fn new(to: impl Into<String>, role: GrantsInviteInputRole) -> Self {
@@ -52740,6 +52857,8 @@ impl GrantsInviteInput {
             namespace: None,
             to: to.into(),
             role,
+            expires_at: None,
+            reason: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52748,6 +52867,18 @@ impl GrantsInviteInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
     pub async fn send(
@@ -52835,6 +52966,18 @@ pub struct GrantEntry {
         deserialize_with = "present_value"
     )]
     pub granted_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -121177,6 +121320,8 @@ pub struct NamespaceListOntologyOutput {
     pub extraction: Option<ExtractionOffer>,
     #[serde(default = "default_namespace_list_ontology_output_section_warnings")]
     pub section_warnings: Vec<TermWarning>,
+    #[serde(default = "default_namespace_list_ontology_output_type_counts")]
+    pub type_counts: Option<std::collections::HashMap<String, Integer>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121282,6 +121427,12 @@ pub struct NamespaceListOntologyInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub counts: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -121305,6 +121456,7 @@ impl NamespaceListOntologyInput {
             status: None,
             origin: None,
             names: None,
+            counts: None,
             include_per_item: None,
         }
     }
@@ -121382,6 +121534,10 @@ impl NamespaceListOntologyInput {
     }
     pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn counts(mut self, counts: bool) -> Self {
+        self.counts = Some(counts);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -124769,6 +124925,18 @@ pub struct SnapshotGrantRow {
         deserialize_with = "present_value"
     )]
     pub field_classes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
 }
 impl SnapshotGrantRow {
     pub fn new(
@@ -124781,6 +124949,8 @@ impl SnapshotGrantRow {
             role: role.into(),
             granted_by: granted_by.into(),
             field_classes: None,
+            expires_at: None,
+            reason: None,
         }
     }
     pub fn field_classes(
@@ -124788,6 +124958,18 @@ impl SnapshotGrantRow {
         field_classes: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.field_classes = Some(field_classes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
 }
@@ -125534,6 +125716,10 @@ pub struct NamespaceSnapshotOutputSnapshotGrantRow {
     pub granted_by: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_field_classes")]
     pub field_classes: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_expires_at")]
+    pub expires_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_reason")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163221,6 +163407,12 @@ fn default_facts_related_output_audience() -> Option<String> {
 fn default_facts_related_output_entity_type() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_related_entity_entity_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_facts_related_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_facts_related_output_identity() -> Option<Vec<IdentityEntry>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -163269,6 +163461,9 @@ fn default_traversal_node_valid_to() -> String {
 fn default_traversal_node_community_id() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_traversal_node_entity_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_traversal_node_path() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -163292,6 +163487,9 @@ fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
 }
 fn default_grants_create_output_field_classes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_create_output_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_grants_invite_output_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -173928,6 +174126,10 @@ fn default_namespace_list_ontology_output_extraction() -> Option<ExtractionOffer
 fn default_namespace_list_ontology_output_section_warnings() -> Vec<TermWarning> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_namespace_list_ontology_output_type_counts(
+) -> Option<std::collections::HashMap<String, Integer>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_ontology_verbs_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -174216,6 +174418,12 @@ fn default_namespace_snapshot_output_snapshot_type_row_conflict_policy() -> Stri
 }
 fn default_namespace_snapshot_output_snapshot_grant_row_field_classes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_grant_row_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_grant_row_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_summary_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

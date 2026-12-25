@@ -7858,6 +7858,8 @@ export interface FactsListInput {
   min_co_occur?: number;
   as_of?: string | null;
   provenance?: Array<"extracted" | "inferred" | "facet"> | null;
+  subject_type?: string | null;
+  object_type?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7968,6 +7970,7 @@ export interface FactsRelatedInput {
   entity: string;
   top_k?: number;
   as_of?: string | null;
+  neighbor_type?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7975,6 +7978,7 @@ export interface RelatedEntity {
   entity: string;
   co_occur: number;
   role: "subject" | "object" | "both";
+  entity_type?: string;
 }
 
 export interface FactsRelatedOutput {
@@ -7982,6 +7986,7 @@ export interface FactsRelatedOutput {
   entity: string;
   entity_type?: string;
   related: RelatedEntity[];
+  truncated?: boolean;
   identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
@@ -8007,6 +8012,7 @@ export interface FactsTraverseInput {
   hub_share?: number | null;
   rank_by?: "co_occur" | "specificity" | "cosine" | null;
   closure?: "out" | "in" | null;
+  node_types?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -8027,6 +8033,7 @@ export interface TraversalNode {
   valid_from?: string;
   valid_to?: string;
   community_id?: number | null;
+  entity_type?: string;
   path?: string[];
   chain?: PathEdge[];
 }
@@ -8088,6 +8095,8 @@ export interface GrantsCreateInput {
   granted_by?: string;
   replace?: boolean;
   field_classes?: string[] | null;
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsCreateOutput {
@@ -8097,6 +8106,7 @@ export interface GrantsCreateOutput {
   role: "viewer" | "writer" | "admin";
   granted_at: string; // date-time
   field_classes?: string[];
+  expires_at?: string | null;
 }
 
 export interface GrantsInviteInput {
@@ -8104,6 +8114,8 @@ export interface GrantsInviteInput {
   namespace: string;
   to: string;
   role: "viewer" | "writer" | "admin";
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface GrantsInviteOutput {
@@ -8137,6 +8149,8 @@ export interface GrantEntry {
   pending_since?: string | null;
   granted_at: string; // date-time
   granted_by: string;
+  expires_at?: string | null;
+  reason?: string;
   also?: string[];
   field_classes?: string[];
 }
@@ -23172,6 +23186,7 @@ export interface NamespaceListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   origin?: "seed" | "namespace" | null;
   names?: string[];
+  counts?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -23278,6 +23293,7 @@ export interface NamespaceListOntologyOutput {
   delivery?: VocabularyDelivery | null;
   extraction?: ExtractionOffer | null;
   section_warnings?: TermWarning[];
+  type_counts?: Record<string, number> | null;
 }
 
 export interface NamespaceMarkSeenInput {
@@ -23631,6 +23647,8 @@ export interface SnapshotGrantRow {
   role: string;
   granted_by: string;
   field_classes?: string[];
+  expires_at?: string | null;
+  reason?: string;
 }
 
 export interface SnapshotAuditRow {
@@ -30440,10 +30458,10 @@ export const OPS: readonly OpSpec[] = [
   { name: "extraction_policy.get", group: "extraction_policy", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "extraction_policy.set", group: "extraction_policy", method: "set", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "facts.expire_by_adapter", group: "facts", method: "expireByAdapter", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
-  { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "facts.list", group: "facts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"object_type": "", "subject_type": "", "reply_offset": "", "audience": "audience"} },
   { name: "facts.path", group: "facts", method: "path", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "reply_offset": "", "audience": "audience"} },
+  { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"neighbor_type": "", "reply_offset": "", "audience": "audience"} },
+  { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, replays: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -30728,7 +30746,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_accessible", group: "namespace", method: "listAccessible", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
-  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "reply_offset": "", "audience": "audience"} },
+  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },

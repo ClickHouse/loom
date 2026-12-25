@@ -717,7 +717,9 @@ def _view(
             list(controls.exclude_authors) if admin and src.kind in AUTHORED_KINDS else None
         ),
         bot_threads=(
-            _bot_threads_view(controls.bot_threads) if admin and src.kind in AUTHORED_KINDS else None
+            _bot_threads_view(controls.bot_threads)
+            if admin and src.kind in AUTHORED_KINDS
+            else None
         ),
     )
 

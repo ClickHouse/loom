@@ -13736,6 +13736,11 @@ fn namespace_list_ontology() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "namespace.list_ontology:section_warnings"
     );
+    assert_eq!(
+        encoded["type_counts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.list_ontology:type_counts"
+    );
 }
 #[test]
 fn namespace_guide_get() {
@@ -14350,6 +14355,11 @@ fn grants_create() {
         encoded["field_classes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "grants.create:field_classes"
+    );
+    assert_eq!(
+        encoded["expires_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:expires_at"
     );
 }
 #[test]
@@ -15568,6 +15578,11 @@ fn facts_related() {
         encoded["entity_type"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "facts.related:entity_type"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "facts.related:truncated"
     );
     assert_eq!(
         encoded["identity"],

@@ -565,14 +565,20 @@ async def test_an_entitys_type_is_the_one_the_most_rows_gave_it() -> None:
         ],
     )
     got = await entity_type_rows.entity_types(
-        ch, org="o", namespace="n", entities=["maria", "billing api"]
+        ch,
+        org="o",
+        namespace="n",
+        entities=["maria", "billing api"],
+        accepted={"team", "service", "person"},
     )
     assert got == {"billing api": "service", "maria": "team"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
-    # The vote counts the rows of the memory rows the request's label scope admits.
+    # The vote counts the rows of the memory rows the request's label scope admits, of the
+    # types the snapshot accepts.
     assert read.params == {
         "org": "o",
         "ns": "n",
+        "acc": ["person", "service", "team"],
         "entities": ["billing api", "maria"],
         "ls_t0": "n",
     }
@@ -597,7 +603,12 @@ async def test_a_clusters_names_vote_together() -> None:
         "todo": (),
     }
     got = await entity_type_rows.entity_types(
-        ch, org="o", namespace="n", entities=list(clusters), clusters=clusters
+        ch,
+        org="o",
+        namespace="n",
+        entities=list(clusters),
+        accepted={"team", "service"},
+        clusters=clusters,
     )
     assert got == {"billing api": "service", "billing service": "service"}
     (read,) = ch.statements("FROM loom.entity_type_rows")
