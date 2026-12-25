@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import time
 import uuid
-from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,14 +33,7 @@ ANN = ("person:ann-1", "person:ann-2")
 BO = ("person:bo",)
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-
-
-@pytest.fixture(autouse=True)
-def _no_kept_directory() -> Iterator[None]:
-    """Each test reads the directory afresh."""
-    app._inactive.clear()
-    yield
-    app._inactive.clear()
+BOT = ("bot", "-", "-")
 
 
 def _owner(key: str) -> str:
@@ -61,6 +54,8 @@ def _row(
     namespace: str = "n",
     org: str = "o",
     agent: str = "bot",
+    user: str = "-",
+    session: str = "-",
     version: int = 1,
     tombstoned: bool = False,
     expires: str | None = None,
@@ -69,7 +64,7 @@ def _row(
         return "NULL" if value is None else f"toDateTime('{value}')"
 
     return (
-        f"('{org}', '{namespace}', '{agent}', '-', '-', '{key}', '{_id(key, agent)}',"
+        f"('{org}', '{namespace}', '{agent}', '{user}', '{session}', '{key}', '{_id(key, agent)}',"
         f" '{memory_type}', 'v', {version}, '{status}', {tags!r}, {at(said)},"
         f" toDateTime('2026-01-05 00:00:00'), {at(expires)},"
         f" {at('2026-01-04 00:00:00' if tombstoned else None)})"
@@ -87,7 +82,13 @@ def _insert(rows: list[str]) -> str:
 ROWS = [
     _row("open-1", [_owner(ANN[0])]),
     # Both of one person's keys on one decision: the person counts it once.
-    _row("open-2", [_owner(ANN[0]), _owner(ANN[1])], said="2026-01-01 00:00:00"),
+    _row(
+        "open-2",
+        [_owner(ANN[0]), _owner(ANN[1])],
+        said="2026-01-01 00:00:00",
+        user="u-1",
+        session="s-1",
+    ),
     # No said time: the write time is the decision's.
     _row("open-bo", [_owner(BO[0])], said=None),
     _row("superseded", [_owner(ANN[0])], status="superseded"),
@@ -117,16 +118,21 @@ async def test_only_open_decisions_count_once_per_person_in_the_namespace_or_the
     with a known outcome, expired, not a decision, or owned by a tag its newest version
     dropped), when a person holding two keys counts one decision twice, when a same-key
     row of another writer clears the row it restates, when the oldest decision is not
-    named by its key, id and writer, or when another namespace, an internal one or another
-    org counts."""
+    named by its key, id and whole writer, when another namespace counts in the
+    namespace's read, or when the org's read does not count each namespace apart or
+    counts an internal namespace or another org."""
     ch = LocalCH(ddl("memory"), _insert(ROWS))
     counted = await store.count_by_owner("o", "n", OWNERS, ch=ch)  # type: ignore[arg-type]
     assert [tuple(c) for c in counted] == [
-        (1, 3, "2026-01-01 00:00:00", "open-2", _id("open-2"), "bot"),
-        (2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), "bot"),
+        ("n", 1, 3, "2026-01-01 00:00:00", "open-2", _id("open-2"), ("bot", "u-1", "s-1")),
+        ("n", 2, 1, "2026-01-05 00:00:00", "open-bo", _id("open-bo"), BOT),
     ]
     whole = await store.count_by_owner("o", None, OWNERS, ch=ch)  # type: ignore[arg-type]
-    assert [(c.person, c.open) for c in whole] == [(1, 4), (2, 1)]
+    assert [(c.namespace, c.person, c.open) for c in whole] == [
+        ("n", 1, 3),
+        ("m", 1, 1),
+        ("n", 2, 1),
+    ]
 
 
 @needs_clickhouse
@@ -169,7 +175,8 @@ class _Directory:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.users: list[tuple[str, datetime]] = []
         self.keys: dict[str, tuple[str, ...]] = {}
-        self.reads: list[int] = []
+        self.reads: list[tuple[str, int]] = []  # each read's SCIM scope and bound
+        self.resolved: list[tuple[str, str]] = []  # each (org, email) resolved
         self.error: Exception | None = None
         self.resolving = 0
         self.most = 0
@@ -177,14 +184,14 @@ class _Directory:
         monkeypatch.setattr(app, "person_keys", self.person_keys)
 
     async def inactive(self, org: str, limit: int) -> list[tuple[str, datetime]]:
-        assert org == "o"
-        self.reads.append(limit)
+        self.reads.append((org, limit))
         await asyncio.sleep(0)  # a caller that asks meanwhile joins this read
         if self.error is not None:
             raise self.error
         return self.users[:limit]
 
     async def person_keys(self, org: str, value: str) -> tuple[str, ...]:
+        self.resolved.append((org, value))
         self.resolving += 1
         self.most = max(self.most, self.resolving)
         await asyncio.sleep(0)
@@ -212,11 +219,36 @@ async def test_the_people_who_left_are_those_with_person_keys_read_once(
     directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
     found, beside = await asyncio.gather(app.inactive_keys("o"), app.inactive_keys("o"))
     assert found == app.InactiveOwners(
-        (app.Inactive(ANN, left), app.Inactive(BO, NOW)), capped=False
+        (app.Inactive(ANN, left), app.Inactive(BO, NOW)), False, OWNERS
     )
-    assert beside is found and found.owner_tags == OWNERS
+    assert beside is found
     assert await app.inactive_keys("o") is found
-    assert directory.reads == [app.INACTIVE_MAX + 1]
+    # Under ClickHouse alone, SCIM keeps the cell's users only.
+    assert directory.reads == [("", app.INACTIVE_MAX + 1)]
+
+
+async def test_the_orgs_of_one_scim_scope_share_its_read_and_a_refresh_resolves_new_people(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+) -> None:
+    """Fails when two orgs that read the same SCIM users each read them, when one org's
+    keys answer another's, when a refresh resolves again the keys of a person resolved
+    within KEYS_KEPT_S, or when under Postgres an org reads another org's users."""
+    directory.users = [("ann@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    await asyncio.gather(app.inactive_keys("o"), app.inactive_keys("p"))
+    assert directory.reads == [("", app.INACTIVE_MAX + 1)]
+    assert sorted(directory.resolved) == [("o", "ann@example.com"), ("p", "ann@example.com")]
+    # The directory read and the org's people last the refresh; the keys, longer.
+    app._departed.clear()
+    app._inactive.clear()
+    directory.users.insert(0, ("bo@example.com", NOW))
+    assert [p.keys for p in (await app.inactive_keys("o")).people] == [BO, ANN]
+    assert directory.resolved[2:] == [("o", "bo@example.com")]
+    app._departed.clear()
+    app._inactive.clear()
+    monkeypatch.setattr(app.revocation.pg, "enabled", lambda: True)
+    await asyncio.gather(app.inactive_keys("o"), app.inactive_keys("p"))
+    assert sorted(directory.reads[2:]) == [("o", app.INACTIVE_MAX + 1), ("p", app.INACTIVE_MAX + 1)]
 
 
 async def test_the_keys_are_resolved_a_bounded_number_at_a_time(
@@ -268,14 +300,14 @@ async def test_a_directory_read_that_fails_raises_and_is_never_kept(directory: _
     assert len(directory.reads) == 2
 
 
-def _record(key: str, owner: str | None) -> DecisionRecord:
+def _record(key: str, owner: str | None, writer: tuple[str, str, str] = BOT) -> DecisionRecord:
     record: dict[str, Any] = {"decision": "Ship the import tool"}
     if owner is not None:
         record |= {
             "owner": owner,
             "owner_ref": json.dumps({"group": "", "keys": list(ANN), "name": owner}),
         }
-    return DecisionRecord(key, json.dumps(record), NOW, False, "r-1", ("bot", "-", "-"))
+    return DecisionRecord(key, json.dumps(record), NOW, False, "r-1", writer)
 
 
 async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_quotes(
@@ -292,13 +324,19 @@ async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_q
     async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         asked.append((org, namespace, dict(owners)))
         return [
-            store.OwnerCount(1, 3, said, "decision:ship", "m-1", "bot"),
-            store.OwnerCount(2, 1, said + timedelta(days=1), "decision:hire", "m-2", "rec"),
+            store.OwnerCount("n", 1, 3, said, "decision:ship", "m-1", BOT),
+            store.OwnerCount(
+                "n", 2, 1, said + timedelta(days=1), "decision:hire", "m-2", ("rec", "-", "-")
+            ),
         ]
 
     async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
         assert (org, namespace) == ("o", "n")
-        return [_record("decision:ship", "Ann Lee"), _record("decision:hire", None)][: len(keys)]
+        kept = [
+            _record("decision:ship", "Ann Lee"),
+            _record("decision:hire", None, ("rec", "-", "-")),
+        ]
+        return [r for r in kept if r.memory_key in keys]
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
     monkeypatch.setattr(app, "active_decision_records", records)
@@ -334,11 +372,46 @@ async def test_the_lister_names_each_person_by_the_owner_their_oldest_decision_q
     assert (total, [e.label for e in entries]) == (2, ["Ann Lee"])
 
 
-async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_days(
+async def test_each_label_is_the_owner_the_oldest_decisions_own_writer_quotes(
     monkeypatch: pytest.MonkeyPatch, directory: _Directory
 ) -> None:
+    """Fails when an entry's label is read from another writer's record of the oldest
+    decision's key, which may name another owner, or when two people whose oldest decisions
+    share a key are given one label."""
+    directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW)]
+    directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+    recorder = ("recorder", "u-1", "s-1")
+
+    async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
+        return [
+            store.OwnerCount("n", 1, 1, NOW, "decision:ship", "m-1", BOT),
+            store.OwnerCount("n", 2, 1, NOW, "decision:ship", "m-2", recorder),
+        ]
+
+    async def records(org: str, namespace: str, keys: list[str]) -> list[DecisionRecord]:
+        assert keys == ["decision:ship"]
+        return [
+            _record("decision:ship", "Cy Park", ("recorder", "-", "-")),
+            _record("decision:ship", "Bo Chen", recorder),
+            _record("decision:ship", "Ann Lee"),
+        ]
+
+    monkeypatch.setattr(app.store, "count_by_owner", counted)
+    monkeypatch.setattr(app, "active_decision_records", records)
+    _, _, entries = await app.owners_inactive("o", "n", 5, Caller("writer", "ann"))
+    assert [(e.label, e.agent, e.ref) for e in entries] == [
+        ("Ann Lee", "bot", "m-1"),
+        ("Bo Chen", "recorder", "m-2"),
+    ]
+
+
+async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_days(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory, caplog: pytest.LogCaptureFixture
+) -> None:
     """Fails when a person who left within the alert days counts or has their tags bound,
-    when the read is not org-wide, or when the gauge sums the orgs wrong."""
+    when the read is not org-wide, when the namespaces are not counted apart, when the
+    gauge sums the orgs wrong, or when its log line does not name where the decisions
+    wait, the most first, within its bound."""
     days = settings.memory_decision_owner_inactive_alert_days
     directory.users = [
         ("ann@example.com", NOW - timedelta(days=days)),
@@ -349,18 +422,24 @@ async def test_the_gauge_counts_the_decisions_of_people_who_left_past_the_alert_
 
     async def counted(org: str, namespace: str | None, owners: Any) -> list[store.OwnerCount]:
         asked.append((namespace, dict(owners)))
-        return [store.OwnerCount(1, 3, NOW, "a", "m-1", "bot")]
+        return [
+            store.OwnerCount("n", 1, 3, NOW, "a", "m-1", BOT),
+            store.OwnerCount("m", 1, 2, NOW, "b", "m-2", BOT),
+        ]
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
-    assert await app.aged_open("o", NOW) == 3
+    assert await app.aged_open("o", NOW) == {"n": 3, "m": 2}
     assert asked == [(None, {_owner(k): 1 for k in ANN})]
     published: list[tuple[str, int]] = []
     monkeypatch.setattr(decision_cascade, "utc_now", lambda: NOW)
+    monkeypatch.setattr(decision_cascade, "OWNERS_LOGGED", 3)
     monkeypatch.setattr(
         metrics_gauges, "set_pass_count", lambda gauge, n: published.append((gauge, n))
     )
-    await decision_cascade._owners_gauge(["o", "o"], math.inf)
-    assert published == [(metrics_gauges.DECISION_OWNERS_INACTIVE, 6)]
+    with caplog.at_level(logging.INFO, logger=decision_cascade.log.name):
+        await decision_cascade._owners_gauge(["o", "p"], math.inf)
+    assert published == [(metrics_gauges.DECISION_OWNERS_INACTIVE, 10)]
+    assert caplog.messages[-1].endswith(": o/n 3, p/n 3, o/m 2 and 1 more")
 
 
 async def test_nobody_who_left_long_enough_reads_no_decision(
@@ -373,13 +452,23 @@ async def test_nobody_who_left_long_enough_reads_no_decision(
         raise AssertionError("no decision read when nobody left long enough")
 
     monkeypatch.setattr(app.store, "count_by_owner", counted)
-    assert await app.aged_open("o", NOW) == 0
+    assert await app.aged_open("o", NOW) == {}
 
 
-async def test_a_gauge_whose_read_fails_is_noted_publishes_nothing_and_never_fails_the_pass(
-    monkeypatch: pytest.MonkeyPatch, directory: _Directory
+@pytest.mark.parametrize("cause", ["failed", "capped"])
+async def test_a_gauge_read_that_fails_or_is_capped_is_noted_and_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch, directory: _Directory, cause: str
 ) -> None:
-    directory.error = RuntimeError("directory down")
+    """Fails when a directory read that failed, or one that left people out (those who left
+    longest ago), publishes a count, is not noted, or fails the pass."""
+    if cause == "failed":
+        directory.error = RuntimeError("directory down")
+    else:
+        monkeypatch.setattr(app, "INACTIVE_MAX", 1)
+        directory.users = [("ann@example.com", NOW), ("bo@example.com", NOW - timedelta(days=99))]
+        directory.keys = {"ann@example.com": ANN, "bo@example.com": BO}
+        with pytest.raises(app.DirectoryCapped):
+            await app.aged_open("o", NOW)
     noted: list[str] = []
     published: list[int] = []
     monkeypatch.setattr(metrics_gauges, "set_pass_count", lambda gauge, n: published.append(n))

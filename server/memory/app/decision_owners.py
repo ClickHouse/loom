@@ -2,25 +2,29 @@
 the count the decision cascade's gauge reads (docs/architecture/decision-lineage.md, Owners
 who left).
 
-The directory's deactivated and removed people (`scim.inactive`) give their person keys
-through the one place a person resolves (`decision_filters.person_keys`), RESOLVE_AT_ONCE
-people at a time; one read per org at a time, kept for `runtime_overrides_refresh_seconds`
-from when it started and never kept when it fails. A decision whose owner tag holds one of
+The directory's deactivated and removed people (`scim.inactive`) are read once per SCIM
+scope at a time, a read every org of the scope shares (under ClickHouse alone, every org),
+and kept for `runtime_overrides_refresh_seconds` from when it started. Each one's person
+keys in an org come from the one place a person resolves (`decision_filters.person_keys`),
+RESOLVE_AT_ONCE people at a time, and are kept KEYS_KEPT_S, so a refresh resolves only the
+people who left since. An org's people who left are kept as long as the directory read
+they come from; a read that fails is never kept. A decision whose owner tag holds one of
 those keys and that is still open (`store.decision_owners`) waits for a new owner: the
-worklist lists one entry per person and namespace with the count, and `aged_open` counts
-the decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago.
-A decision stops counting once its own row's newest version names another owner, or once
-it is no longer open."""
+worklist lists one entry per person and namespace with the count, and `aged_open` counts,
+by namespace, the decisions whose owner left longer than
+`memory_decision_owner_inactive_alert_days` ago. A decision stops counting once its own
+row's newest version names another owner, or once it is no longer open."""
 
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Final
+from typing import Final, NamedTuple
 
-from server.auth import scim
+from server.auth import revocation, scim
 from server.core.background import bounded_gather
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.single_flight import SingleFlight
@@ -35,10 +39,13 @@ from server.memory.store.records import active_decision_records
 from server.settings import settings
 
 # not a setting: the deactivated people one directory read takes, the most recently changed
-# first; past it the kind's count is a floor
+# first; past it the kind's count is a floor and the gauge counts nothing
 INACTIVE_MAX: Final = 10_000
 # not a setting: the people whose keys are resolved at once, each a directory read
 RESOLVE_AT_ONCE: Final = 16
+# not a setting: how long a person's resolved keys are kept, so each refresh of the
+# directory read resolves only the people who left since the last
+KEYS_KEPT_S: Final = 3600.0
 # The label of an entry whose decision names no owner it could read.
 UNNAMED: Final = "Owner who left"
 
@@ -46,30 +53,56 @@ UNNAMED: Final = "Owner who left"
 @dataclass(frozen=True, slots=True)
 class Inactive:
     keys: tuple[str, ...]  # the person keys the account held
-    since: datetime  # aware UTC: when its directory row last changed, which a deactivation does
+    # aware UTC: when its directory row last changed, which a deactivation does, and a
+    # repeated deactivation or a later change of the row does again
+    since: datetime
 
 
 @dataclass(frozen=True, slots=True)
 class InactiveOwners:
-    """The deactivated and removed people of an org who hold person keys, and whether the
-    directory held more than one read takes."""
+    """The deactivated and removed people of an org who hold person keys, whether the
+    directory held more than one read takes, and each person's owner tags to the person's
+    number (`owner_tags`)."""
 
     people: tuple[Inactive, ...] = ()
     capped: bool = False
-    # Each person's owner tags, to the person's number: its place in `people` from 1.
-    owner_tags: Mapping[str, int] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        tags = {f"{OWNER_TAG}{k}": n for n, p in enumerate(self.people, 1) for k in p.keys}
-        object.__setattr__(self, "owner_tags", tags)
+    owner_tags: Mapping[str, int] = field(default_factory=dict)
 
 
-_inactive: TtlCache[str, InactiveOwners] = TtlCache(
-    lambda: float(settings.runtime_overrides_refresh_seconds),
-    name="memory.inactive_owners",
-    maxsize=1_000,
+class DirectoryCapped(Exception):
+    """The directory holds more people who left than one read takes: a count over the people
+    read would be smaller than the whole."""
+
+
+class _Departed(NamedTuple):
+    users: tuple[tuple[str, datetime], ...]  # (email, `Inactive.since`), most recent first
+    capped: bool
+    started: float  # monotonic: when the read started
+
+
+def owner_tags(people: Sequence[Inactive]) -> dict[str, int]:
+    """Each person's owner tags, to the person's number: its place in `people` from 1."""
+    return {f"{OWNER_TAG}{k}": n for n, p in enumerate(people, 1) for k in p.keys}
+
+
+def _refresh_s() -> float:
+    return float(settings.runtime_overrides_refresh_seconds)
+
+
+# The deactivated users of each SCIM scope (`revocation.scim_org`), and the read under way.
+_departed: TtlCache[str, _Departed] = TtlCache(
+    _refresh_s, name="memory.departed_users", maxsize=1_000
 )
-# The org's directory read under way, which the callers that ask meanwhile share.
+_reading_departed: SingleFlight[str, _Departed] = SingleFlight()
+# Each (org, email)'s person keys: five whole directory reads' worth.
+_keys: TtlCache[tuple[str, str], tuple[str, ...]] = TtlCache(
+    KEYS_KEPT_S, name="memory.departed_keys", maxsize=5 * INACTIVE_MAX
+)
+# Each org's people who left, and the org's read under way, which the callers that ask
+# meanwhile share.
+_inactive: TtlCache[str, InactiveOwners] = TtlCache(
+    _refresh_s, name="memory.inactive_owners", maxsize=1_000
+)
 _reading: SingleFlight[str, InactiveOwners] = SingleFlight()
 
 
@@ -84,20 +117,46 @@ async def inactive_keys(org: str) -> InactiveOwners:
 
 
 async def _read_inactive(org: str) -> InactiveOwners:
-    generation, started = _inactive.generation, time.monotonic()
-    users = await scim.inactive(org, INACTIVE_MAX + 1)
-    kept = users[:INACTIVE_MAX]
-    keys = await bounded_gather(RESOLVE_AT_ONCE, [person_keys(org, email) for email, _ in kept])
-    found = InactiveOwners(
-        tuple(
-            Inactive(tuple(k), as_aware_utc(since))
-            for (_, since), k in zip(kept, keys, strict=True)
-            if k
-        ),
-        capped=len(users) > INACTIVE_MAX,
-    )
-    _inactive.put(org, found, started=started, generation=generation)
+    generation = _inactive.generation
+    # Every org of one SCIM scope reads the same users: under ClickHouse alone, the cell's.
+    departed = await _departed_users(revocation.scim_org(org))
+    keys = await _keys_of(org, [email for email, _ in departed.users])
+    people = tuple(Inactive(keys[email], since) for email, since in departed.users if keys[email])
+    found = InactiveOwners(people, departed.capped, owner_tags(people))
+    _inactive.put(org, found, started=departed.started, generation=generation)
     return found
+
+
+async def _departed_users(scope: str) -> _Departed:
+    found = _departed.get(scope)
+    if found is not None:
+        return found
+    return await _reading_departed.run(scope, lambda: _read_departed(scope))
+
+
+async def _read_departed(scope: str) -> _Departed:
+    generation, started = _departed.generation, time.monotonic()
+    users = await scim.inactive(scope, INACTIVE_MAX + 1)
+    found = _Departed(
+        tuple((email, as_aware_utc(since)) for email, since in users[:INACTIVE_MAX]),
+        len(users) > INACTIVE_MAX,
+        started,
+    )
+    _departed.put(scope, found, started=started, generation=generation)
+    return found
+
+
+async def _keys_of(org: str, emails: Sequence[str]) -> dict[str, tuple[str, ...]]:
+    """Each of `emails`' person keys in `org`: the kept ones, and the rest resolved
+    RESOLVE_AT_ONCE at a time and kept."""
+    keys = {email: k for email in emails if (k := _keys.get((org, email))) is not None}
+    missing = list(dict.fromkeys(email for email in emails if email not in keys))
+    started = time.monotonic()
+    resolved = await bounded_gather(RESOLVE_AT_ONCE, [person_keys(org, e) for e in missing])
+    for email, k in zip(missing, resolved, strict=True):
+        _keys.put((org, email), k, started=started)
+        keys[email] = k
+    return keys
 
 
 async def owners_inactive(
@@ -114,18 +173,18 @@ async def owners_inactive(
     inactive = await inactive_keys(org)
     counts = await store.count_by_owner(org, namespace, inactive.owner_tags)
     listed = counts[:limit]
-    names = await _quoted_owners(org, namespace, [c.oldest_key for c in listed]) if listed else {}
+    names = await _quoted_owners(org, namespace, listed) if listed else {}
     entries = [
         Entry(
             kind=DECISION_OWNER_INACTIVE,
             target_kind="memory",
             target_key=c.oldest_key,
-            agent=c.oldest_agent,
+            agent=c.oldest_writer[0],
             # The row decision.review takes.
             ref=c.oldest_id,
             revision=None,
             state="open",
-            label=names.get(c.oldest_key) or UNNAMED,
+            label=names.get((c.oldest_key, c.oldest_writer)) or UNNAMED,
             waiting_since=to_naive_utc(c.oldest_at),
             open_count=c.open,
         )
@@ -134,24 +193,37 @@ async def owners_inactive(
     return len(counts), inactive.capped, entries
 
 
-async def _quoted_owners(org: str, namespace: str, keys: list[str]) -> Mapping[str, str]:
-    """Each key's owner name as its active record quotes it; a key with none is left out."""
-    names: dict[str, str] = {}
-    for record in await active_decision_records(org, namespace, sorted(set(keys))):
+async def _quoted_owners(
+    org: str, namespace: str, counts: Sequence[store.OwnerCount]
+) -> Mapping[tuple[str, tuple[str, str, str]], str]:
+    """The owner's name as each count's oldest decision quotes it, by that decision's key
+    and writer: the active records of its key from other writers may name other owners. A
+    decision whose record quotes none is left out."""
+    oldest = {(c.oldest_key, c.oldest_writer) for c in counts}
+    names: dict[tuple[str, tuple[str, str, str]], str] = {}
+    for record in await active_decision_records(org, namespace, sorted({k for k, _ in oldest})):
+        if (record.memory_key, record.identity) not in oldest:
+            continue
         people = read_people(parse_record_json(record.record_json), writer_agent=record.identity[0])
-        if people.owner is not None and record.memory_key not in names:
-            names[record.memory_key] = people.owner.name
+        if people.owner is not None:
+            names[(record.memory_key, record.identity)] = people.owner.name
     return names
 
 
-async def aged_open(org: str, now: datetime) -> int:
-    """The open decisions of `org`, in every namespace, whose owner's account left longer
-    than `memory_decision_owner_inactive_alert_days` before `now`: one directory read and,
-    with someone who left that long ago, one statement over their tags alone."""
+async def aged_open(org: str, now: datetime) -> dict[str, int]:
+    """The open decisions of `org` whose owner's account left longer than
+    `memory_decision_owner_inactive_alert_days` before `now`, by namespace: one directory
+    read and, with someone who left that long ago, one statement over their tags alone.
+    Raises DirectoryCapped when the directory holds more people who left than one read
+    takes, since the read leaves out those who left longest ago."""
     inactive = await inactive_keys(org)
+    if inactive.capped:
+        raise DirectoryCapped(f"more than {INACTIVE_MAX} deactivated users")
     cutoff = now - timedelta(days=settings.memory_decision_owner_inactive_alert_days)
-    aged = {n for n, p in enumerate(inactive.people, 1) if p.since <= cutoff}
+    aged = owner_tags([p for p in inactive.people if p.since <= cutoff])
     if not aged:
-        return 0
-    tags = {t: n for t, n in inactive.owner_tags.items() if n in aged}
-    return sum(c.open for c in await store.count_by_owner(org, None, tags))
+        return {}
+    found: Counter[str] = Counter()
+    for c in await store.count_by_owner(org, None, aged):
+        found[c.namespace] += c.open
+    return dict(found)

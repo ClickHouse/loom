@@ -196,12 +196,12 @@ class _World:
             self.clock.mono += self.leg_cost
             return got
 
-        async def aged_open(org: str, now: datetime) -> int:
+        async def aged_open(org: str, now: datetime) -> dict[str, int]:
             ctx = pass_context.current()
             self.stored_first.append(ctx is not None and "namespaces" in ctx.public_counts)
             self.gauged.append(org)
             self.clock.mono += self.gauge_cost
-            return 2
+            return {"n1": 2}
 
         def published(gauge: str, n: int) -> None:
             if gauge == dc.metrics_gauges.DECISION_OWNERS_INACTIVE:
@@ -547,12 +547,27 @@ async def test_each_pass_publishes_the_owners_gauge_over_the_orgs_of_its_ring(
 
 
 async def test_a_pass_out_of_time_publishes_no_owners_gauge(world: _World) -> None:
-    """Fails when the gauge reads an org past the pass's share of its deadline, or
+    """Fails when the gauge reads an org past its share of the pass's deadline, or
     publishes the smaller count of the orgs it read."""
     world.discovered = [("o", "n1"), ("p", "n1")]
-    world.gauge_cost = dc.STOP_SHARE * world.deadline + 1
+    world.gauge_cost = dc.OWNERS_STOP_SHARE * world.deadline + 1
     await world.run()
     assert (world.gauged, world.owners) == (["o"], [])
+
+
+async def test_a_pass_whose_ring_was_cut_still_publishes_the_owners_gauge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gauge stops where the ring stops, so a pass that is behind never
+    publishes it."""
+    world.edge_namespaces = [("o", "a"), ("p", "b")]
+
+    async def slow(org: str, ns: str, doc_nss: Any, counts: Any, refused: Any, **kw: Any) -> None:
+        world.clock.mono += (dc.STOP_SHARE + dc.OWNERS_STOP_SHARE) / 2 * world.deadline
+
+    monkeypatch.setattr(dc, "sweep_namespace", slow)
+    _out, ctx = await world.run()
+    assert ctx.behind and (world.gauged, world.owners) == (["o", "p"], [4])
 
 
 async def test_a_failed_discovery_keeps_the_namespaces_found_before(world: _World) -> None:

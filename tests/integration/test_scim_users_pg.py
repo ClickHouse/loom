@@ -729,6 +729,7 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "inactive": await _statements(lambda: pg_scim.inactive_reaching("id-1", "u300")),
         "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"], org="")),
         "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"], org="")),
+        "people who left": await _statements(lambda: pg_scim.inactive("", 10)),
     }
     wanted = {
         "find": ["scim_users_user_name_folded"],
@@ -737,6 +738,7 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "inactive": ["scim_users_inactive"],
         "deleted subjects": ["scim_users_subjects"],
         "by id": ["scim_users_pkey"],
+        "people who left": ["scim_users_inactive"],
     }
     for read, statements in reads.items():
         for (sql, args), index in zip(statements, wanted[read], strict=True):

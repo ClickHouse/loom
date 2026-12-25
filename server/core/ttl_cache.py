@@ -287,6 +287,8 @@ CACHE_NAMES = frozenset(
         "memory.coverage_sweep",
         "memory.decision_schema_fields",
         "memory.definition_names",
+        "memory.departed_keys",
+        "memory.departed_users",
         "memory.facts_walks",
         "memory.inactive_owners",
         "memory.index_kept_counts",
