@@ -162,6 +162,43 @@ describe("The Fetches tab", () => {
     expect(vi.mocked(skillUsage).mock.calls[0][1]).toMatchObject({ name: "deploy-notes", bySubject: true });
   });
 
+  // Fails if a read by the dashboard, the assistant or a command that shows a skill is drawn
+  // as a fetch, or if a read under another consumer, the command line's own here, is drawn
+  // as a look.
+  it("words a look as a look and a fetch as a fetch", async () => {
+    signIn("admin");
+    const read = (subject: string, consumer: string) => ({
+      subject,
+      revision: 1,
+      transport: "http",
+      consumer,
+      first_at: "2026-01-04 10:00:00.000",
+      last_at: "2026-01-04 11:00:00.000",
+    });
+    const subjects = [
+      read("alice", "loom-ui"),
+      read("bob", "loom-assistant"),
+      read("carol", "loom-cli-inspect"),
+      read("dana", "loom-cli"),
+    ];
+    vi.mocked(skillUsage).mockResolvedValue({ ...ANSWER, skills: [{ ...ANSWER.skills[0], subjects }] });
+    render(
+      <FetchesTab namespace="ns" name="deploy-notes" usage={usage} days={30} onDays={() => {}} onRetry={() => {}} />,
+    );
+    // The looks are listed with the fetches, under the one heading.
+    expect(await screen.findByRole("heading", { name: "Who fetched" })).toBeVisible();
+    const who = await screen.findByRole("list", { name: "Who fetched" });
+    const lines = within(who)
+      .getAllByRole("listitem")
+      .map((li) => (li.textContent ?? "").replace(/ between.+, over HTTP \(.+\), as /, " … as "));
+    expect(lines).toEqual([
+      "alicelooked at revision 1 … as loom-ui",
+      "boblooked at revision 1 … as loom-assistant",
+      "carollooked at revision 1 … as loom-cli-inspect",
+      "danafetched revision 1 … as loom-cli",
+    ]);
+  });
+
   // Fails if the tab reads the runs before the section is opened, reads them for another
   // skill, namespace or kind, or draws a column the read record does not fill for a skill.
   it("shows runs and grades under the fetch counts", async () => {
