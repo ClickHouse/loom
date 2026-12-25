@@ -43,7 +43,7 @@ class Scan(NamedTuple):
     retracted: list[int]  # items retracted upstream, whose stored comments lose their text
     cursor: Any  # the stream's next cursor, or None to keep the stored one
     # Whether the scan read every update up to now; a scan cut at its page budget leaves
-    # later updates unread, so retirement cannot judge an item by its stored time.
+    # part of its window unread, so retirement cannot judge an item by its stored time.
     caught_up: bool
 
 

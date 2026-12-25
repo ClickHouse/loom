@@ -362,8 +362,10 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
   that the source a repository follows retires.
 - Retirement runs in a `sync` of the repository once every stream of that run read up
   to now, since an issue is judged only after a complete scan. A scan that spends its
-  `--max-pages` budget leaves later updates unread, as does the next Linear scan, which
-  reads only the older rows the cut one left. Such a run retires nothing and prints
+  `--max-pages` budget leaves part of its window unread: a GitHub scan, which reads
+  oldest first, the later updates, and a Linear scan, which reads newest first, the
+  earlier ones. The next Linear scan reads only those earlier rows, so it leaves later
+  updates unread even when it completes. Such a run retires nothing and prints
   `retirement waits for a run that reads every stream up to now`; a later run that
   catches up retires. A repository no longer synced, because it left the allowlist or
   its job stopped, or whose runs fail before the streams finish, as with a revoked

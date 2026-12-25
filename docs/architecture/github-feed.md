@@ -548,8 +548,9 @@ setting.
 
 Retirement runs in a `sync` of the repository once every stream of that run read up to
 now, since an item is judged only after a complete scan. A GitHub scan that spends its
-page budget stops partway through its stream, and a Linear backfill stops at its
-`until`, so an update made since, to an item stored past the cut-off, may be unread.
+page budget stops before the later updates of its stream, a Linear scan that spends it
+stops before the earlier ones, since it reads newest first, and a Linear backfill stops
+at its `until`, so an update to an item stored past the cut-off may be unread.
 Such a run retires nothing, prints
 `retirement waits for a run that reads every stream up to now` and counts `retired` as
 0; a later run that reads every stream up to now retires. A bound repository that is

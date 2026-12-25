@@ -282,6 +282,11 @@ DOCUMENTS = (
     "SELECT item_id, title, body, link, tags, content_sha256, deleted, changed_at "
     "FROM documents ORDER BY item_id"
 )
+# Every column of one stored document, as its latest version holds it.
+DOCUMENT_ROW = (
+    "SELECT * FROM feed_documents FINAL "
+    "WHERE repository = {repo:String} AND number = {number:UInt64}"
+)
 
 
 @needs_clickhouse
@@ -308,6 +313,8 @@ async def test_a_first_run_reads_from_the_floor_and_stores_nothing_older(world):
 async def test_a_bound_sync_reads_from_the_cut_off_and_retires_what_is_past_retention(world):
     await _seed(world.record)
     before = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
+    earlier = await world.record.query_one(DOCUMENT_ROW, {"repo": REPO, "number": 1})
+    assert earlier["title"] and earlier["body"] and earlier["deleted"] == 0
     followed = await _follow(world, repo=REPO.upper(), name=" Records ")
     assert followed == {"repository": REPO, "follows": "docs/records"}
     # The provider's pages hold items past retention, which the scan does not write.
@@ -329,16 +336,25 @@ async def test_a_bound_sync_reads_from_the_cut_off_and_retires_what_is_past_rete
     assert await _numbers(world.record, "feed_comments", "comment_id") == [11, 20, 40, 60]
     documents = {row["item_id"]: row for row in await world.record.query_all(DOCUMENTS)}
     assert sorted(documents) == [f"{REPO}#{n}" for n in (1, 2, 4, 6, 7)]
-    tombstone = documents[f"{REPO}#1"]
-    assert tombstone["changed_at"] > before[f"{REPO}#1"]["changed_at"]
-    assert {key: tombstone[key] for key in ("title", "body", "link", "tags", "deleted")} == {
+    # The tombstone keeps every column of the earlier version but the text, the labels,
+    # the hash, the omitted comments and the mark, and the documents view reads it deleted.
+    tombstone = await world.record.query_one(DOCUMENT_ROW, {"repo": REPO, "number": 1})
+    assert tombstone["version"] > earlier["version"]
+    assert {column: tombstone[column] for column in store.DOCUMENT_COLUMNS} == {
+        column: earlier[column] for column in store.DOCUMENT_COLUMNS
+    } | {
         "title": "",
         "body": "",
         "link": "",
+        "labels": [f"repository:{REPO}"],
+        "content_sha256": hashlib.sha256(b"").hexdigest(),
+        "comments_omitted": 0,
+        "deleted": 1,
+    }
+    assert {key: documents[f"{REPO}#1"][key] for key in ("tags", "deleted")} == {
         "tags": [f"repository:{REPO}", "state:open"],
         "deleted": 1,
     }
-    assert tombstone["content_sha256"] == hashlib.sha256(b"").hexdigest()
     # A plain read of the table finds the tombstone alone: no earlier version keeps text.
     versions = await world.record.query_all(
         "SELECT title, deleted FROM feed_documents WHERE number = 1 AND repository = {repo:String}",
