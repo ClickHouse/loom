@@ -1,7 +1,9 @@
 """context.pack fences each section that prints text copied from outside Loom or read
 live (`source_class` `imported` or `external`, `context_layout.fence_section`): every
 section that can print such a line is marked `copied` when it does, and a list that
-shares its section's budget leaves the fence the room it takes. Each case fails when the
+shares its section's budget leaves the fence the room it takes. A row that stores no
+class, or one Loom does not know, is read as copied, and the guidance the pack lists for
+a copied line names `imported` where the row's names `unknown`. Each case fails when the
 wiring of its section is taken out."""
 
 from __future__ import annotations
@@ -145,9 +147,9 @@ def _memories(monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 
 
 def _decisions(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
     _dead_sections(monkeypatch, "handle_memory_search")
-    _searched(
-        monkeypatch, [_search_hit("d1", TEXT, source_class, memory_type="decision", source="fact")]
-    )
+    hit = _search_hit("d1", TEXT, fenced_class(source_class), memory_type="decision", source="fact")
+    hit.use_guidance = guidance_for_row({"status": "active", "source_class": source_class})
+    _searched(monkeypatch, [hit])
 
     async def _records(*a: Any, **k: Any) -> dict[str, Any]:
         return {}
@@ -379,15 +381,20 @@ DISPUTED = DefinitionDisputeDetail(
 )
 
 
-def _served_guidance(st: Any, name: str) -> dict[str, Any]:
-    """The one use guidance section `name` of a pack state lists, as MCP serves it: in an
+def _as_served(listed: list[Any], rendered: str) -> dict[str, Any]:
+    """The one use guidance of `listed`, a pack's guidance items, as MCP serves it: in an
     item of the pack's `use_guidance`, leaned and fenced."""
-    items = [item.model_dump(mode="json") for item in st.item_guidance[name] if item]
-    sent = lean_pack({"rendered": _rendered(st), "use_guidance": items})
+    items = [item.model_dump(mode="json") for item in listed if item]
+    sent = lean_pack({"rendered": rendered, "use_guidance": items})
     fenced, _ = fence_untrusted(sent, NONCE)
     (item,) = fenced["use_guidance"]
     guidance: dict[str, Any] = item["use_guidance"]
     return guidance
+
+
+def _served_guidance(st: Any, name: str) -> dict[str, Any]:
+    """The one use guidance section `name` of a pack state lists, as MCP serves it."""
+    return _as_served(st.item_guidance[name], _rendered(st))
 
 
 def _stack_guidance(monkeypatch: pytest.MonkeyPatch, stored: str) -> dict[str, Any]:
@@ -407,7 +414,32 @@ def _hit_guidance(monkeypatch: pytest.MonkeyPatch, stored: str) -> dict[str, Any
     return _served_guidance(st, "memories")
 
 
-@pytest.mark.parametrize("served", [_stack_guidance, _hit_guidance], ids=["stack", "memories"])
+def _startup_guidance(monkeypatch: pytest.MonkeyPatch, stored: str) -> dict[str, Any]:
+    """The guidance of a definition's row of class `stored` the startup recall lists, which
+    another disputes."""
+    _dead_sections(monkeypatch)
+    row = _listed("definition/arr", TEXT, stored)
+    guidance = guidance_for_row({"status": "active", "source_class": stored})
+
+    async def _list(ident: Any, *, pinned_only: bool = False, **kw: Any) -> list[Any]:
+        return [] if pinned_only else [row]
+
+    async def _guided(org: str, rows: list[Any], namespace: str = "") -> RecallGuidance:
+        return RecallGuidance(
+            [with_dispute(guidance, "unresolved", DISPUTED)], [None], [None], [None]
+        )
+
+    monkeypatch.setattr("server.memory.store.list_by_namespace", _list)
+    monkeypatch.setattr(context_pack, "_listed_guidance", _guided)
+    out = _pack(mode="startup", top_k=12, only_sections=["memories"])
+    return _as_served([i for i in out.use_guidance if i.section == "memories"], out.rendered)
+
+
+@pytest.mark.parametrize(
+    "served",
+    [_stack_guidance, _hit_guidance, _startup_guidance],
+    ids=["stack", "memories", "startup"],
+)
 @pytest.mark.parametrize("stored", ["", "mirrored"])
 def test_a_pack_s_guidance_item_fences_the_scope_of_a_row_that_names_no_class(
     monkeypatch: pytest.MonkeyPatch, served: Callable[..., dict[str, Any]], stored: str
@@ -427,6 +459,40 @@ def test_a_pack_s_guidance_item_fences_the_scope_of_a_row_that_names_no_class(
     ours = served(monkeypatch, OWN)
     assert ours["source_class"] == OWN
     assert ours["definition_dispute"]["applies_to"] == SCOPE
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "startup recall",
+        "decisions",
+        "procedures",
+        "memory stack",
+        "other namespaces' pins",
+        "private notes",
+    ],
+)
+def test_a_copied_section_lists_no_guidance_of_class_unknown(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Each section lists its lines' guidance by the decision that marks the line copied
+    (`_served_guidance`): for rows that store no class, whose guidance names `unknown`,
+    every guidance the section lists names `imported`. Fails when a section lists the
+    guidance as its read built it."""
+    listed: dict[str, list[str]] = {}
+    put = context_pack._PackState.put
+
+    def _put(self: Any, name: str, body: str, **kw: Any) -> int:
+        kept: int = put(self, name, body, **kw)
+        items = self.item_guidance.get(name, [])
+        listed[name] = [item.use_guidance.source_class for item in items if item]
+        return kept
+
+    monkeypatch.setattr(context_pack._PackState, "put", _put)
+    name, scenario = SECTIONS[case]
+    meta, _ = scenario(monkeypatch, "")
+    assert meta.get("copied") is True
+    assert listed[name] and set(listed[name]) == {COPIED}, listed[name]
 
 
 def test_a_guidance_item_of_a_line_the_pack_reads_as_loom_s_own_is_listed_as_it_is(

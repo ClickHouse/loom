@@ -246,8 +246,6 @@ def guidance_for_row(
     `discussion`: a decision's trust facts, None for any other row."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
-    # `UNKNOWN` names no class: the prompt fence reads the guidance by the record that
-    # holds it (`prompt_fence.fence_untrusted`).
     source = cast(Source, origin if origin in SOURCE_CLASSES else UNKNOWN)
     proc = cast(
         ProcedureState,

@@ -877,7 +877,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         cite = f"stack:{layer}/{entry.memory_key or entry.memory_type}"
         citations.append(cite)
         use_guidance = getattr(entry, "use_guidance", None)
-        guidance.append(_served_guidance(use_guidance, _copied(entry)))
+        entry_copied = _copied(entry)
+        guidance.append(_served_guidance(use_guidance, entry_copied))
         disputes.append(
             (
                 entry.memory_key if home_memory else "",
@@ -886,7 +887,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             )
         )
         kinds.append(getattr(entry, "kind_state", None))
-        copied = copied or _copied(entry)
+        copied = copied or entry_copied
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
@@ -1937,6 +1938,7 @@ async def _pack_decisions_from_hits(
         served_label.legend(labels, writer_shown=True),
     ]
     lines[:0] = [sentence for sentence in opening if sentence]
+    hits_copied = [_copied(h) for h in decision_hits]
     st.put(
         "decisions",
         "\n".join(lines),
@@ -1947,11 +1949,12 @@ async def _pack_decisions_from_hits(
         rows=None if search.abstain else [hit_row(h, input.namespace) for h in decision_hits],
         receipts=[hit_item(h, input.namespace) for h in decision_hits],
         guidance=[
-            _served_guidance(getattr(h, "use_guidance", None), _copied(h)) for h in decision_hits
+            _served_guidance(getattr(h, "use_guidance", None), is_copied)
+            for h, is_copied in zip(decision_hits, hits_copied, strict=True)
         ],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
-        copied=any(map(_copied, decision_hits)),
+        copied=any(hits_copied),
         extra_chars=names_room(names_leads),
         # When every hit is a decision there is no memories section to carry it.
         extra_meta={
@@ -2615,16 +2618,20 @@ async def _pack_procedures(st: _PackState) -> None:
             prone = list(getattr(m, "fail_prone_steps", []) or [])
             avoid = f" | pitfalls: {'; '.join(prone[:3])}" if prone else ""
             lines.append(_procedure_line(m, label, steps, avoid))
+        # A match names no class of its own: its guidance names its row's.
         guides = [getattr(m, "use_guidance", None) for m in matches]
+        guides_copied = [_guidance_copied(g) for g in guides]
         st.put(
             "procedures",
             "\n".join(lines),
             citations=citations,
             rows=[(str(m.namespace or input.namespace), str(m.memory_key)) for m in matches],
-            # A match names no class of its own: its guidance names its row's.
-            guidance=[_served_guidance(g, _guidance_copied(g)) for g in guides],
+            guidance=[
+                _served_guidance(g, is_copied)
+                for g, is_copied in zip(guides, guides_copied, strict=True)
+            ],
             source_count=len(matches),
-            copied=any(map(_guidance_copied, guides)),
+            copied=any(guides_copied),
             extra_meta=explore_meta or None,
         )
 
