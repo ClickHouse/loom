@@ -962,6 +962,114 @@ def test_the_recall_runs_as_the_callers_own_pack_call(_recall_world: dict[str, A
     assert seen["rows"] == [("context.pack", "loom-startup-recall", "")]
 
 
+def _activate(
+    world: dict[str, Any], who: str = "sa:bot", query: str = "toolset=core", **headers: str
+) -> dict[str, Any]:
+    with mock.patch.object(
+        mcp_call, "_render_primer_and_emit", mock.AsyncMock(return_value="RULES")
+    ):
+        resp = world["client"].post(
+            f"/mcp?{query}",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "loom_activate", "arguments": {}},
+            },
+            headers={"Authorization": f"Bearer {who}", "Mcp-Session-Id": "session-1", **headers},
+        )
+    assert resp.status_code == 200, resp.text
+    result: dict[str, Any] = resp.json()["result"]
+    return result
+
+
+def test_explicit_activation_loads_only_the_members_guides_and_pins(
+    _recall_world: dict[str, Any],
+) -> None:
+    result = _activate(_recall_world)
+    text = result["structuredContent"]["primer"]
+    assert text.startswith("RULES") and text.endswith(f"```\n{RECALLED}\n```")
+    assert result["content"][0]["text"] == text
+    seen = _recall_world["seen"]
+    (inp,) = seen["ran"]
+    assert (inp.mode, inp.namespace, inp.startup_pins_only, inp.query) == ("startup", "n", True, "")
+    assert inp.only_sections == ["namespace_guide", "memories", "other_namespaces"]
+    assert seen["rows"] == [("context.pack", "loom-activation", "")]
+
+
+@pytest.mark.parametrize(
+    ("query", "headers"),
+    [
+        ("toolset=core", {"X-Loom-Client": "claude-code"}),
+        ("toolset=core", {"x-loom-caller-type": "sdk"}),
+        ("toolset=core&reply_chars=5", {}),
+        ("toolset=tracker", {}),
+        ("toolset=coding&schema_profile=plugin", {}),
+    ],
+)
+def test_activation_leaves_the_requested_memory_scope_to_the_client(
+    _recall_world: dict[str, Any], query: str, headers: dict[str, str]
+) -> None:
+    _activate(_recall_world, query=query, **headers)
+    assert _recall_world["seen"]["ran"] == []
+
+
+def test_activation_never_appends_a_refused_or_incomplete_section(
+    _recall_world: dict[str, Any],
+) -> None:
+    seen = _recall_world["seen"]
+    assert _activate(_recall_world, "intruder")["structuredContent"]["primer"] == "RULES"
+    assert seen["ran"] == []
+    assert (
+        _activate(_recall_world, query="toolset=core&reply_chars=60")["structuredContent"]["primer"]
+        == "RULES"
+    )
+    assert len(seen["ran"]) == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["anonymous", "bound", "missing_audience", "no_home", "failed", "timeout"]
+)
+async def test_activation_withholds_or_skips_the_pack_when_its_scope_cannot_be_served(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    from server.auth.bot_flags import BotFlags
+
+    auth: Any = CALLER
+    if case == "anonymous":
+        auth = None
+    if case == "bound":
+        auth = dataclasses.replace(CALLER, aud_principal="group:g")
+    if case == "missing_audience":
+        auth = dataclasses.replace(CALLER, bot_flags=BotFlags(require_audience=True))
+    defaults = {} if case == "no_home" else DEFAULTS
+    monkeypatch.setattr(mcp, "_caller_defaults", mock.AsyncMock(return_value=defaults))
+    pack = mock.AsyncMock(side_effect=TimeoutError())
+    answer: dict[str, Any] = {
+        "result": {"structuredContent": {"primer": "RULES"}, "isError": case == "failed"}
+    }
+    await mcp._with_activation_context(answer, auth, "core", None, pack)
+    assert answer["result"]["structuredContent"]["primer"] == "RULES"
+    assert pack.await_count == int(case == "timeout")
+
+
+async def test_activation_preserves_a_single_channel_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mcp, "_caller_defaults", mock.AsyncMock(return_value=DEFAULTS))
+    data = "Example with a closing fence\n```\nmore"
+    pack = mock.AsyncMock(return_value={"result": {"structuredContent": {"rendered": data}}})
+    answer: dict[str, Any] = {
+        "result": {
+            "structuredContent": {"primer": "RULES"},
+            "content": [{"type": "text", "text": "See structured content."}],
+        }
+    }
+    await mcp._with_activation_context(answer, CALLER, "core", None, pack)
+    assert answer["result"]["content"][0]["text"] == "See structured content."
+    assert answer["result"]["structuredContent"]["primer"].endswith(f"````\n{data}\n````")
+
+
 def test_discover_runs_no_recall(_recall_world: dict[str, Any]) -> None:
     resp = _recall_world["client"].post(
         "/mcp?toolset=core",

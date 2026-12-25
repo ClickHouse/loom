@@ -5136,6 +5136,8 @@ export interface ContextPackInput {
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
   namespace_scope?: "taken_up" | null;
   mode?: "startup" | "task" | "debug" | "handoff";
+  /** In a startup pack without a query, load only pins in memories and private notes. Use only_sections to choose which sections to receive. */
+  startup_pins_only?: boolean;
   include_knowledge?: boolean;
   include_conversations?: boolean;
   history_cue?: boolean;

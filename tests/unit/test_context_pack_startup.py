@@ -52,7 +52,8 @@ def _row(key: str, value: str, *, status: str = "active") -> SimpleNamespace:
     )
 
 
-def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("pins_only", [False, True])
+def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch, pins_only: bool) -> None:
     from server.memory import store as memory_repo
     from server.memory.api.models_context import ContextPackInput
     from server.memory.app.context_pack import handle_context_pack
@@ -93,17 +94,27 @@ def test_startup_pack_zero_query_recall(monkeypatch: pytest.MonkeyPatch) -> None
                 query="",
                 mode="startup",
                 top_k=5,
+                startup_pins_only=pins_only,
             )
         )
     )
 
     assert out.sections.get("memories"), "startup pack recalled no memories"
     meta = out.section_meta["memories"]
-    assert meta["recall_mode"] == "startup_pins_recency"
+    assert meta["recall_mode"] == ("startup_pins" if pins_only else "startup_pins_recency")
     assert meta["query_free"] is True
-    assert calls["pinned"] == 1 and calls["recent"] == 1
+    assert calls["pinned"] == 1 and calls["recent"] == (0 if pins_only else 1)
+    assert ("Recent A" in out.sections["memories"]) is not pins_only
     assert calls["search"] == 0, "zero-query startup must not run a paid search"
     assert "Pinned" in out.sections["memories"]  # pin surfaced, recency-merged
+
+
+@pytest.mark.parametrize("args", [{"mode": "task"}, {"mode": "startup", "query": "where"}])
+def test_pins_only_requires_a_startup_listing(args: dict[str, Any]) -> None:
+    from server.memory.api.models_context import ContextPackInput
+
+    with pytest.raises(ValueError, match="startup_pins_only"):
+        ContextPackInput(org="o", namespace="n", agent="a", startup_pins_only=True, **args)
 
 
 def test_startup_pack_without_query_serves_a_pinned_row_to_a_new_session(
