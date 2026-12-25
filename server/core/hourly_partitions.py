@@ -8,7 +8,9 @@ A partition is created as a table of its own and attached in the same transactio
 `CREATE TABLE ... PARTITION OF` would take one that every statement on the parent queues
 behind while it waits. The parent's indexes and a cell's org triggers reach the new
 partition with the attach. A partition leaves by `DETACH PARTITION ... CONCURRENTLY` for
-the same reason, then `DROP TABLE`. Every DDL waits `LOCK_TIMEOUT` at most for a lock.
+the same reason, then `DROP TABLE`. The partition workers' and a boot's DDL waits
+`LOCK_TIMEOUT` at most for a lock; an absorb's copy (`add_partition_in`), whose session
+holds the partition lock itself, waits for the locks its DDL needs.
 """
 
 from __future__ import annotations
@@ -97,16 +99,23 @@ def pending_sql(table: str) -> str:
     )
 
 
+def lock_key(table: str) -> str:
+    """The advisory lock key of `table`'s partitions: what the adds take for their
+    transaction, the drops for their session, and an absorb's copy for its session
+    (`server/cli/consolidate_pg.py`)."""
+    return f"hashtextextended('loom.{table}', 0)"
+
+
 def partition_lock_sql(table: str) -> str:
     """Serializes two passes over `table`'s partitions that overlap (a lease handover): the
     second finds the partition the first made."""
-    return f"SELECT pg_advisory_xact_lock(hashtextextended('loom.{table}', 0))"
+    return f"SELECT pg_advisory_xact_lock({lock_key(table)})"
 
 
 def drop_lock_sql(table: str) -> str:
     """The same lock for the drops, held by their session, which a detach needs outside a
     transaction."""
-    return f"SELECT pg_try_advisory_lock(hashtextextended('loom.{table}', 0))"
+    return f"SELECT pg_try_advisory_lock({lock_key(table)})"
 
 
 def attach_sql(table: str, name: str) -> str:

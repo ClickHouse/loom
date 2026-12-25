@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -41,6 +41,7 @@ from server.cli import absorb_objects, absorb_revocations_pg, move_pg
 from server.cli.consolidate_ch import BOTS, CLEARED, Diverged
 from server.cli.move_ch import MoveRefused
 from server.cli.move_pg import PgTable
+from server.core import hourly_partitions
 
 # The tables of the orgs' rows the copy brings.
 CARRIED: frozenset[str] = frozenset(
@@ -233,10 +234,6 @@ HOURLY: Mapping[str, str] = {
     "memory_journal": "committed_at",
     "knowledge_published": "published_at",
 }
-# A table's partition lock as a session lock, which keeps its drops off
-# (`hourly_partitions.drop_lock_sql`).
-_PARTITION_LOCK = "SELECT pg_advisory_lock(hashtextextended('loom.{}', 0))"
-_PARTITION_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended('loom.{}', 0))"
 
 
 @dataclass
@@ -489,12 +486,24 @@ async def _check_triggers(conn: Any, names: list[str]) -> None:
         )
 
 
+@contextlib.asynccontextmanager
+async def _holding_partitions(dst: Any) -> AsyncIterator[None]:
+    """Hold each `HOURLY` table's partition lock on `dst`'s session until the block ends,
+    whatever it raises: no drop of their partitions starts meanwhile, and an add of the
+    partition workers waits its lock timeout and is refused."""
+    for table in HOURLY:
+        await dst.execute(f"SELECT pg_advisory_lock({hourly_partitions.lock_key(table)})")
+    try:
+        yield
+    finally:
+        for table in HOURLY:
+            await dst.execute(f"SELECT pg_advisory_unlock({hourly_partitions.lock_key(table)})")
+
+
 async def _add_partitions(src: Any, dst: Any, orgs: list[str]) -> int:
     """The partitions of each table of `HOURLY` for the hours of the orgs' rows, on `dst`,
     whose session holds the tables' partition locks. The hours are UTC ones, as the
     partitions' are, whatever the session's time zone."""
-    from server.core import hourly_partitions
-
     added = 0
     for table, column in HOURLY.items():
         hours = await src.fetch(
@@ -700,9 +709,7 @@ async def absorb_postgres(
         rounds = move_pg.levels(names, await move_pg.references(src))
         same_major = src.get_server_version().major == dst.get_server_version().major
         fmt = "binary" if same_major else "text"
-        for table in HOURLY:
-            await dst.execute(_PARTITION_LOCK.format(table))
-        try:
+        async with _holding_partitions(dst):
             report.partitions_added = await _add_partitions(src, dst, orgs)
             async with dst.transaction():
                 for level in rounds:
@@ -738,9 +745,6 @@ async def absorb_postgres(
                     await _hold_bot_saves(dst, orgs)
                 # Last, as it holds the revocation counter until the commit.
                 report.revocations = await absorb_revocations_pg.carry(src, dst, orgs, bots)
-        finally:
-            for table in HOURLY:
-                await dst.execute(_PARTITION_UNLOCK.format(table))
     return report
 
 

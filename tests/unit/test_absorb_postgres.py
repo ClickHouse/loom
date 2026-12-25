@@ -5,8 +5,9 @@ copy lands before the identity tables, so nobody of the orgs signs in to a half 
 
 from __future__ import annotations
 
+import contextlib
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -49,6 +50,94 @@ def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
     assert sum(len(c) for c in classes) == len(set().union(*classes)), "a table has two classes"
     for reason in [*cp.DRAINED.values(), *cp.LEFT_BEHIND.values(), *cp.REBUILT.values()]:
         assert len(reason) >= 20, reason
+
+
+def test_the_hourly_tables_are_the_carried_tables_partitioned_by_an_hour() -> None:
+    """A carried table partitioned by range of a time has its partitions for the copied
+    rows' hours added first (`HOURLY`): a row of an hour this deployment holds no
+    partition of fails the copy. Each is named with the column its migration partitions
+    by."""
+    ranged = {
+        name: column
+        for name, column in re.findall(
+            r"CREATE TABLE IF NOT EXISTS loom\.(\w+) \([^;]*?\n\) PARTITION BY RANGE \((\w+)\);",
+            migrated_sql(),
+        )
+    }
+    assert dict(cp.HOURLY) == ranged
+    assert set(cp.HOURLY) <= cp.CARRIED
+
+
+async def test_the_partitions_added_are_those_of_the_orgs_hours_of_each_hourly_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One add for each distinct UTC hour of the orgs' rows of each `HOURLY` table, each in
+    a transaction of its own on this deployment's session; only those it attached count."""
+    from server.core import hourly_partitions
+
+    h1, h2, h3 = (datetime(2030, 1, 1, h, tzinfo=UTC) for h in (3, 4, 9))
+    hours = {"memory_journal": [h1, h2], "knowledge_published": [h3]}
+    read: list[tuple[str, tuple[Any, ...]]] = []
+
+    class Source:
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            read.append((sql, args))
+            table = re.search(r"FROM loom\.(\w+) ", sql)
+            assert table, sql
+            return [{"h": h} for h in hours[table.group(1)]]
+
+    class Here:
+        transactions = 0
+
+        @contextlib.asynccontextmanager
+        async def _open(self) -> Any:
+            Here.transactions += 1
+            yield
+
+        def transaction(self) -> Any:
+            return self._open()
+
+    added: list[tuple[str, datetime]] = []
+
+    async def add(conn: Any, table: str, hour: datetime) -> bool:
+        added.append((table, hour))
+        return hour != h2  # h2's partition is attached already
+
+    monkeypatch.setattr(hourly_partitions, "add_partition_in", add)
+    assert await cp._add_partitions(Source(), Here(), ["acme"]) == 2
+    assert added == [("memory_journal", h1), ("memory_journal", h2), ("knowledge_published", h3)]
+    assert Here.transactions == 3
+    assert [sql for sql, _ in read] == [
+        f"SELECT DISTINCT date_trunc('hour', {column}, 'UTC') AS h FROM loom.{table} "
+        "WHERE org = ANY($1)"
+        for table, column in cp.HOURLY.items()
+    ]
+    assert all(args == (["acme"],) for _, args in read)
+
+
+async def test_the_copy_holds_each_hourly_table_s_partition_lock_until_it_ends() -> None:
+    """The copy's session holds the lock the partition drops try (`drop_lock_sql`) for each
+    `HOURLY` table, from before its adds to its end, and lets each go when the copy
+    raises."""
+    from server.core import hourly_partitions
+
+    sent: list[str] = []
+
+    class Here:
+        async def execute(self, sql: str, *args: Any) -> None:
+            sent.append(sql)
+
+    with pytest.raises(RuntimeError, match="the copy failed"):
+        async with cp._holding_partitions(Here()):
+            assert len(sent) == len(cp.HOURLY)
+            raise RuntimeError("the copy failed")
+    keys = [hourly_partitions.lock_key(t) for t in cp.HOURLY]
+    assert sent == [f"SELECT pg_advisory_lock({k})" for k in keys] + [
+        f"SELECT pg_advisory_unlock({k})" for k in keys
+    ]
+    for table, key in zip(cp.HOURLY, keys, strict=True):
+        assert key in hourly_partitions.drop_lock_sql(table)
+        assert key in hourly_partitions.partition_lock_sql(table)
 
 
 def test_each_restated_column_is_one_of_a_carried_table_s() -> None:

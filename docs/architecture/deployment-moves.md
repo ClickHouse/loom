@@ -192,8 +192,9 @@ migrate` would refuse a database that records no authority yet.
   transaction with its user triggers off: a copied row already holds what a trigger
   derived at the source, and the task counters' statement triggers would count every task
   twice.
-- A partitioned table's partitions the target lacks (the journal's past hours) are created
-  first with the source's bounds; generated columns are left to the target.
+- A partitioned table's partitions the target lacks (the past hours of the journal and of
+  the published document copies) are created first with the source's bounds; generated
+  columns are left to the target.
 - Every sequence takes the source's value, and every table is checked by its row count
   and a sum of `hashtextextended` over its row's text, rendered in fixed session forms on
   both sides.

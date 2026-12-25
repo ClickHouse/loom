@@ -3325,7 +3325,9 @@ fails and leaves its delivery owed; `loom.pg.published_ahead_s` and its two aler
 watch for that ([monitoring](../operations/monitoring.md#retention-sweeps)). A statement on
 the copies that does not prune their partitions (a key drop, an erasure, a purge) locks
 each one with its two indexes, three locks a partition, about 300 by default: under the
-journal's bound above, and no transaction takes both.
+journal's bound above. Only an absorb's copy takes both in one transaction, which also
+reads every other table it carries: about 1,200 locks by default
+([Postgres](../operations/postgres.md)).
 
 The copies are a peak, not a store: each holds what its delivery held for a horizon. At
 the default daily backup interval that is about 49 to 50 hours of publications. A cell's

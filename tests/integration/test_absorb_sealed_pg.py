@@ -14,7 +14,8 @@ committed takes it while the source matches what the copy recorded, whatever thi
 deployment wrote since, and refuses, deleting nothing on either side, once the source
 wrote since; rows of the org that no absorb copy wrote refuse; and the org's content
 keys land with their wraps, its erasures' receipts read as retired by this deployment's
-files (`server/cli/consolidate_pg.py`, `absorb_postgres`)."""
+files, and its published document copies land in the hourly partitions the copy adds
+(`server/cli/consolidate_pg.py`, `absorb_postgres`)."""
 
 from __future__ import annotations
 
@@ -1053,3 +1054,53 @@ async def test_the_orgs_content_keys_land_with_their_wraps_and_retire_by_this_de
     assert [tuple(r) for r in receipts] == [(retired, 2, 0), (none_deleted, None, None)]
     assert (await _fetch(source, _KEYS_RETIRED, ORG, retired))[0][0] is False
     assert (await _fetch(target, _KEYS_RETIRED, ORG, retired))[0][0] is True
+
+
+async def test_the_orgs_published_copies_land_in_the_partitions_the_copy_adds(
+    pair: tuple[str, str],
+) -> None:
+    """A published document copy of an hour this deployment holds no partition of, one
+    its retention dropped or no boot made, lands as the source holds it: the copy adds the
+    hour's partition first (`consolidate_pg.HOURLY`) and leaves it attached."""
+    import asyncpg
+
+    from server.core import hourly_partitions
+
+    source, target = pair
+    table = "knowledge_published"
+    hour = (datetime.now(UTC) - timedelta(hours=72)).replace(minute=0, second=0, microsecond=0)
+    published = hour + timedelta(minutes=17)
+    row = {"text": "sealed-text", "description": "sealed-description"}
+    conn = await asyncpg.connect(source)
+    try:
+        async with conn.transaction():
+            assert await hourly_partitions.add_partition_in(conn, table, hour)
+        await conn.execute(
+            "INSERT INTO loom.knowledge_published (org, namespace, source_uri, version, "
+            "user_id, revision, doc_id, row, published_at) "
+            "VALUES ($1, 'team', 'drive://plan.md', 3, '-', 1, 'doc-1', $2::jsonb, $3)",
+            ORG,
+            json.dumps(row),
+            published,
+        )
+    finally:
+        await conn.close()
+    name = f"loom.{hourly_partitions.partition_name(table, hour)}"
+    state = hourly_partitions.state_sql(table)
+    assert not await _fetch(target, state, name)  # no such partition here
+
+    report = await absorb_postgres(
+        source, target, [ORG], reseal=None, progress=_quiet, absorb_id=ABSORB
+    )
+
+    assert report.tables[table] == 1
+    assert report.partitions_added >= 1
+    assert (await _fetch(target, state, name))[0][0] == "attached"
+    landed = await _fetch(
+        target,
+        "SELECT org, namespace, source_uri, version, doc_id, row, published_at "
+        "FROM loom.knowledge_published",
+    )
+    assert [(*r[:5], json.loads(r[5]), r[6]) for r in landed] == [
+        (ORG, "team", "drive://plan.md", 3, "doc-1", row, published)
+    ]
