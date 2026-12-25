@@ -296,35 +296,28 @@ class SlackAdapter:
     ) -> tuple[int, bool]:
         own = (await self._install()).bot_id
         oldest = _ts(after)
-        if not thread_key:
-            resp = await self._web.call(
-                "conversations.history",
-                channel=conversation,
-                oldest=oldest,
-                inclusive="false",
-                limit=limit,
-            )
-            n = sum(1 for item in resp.get("messages") or () if _by_others(item, own))
-            return n, bool(resp.get("has_more"))
+        # The thread's replies, or the conversation's messages at its top.
+        method = "conversations.replies" if thread_key else "conversations.history"
+        where = {"ts": thread_key} if thread_key else {}
         n, cursor = 0, ""
-        # At most `THREAD_MAX` messages, as `thread` reads: past them, there were more.
+        # At most `THREAD_MAX` messages, the most `thread` reads: past them, there were more.
         for _ in range(max(THREAD_MAX // limit, 1)):
             page = {"cursor": cursor} if cursor else {}
             try:
                 resp = await self._web.call(
-                    "conversations.replies",
+                    method,
                     channel=conversation,
-                    ts=thread_key,
                     oldest=oldest,
                     inclusive="false",
                     limit=limit,
+                    **where,
                     **page,
                 )
             except PlatformError as e:
                 if e.code in _GONE:
                     return n, False
                 raise
-            # Every page starts with the thread's root, whatever `oldest` says.
+            # Every page of a thread starts with its root, whatever `oldest` says.
             n += sum(
                 1
                 for item in resp.get("messages") or ()
@@ -495,6 +488,8 @@ class SlackAdapter:
             return ""
 
     async def _conversation_name(self, conversation: str) -> str:
+        """The conversation's name, "" when it is not public: the platform shows any
+        other conversation to people outside it without its name."""
         found = self._conversation_names.get(conversation)
         if found is not None:
             return found
@@ -505,7 +500,9 @@ class SlackAdapter:
                 self._conversation_names.put(conversation, "")
             return ""
         channel = resp.get("channel")
-        name = str(channel.get("name") or "") if isinstance(channel, Mapping) else ""
+        name = ""
+        if isinstance(channel, Mapping) and _kind(channel) == "public":
+            name = str(channel.get("name") or "")
         self._conversation_names.put(conversation, name)
         return name
 

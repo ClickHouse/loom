@@ -157,20 +157,28 @@ async def test_a_permalink_with_no_workspace_url_fails() -> None:
         await platform.permalink(MessageRef("C1", "171.1"))
 
 
-@pytest.mark.parametrize(("has_more", "counted"), [(False, (2, False)), (True, (2, True))])
-async def test_the_messages_since_a_question_at_the_top_are_one_read_of_the_conversation(
-    has_more: bool, counted: tuple[int, bool]
+# The app's own post keeps the count of a whole page at the limit: only the next page
+# says whether more were posted.
+@pytest.mark.parametrize(("limit", "counted"), [(5, (3, False)), (3, (3, False)), (2, (2, True))])
+async def test_the_messages_since_a_question_at_the_top_are_read_page_by_page(
+    limit: int, counted: tuple[int, bool]
 ) -> None:
-    newer = [{"ts": "171.3", "user": "U2"}, {"ts": "171.4", "bot_id": OWN_BOT}, {"ts": "171.5"}]
-    api = Api(
-        **{
-            "auth.test": [ok(**INSTALL)],
-            "conversations.history": [ok(messages=newer, has_more=has_more)],
-        }
-    )
-    assert await adapter(api).count_since("C1", "", ASKED_AT, limit=100) == counted
-    [sent] = api.sent("conversations.history")
-    assert (sent["oldest"], sent["inclusive"], sent["limit"]) == (ASKED, "false", "100")
+    first = [
+        {"ts": "171.3", "user": "U2"},
+        {"ts": "171.4", "bot_id": OWN_BOT},
+        {"ts": "171.5", "user": "U3"},
+    ]
+    pages = [
+        ok(messages=first, has_more=True, response_metadata={"next_cursor": "c1"}),
+        ok(messages=[{"ts": "171.6", "user": "U3"}], has_more=False),
+    ]
+    api = Api(**{"auth.test": [ok(**INSTALL)], "conversations.history": pages})
+    assert await adapter(api).count_since("C1", "", ASKED_AT, limit=limit) == counted
+    sent = api.sent("conversations.history")
+    assert [s.get("cursor", "") for s in sent] == ["", "c1"]
+    assert {(s["oldest"], s["inclusive"], s["limit"]) for s in sent} == {
+        (ASKED, "false", str(limit))
+    }
 
 
 @pytest.mark.parametrize(("limit", "counted"), [(5, (3, False)), (2, (2, True))])
@@ -192,20 +200,23 @@ async def test_the_messages_since_a_question_in_a_thread_are_read_page_by_page(
     assert {(s["ts"], s["oldest"], s["inclusive"]) for s in sent} == {("171.1", ASKED, "false")}
 
 
-async def test_counting_a_thread_stops_where_a_thread_read_does() -> None:
+@pytest.mark.parametrize(
+    ("thread_key", "method"),
+    [("", "conversations.history"), ("171.1", "conversations.replies")],
+    ids=["top", "thread"],
+)
+async def test_counting_stops_where_a_thread_read_does(thread_key: str, method: str) -> None:
     # Every page holds only the app's own posts, so the count never passes its limit.
-    mine = [{"ts": "171.1", "user": "U1"}, {"ts": "171.2", "bot_id": OWN_BOT}]
+    mine = [{"ts": "171.2", "bot_id": OWN_BOT}]
     api = Api(
         **{
             "auth.test": [ok(**INSTALL)],
-            "conversations.replies": lambda r: ok(
-                messages=mine, response_metadata={"next_cursor": "c"}
-            ),
+            method: lambda r: ok(messages=mine, response_metadata={"next_cursor": "c"}),
         }
     )
-    found = await adapter(api).count_since("C1", "171.1", ASKED_AT, limit=100)
+    found = await adapter(api).count_since("C1", thread_key, ASKED_AT, limit=100)
     assert found == (0, True)
-    assert len(api.sent("conversations.replies")) == THREAD_MAX // 100
+    assert len(api.sent(method)) == THREAD_MAX // 100
 
 
 async def test_a_thread_is_read_page_by_page_once_each_message() -> None:
@@ -299,6 +310,31 @@ async def test_each_name_is_asked_for_once_a_refused_one_too() -> None:
     ]
     assert sorted(s["user"] for s in api.sent("users.info")) == ["U1", "U9"]
     assert sorted(s["channel"] for s in api.sent("conversations.info")) == ["C2", "C9"]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [{"is_private": True}, {"is_mpim": True, "is_private": True}, {"is_im": True}],
+    ids=["private", "group_direct", "direct"],
+)
+async def test_a_conversation_that_is_not_public_is_referenced_by_its_id_alone(
+    kind: dict[str, bool],
+) -> None:
+    # The app is in the conversation, so the platform names it to the app.
+    messages = [{"ts": "171.1", "user": "U1", "text": "see <#C7> and <#C7>"}]
+    api = Api(
+        **{
+            "auth.test": [ok(**INSTALL)],
+            "users.info": lambda r: ok(user={"id": "U1", "profile": {"display_name": "Grace"}}),
+            "conversations.info": lambda r: ok(
+                channel={"id": "C7", "name": "launch-plans", **kind}
+            ),
+            "conversations.replies": [ok(messages=messages)],
+        }
+    )
+    found = await adapter(api).thread(ThreadRef("C1", "171.1"), before=LATER, keep=50)
+    assert [m.text for m in found] == ["see #(id C7) and #(id C7)"]
+    assert len(api.sent("conversations.info")) == 1
 
 
 async def test_a_thread_that_is_gone_reads_as_what_was_read_of_it() -> None:
