@@ -838,8 +838,10 @@ _NAMED = 5
 async def _refuse_owed_deletions(ch: Any, exported: dict[str, list[str]]) -> None:
     """Refuse while an exported namespace owes a deletion a legal hold kept back, or holds a
     copy a person erasure left outside its reach unjudged: the target would keep either.
-    Decision reads. Each refusal says what to do before it lists what it found, since a job
-    keeps the first 2000 characters."""
+    One refusal names every such namespace, so a second export leaves them all out.
+    Decision reads."""
+    owed: dict[str, list[str]] = {}
+    unjudged: dict[str, list[outside_rows.Unjudged]] = {}
     for org, names in exported.items():
         for ns in names:
             with decision_reads():
@@ -851,43 +853,65 @@ async def _refuse_owed_deletions(ch: Any, exported: dict[str, list[str]]) -> Non
                 )
                 left = await outside_rows.left_in(org, ns, limit=_NAMED, ch=ch)
             if rows:
-                owed = ", ".join(repr(str(r["source_uri"])) for r in rows)
-                raise TransferRefused(
-                    f"{org}/{ns}: an erasure or a removal a legal hold kept back still owes "
-                    "documents of the namespace, and the target would keep what it deletes or "
-                    "rewrites. Export the namespace once each has run after its hold's "
-                    f"release: `loom holds list --namespace {ns} --include-released` names the "
-                    f"holds, and `loom holds show <hold> --namespace {ns} --waiting` lists what "
-                    f"each keeps waiting. {_LEAVE_IT} Documents owed: {owed}."
-                )
+                owed[f"{org}/{ns}"] = [repr(str(r["source_uri"])) for r in rows]
             if left:
-                raise _unjudged_refusal(f"{org}/{ns}", left)
+                unjudged[f"{org}/{ns}"] = left
+    if owed or unjudged:
+        raise _owed_refusal(owed, unjudged, sum(len(names) for names in exported.values()))
 
 
-def _unjudged_refusal(where: str, left: list[outside_rows.Unjudged]) -> TransferRefused:
-    """The refusal of a namespace that holds copies the erasures `left` left unjudged, with
-    what clears it: a confirmation again, unless an erasure kept no identifier a later
-    confirmation finds its copies by."""
-    if unfindable := ", ".join(u.erasure_id for u in left if not u.findable):
-        clears = (
-            f"No later confirmation finds the copies of {unfindable}: each named the person "
-            "by upstream ids alone, and kept no email, chat member id or name to find them "
-            "by, so nothing judges them; a namespace erasure, or a user erasure of the user "
-            "a copy's key names, deletes their record, each erasing more than the copies."
+def _owed_refusal(
+    owed: dict[str, list[str]], unjudged: dict[str, list[outside_rows.Unjudged]], total: int
+) -> TransferRefused:
+    """The refusal of the namespaces `owed` (their documents a held-back deletion still
+    owes) and `unjudged` (the erasures that left copies there unjudged) name, of the `total`
+    to export: the counts and what to do come first, since a job keeps the first 2000
+    characters, then each namespace with what it holds."""
+    said = []
+    if owed:
+        said.append(
+            "An erasure or a removal a legal hold kept back still owes documents of "
+            f"{len(owed)} of the {total} namespaces to export, and the target would keep what "
+            "it deletes or rewrites: export each once those have run after its hold's "
+            "release (`loom holds list --namespace <ns> --include-released` names the holds, "
+            "and `loom holds show <hold> --namespace <ns> --waiting` lists what each keeps "
+            "waiting)."
         )
-    else:
-        clears = (
-            "Export the namespace once an admin whose reach holds it has confirmed the "
-            "person's erasure again with the identifiers its first request gave "
-            "(`erasure.list` with `person_email` finds a person's erasures by an email; an "
-            "org admin's confirmation reaches every namespace)."
+    if unjudged:
+        said.append(
+            "A person erasure left copies that quote or name the person, which no "
+            f"confirmation has judged, in {len(unjudged)} of the {total} namespaces to "
+            "export, and the target would keep them with no record that finds them: export "
+            "each once an admin whose reach holds it has confirmed the person's erasure again "
+            "with the identifiers its first request gave (`erasure.list` with `person_email` "
+            "finds a person's erasures by an email; an org admin's confirmation reaches every "
+            "namespace)."
         )
+    if any(not u.findable for left in unjudged.values() for u in left):
+        said.append(
+            "An erasure named as found by no confirmation kept no email, chat member id or "
+            "name of the person, as one that names them by upstream ids alone may: nothing "
+            "judges its copies, and the erasures that delete their record (a namespace "
+            "erasure, or a user erasure of the user a copy's key names) erase more than the "
+            "copies."
+        )
+    leave = sorted(owed.keys() | unjudged.keys())
+    these = f"these {len(leave)} namespaces" if len(leave) > 1 else "this namespace"
+    held = "; ".join(f"{where} ({_held(owed.get(where), unjudged.get(where))})" for where in leave)
     return TransferRefused(
-        f"{where}: a person erasure left copies in the namespace that quote or name the "
-        "person, which no confirmation has judged, and the target would keep them with no "
-        f"record that finds them. {clears} {_LEAVE_IT} Erasures: "
-        f"{', '.join(u.erasure_id for u in left)}."
+        f"{' '.join(said)} Export any others by name {_BY_NAME} and leave {these} on the "
+        f"source: {held}."
     )
+
+
+def _held(documents: list[str] | None, left: list[outside_rows.Unjudged] | None) -> str:
+    """What one refused namespace holds: the documents a held-back deletion still owes, and
+    the erasures that left copies there unjudged, those no confirmation finds marked."""
+    parts = [f"documents owed: {', '.join(documents)}"] if documents else []
+    if left:
+        named = (u.erasure_id + ("" if u.findable else " (found by no confirmation)") for u in left)
+        parts.append(f"erasures: {', '.join(named)}")
+    return "; ".join(parts)
 
 
 # A refusal row's columns, as the bundle carries them.

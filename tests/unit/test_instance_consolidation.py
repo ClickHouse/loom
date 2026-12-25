@@ -1696,6 +1696,12 @@ async def test_a_resume_counts_what_the_postgres_authority_holds(
     assert held == ["held.md", "pg-only.md"]
 
 
+# The refusal of an export whose namespace acme/team owes the deletion of held.md.
+_OWED_HELD = (
+    r"^An erasure or a removal .* on the source: acme/team \(documents owed: 'held\.md'\)\.$"
+)
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_export_refuses_before_it_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1795,7 +1801,7 @@ async def test_the_export_refuses_before_it_writes(
         "version) VALUES ('acme', 'team', 'held.md', 'user', 'waiting', 1)",
     ]
     setup += held
-    with pytest.raises(TransferRefused, match=r"^acme/team: an erasure or a removal .*held\.md"):
+    with pytest.raises(TransferRefused, match=_OWED_HELD):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert not out.exists()
     del setup[-len(held) :]
@@ -1855,7 +1861,7 @@ async def test_the_export_refuses_before_it_writes(
         return {}
 
     monkeypatch.setattr(exp, "_left_behind", deferred_meanwhile)
-    with pytest.raises(TransferRefused, match=r"^acme/team: an erasure or a removal .*held\.md"):
+    with pytest.raises(TransferRefused, match=_OWED_HELD):
         await exp.export(Local(), orgs=["acme"], namespaces=None, out=out)
     assert list(out.iterdir()) == []
 
@@ -2826,9 +2832,11 @@ async def test_an_export_refuses_while_a_hold_keeps_a_deletion_of_the_namespace_
             f"VALUES ('o', 'n', '{uri}', '{state}', 1)"
         )
 
-    async def refusal(row: str) -> str:
+    async def refusal(*rows: str, names: tuple[str, ...] = ("n",)) -> str:
         try:
-            await exp._refuse_owed_deletions(_Counting(*created, docs, source, row), {"o": ["n"]})
+            await exp._refuse_owed_deletions(
+                _Counting(*created, docs, source, *rows), {"o": list(names)}
+            )
         except TransferRefused as e:
             return str(e)
         return ""
@@ -2841,14 +2849,26 @@ async def test_an_export_refuses_while_a_hold_keeps_a_deletion_of_the_namespace_
         ("synced.md", removal("synced.md", "deferred")),
     ):
         refused = await refusal(owed)
-        assert refused.startswith("o/n: an erasure or a removal a legal hold kept back"), owed
-        assert refused.endswith(f"{exp._LEAVE_IT} Documents owed: '{uri}'."), refused
+        assert refused.startswith("An erasure or a removal a legal hold kept back"), owed
+        assert "documents of 1 of the 1 namespaces" in refused, refused
+        assert refused.endswith(
+            f"and leave this namespace on the source: o/n (documents owed: '{uri}')."
+        ), refused
     for settled in (
         wait("n", "held.md", "done"),
         removal("held.md", "removed"),
         wait("other", "held.md", "waiting"),
     ):
         assert await refusal(settled) == "", settled
+    # Every namespace that owes one is named at once, so the next export leaves both out.
+    both = await refusal(
+        wait("n", "held.md", "waiting"), wait("other", "held.md", "waiting"), names=("n", "other")
+    )
+    assert "documents of 2 of the 2 namespaces" in both, both
+    assert both.endswith(
+        "and leave these 2 namespaces on the source: o/n (documents owed: 'held.md'); "
+        "o/other (documents owed: 'held.md')."
+    ), both
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -2857,8 +2877,9 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
     judged, refuses the export of its namespace and names the erasure: the bundle would
     carry the copy with no record that finds it. A copy whose erasure kept no hash of the
     person, as one that named them by upstream ids alone, refuses too, and its refusal
-    names it as found by no later confirmation. A judged copy, or one in another namespace
-    or org, refuses nothing."""
+    names it as found by no later confirmation. One refusal names every such namespace, with
+    the documents a held-back deletion owes there too. A judged copy, or one in another
+    namespace or org, refuses nothing."""
     from server.cli import instance_export as exp
 
     left, judged = "00000000-0000-0000-0000-0000000000a1", "00000000-0000-0000-0000-0000000000a2"
@@ -2872,10 +2893,10 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
             f"'{erasure}', 'decision', 'quotes', [{person}], '{removed_by}', {v})"
         )
 
-    async def refusal(*rows: str) -> str:
+    async def refusal(*rows: str, names: tuple[str, ...] = ("n",)) -> str:
         try:
             await exp._refuse_owed_deletions(
-                _Counting(*(ddl(t) for t in tables), *rows), {"o": ["n"]}
+                _Counting(*(ddl(t) for t in tables), *rows), {"o": list(names)}
             )
         except TransferRefused as e:
             return str(e)
@@ -2883,13 +2904,34 @@ async def test_an_export_refuses_while_a_person_erasure_left_a_copy_unjudged_the
 
     person = f"'{'a' * 64}'"
     refused = await refusal(copy("o", "n", left, person, "", 1))
-    assert refused.startswith("o/n: a person erasure left copies"), refused
-    assert refused.endswith(f"{exp._LEAVE_IT} Erasures: {left}."), refused
+    assert refused.startswith("A person erasure left copies"), refused
+    assert "in 1 of the 1 namespaces" in refused, refused
     assert "confirmed the person's erasure again" in refused, refused
+    assert "found by no confirmation" not in refused, refused
+    assert refused.endswith(f"leave this namespace on the source: o/n (erasures: {left})."), refused
     refused = await refusal(copy("o", "n", left, person, "", 1), copy("o", "n", unfound, "", "", 1))
-    assert refused.endswith(f"{exp._LEAVE_IT} Erasures: {unfound}, {left}."), refused
-    assert f"No later confirmation finds the copies of {unfound}:" in refused, refused
-    assert "confirmed the person's erasure again" not in refused, refused
+    assert "An erasure named as found by no confirmation kept no email" in refused, refused
+    named = f"o/n (erasures: {unfound} (found by no confirmation), {left})."
+    assert refused.endswith(named), refused
+    held = (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version) "
+        "VALUES ('o', 'n', 'held.md', 'x', 1)",
+        "INSERT INTO loom.erasure_hold_waits (org, namespace, source_uri, scope_type, state, "
+        "version) VALUES ('o', 'n', 'held.md', 'user', 'waiting', 1)",
+    )
+    both = await refusal(
+        *held,
+        copy("o", "n", left, person, "", 1),
+        copy("o", "other", left, person, "", 1),
+        names=("n", "other"),
+    )
+    assert both.startswith("An erasure or a removal a legal hold kept back"), both
+    assert "documents of 1 of the 2 namespaces" in both, both
+    assert "in 2 of the 2 namespaces" in both, both
+    assert both.endswith(
+        "leave these 2 namespaces on the source: o/n (documents owed: 'held.md'; erasures: "
+        f"{left}); o/other (erasures: {left})."
+    ), both
     judged_copy = copy("o", "n", judged, "", "e9", 2)  # a mark clears the hashes
     assert await refusal(copy("o", "n", judged, person, "", 1), judged_copy) == ""
     assert await refusal(copy("o", "other", left, person, "", 1)) == ""
