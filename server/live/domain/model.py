@@ -27,6 +27,13 @@ if TYPE_CHECKING:
     from server.live.domain.sqltext import Lexed
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
+# Whose credential a call of each mode reads with, as a card or the dashboard words it.
+MODE_WORDS: Final[Mapping[CredentialMode, str]] = {
+    "service": "the source's service credential",
+    "connected": "each person's own account",
+    "obo": "each person's own account, also for an agent acting for them",
+    "none": "no credential",
+}
 CheckState = Literal["pending", "ready", "refused"]
 # Whether a registration answers: its check state, or `stale` for a ready one whose last
 # passing check is past its maximum age.

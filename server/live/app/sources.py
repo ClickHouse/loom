@@ -1261,7 +1261,7 @@ def _check_card_tables(parsed: Spec, head: SourceRow) -> None:
         raise ValidationError(refusal.sentence, reason="card_unknown", field=refusal.field)
 
 
-def _lint_cards(parsed: Spec) -> None:
+def _lint_cards(parsed: Spec, a: EngineAdapter) -> None:
     """The card lint of every agent-facing text of the spec: the source's description,
     each table's card text, each operation's title, description and tags, and each
     parameter's description. A refusing finding answers 422 `description_lint` with every
@@ -1290,13 +1290,14 @@ def _lint_cards(parsed: Spec) -> None:
         for column, said in sorted(text.columns.items()):
             found += lint(said, f"{at}.columns.{column}", spec.CARD_COLUMN_TEXT_MAX)
     # A parsed spec holds its operations in the order sent, which each path counts.
+    # The engine names each path by the key its set sent (`EngineAdapter.op_field`).
     for i, op in enumerate(parsed.operations.values()):
-        at = f"operations[{i}]"
-        found += lint(op.title, f"{at}.title", card.DESCRIPTION_MAX)
-        found += lint(op.description, f"{at}.description", card.DESCRIPTION_MAX)
-        found += card.check_tags(op.tags, field=f"{at}.tags")
+        found += lint(op.title, a.op_field(i, op, ("title",)), card.DESCRIPTION_MAX)
+        found += lint(op.description, a.op_field(i, op, ("description",)), card.DESCRIPTION_MAX)
+        found += card.check_tags(op.tags, field=a.op_field(i, op, ("tags",)))
         for j, p in enumerate(op.params):
-            found += lint(p.description, f"{at}.params[{j}].description", card.ITEM_DESCRIPTION_MAX)
+            at = a.op_field(i, op, ("params", j, "description"))
+            found += lint(p.description, at, card.ITEM_DESCRIPTION_MAX)
     if refused := card.refusing(found):
         first = refused[0]
         raise ValidationError(
@@ -1347,7 +1348,7 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
     await registrations.require_fleet()
     org, ns, name = input.org, input.namespace, input.name
     head = await _live_head(org, ns, name)
-    parse, _, _ = _spec_engine(head.engine)
+    parse, _, a = _spec_engine(head.engine)
     parsed = parse(
         input.spec,
         namespace=ns,
@@ -1360,7 +1361,7 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
     if isinstance(parsed, list):
         raise _spec_refusal(parsed)
     _check_card_tables(parsed, head)
-    _lint_cards(parsed)
+    _lint_cards(parsed, a)
     active = await spec_store.read(org, ns, name, head.active_spec)
     async with registrations.writing(org, ns):
         cur = await registrations.row(org, ns, name, fresh=True)

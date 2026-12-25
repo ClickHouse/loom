@@ -172,7 +172,7 @@ SpecRule = Literal[
     "golden_params",
     "limit",
     "audience",
-    # A field only a mapped source takes, sent to a ClickHouse one.
+    # A field only a mapped source takes, sent to a source of another engine.
     "attest",
     "pg_body",
     "pg_statement",
@@ -186,6 +186,7 @@ SpecRule = Literal[
     "parameters",
     "get_needs_id",
     "search_needs_query_and_item",
+    "search_hit_columns",
 ]
 
 
@@ -228,7 +229,7 @@ _SENTENCES: Final[Mapping[SpecRule, str]] = {
     "golden_params": "{field}: the golden parameter {detail} does not bind.",
     "limit": "{field}: {detail} passes what the live source allows.",
     "audience": "{field}: the audience names {detail} twice.",
-    "attest": "{field}: a ClickHouse source takes no {detail}.",
+    "attest": "{field}: only a mapped source takes {detail}.",
     "pg_body": "{field}: a Postgres operation runs sql only ({detail}).",
     "pg_statement": (
         "{field}: the statement must be one SELECT, WITH, VALUES or TABLE statement ({detail})."
@@ -258,6 +259,10 @@ _SENTENCES: Final[Mapping[SpecRule, str]] = {
     "get_needs_id": "{field}: the get operation {detail} takes a required string id.",
     "search_needs_query_and_item": (
         "{field}: the search operation {detail} takes a required string query and maps items."
+    ),
+    "search_hit_columns": (
+        "{field}: the search operation {detail} answers the columns id, title and url that "
+        "a search hit reads, and takes no required parameter but query."
     ),
 }
 _PATH_CHARS: Final = 256

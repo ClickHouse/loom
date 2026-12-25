@@ -218,6 +218,13 @@ export interface LiveSourceAddBody extends Ns {
   required_filters?: Record<string, string>;
   ad_hoc_sql?: boolean;
   promql?: PromqlOptions;
+  /** A mapped source's: the source worker, the live profile it runs and, for operations
+   *  that read as a person, the account profile, by digest; and the placement values whose
+   *  rows it returns. */
+  worker_id?: string;
+  profile_digest?: string;
+  account_profile_digest?: string | null;
+  placement_values?: string[];
 }
 
 export interface LiveSourceRotateBody extends Ns {
@@ -262,13 +269,21 @@ export function checkLiveSource(id: Ns, name: string, opts: RequestOpts = {}): P
   return post("/v1/live.source.check", { org: id.org, namespace: id.namespace, name }, longSignal(opts.signal));
 }
 
+/** Set a source's spec; `attestReadPosts` names a mapped spec's POST operations the admin
+ *  attests only read, sent only when it names one. */
 export function setLiveSpec(
   id: Ns,
   name: string,
   spec: Record<string, unknown>,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { attestReadPosts?: readonly string[] } = {},
 ): Promise<LiveSetSpecAnswer> {
-  return post("/v1/live.source.set_spec", { org: id.org, namespace: id.namespace, name, spec }, opts.signal);
+  const body = { org: id.org, namespace: id.namespace, name, spec };
+  const attested = opts.attestReadPosts ?? [];
+  return post(
+    "/v1/live.source.set_spec",
+    attested.length ? { ...body, attest_read_posts: [...attested] } : body,
+    opts.signal,
+  );
 }
 
 /** Approve the pending spec by the whole digest the person was shown. */

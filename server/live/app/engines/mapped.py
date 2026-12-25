@@ -39,7 +39,7 @@ from server.core.background import bounded_gather
 from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
 from server.live.app import broker, registrations
-from server.live.domain import checks, jsonrows, mapped, outcomes
+from server.live.domain import cards, checks, jsonrows, mapped, outcomes
 from server.live.domain import spec as spec_domain
 from server.live.domain.checks import CheckResult
 from server.live.domain.digests import spec_digest
@@ -71,6 +71,7 @@ if TYPE_CHECKING:
         WorkerAccountScope,
         WorkerLiveOpReply,
         WorkerReadChannel,
+        WorkerReadRefused,
     )
     from server.knowledge.app.mcp_worker_routes import WorkerRoutes
     from server.live.api.models_sources import LiveSourceAddInput
@@ -189,12 +190,20 @@ async def check(
 def _shape(at: str, e: ShapeError, form: Mapping[str, Any] | None = None) -> list[SpecRefusal]:
     """Each of `e`'s errors at its path in the operation's object: an error of the stored
     definition `form` names the key it was read from (`mapped.object_loc`)."""
+    names = [p["name"] for p in form["params"]] if form is not None else []
     found: list[SpecRefusal] = []
     for err in e.errors(include_url=False, include_input=False, include_context=False):
-        loc = err["loc"] if form is None else mapped.object_loc(err["loc"], form)
+        loc = err["loc"] if form is None else mapped.object_loc(err["loc"], names)
         path = spec_domain.field_path(loc)
         found.append(SpecRefusal(f"{at}.{path}" if path else at, "shape", err["type"]))
     return found
+
+
+def op_field(i: int, op: Operation, loc: Sequence[int | str]) -> str:
+    """The key the set sent the field at `loc` of its `i`th operation's stored definition
+    under, in the operation's object (`mapped.object_loc`)."""
+    names = [p.name for p in op.params]
+    return spec_domain.field_path(("live_ops", i, *mapped.object_loc(loc, names)))
 
 
 def _required_string(op: Operation, name: str) -> bool:
@@ -229,6 +238,9 @@ def _operation(
         found.append(SpecRefusal(at, "get_needs_id", op.id))
     if op.kind == "search" and (not _required_string(op, "query") or roles is None):
         found.append(SpecRefusal(at, "search_needs_query_and_item", op.id))
+    elif op.kind == "search" and not cards.joins_search(op):
+        # A search operation answers `search.query` too, whose hits read these columns.
+        found.append(SpecRefusal(at, "search_hit_columns", op.id))
     if not found and not isinstance(
         bound := spec_domain.bind(op, op.golden_params, now, limits=limits), Bound
     ):
@@ -249,7 +261,9 @@ def parse_spec(
     """A mapped spec, `{"live_ops": [...]}` with 1 to 32 of the live profile's operation
     objects and at most 64 KiB in the worker's spelling, or every refusal. Each operation
     is read as `MappedOpView` reads it: a `get` takes a required string `id`, a `search` a
-    required string `query` and item roles, and its golden parameters bind. An operation
+    required string `query` and item roles, and answers the columns a search hit reads
+    with no other required parameter (`cards.joins_search`), and its golden parameters
+    bind. An operation
     whose call is a POST needs the admin's attestation that it only reads
     (`attest_read_posts`): without it the set is refused with `attestation_missing`.
     `cluster_reads` is a ClickHouse option and means nothing here."""
@@ -442,8 +456,7 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
     from server.knowledge.app.mcp_worker_read import LiveOpScope, WorkerReadRefused
 
     reg, op = leg.registration, leg.operation
-    if op is None:
-        raise TypeError("a mapped leg runs an operation")
+    assert op is not None  # the adapter has no ad hoc runner: every leg names an operation
     opts = MappedOptions.model_validate_json((await registrations.leg_row(reg)).engine_json)
     channel, _ = _route(opts, reg.org)
     if channel is None:
@@ -479,7 +492,7 @@ async def run(leg: Leg, ctx: LegContext) -> EngineAnswer:
             scope, _sent(leg.params), require_current=_current(reg, account)
         )
     except WorkerReadRefused as e:
-        return _refused(e.reason, mode, started)
+        return _refused(e, mode, started)
     if (status := _HTTP_STATUS.get(reply.status)) is not None:
         await upstream_draw.observed(status, _rate_headers(reply), op.kind)
     return _answer(reply, leg, op, opts, started)
@@ -548,20 +561,25 @@ def _rate_headers(reply: WorkerLiveOpReply) -> dict[str, str]:
     return headers
 
 
-def _stats(started: float) -> LegStats:
-    return LegStats(elapsed_ms=int((time.monotonic() - started) * 1000), upstream_calls=1)
+def _stats(started: float, *, calls: int = 1) -> LegStats:
+    return LegStats(elapsed_ms=int((time.monotonic() - started) * 1000), upstream_calls=calls)
 
 
-def _refused(reason: str, mode: CredentialMode, started: float) -> EngineAnswer:
-    """The leg's answer for a worker's refusal of the call."""
-    match reason:
+def _refused(e: WorkerReadRefused, mode: CredentialMode, started: float) -> EngineAnswer:
+    """The leg's answer for a refusal of the call. Only a `timeout` and the upstream's own
+    denial count the call as sent upstream: Loom's refusal before sending and the worker's
+    of a full share, an account to reconnect or a request it cannot run (`unsupported`)
+    reached no upstream."""
+    reached = e.reason == "timeout" or (e.reason == "denied" and e.upstream_access)
+    stats = _stats(started, calls=int(reached))
+    match e.reason:
         case "reconnect" if mode in PERSON_MODES:
             # The person's account needs connecting again: coverage says what to fix.
-            return EngineAnswer(state="skipped", reason="identity", stats=_stats(started))
+            return EngineAnswer(state="skipped", reason="identity", stats=stats)
         case "overloaded":
-            return EngineAnswer(state="skipped", reason="budget", stats=_stats(started))
+            return EngineAnswer(state="skipped", reason="budget", stats=stats)
         case "timeout":
-            return EngineAnswer(state="cut_off", reason="deadline", stats=_stats(started))
+            return EngineAnswer(state="cut_off", reason="deadline", stats=stats)
         case "unavailable":
             raise LegFailure("unavailable", "upstream_error", transient=True)
         case "unsupported":
@@ -572,7 +590,7 @@ def _refused(reason: str, mode: CredentialMode, started: float) -> EngineAnswer:
         state="unavailable",
         reason="upstream_error",
         detail={"class": cls, "identifier": ""},
-        stats=_stats(started),
+        stats=stats,
     )
 
 

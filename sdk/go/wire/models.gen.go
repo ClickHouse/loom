@@ -16247,17 +16247,18 @@ type LiveOperationCard struct {
 
 // LiveOperationView is a model used by Loom operations.
 type LiveOperationView struct {
-	ID          string           `json:"id"`
-	Address     string           `json:"address"`
-	Kind        string           `json:"kind"`
-	Title       string           `json:"title"`
-	Description *string          `json:"description,omitempty"`
-	Params      *[]LiveParamView `json:"params,omitempty"`
-	Columns     *[][2]string     `json:"columns,omitempty"`
-	ProbeState  *string          `json:"probe_state,omitempty"`
-	ProbedAt    Optional[string] `json:"probed_at,omitempty"`
-	ProbeReason *string          `json:"probe_reason,omitempty"`
-	Example     NextCall         `json:"example"`
+	ID             string           `json:"id"`
+	Address        string           `json:"address"`
+	Kind           string           `json:"kind"`
+	Title          string           `json:"title"`
+	Description    *string          `json:"description,omitempty"`
+	Params         *[]LiveParamView `json:"params,omitempty"`
+	Columns        *[][2]string     `json:"columns,omitempty"`
+	ProbeState     *string          `json:"probe_state,omitempty"`
+	ProbedAt       Optional[string] `json:"probed_at,omitempty"`
+	ProbeReason    *string          `json:"probe_reason,omitempty"`
+	CredentialMode *string          `json:"credential_mode,omitempty"`
+	Example        NextCall         `json:"example"`
 }
 
 // LiveParamIn is a model used by Loom operations.

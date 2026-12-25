@@ -45,11 +45,12 @@ async def active_account(
         found = await accounts.accounts_of(
             conn, org, namespace, owner, worker_id, profile_digest, limit=1
         )
-    for connection_id, generation, active in found:
-        if active:
-            binding = ReaderConnection(owner, worker_id, connection_id, generation, profile_digest)
-            return CurrentConnection(binding, True)
-    return None
+    # Active accounts come first, so the one row read is active or there is none.
+    if not found or not found[0][2]:
+        return None
+    connection_id, generation, _ = found[0]
+    binding = ReaderConnection(owner, worker_id, connection_id, generation, profile_digest)
+    return CurrentConnection(binding, True)
 
 
 async def current_enrollment(

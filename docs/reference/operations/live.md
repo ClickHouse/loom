@@ -365,7 +365,7 @@ Set a live source's spec, its named operations, for approval.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `name` | `str` | required | The source's name in the namespace. |
-| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; for a mapped source, `live_ops`, the live profile's operations; at most 256… |
+| `spec` | `dict[str, Any]` | required | The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, at most 256 KiB of JSON; for a mapped source, `live_ops`, the live profile's… |
 | `attest_read_posts` | `list[str]` | *(computed)* | A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. |
 
 | Output field | Type | Meaning |

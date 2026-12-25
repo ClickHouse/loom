@@ -12,7 +12,7 @@ read the adapter.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Final
@@ -24,7 +24,7 @@ from server.live.app.engines import clickhouse, mapped, postgres, promql
 from server.live.domain import promql as promql_text
 from server.live.domain import spec
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Runner, Spec
+from server.live.domain.model import Operation, Runner, Spec
 from server.live.domain.spec import SpecRefusal
 from server.live.domain.sqltext import Dialect
 
@@ -54,6 +54,10 @@ def _no_target(_: str) -> tuple[Any, ...]:
 
 def _canonical_input(s: Spec) -> tuple[Mapping[str, Any], tuple[str, ...]]:
     return spec.canonical(s), ()
+
+
+def _spec_field(i: int, _: Operation, loc: Sequence[int | str]) -> str:
+    return spec.field_path(("operations", i, *loc))
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +99,13 @@ class EngineAdapter:
     # The spec and attestations of the set that gives a stored spec again, which an
     # approval parses against the source as it is now.
     spec_input: Callable[[Spec], tuple[Mapping[str, Any], tuple[str, ...]]] = _canonical_input
+    # The path of the key the set sent the field at a location of the stored definition
+    # of a parsed spec's operation under, by the operation's index: what a refusal of its
+    # card text names.
+    op_field: Callable[[int, Operation, Sequence[int | str]], str] = _spec_field
+    # Whether each operation names the credential mode it runs under
+    # (`Operation.credential_mode`), so the registration's own decides none of its calls.
+    op_modes: bool = False
     # What runs one approved operation of a leg; None: the engine runs none.
     runner: Runner | None = None
     # What runs one ad hoc statement or query that a reader wrote, and the call field
@@ -253,6 +264,8 @@ ENGINES: dict[str, EngineAdapter] = {
         parse_spec=mapped.parse_spec,
         check_spec=mapped.check_spec,
         spec_input=mapped.spec_input,
+        op_field=mapped.op_field,
+        op_modes=True,
         runner=mapped.run,
     ),
 }
@@ -260,6 +273,11 @@ ENGINES: dict[str, EngineAdapter] = {
 
 def adapter(engine: str) -> EngineAdapter | None:
     return ENGINES.get(engine)
+
+
+def op_mode_engines() -> list[str]:
+    """The engines whose operations each name the mode they run under (`op_modes`)."""
+    return sorted(e for e, a in ENGINES.items() if a.op_modes)
 
 
 def holds_signing_key(engine: str, credential_mode: str) -> bool:

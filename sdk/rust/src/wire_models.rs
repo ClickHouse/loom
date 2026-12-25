@@ -57586,6 +57586,19 @@ pub enum LiveOperationViewProbeState {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOperationViewCredentialMode {
+    #[serde(rename = "service")]
+    Service,
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "obo")]
+    Obo,
+    #[serde(rename = "none")]
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveOperationView {
@@ -57605,6 +57618,8 @@ pub struct LiveOperationView {
     pub probed_at: Option<String>,
     #[serde(default = "default_live_operation_view_probe_reason")]
     pub probe_reason: String,
+    #[serde(default = "default_live_operation_view_credential_mode")]
+    pub credential_mode: LiveOperationViewCredentialMode,
     pub example: NextCall,
 }
 
@@ -165324,6 +165339,9 @@ fn default_live_operation_view_probed_at() -> Option<String> {
 }
 fn default_live_operation_view_probe_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_operation_view_credential_mode() -> LiveOperationViewCredentialMode {
+    serde_json::from_str("\"service\"").expect("schema default")
 }
 fn default_live_card_view_operations() -> Vec<LiveOperationView> {
     serde_json::from_str("[]").expect("schema default")

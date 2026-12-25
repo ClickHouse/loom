@@ -72,8 +72,8 @@ Its `next` is a `live.query` call with the spec's golden parameters, and with th
 ```
 
 `knowledge.get` of `catalog://<namespace>/registration/<live source>`, the `next` of the
-source's own hit, reads the source's card: its operations with their parameters and last
-probe, an example call of each, the addresses of its tables' schema cards, and whether it
+source's own hit, reads the source's card: its operations with their parameters, whose
+credential each reads with (`reads as`) and last probe, an example call of each, the addresses of its tables' schema cards, and whether it
 runs ad hoc SQL. A reader sees only the operations whose audience admits them, in hits
 and on the card. `knowledge.catalog` lists the card beside the document sources' (kind
 `live_clickhouse`), narrowed by `sources` and `kinds` as theirs are. The index lines hold
@@ -283,7 +283,7 @@ in every answer.
 | `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read, except a mapped operation the source worker cut at its byte bound, which answers none. A reduction cut off answers no groups, with the handle it read.                                                                                                             |
 | `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).                                                                                                                              |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                                                                                                                                                 |
-| `skipped`      | `audience`                |                                                                                                          | The source reads a person's account, which no audience reads: call it without the audience ([read for an audience](#read-for-an-audience)).                                                                                                                                                                                                                                      |
+| `skipped`      | `audience`                |                                                                                                          | The operation reads a person's account, which no audience reads: call it without the audience ([read for an audience](#read-for-an-audience)).                                                                                                                                                                                                                                   |
 | `refused`      | `mapping_changed`         | `text`                                                                                                   | Nothing was sent: the mapped operation's tool or endpoint changed. The operator mounts the new mapping and an admin approves it ([a changed tool](../guides/live-mapped-operations.md#a-changed-tool)).                                                                                                                                                                          |
 | `skipped`      | `identity`                |                                                                                                          | Nothing was sent: the call reads as a person, and a `connected` call has no person behind it, an `obo` call has no person or no consent (a bot alone, another token of the person, or acting for a person without a delegation), or the person has no account on the mapped source's account profile ([credential modes](../guides/live-mapped-operations.md#credential-modes)). |
 | `skipped`      | `owner`                   |                                                                                                          | Nothing was sent: a `connected` operation reads only for its account's owner, in their own sign-in session or under their personal agent token that carries `live_accounts`, never through another token of theirs, a bot's delegation or acting-for.                                                                                                                            |
@@ -307,17 +307,18 @@ an operation in any other namespace answers `not_found`, as an operation that do
 exist does, and nothing is sent to its source. So does an operation whose spec keeps it
 to a role or a subject (`role:writer`, `role:admin`, `subject:<s>`), whatever your own
 role: the audience reads as a viewer and is no subject. Close matches, handle pages and
-the search operations a search runs follow the same rule. A call to a source that reads a
-person's account (`connected` or `obo`) answers `skipped` with reason `audience`: that
-account reads for its person alone, and close matches list none of its operations. Its leg
-keeps the answer's `coverage` incomplete, and the summary does not name it.
+the search operations a search runs follow the same rule. A call to an operation that
+reads a person's account (`connected` or `obo`, by its own credential mode or else its
+source's) answers `skipped` with reason `audience`: that account reads for its person
+alone, and close matches list no such operation. Its leg keeps the answer's `coverage`
+incomplete, and the summary does not name it.
 
 Every `next` the answer names (a cut's next page, a reduction's wider plan, an expired
 handle's call made again) carries the audience. A handle is paged only for the audience
 its call was cut for; for another, or for none, it answers `handle_not_found`. Under an
 audience, a search lists the hit of each operation the audience may call, and the
-source's card lists those operations alone: none of a source that reads a person's
-account, whose calls answer `skipped: audience`, none its spec keeps to a role or a
+source's card lists those operations alone: none that reads a person's account, whose
+calls answer `skipped: audience`, none its spec keeps to a role or a
 subject, and none in a namespace the audience does not read, such as a bot's working
 namespace in its delegated or strict run, whose calls answer `not_found`. The hit's
 `next` and the card's example call of each operation carry the audience, so a call made
@@ -724,6 +725,8 @@ with no person behind it or no consent, and for a person with no account. A call
 the source's upstream budget before it is sent, so an upstream's 429 reads `rate_limited`
 with `retry_after_s` and the calls inside the pause are not sent. An operation whose tool
 or endpoint changed reads `refused: mapping_changed` until it is approved again. A mapped
+`search` operation joins a search's live legs as any [search operation](#search-operations)
+does, and a spec whose `search` operation could not join one is refused. A mapped
 operation is not estimated: a call with `estimate_only` answers `estimable` false and
 sends nothing.
 

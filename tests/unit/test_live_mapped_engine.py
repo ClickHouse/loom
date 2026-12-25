@@ -455,24 +455,50 @@ async def test_an_upstream_rate_limit_teaches_the_budget(world: World) -> None:
 
 
 @pytest.mark.parametrize(
-    ("reason", "mode", "expected"),
+    ("refusal", "mode", "expected", "calls"),
     [
-        ("denied", "service", ("unavailable", "upstream_error", "access_denied")),
-        ("reconnect", "service", ("unavailable", "upstream_error", "access_denied")),
-        ("reconnect", "connected", ("skipped", "identity", None)),
-        ("overloaded", "service", ("skipped", "budget", None)),
-        ("timeout", "service", ("cut_off", "deadline", None)),
-        ("unsupported", "service", ("unavailable", "upstream_error", "limit")),
+        (
+            WorkerReadRefused("denied", upstream_access=True),
+            "service",
+            ("unavailable", "upstream_error", "access_denied"),
+            1,
+        ),
+        (
+            WorkerReadRefused("denied"),
+            "service",
+            ("unavailable", "upstream_error", "access_denied"),
+            0,
+        ),
+        (
+            WorkerReadRefused("reconnect"),
+            "service",
+            ("unavailable", "upstream_error", "access_denied"),
+            0,
+        ),
+        (WorkerReadRefused("reconnect"), "connected", ("skipped", "identity", None), 0),
+        (WorkerReadRefused("overloaded"), "service", ("skipped", "budget", None), 0),
+        (WorkerReadRefused("timeout"), "service", ("cut_off", "deadline", None), 1),
+        (
+            WorkerReadRefused("unsupported"),
+            "service",
+            ("unavailable", "upstream_error", "limit"),
+            0,
+        ),
     ],
 )
 async def test_a_worker_refusal_is_a_leg_outcome(
-    world: World, reason: str, mode: CredentialMode, expected: tuple[str, str, str | None]
+    world: World,
+    refusal: WorkerReadRefused,
+    mode: CredentialMode,
+    expected: tuple[str, str, str | None],
+    calls: int,
 ) -> None:
     world.accounts["alice@example.com"] = 1
-    world.channel.reply = WorkerReadRefused(reason)  # type: ignore[arg-type]
+    world.channel.reply = refusal
     out = await engine.run(_leg(_op(credential_mode=mode)), _ctx(_person()))
     assert (out.state, out.reason, out.detail.get("class")) == expected
-    assert out.stats is not None and out.stats.upstream_calls == 1
+    # Only a timeout and the upstream's own denial may have reached the upstream.
+    assert out.stats is not None and out.stats.upstream_calls == calls
     # A refused call taught the budget nothing.
     assert world.observed == []
 

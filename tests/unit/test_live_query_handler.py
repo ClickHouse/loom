@@ -28,6 +28,7 @@ from server.live.app import broker, engines, query, registrations
 from server.live.domain import jsonrows, outcomes
 from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import (
+    CredentialMode,
     EngineAnswer,
     Estimate,
     Leg,
@@ -171,13 +172,17 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
 @dataclass
 class Catalogue:
     """The ready registrations close matches come from, each with `OP` approved, the
-    namespaces whose registrations were read, how many more there are past them, and the
-    credential mode of each registration `modes` names, `service` for every other."""
+    namespaces whose registrations were read, how many more there are past them, the
+    credential mode of each registration `modes` names, `service` for every other, the
+    engine of each `engines` names, `clickhouse` for every other, and the mode `OP` names
+    itself in each registration `op_modes` names, none in every other."""
 
     heads: list[tuple[str, str]]
     unsearched: int = 0
     asked: list[list[str]] = field(default_factory=list)
     modes: dict[tuple[str, str], str] = field(default_factory=dict)
+    engines: dict[tuple[str, str], str] = field(default_factory=dict)
+    op_modes: dict[tuple[str, str], CredentialMode] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -188,18 +193,33 @@ def catalogue(monkeypatch: pytest.MonkeyPatch, store: Store) -> Catalogue:
         return sorted({ns for ns, _ in held.heads})
 
     async def ready_heads(
-        org: str, namespaces: Any, *, limit: int, skip_modes: Any = (), ch: Any = None
+        org: str,
+        namespaces: Any,
+        *,
+        limit: int,
+        skip_modes: Any = (),
+        keep_engines: Any = (),
+        ch: Any = None,
     ) -> Any:
         held.asked.append(list(namespaces))
         rows = [
             {"namespace": ns, "source_name": name, "active_spec": "spec-1"}
             for ns, name in held.heads
-            if ns in namespaces and held.modes.get((ns, name), "service") not in skip_modes
+            if ns in namespaces
+            and (
+                held.modes.get((ns, name), "service") not in skip_modes
+                or held.engines.get((ns, name), "clickhouse") in keep_engines
+            )
         ]
         return rows, len(rows) + held.unsearched
 
     async def active_operations(org: str, keys: Any, *, ch: Any = None) -> Any:
-        return {(ns, name): (ActiveOp(OP, "ok"),) for ns, name, _ in keys}
+        return {
+            (ns, name): (
+                ActiveOp(replace(OP, credential_mode=held.op_modes.get((ns, name))), "ok"),
+            )
+            for ns, name, _ in keys
+        }
 
     monkeypatch.setattr(sources, "ready_namespaces", ready_namespaces)
     monkeypatch.setattr(sources, "ready_heads", ready_heads)
@@ -414,9 +434,7 @@ async def test_a_store_that_fails_under_close_matches_keeps_every_answer(
     engine: TableEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failing(
-        org: str, namespaces: Any, *, limit: int, skip_modes: Any = (), ch: Any = None
-    ) -> Any:
+    async def failing(org: str, namespaces: Any, *, limit: int, **_: Any) -> Any:
         raise ConnectionError("store down")
 
     monkeypatch.setattr(sources, "ready_heads", failing)
@@ -885,6 +903,33 @@ async def test_under_an_audience_close_matches_list_no_operation_of_a_persons_so
     assert (await matches(ALONE))[0] == "team/mail/daily"
 
 
+@pytest.mark.parametrize(
+    ("registration_mode", "op_mode", "listed"),
+    [("service", "connected", False), ("connected", "service", True)],
+)
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_read_a_mapped_operation_by_its_own_mode(
+    store: Store,
+    catalogue: Catalogue,
+    registration_mode: str,
+    op_mode: CredentialMode,
+    listed: bool,
+) -> None:
+    """Fails when the close matches of a call under an audience that narrows the read
+    decide a mapped operation by its registration's credential mode: a `connected`
+    operation of a `service` registration is suggested though every call of it answers
+    `skipped: audience`, or a `service` operation of a `connected` one is left out."""
+    catalogue.heads.append(("team", "mail"))
+    catalogue.modes[("team", "mail")] = registration_mode
+    catalogue.engines[("team", "mail")] = "mapped"
+    catalogue.op_modes[("team", "mail")] = op_mode
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(_input(_call("team/mail/dialy")))
+    [call] = out.calls
+    assert call.status == "not_found" and call.rewrite is not None
+    assert ("team/mail/daily" in [m["op"] for m in call.rewrite["operations"]]) == listed
+
+
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_skipped_credential_mode_takes_no_place_under_the_heads_bound() -> None:
     """The ready heads' statement runs on ClickHouse over `loom.live_sources`. Fails when a
@@ -896,8 +941,13 @@ async def test_a_skipped_credential_mode_takes_no_place_under_the_heads_bound() 
         "check_state, active_spec"
     )
     rows = ", ".join(
-        f"('acme', 'team', '{name}', 1, 'id-{name}', 'clickhouse', '{mode}', 'ready', 'spec-1')"
-        for name, mode in (("a_mail", "connected"), ("b_box", "obo"), ("c_events", "service"))
+        f"('acme', 'team', '{name}', 1, 'id-{name}', '{engine}', '{mode}', 'ready', 'spec-1')"
+        for name, engine, mode in (
+            ("a_mail", "clickhouse", "connected"),
+            ("b_box", "clickhouse", "obo"),
+            ("c_events", "clickhouse", "service"),
+            ("d_tickets", "mapped", "connected"),
+        )
     )
     ch = clickhouse_local.LocalCH(
         clickhouse_local.ddl("live_sources"),
@@ -906,8 +956,13 @@ async def test_a_skipped_credential_mode_takes_no_place_under_the_heads_bound() 
     skip = sorted(PERSON_MODES)
     heads, total = await sources.ready_heads("acme", ["team"], limit=1, skip_modes=skip, ch=ch)
     assert ([h["source_name"] for h in heads], total) == (["c_events"], 1)
+    # An engine whose operations name their own mode keeps its registrations of any mode.
+    heads, total = await sources.ready_heads(
+        "acme", ["team"], limit=1, skip_modes=skip, keep_engines=["mapped"], ch=ch
+    )
+    assert ([h["source_name"] for h in heads], total) == (["c_events"], 2)
     heads, total = await sources.ready_heads("acme", ["team"], limit=1, ch=ch)
-    assert ([h["source_name"] for h in heads], total) == (["a_mail"], 3)
+    assert ([h["source_name"] for h in heads], total) == (["a_mail"], 4)
 
 
 @pytest.mark.usefixtures("own_reach")

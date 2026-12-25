@@ -21,6 +21,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from server.live.domain.jsonrows import value_text
 from server.live.domain.model import DIGEST_PATTERN, CredentialMode, LiveItem, Operation, OpKind
 
 _Digest = Annotated[str, StringConstraints(pattern=DIGEST_PATTERN)]
@@ -212,15 +213,16 @@ def operation_form(raw_op: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def object_loc(loc: Sequence[int | str], form: Mapping[str, Any]) -> tuple[int | str, ...]:
-    """Where in the operation's object the field of its stored definition `form`
-    (`operation_form`'s) at `loc` was read from: a parameter's under
-    `parameters.properties.<name>`, the golden parameters under `golden`."""
+def object_loc(loc: Sequence[int | str], params: Sequence[str]) -> tuple[int | str, ...]:
+    """Where in the operation's object the field at `loc` of its stored definition
+    (`operation_form`'s), whose parameters are named `params` in order, was read from: a
+    parameter's under `parameters.properties.<name>`, the golden parameters under
+    `golden`, the title under `name`."""
     match tuple(loc):
         case ("params",):  # too many parameters
             return ("parameters", "properties")
         case ("params", int(at), *field):
-            name = form["params"][at]["name"]
+            name = params[at]
             if not field or field[0] == "name":
                 return ("parameters", "properties", name)
             keyword, *rest = field
@@ -267,13 +269,6 @@ def place(
     return kept, len(rows) - len(kept)
 
 
-def _text(value: Any) -> str:
-    """A role column's value as text: '' for none, any other non-string as JSON."""
-    if value is None:
-        return ""
-    return value if isinstance(value, str) else json.dumps(value)
-
-
 def items_of(
     columns: Sequence[tuple[str, str]],
     rows: Sequence[Sequence[Any]],
@@ -288,14 +283,14 @@ def items_of(
     url_at = at.get(roles.url) if roles.url is not None else None
     items: list[LiveItem] = []
     for row in rows:
-        item_id = _text(row[id_at])
+        item_id = value_text(row[id_at])
         if not item_id:
             continue
         url = row[url_at] if url_at is not None else None
         items.append(
             LiveItem(
                 id=item_id,
-                title=_text(row[title_at]),
+                title=value_text(row[title_at]),
                 url=url if isinstance(url, str) and url else None,
                 kind="mapped",
                 locator=locator(item_id),

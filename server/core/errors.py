@@ -271,21 +271,21 @@ class ValidationError(LoomServerError):
     a mapped operation sending a POST that `attest_read_posts` does not attest only reads,
     `card_unknown` with `field` for card text that names a table the source may not read
     or a column its table lacks, and `description_lint` with `findings` for the source's
-    description, a table's card text,
-    an operation's title, description, tags or parameter description that instructs
-    agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
-    control character; `live.source.approve` with `digest_mismatch` for a digest that is
-    not the source's pending spec, `spec_incomplete` for a pending spec whose stored rows
-    no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
-    and `check_failed` with `checks` for an operation whose golden parameters do not
-    return its declared columns; both with `engine_unavailable` for an engine that serves
-    no spec. Nothing was stored. `knowledge.composite.set` answers it with `reason`
-    `too_many_parts` with `limit`, `sent` and `setting` `knowledge_composite_max_parts`,
-    `invalid_part` with `part` and `field` (and `parts`, each refused part's errors, for a
-    request its op's input refuses), `undeclared_parameter` with `part`, `binding` and
-    `param`, `unknown_part` or `forward_reference` with `part`, `binding` and `names`,
-    `nested_composite` with `part`, and `too_many_composites` with `limit`; nothing was
-    stored. `knowledge.composite.approve` answers it with `reason` `description_lint` and
+    description, a table's card text, an operation's title, description, tags or
+    parameter description that instructs agents, names an operation or a `loom_` word,
+    links anywhere or holds a hidden or control character; `live.source.approve` with
+    `digest_mismatch` for a digest that is not the source's pending spec,
+    `spec_incomplete` for a pending spec whose stored rows no longer give its digest,
+    `spec_invalid` for one the source's limits no longer allow, and `check_failed` with
+    `checks` for an operation whose golden parameters do not return its declared columns;
+    both with `engine_unavailable` for an engine that serves no spec. Nothing was stored.
+    `knowledge.composite.set` answers it with `reason` `too_many_parts` with `limit`,
+    `sent` and `setting` `knowledge_composite_max_parts`, `invalid_part` with `part` and
+    `field` (and `parts`, each refused part's errors, for a request its op's input
+    refuses), `undeclared_parameter` with `part`, `binding` and `param`, `unknown_part` or
+    `forward_reference` with `part`, `binding` and `names`, `nested_composite` with
+    `part`, and `too_many_composites` with `limit`; nothing was stored.
+    `knowledge.composite.approve` answers it with `reason` `description_lint` and
     `findings` for a description the card lint refuses, and `too_many_composites` with
     `limit` for a superseded version that brings back a name with no pending or approved
     version while the namespace holds its limit of names; nothing changed.

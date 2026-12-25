@@ -55,7 +55,8 @@ PROFILE = "a" * 64
 OTHER_PROFILE = "c" * 64
 ACCOUNT_PROFILE = "b" * 64
 CONNECTION = UUID("7d9e8f10-1111-4222-8333-944455566677")
-# The search operation a person reads with their own account; it sends a POST.
+# The search operation a person reads with their own account, whose rows are search hits;
+# it sends a POST.
 SEARCH: dict[str, Any] = {
     "name": "find_issues",
     "description": "Issues whose text matches the words.",
@@ -68,8 +69,12 @@ SEARCH: dict[str, Any] = {
         "required": ["query"],
     },
     "golden": {"query": "login"},
-    "columns": [{"name": "key", "path": "$.key"}, {"name": "summary", "path": "$.summary"}],
-    "item": {"id": "key", "title": "summary"},
+    "columns": [
+        {"name": "id", "path": "$.key"},
+        {"name": "title", "path": "$.summary"},
+        {"name": "url", "path": "$.link"},
+    ],
+    "item": {"id": "id", "title": "title", "url": "url"},
 }
 
 
@@ -492,7 +497,7 @@ async def test_a_clickhouse_spec_refuses_an_attestation(
         )
     )
     assert e.extra["reason"] == "spec_invalid"
-    assert e.message == "attest_read_posts: a ClickHouse source takes no attest_read_posts."
+    assert e.message == "attest_read_posts: only a mapped source takes attest_read_posts."
 
 
 async def test_a_recheck_runs_items_one_to_three_and_keeps_the_golden_item(

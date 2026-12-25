@@ -9271,6 +9271,7 @@ export interface LiveOperationView {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
   example: NextCall;
 }
 
@@ -17599,7 +17600,7 @@ export interface LiveSourceSetSpecInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
+  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, */
   spec: Record<string, unknown>;
   /** A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. */
   attest_read_posts?: string[];

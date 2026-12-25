@@ -610,8 +610,9 @@ class LiveSourceSetSpecInput(BaseModel):
     spec: dict[str, Any] = Field(
         description="The spec: `operations`, each with its statement or view, typed "
         "parameters, declared columns and golden parameters, and the card texts "
-        "`description` and `cards`; for a mapped source, `live_ops`, the live profile's "
-        "operations; at most 256 KiB of JSON."
+        "`description` and `cards`, at most 256 KiB of JSON; for a mapped source, "
+        "`live_ops`, the live profile's operations, at most 64 KiB of JSON as the source "
+        "worker spells it (sorted keys, no spaces)."
     )
     attest_read_posts: list[Annotated[str, Field(pattern=OPERATION_PATTERN)]] = Field(
         default_factory=list,

@@ -1885,16 +1885,22 @@ _Source = tuple[str, list[_Candidate]]
 async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
     """The live sources the caller reads with the operations it may call, the first by
     namespace and name, and how many it reads past those. Under an audience that narrows
-    the read, a source that reads a person's account (`connected` or `obo`) is not read,
-    nor counted among those past: its every call answers `skipped: audience` there
-    (`broker._classify`)."""
+    the read, an operation that reads a person's account (`connected` or `obo`) is not
+    listed: its every call answers `skipped: audience` there (`broker._classify`). A source
+    whose registration reads one is not read, nor counted among those past, unless its
+    engine's operations each name their own mode (`engines.op_mode_engines`)."""
     if reach.unreadable or reach.org != org:
         return [], 0
     namespaces = await sources.ready_namespaces(org, limit=_NAMESPACES_MAX)
     verdicts = await bounded_gather(_REACH_READS, (reach.admits(ns) for ns in namespaces))
     admitted = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok is True]
+    narrowed = reach.narrowed
     heads, total = await sources.ready_heads(
-        org, admitted, limit=_HEADS_MAX, skip_modes=sorted(PERSON_MODES) if reach.narrowed else ()
+        org,
+        admitted,
+        limit=_HEADS_MAX,
+        skip_modes=sorted(PERSON_MODES) if narrowed else (),
+        keep_engines=engines.op_mode_engines() if narrowed else (),
     )
     keys = [(str(h["namespace"]), str(h["source_name"]), str(h["active_spec"])) for h in heads]
     active = await spec_store.active_operations(org, keys)
@@ -1905,6 +1911,9 @@ async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
         ops: list[_Candidate] = []
         for a in active.get((ns, name), ()):
             op = a.operation
+            # The registrations read are of no person's mode, or their operations name one.
+            if narrowed and op.credential_mode in PERSON_MODES:
+                continue
             seen = audiences.get((ns, op.audience))
             if seen is None:
                 seen = audiences[(ns, op.audience)] = (

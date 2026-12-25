@@ -16,7 +16,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.live.app.engines import ENGINES
 from server.live.app.engines import mapped as engine
-from server.live.domain import mapped, spec
+from server.live.domain import cards, mapped, spec
 from server.live.domain.model import Limits, Spec
 from server.live.domain.spec import SpecRefusal
 from server.live.store import specs as spec_store
@@ -33,8 +33,15 @@ def _op(**changes: Any) -> dict[str, Any]:
     return {**copy.deepcopy(OP), **changes}
 
 
+_ISSUE_COLUMNS: list[dict[str, Any]] = [
+    {"name": "id", "path": "$.key"},
+    {"name": "title", "path": "$.summary"},
+    {"name": "url", "path": "$.link"},
+]
+
+
 def _search(**changes: Any) -> dict[str, Any]:
-    """A search operation over an issue tracker, whose rows are items."""
+    """A search operation over an issue tracker, whose rows are items and search hits."""
     return {
         "name": "find_issues",
         "description": "Issues whose text matches the words.",
@@ -47,11 +54,8 @@ def _search(**changes: Any) -> dict[str, Any]:
             "required": ["query"],
         },
         "golden": {"query": "login"},
-        "columns": [
-            {"name": "key", "path": "$.key"},
-            {"name": "summary", "path": "$.summary"},
-        ],
-        "item": {"id": "key", "title": "summary"},
+        "columns": _ISSUE_COLUMNS,
+        "item": {"id": "id", "title": "title", "url": "url"},
     } | changes
 
 
@@ -100,6 +104,11 @@ def test_a_post_needs_the_admins_attestation() -> None:
     assert plain == _spec({"live_ops": [OP]})
 
 
+def test_a_search_operation_joins_a_search() -> None:
+    parsed = _spec({"live_ops": [_search()]}, attest_read_posts=["find_issues"])
+    assert cards.joins_search(parsed.operations["find_issues"])
+
+
 @pytest.mark.parametrize(
     ("raw_op", "expected"),
     [
@@ -116,8 +125,27 @@ def test_a_post_needs_the_admins_attestation() -> None:
             ("live_ops[0]", "search_needs_query_and_item", "find_issues"),
         ),
         (
-            _search(item={"id": "key", "title": "headline"}),
+            _search(item={"id": "id", "title": "headline"}),
             ("live_ops[0].item", "shape", "item_roles_not_columns"),
+        ),
+        # Its items are not search hits: a search's words would never call it.
+        (
+            _search(
+                columns=[{"name": "key", "path": "$.key"}, {"name": "summary", "path": "$.s"}],
+                item={"id": "key", "title": "summary"},
+            ),
+            ("live_ops[0]", "search_hit_columns", "find_issues"),
+        ),
+        (
+            _search(
+                parameters={
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}, "project": {"type": "string"}},
+                    "required": ["query", "project"],
+                },
+                golden={"query": "login", "project": "web"},
+            ),
+            ("live_ops[0]", "search_hit_columns", "find_issues"),
         ),
         (
             _op(golden={"id": "x" * 65}),
@@ -299,7 +327,7 @@ def test_a_clickhouse_spec_takes_no_mapped_field() -> None:
         ("operations[0].live_op", "attest", "live_op"),
         ("operations[0].credential_mode", "attest", "credential_mode"),
     ]
-    assert spec.sentence(found[0]) == "operations[0].live_op: a ClickHouse source takes no live_op."
+    assert spec.sentence(found[0]) == "operations[0].live_op: only a mapped source takes live_op."
 
 
 def test_the_diff_reads_the_mode_and_the_object_first() -> None:

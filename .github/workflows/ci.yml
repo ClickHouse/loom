@@ -2033,6 +2033,7 @@ jobs:
           tests/integration/test_worker_source_controls.py
           tests/integration/test_worker_source_hints.py
           tests/integration/test_live_mapped_ops.py
+          tests/integration/test_live_alert_prefetch.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py

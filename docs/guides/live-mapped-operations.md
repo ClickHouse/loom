@@ -55,10 +55,39 @@ read by a source named `status` in the namespace `ops`.
            { "name": "incidents", "path": "$.incidents", "type": "integer" }
          ],
          "deadline_s": 5
+       },
+       {
+         "name": "find_incidents",
+         "description": "The incidents whose title holds a phrase, the newest first.",
+         "kind": "search",
+         "call": {
+           "method": "POST",
+           "path": ["v1", "incidents", "search"],
+           "body": { "text": { "$param": "query" } },
+           "read_post": true
+         },
+         "result_path": "$.incidents",
+         "parameters": {
+           "type": "object",
+           "properties": { "query": { "type": "string", "maxLength": 200 } },
+           "required": ["query"],
+           "additionalProperties": false
+         },
+         "golden": { "query": "outage" },
+         "columns": [
+           { "name": "id", "path": "$.id" },
+           { "name": "title", "path": "$.title" },
+           { "name": "url", "path": "$.url" }
+         ],
+         "item": { "id": "id", "title": "title", "url": "url" }
        }
      ]
    }
    ```
+
+   The upstream's search endpoint takes a `POST`, which the worker sends only when the
+   operation marks it a read (`read_post`) and Loom only once an admin attests it
+   ([set and approve](#set-and-approve-the-spec)).
 
 2. **The worker's `config.json`**, with `"live_ops": true`, which turns on the worker's
    live operation route and makes it read the profiles in that directory.
@@ -122,12 +151,13 @@ profile's `bearer_audience`. A `none` operation reads no record and sends no cre
 A namespace admin adds the source with the worker and the live profile, by digest:
 
 ```bash
-loom call live.source.add --namespace ops --data '{
-  "name": "status", "engine": "mapped",
-  "worker_id": "83d061b4-2542-4db7-adc0-4b81b3280c08",
-  "profile_digest": "<the live profile digest>"
-}'
+loom live source add --namespace ops --name status --engine mapped \
+  worker_id=83d061b4-2542-4db7-adc0-4b81b3280c08 \
+  profile_digest='<the live profile digest>'
 ```
+
+The command sends no credential: with `--engine mapped`, `--credential-file` or
+`--credential-env` exits 2 before anything is read or sent.
 
 - `account_profile_digest`: the approved profile whose person accounts the source's
   `connected` and `obo` operations read with. It must be the live profile's
@@ -165,12 +195,19 @@ read `unavailable: registration_refused` until an admin approves it.
 
 ## Set and approve the spec
 
-The spec holds the same operation objects as the live profile, as `live_ops`:
+The spec holds the same operation objects as the live profile, as `live_ops`. An
+operation whose call is a `POST`, here `find_incidents`, runs only when the admin attests
+that it only reads, with `attest_read_posts`:
 
 ```bash
-jq '{name: "status", spec: {live_ops: .live_ops}}' status-profile.json \
-  | loom call live.source.set_spec --namespace ops --data -
+jq '{live_ops: .live_ops}' status-profile.json > status-spec.json
+loom live source set-spec --namespace ops --name status --spec-file status-spec.json \
+  'attest_read_posts:=["find_incidents"]'
 ```
+
+Without the attestation, the set answers 422 with `reason` `attestation_missing` and the
+`operation` it names, and stores nothing. A stored spec therefore holds a `POST` only
+once attested, and `live.source.list` shows it as `attested`.
 
 Loom reads what an operation's call surface needs: its `name`, `kind`, `credential_mode`
 (`service` when unset), parameter schema, `columns`, `item`, `golden` and `cache_ttl_s`.
@@ -185,28 +222,22 @@ bound on a whole spec. It is refused with `reason` `spec_invalid` and `findings`
   (`minimum`, `maximum`) or a boolean, or uses another keyword such as `pattern` or `$ref`;
 - a `get` operation takes no required string `id`, or a `search` operation no required
   string `query` or no `item`;
+- a `search` operation does not answer the columns `id`, `title` and `url`, or takes a
+  required parameter other than `query`. A search operation joins the live legs of
+  `search.query`, called with the search's words alone
+  ([search operations](../features/live-queries.md#search-operations));
 - an `item` role names a column the operation does not declare;
 - the golden parameters do not bind to the schema;
 - two operations share a name.
-
-An operation whose call is a `POST` runs only when the admin attests that it only reads:
-
-```bash
-jq '{name: "status", spec: {live_ops: .live_ops}, attest_read_posts: ["find_incidents"]}' \
-  status-profile.json | loom call live.source.set_spec --namespace ops --data -
-```
-
-Without the attestation, the set answers 422 with `reason` `attestation_missing` and the
-`operation` it names, and stores nothing. A stored spec therefore holds a `POST` only
-once attested, and `live.source.list` shows it as `attested`.
 
 Each operation is stored with its object as written, so the digest an approval pins and
 the digest the worker checks (`op_sha256`, the SHA-256 of the object in canonical JSON)
 are computed over the same bytes.
 
+The set prints the spec's digest and the command that approves it:
+
 ```bash
-loom call live.source.approve --namespace ops \
-  --data '{"name": "status", "digest": "<digest>"}'
+loom live source approve --namespace ops --name status --digest '<digest>'
 ```
 
 Approval runs item 4: each operation once with its golden parameters through the worker,
@@ -272,15 +303,15 @@ When an operation's `item` names a `placement` column, a row whose placement val
 one of the source's `placement_values` is withheld and counted as unplaceable. With no
 values declared, every row of such an operation is withheld.
 
-| `status`      | `reason`          | Cause                                                                                                                                                                                                                        |
-| ------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refused`     | `mapping_changed` | The approved definition no longer matches the worker's or the upstream's; nothing was sent ([a changed tool](#a-changed-tool)).                                                                                              |
-| `refused`     | `param_invalid`   | The worker's schema refused the parameter named in `rewrite`; nothing was sent.                                                                                                                                              |
-| `cut_off`     | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`; no rows are answered.                                                                                                                                       |
-| `cut_off`     | `deadline`        | The worker's deadline passed.                                                                                                                                                                                                |
-| `skipped`     | `budget`          | The worker's read slots were full.                                                                                                                                                                                           |
-| `unavailable` | `upstream_error`  | `class` `access_denied` (the worker refused the call), `limit` (the parameters are past what one grant carries) or `columns_mismatch`.                                                                                       |
-| `unavailable` | `upstream_error`  | No `class`: the upstream or the worker failed, or the worker did not answer. The call is sent once more while the leg has time left, with a second draw from the budget, so an attested `POST` can reach the upstream twice. |
+| `status`      | `reason`          | Cause                                                                                                                                                                                                                                                         |
+| ------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refused`     | `mapping_changed` | The approved definition no longer matches the worker's or the upstream's; nothing was sent ([a changed tool](#a-changed-tool)).                                                                                                                               |
+| `refused`     | `param_invalid`   | The worker's schema refused the parameter named in `rewrite`; nothing was sent.                                                                                                                                                                               |
+| `cut_off`     | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, and no rows are answered; or the rows passed Loom's own bound on one result (`live_result_max_bytes`) or on the live rows the server holds at once, and the rows read up to it are answered. |
+| `cut_off`     | `deadline`        | The request's deadline, or the worker's, passed.                                                                                                                                                                                                              |
+| `skipped`     | `budget`          | The worker's read slots were full; the call waited until its deadline for a slot among the organization's or the source's calls in flight (`limits.max_in_flight`); or the server held as many live rows as it may before the first row was read.             |
+| `unavailable` | `upstream_error`  | `class` `access_denied` (the worker refused the call), `limit` (the parameters are past what one grant carries) or `columns_mismatch`.                                                                                                                        |
+| `unavailable` | `upstream_error`  | No `class`: the upstream or the worker failed, or the worker did not answer. The call is sent once more while the leg has time left, with a second draw from the budget, so an attested `POST` can reach the upstream twice.                                  |
 
 ## A changed tool
 
@@ -302,9 +333,11 @@ Calls read `refused: mapping_changed` until the re-add, and
 ## Call it
 
 ```bash
-loom call live.query --data '{"calls": [{"op": "ops/status/service_status", "params": {"id": "api"}}]}'
+loom live query ops/status/service_status id=api
 ```
 
 The call answers one row with `state`, `updated_at` and `incidents`. `live.source.list`
 shows each operation with its `credential_mode`, its parameters and, for a `POST`,
-`attested`.
+`attested`, and the source's catalogue card names whose credential each operation reads
+with. `find_incidents` also answers `search.query` with `live: true`, as the source's leg
+`live:status`.

@@ -12,7 +12,7 @@ transport:
   `default[tool]` for any other bearer or none, and appends `(tool, bearer)` to
   `calls`, with "" for no bearer.
 - `http` answers a request by its path, as sent, without its query; every request is
-  in `requests`.
+  in `requests`, and the wall-clock time it arrived, in seconds, in `received_at`.
 - In `answers`, `default` and `http` a JSON value is a 200 answer (a call's structured
   result, or a body), and an `httpx.Response` is sent as it is.
 
@@ -32,6 +32,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import ssl
+import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
@@ -81,6 +82,7 @@ class _Upstream(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         companion = self._companion
         companion.requests.append(request)
+        companion.received_at.append(time.time())
         path = request.url.raw_path.decode("ascii").partition("?")[0]
         if path == MCP_PATH and request.method == "POST":
             return self._protocol(request)
@@ -144,6 +146,7 @@ class Companion:
         self.http: dict[str, Any] = {}
         self.calls: list[tuple[str, str]] = []
         self.requests: list[httpx.Request] = []
+        self.received_at: list[float] = []
         self.bearers: dict[str, str] = {}
         self.profiles: dict[str, LiveProfile] = {}
         self.upstream = _Upstream(self)

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -44,9 +43,9 @@ from server.core.read_envelope import SERVED_STATES
 from server.live.app import broker, engines, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards
+from server.live.domain.jsonrows import value_text
 from server.live.domain.model import (
     EngineAnswer,
-    JsonValue,
     Leg,
     LegContext,
     LegFailure,
@@ -217,7 +216,7 @@ def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
     address = f"{result.namespace}/{result.source_name}/{result.operation_id}"
     hits: list[LiveRowHit] = []
     for row in table.rows:
-        row_id, url = _text(row[id_at]), _text(row[url_at])
+        row_id, url = value_text(row[id_at]), value_text(row[url_at])
         if not 0 < len(row_id) <= cards.HIT_ID_MAX or not linkable(url):
             continue
         hits.append(
@@ -226,21 +225,14 @@ def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
                 namespace=result.namespace,
                 source=result.source_name,
                 id=row_id,
-                title=_text(row[title_at])[: cards.HIT_TITLE_MAX],
+                title=value_text(row[title_at])[: cards.HIT_TITLE_MAX],
                 url=url,
-                content=_text(row[excerpt_at])[: cards.HIT_EXCERPT_MAX]
+                content=value_text(row[excerpt_at])[: cards.HIT_EXCERPT_MAX]
                 if excerpt_at is not None
                 else "",
             )
         )
     return hits, len(table.rows) - len(hits)
-
-
-def _text(value: JsonValue) -> str:
-    """A row value as a hit's text: a string as it is, null as "", any other as JSON."""
-    if isinstance(value, str):
-        return value
-    return "" if value is None else json.dumps(value, ensure_ascii=False)
 
 
 def linkable(url: str) -> bool:
