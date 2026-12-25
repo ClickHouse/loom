@@ -4,8 +4,8 @@ A row written from reads of other namespaces is stored in its target's derived s
 (`naming.shadow_of`) with the label entries it needs a reader to hold. A head table carries
 the four head columns; a dependent table, whose rows a read takes without their head (chunks,
 embeddings), carries the label set id and the removals. Every content table the erasure census
-knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it needs neither
-(`tests/unit/test_label_table_census.py`).
+knows is one of the two, a content shard's head table (`CONTENT_HEAD_TABLES`), or is listed in
+`UNLABELLED_TABLES` with the reason it needs neither (`tests/unit/test_label_table_census.py`).
 
 `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes
 (`working_memory.set`, `working_memory.append`, `working_memory.replace`) compute their own
@@ -96,6 +96,10 @@ LABELLED_TABLES: Final = frozenset(
         "loom.working_memory",
     }
 )
+# A content shard's heads (docs/architecture/content-shards.md), in each shard's
+# database: they carry the head columns, and every other content table is read through
+# them. Kept apart from `LABELLED_TABLES`, whose tables are the cell's.
+CONTENT_HEAD_TABLES: Final = frozenset({"content.heads"})
 # The tables whose rows a read takes without their head.
 DEPENDENT_TABLES: Final = frozenset(
     {
@@ -1787,6 +1791,15 @@ _RUN_READS = (
     "no content, read only to label the run's writes"
 )
 
+_CONTENT_THROUGH_HEAD = (
+    "a content shard's rows of a document, served only through a join with the document's "
+    "head (`CONTENT_HEAD_TABLES`), which carries the label"
+)
+_CONTENT_NO_DOCUMENT = (
+    "a content shard's derived rows of no document (term counts, list centres, access "
+    "bitmaps), which a read uses only to rank or withhold the heads it checks"
+)
+
 UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
     {
         "loom.shared": _PROMOTED,
@@ -2037,5 +2050,41 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.run_reads": _RUN_READS,
+        **dict.fromkeys(
+            (
+                "content.segments",
+                "content.postings",
+                "content.vectors",
+                "content.vector_codes",
+                "content.access_groups",
+                "content.access_members",
+                "content.sync_entries",
+                "content.held_keys",
+                "content.datasets",
+                "content.dataset_rows",
+                "content.discussion_turns",
+                "content.document_parses",
+                "content.document_anchors",
+                "content.document_facets",
+                "content.document_facet_items",
+                "content.document_links",
+                "content.document_link_targets",
+                "content.document_marks",
+                "content.document_mark_events",
+                "content.document_open_marks",
+                "content.item_derivations",
+                "content.knowledge_held_items",
+                "content.item_links",
+                "content.item_link_ends",
+                "content.address_aliases",
+                "content.address_alias_owners",
+                "content.link_audit_labels",
+            ),
+            _CONTENT_THROUGH_HEAD,
+        ),
+        **dict.fromkeys(
+            ("content.term_df", "content.vector_centres", "content.access_principal_groups"),
+            _CONTENT_NO_DOCUMENT,
+        ),
     }
 )

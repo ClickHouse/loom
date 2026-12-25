@@ -3030,7 +3030,10 @@ _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry
 class ContentShardClient(CHClient):
     """The client of one content shard: its database on a member of its warehouse,
     `host:port`, reached with the deployment's ClickHouse credentials. Statements keep
-    Loom's settings, guards, query tags and quota key (docs/architecture/content-directory.md)."""
+    Loom's settings, guards, query tags and quota key
+    (docs/architecture/content-directory.md). Every statement on a shard decides what a
+    read serves, so each runs with the decision settings and under sequential consistency
+    (docs/architecture/content-shards.md)."""
 
     def __init__(self, host: str, port: int, database: str) -> None:
         super().__init__()
@@ -3046,7 +3049,8 @@ class ContentShardClient(CHClient):
         # No schema or vector probe: a shard's tables are the content set's, not Loom's.
         limit = int(settings.ch_pool_maxsize)
         client = await _make_driver(self._shard_connection, connector_limit=limit)
-        await _turn_off_unsafe_condition_cache(client)
+        for name, value in {**decision_settings(), "select_sequential_consistency": 1}.items():
+            client.set_client_setting(name, value)
         self._client = client
         self._connection_config = self._shard_connection
         self._disconnecting = False

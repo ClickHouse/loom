@@ -4,11 +4,21 @@ to each shard's database on its warehouse's inserting member, against that datab
 
 The rules are the journal's (docs/development/migrations.md): additive only, and an applied
 file never edited; a ledger row whose checksum no longer matches its file refuses.
+
+The runner refuses a self-managed database with more than one replica before it makes any
+table, since there sequential consistency covers only quorum inserts
+(docs/architecture/content-shards.md). It fills in `{free_entries_to_lower_merges}` with the
+member's merge pool entries less `MERGES_AT_CEILING`, so that ClickHouse lowers the largest
+merge once fewer entries are free, and on every run sets that figure again on each table
+whose figure differs: ClickHouse checks it against the pool only at CREATE and ALTER, so a
+table keeps the figure of the pool it was made on.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from clickhouse_connect.driver.binding import quote_identifier
 
@@ -24,9 +34,37 @@ _LEDGER = (
     "SETTINGS non_replicated_deduplication_window = 1000"
 )
 
+# The member's merge pool: `BackgroundMergesAndMutationsPoolSize` is the task count
+# ClickHouse checks a table's `number_of_free_entries_in_pool_to_lower_max_size_of_merge`
+# against, which `system.server_settings` overstates where the server lowered its pool.
+# `cloud_mode` and a `Shared` database engine name ClickHouse Cloud.
+_MEMBER = (
+    "SELECT toUInt8(getSettingOrDefault('cloud_mode', false)) AS cloud, "
+    "(SELECT any(engine) FROM system.databases WHERE name = {database:String}) AS engine, "
+    "(SELECT count() FROM system.clusters WHERE cluster = {database:String}) AS replicas, "
+    "(SELECT toUInt64(any(value)) FROM system.metrics "
+    "WHERE metric = 'BackgroundMergesAndMutationsPoolSize') AS pool"
+)
+_FREE_ENTRIES = "{free_entries_to_lower_merges}"
+_FIGURE = "number_of_free_entries_in_pool_to_lower_max_size_of_merge"
+# Each table's figure as its definition holds it, '' for a table that sets none.
+_FIGURES = (
+    f"SELECT name, extract(create_table_query, '{_FIGURE} = ([0-9]+)') AS figure "
+    "FROM system.tables WHERE database = currentDatabase()"
+)
+# The merges the members' cache headroom holds at the merge ceiling
+# (docs/architecture/content-shards.md#settings); `vectors`'
+# `merge_total_max_bytes_to_prewarm_cache` is as many merges at the ceiling, and a new
+# value comes with a migration that alters both.
+MERGES_AT_CEILING = 6
+
 
 class ContentMigrationDrift(RuntimeError):
     """A content migration applied to a shard was edited since."""
+
+
+class ContentShardReplicated(RuntimeError):
+    """A self-managed shard database with more than one replica."""
 
 
 def migration_files(mig_dir: Path = CONTENT_MIGRATIONS_DIR) -> list[Path]:
@@ -42,26 +80,62 @@ def plan(applied: dict[str, str], files: list[Path]) -> list[Path]:
     return [f for f in files if f.name not in applied]
 
 
+def refuse_replicated(member: Mapping[str, Any], database: str) -> None:
+    """Raise ContentShardReplicated for a self-managed `database` with more than one
+    replica, on a member whose `_MEMBER` row is `member`. Every listed replica counts, an
+    inactive one too: it comes back."""
+    cloud = int(member["cloud"]) == 1 or member["engine"] == "Shared"
+    if not cloud and member["engine"] == "Replicated" and int(member["replicas"]) > 1:
+        raise ContentShardReplicated(
+            f"content shard database {database} has {int(member['replicas'])} replicas; "
+            "a self-managed shard takes one"
+        )
+
+
+def free_entries(member: Mapping[str, Any]) -> int:
+    """The `{free_entries_to_lower_merges}` of a member whose `_MEMBER` row is `member`: its
+    merge pool entries less `MERGES_AT_CEILING`, at least 0."""
+    return max(int(member["pool"]) - MERGES_AT_CEILING, 0)
+
+
+def statements(text: str, free: int) -> list[str]:
+    """A content migration's statements with the pool placeholder filled in."""
+    return [s.replace(_FREE_ENTRIES, str(free)) for s in split_statements(text)]
+
+
+async def set_figure(c: ch.ContentShardClient, free: int) -> list[str]:
+    """Set `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to `free` on each
+    table of the shard whose figure differs. The tables set."""
+    rows = await c.query_all(_FIGURES)
+    stale = sorted(str(r["name"]) for r in rows if str(r["figure"]) not in ("", str(free)))
+    for name in stale:
+        await c.execute(f"ALTER TABLE {quote_identifier(name)} MODIFY SETTING {_FIGURE} = {free}")
+    return stale
+
+
 async def apply(host: str, port: int, database: str, files: list[Path] | None = None) -> list[str]:
-    """Create `database` on the member at `host:port` and apply the files it lacks. The
-    names applied."""
-    # The `default` database only for this statement: its client is closed after it.
+    """Create `database` on the member at `host:port`, set every table's merge figure to the
+    member's pool and apply the files it lacks. A self-managed database with more than one
+    replica raises ContentShardReplicated before any table is made. The names applied."""
+    # The `default` database only for these statements: its client is closed after them.
     admin = ch.ContentShardClient(host, port, "default")
     await admin.connect_once()
     try:
         await admin.execute(f"CREATE DATABASE IF NOT EXISTS {quote_identifier(database)}")
+        [member] = await admin.query_all(_MEMBER, {"database": database})
     finally:
         await admin.disconnect()
+    refuse_replicated(member, database)
+    free = free_entries(member)
     c = await ch.content_shard_client(host, port, database)
     await c.execute(_LEDGER)
-    rows = await c.query_all(
-        "SELECT filename, checksum FROM _migrations FINAL",
-        settings=content_directory.statement_settings(),
-    )
+    # Before the files: an ALTER of a table whose figure is above the pool is refused.
+    await set_figure(c, free)
+    rows = await c.query_all("SELECT filename, checksum FROM _migrations FINAL")
     todo = plan({str(r["filename"]): str(r["checksum"]) for r in rows}, files or migration_files())
     for f in todo:
         text = f.read_text()
-        for statement in split_statements(text):
+        for statement in statements(text, free):
             await c.execute(statement)
         await c.insert("_migrations", [{"filename": f.name, "checksum": sha256_text(text)}])
     return [f.name for f in todo]

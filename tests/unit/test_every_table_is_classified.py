@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 
+from scripts.codegen import content_schema
 from server.erasure.store import census as erasure_census
 from tests.unit.schema_ddl import SCHEMA, columns, tables
 
@@ -144,11 +145,14 @@ def _person_id_failures(
 
 
 def _speaker_steps() -> dict[str, str]:
-    return {s.table: s.speaker_step for s in erasure_census._CENSUS if s.speaker_step}
+    rows = (*erasure_census._CENSUS, *erasure_census.CONTENT_SHARD_SUBSTRATES)
+    return {s.table: s.speaker_step for s in rows if s.speaker_step}
 
 
 def test_every_table_with_a_person_identifier_is_classified() -> None:
     schema = {f"loom.{t}": columns(t) for t in tables()}
+    # A content shard's tables (schemas/content_schema.sql), named as the census names them.
+    schema |= {f"content.{n}": list(t.columns) for n, t in content_schema.tables().items()}
     assert not set(erasure_census.PERSON_ID_TABLES) - set(schema)
     assert _person_id_failures(schema, erasure_census.PERSON_ID_TABLES, _speaker_steps()) == []
     # A person erasure reaches the code tables an upstream author's login names.

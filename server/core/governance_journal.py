@@ -214,15 +214,55 @@ _MEMORY = frozenset(
 )
 # A memory's delete retires what it derived too: a procedure's run ledger.
 _MEMORY_RETIRE = _MEMORY | {"loom.procedure_runs"}
-_DOCUMENTS = frozenset(
+# A content shard's tables that hold a document's content (docs/architecture/content-shards.md):
+# the erasure census's `content.<table>` tables (`tests/unit/test_content_shard_schema.py`).
+_CONTENT_SHARD = frozenset(
     {
-        "loom.documents",
-        "loom.chunks",
-        "loom.chunk_vectors",
-        "loom.chunk_terms",
-        "loom.chunk_ivf",
-        "pg:loom.knowledge_heads",
+        "content.heads",
+        "content.segments",
+        "content.postings",
+        "content.term_df",
+        "content.vectors",
+        "content.vector_codes",
+        "content.vector_centres",
+        "content.access_principal_groups",
+        "content.access_groups",
+        "content.access_members",
+        "content.sync_entries",
+        "content.held_keys",
+        "content.datasets",
+        "content.dataset_rows",
+        "content.discussion_turns",
+        "content.document_parses",
+        "content.document_anchors",
+        "content.document_facets",
+        "content.document_facet_items",
+        "content.document_links",
+        "content.document_link_targets",
+        "content.document_marks",
+        "content.document_mark_events",
+        "content.document_open_marks",
+        "content.item_derivations",
+        "content.knowledge_held_items",
+        "content.item_links",
+        "content.item_link_ends",
+        "content.address_aliases",
+        "content.address_alias_owners",
+        "content.link_audit_labels",
     }
+)
+_DOCUMENTS = (
+    frozenset(
+        {
+            "loom.documents",
+            "loom.chunks",
+            "loom.chunk_vectors",
+            "loom.chunk_terms",
+            "loom.chunk_ivf",
+            "pg:loom.knowledge_heads",
+        }
+    )
+    | _CONTENT_SHARD
 )
 _CONVERSATIONS = frozenset(
     {
