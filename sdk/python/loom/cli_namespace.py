@@ -85,7 +85,7 @@ from loom.cli_output import notes
 from loom.cli_proposals import _age
 from loom.cli_skill import _shown
 from loom.cli_suites import _ask
-from loom.errors import LoomError
+from loom.errors import LoomError, NotAppliedError
 from loom.token import TokenClaims, role_on, role_satisfies
 
 OP = "namespace.list_mine"
@@ -394,15 +394,17 @@ it.
 
 `--json` prints the operation's answer. With `--from` it prints
 `{"tune_apply": ..., "register_ontology": [...]}`: in a dry run the bodies `--apply`
-would send, with `--apply` the answers, each refused register as its name and error;
+would send, with `--apply` the answers, each refused register as its name and error,
+with `stored` true for one the server stored without a field it does not apply;
 `tune_apply` is null when no guide or category draft is chosen. Reading takes a viewer
 of the namespace, applying a guide or category draft a writer, an ontology draft an
 admin.
 
 Exit codes: 0 when the drafts or the dry run were printed, or every chosen draft is
 `applied` or `noop` or registered; 1 when the server refused the call, a chosen draft is
-`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused; 2
-for a usage error, before any request.
+`refused`, `not_proposed`, `not_applicable` or `failed`, or a register was refused or
+stored without a field the server does not apply; 2 for a usage error, before any
+request.
 """
 
 _TAKE_UP_DOC = """Take a namespace up: record your visit to it.
@@ -1469,7 +1471,8 @@ def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
                     ],
                     **{n: inputs[n] for n in ("min_rows", "max_category_proposals") if n in inputs},
                 }
-            # An ontology draft's write as drafted: the register replaces the entry.
+            # An ontology draft's write as drafted: the register refuses it once the
+            # namespace stores the name.
             registers = [
                 _register_body(drafts[at - 1], args.reject)
                 for at in chosen
@@ -1492,9 +1495,13 @@ def _tune_apply(args: argparse.Namespace, base_url: str | None) -> int:
 
 def _register_line(args: argparse.Namespace, body: Mapping[str, Any], done: object) -> str:
     """One ontology draft's line: what a dry run would send (`done` None), what was
-    sent, or why the server refused it."""
+    sent, with the fields the server stored it without, or why the server refused it."""
     name = _line(body.get("name"))
     said = name if args.reject else f"{name} ({_line(body.get('status'))})"
+    # A server a release behind stores the register without the draft's precondition.
+    if isinstance(done, NotAppliedError) and done.stored:
+        without = cli_output.not_applied_line(done.fields, cli_output.stored_without(done.fields))
+        return f"{'rejected' if args.reject else 'registered'} {said}; {without}"
     if isinstance(done, LoomError):
         message = done.detail.get("message") or str(done)
         verb = "reject" if args.reject else "register"
@@ -1507,7 +1514,12 @@ def _register_line(args: argparse.Namespace, body: Mapping[str, Any], done: obje
 def _registered_json(done: dict[str, Any] | LoomError, body: Mapping[str, Any]) -> object:
     if isinstance(done, LoomError):
         message = done.detail.get("message") or str(done)
-        return {"name": body.get("name"), "error": {"code": done.code, "message": message}}
+        stored = {"stored": True} if isinstance(done, NotAppliedError) and done.stored else {}
+        return {
+            "name": body.get("name"),
+            **stored,
+            "error": {"code": done.code, "message": message},
+        }
     return done
 
 

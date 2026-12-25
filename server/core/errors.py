@@ -1528,6 +1528,19 @@ class DefinitionPromotionRefusedError(LoomServerError):
     status_code = 422
 
 
+class LabelledCopyRefusedError(LoomServerError):
+    """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
+    `memory.cross_promote`, a copy rule's run, `memory.move_to_team`): one written from
+    reads of other namespaces, served only to a reader of all of them, or one that carries
+    a removal. The copy would be stored in the destination itself, where no read checks a
+    label, and be served to every reader there; a removal of the destination itself would
+    stop the destination's snapshot and export. A copy into the row's own namespace keeps
+    its removals."""
+
+    code = "LABELLED_COPY_REFUSED"
+    status_code = 422
+
+
 class SensitiveDefinitionRefusedError(LoomServerError):
     """422 — a definition labelled `medium`, or whose value reads as `medium` or `high`, is
     not promoted: the shared layer serves it to every reader of the namespace."""
@@ -2319,6 +2332,10 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
+    a grant that decides whether the caller may read or erase a row added from the
+    identifier search that the erasure changes could not be read: nothing was stored;
+    resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
