@@ -175,3 +175,61 @@ async def test_an_overload_a_location_resolved_reads_the_overrides_edges_of_its_
 
     out = await m._dispatch_seeds(_Lent(), "o", "n", seeds)  # type: ignore[arg-type]
     assert [(r["symbol_id"], r["via"]) for r in out] == [("base1", "overrides")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_method_name_follows_both_overloads_but_an_id_only_its_own(reverse: bool) -> None:
+    from server.code.app.symbol import dispatch
+    from server.code.domain.extract.treesitter import symbol_id
+
+    other = "b1f04f8cf2aa1170"
+    edges = scip_to_delta._relationship_edges(
+        [
+            _si(OVR_M, BASE_M),
+            _si(
+                OVR_M.replace("a81648bb8024aece", other), BASE_M.replace("a81648bb8024aece", other)
+            ),
+        ],
+        {},
+    )
+    for edge in edges:
+        for side in ("from", "to"):
+            edge[f"{side}_symbol_id"] = symbol_id(
+                edge[f"{side}_qualified_name"], edge[f"{side}_signature"]
+            )
+    assert len({e["from_symbol_id"] for e in edges}) == len({e["to_symbol_id"] for e in edges}) == 2
+    seeds = [
+        {
+            "symbol_id": e["from_symbol_id"],
+            "qualified_name": e["from_qualified_name"],
+            "kind": "function",
+            "tier": "scip",
+            "path": "src/Store.cpp",
+        }
+        for e in edges
+    ]
+    if reverse:
+        seeds.reverse()
+
+    reads: list[list[str]] = []
+
+    class _Overloads(_Repo):
+        async def edges_for_symbols(self, org, ns, ids, *, direction, edge_kinds=None, limit=200):
+            assert direction == "callees" and edge_kinds == ["overrides"]
+            reads.append(ids)
+            return [e for e in edges if e["from_symbol_id"] in ids]
+
+    repo = _Overloads()
+    all_bases = await dispatch._dispatch_seeds(repo, "o", "n", seeds)  # type: ignore[arg-type]
+    assert reads == [[s["symbol_id"] for s in seeds]]
+    assert {r["symbol_id"] for r in all_bases} == {e["to_symbol_id"] for e in edges}
+    one = await dispatch._dispatch_seeds(repo, "o", "n", seeds[:1])  # type: ignore[arg-type]
+    [expected] = [e for e in edges if e["from_symbol_id"] == seeds[0]["symbol_id"]]
+    assert [(r["symbol_id"], r["via"]) for r in one] == [(expected["to_symbol_id"], "overrides")]
+
+    # A refresh can remove just one relationship while both definitions remain.
+    edges.remove(expected)
+    remaining = await dispatch._dispatch_seeds(repo, "o", "n", seeds)  # type: ignore[arg-type]
+    assert [(r["symbol_id"], r["via"]) for r in remaining] == [
+        (edges[0]["to_symbol_id"], "overrides")
+    ]

@@ -1415,8 +1415,8 @@ const readCall = {
   tool_response: { type: "text", file: { content: "int f() { return 1; }", startLine: 1, numLines: 1 } },
 };
 
-async function focused(t, options = {}) {
-  const fixture = await contractFixture(t, REPLIES, { ...focusEnv, ...options });
+async function focused(t, options = {}, replies = REPLIES) {
+  const fixture = await contractFixture(t, replies, { ...focusEnv, ...options });
   const { env, dir } = fixture;
   const index = (values = {}) => {
     const asOf = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
@@ -1648,4 +1648,139 @@ test("focus keeps eight recent source paths at most, skips redacted names and ex
   fs.writeFileSync(file, JSON.stringify(saved));
   await ask(structural);
   assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+async function overlapFixture(t, options = {}) {
+  const replies = structuredClone(REPLIES);
+  const fixture = await focused(t, { LOOM_PROMPT_OVERLAP: "on", LOOM_PROMPT_FOCUS: "off", ...options }, replies);
+  const { base, dir, env, seen } = fixture;
+  const commit = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+  const answer = (replies["code.search"] = {
+    route: "hybrid",
+    retrieval_risk: "low",
+    as_of: { commit: commit() },
+    results: [
+      { path: "a.cpp", kind: "function", start_line: 1, end_line: 1, score: 1 },
+      { path: "b.cpp", kind: "function", start_line: 12, end_line: 18, score: 0.96 },
+    ],
+  });
+  const ask = async (second, prompt = structural, extra = {}) => {
+    const result = await run({ ...base, prompt, hook_event_name: "UserPromptSubmit", ...extra }, env);
+    assert.equal(result.err, "");
+    const body = seen.at(-1).body;
+    assert.equal(body.top_k, second ? 2 : 1, prompt);
+    assert.equal(body.bodies, "none");
+    assert.ok(!("focus_paths" in body));
+    assert.match(context(result), second ? /b\.cpp:12-18/ : /a\.cpp:1/);
+  };
+  const transcript = (rows) =>
+    fs.writeFileSync(base.transcript_path, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  return { ...fixture, ask, answer, transcript, commit };
+}
+
+test("overlap uses distinct delivered ranges on the completed branch without replacing local reads", async (t) => {
+  const { post, dir, index, env, base, ask, answer, transcript, commit, seen } = await overlapFixture(t);
+  const source = ["int f() {", "  return 1; }"];
+  const file = path.join(dir, "a.cpp");
+  fs.writeFileSync(file, source.join("\n") + "\n");
+  execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "two lines"], { cwd: dir });
+  index();
+  answer.as_of.commit = commit();
+  answer.results[0].end_line = 2;
+  const rows = [];
+  for (const n of [1, 2]) {
+    const id = "read" + n;
+    await post({
+      ...readCall,
+      tool_use_id: id,
+      tool_response: { file: { startLine: n, numLines: 1, content: source[n - 1] } },
+    });
+    rows.push({
+      sessionId: "contract",
+      type: "user",
+      uuid: id,
+      parentUuid: rows.at(-1)?.uuid,
+      message: { content: [{ type: "tool_result", tool_use_id: id, content: n + "→" + source[n - 1] }] },
+    });
+    rows.push({
+      sessionId: "contract",
+      type: "assistant",
+      uuid: "a" + n,
+      parentUuid: id,
+      message: { stop_reason: "end_turn" },
+    });
+  }
+  await ask(false);
+  transcript(rows);
+  await ask(true);
+  const state = fs.readdirSync(env.TMPDIR).find((name) => name.startsWith("loom-prompt-focus-"));
+  assert.doesNotMatch(fs.readFileSync(path.join(env.TMPDIR, state), "utf8"), /return 1|int f\(|read1|read2/);
+  await ask(false, "Check which functions connect checkout to order dispatch again");
+  await ask(false, structural, { session_id: "another" });
+  const local = await run({ ...base, prompt: "Fix a.cpp:2.", hook_event_name: "UserPromptSubmit" }, env);
+  assert.equal(local.err, "");
+  assert.equal(seen.at(-1).op, "code.symbol");
+  assert.equal(seen.at(-1).body.name, "a.cpp:2");
+  transcript([...rows.slice(0, -1), { ...rows.at(-1), parentUuid: "disconnected" }]);
+  await ask(false);
+  transcript([...rows.slice(0, -1), { ...rows.at(-1), message: { stop_reason: "max_tokens" } }]);
+  await ask(false);
+  transcript(rows);
+  await post({}, "PreCompact");
+  await ask(false);
+  await post({ ...readCall, tool_use_id: "read1" });
+  answer.results[0].end_line = 1;
+  await ask(true);
+  fs.appendFileSync(file, "\n");
+  await ask(false);
+  await post({ ...readCall, tool_use_id: "read1" });
+  await ask(false);
+});
+
+test("overlap requires a complete inline Codex read in this session after the last compaction", async (t) => {
+  const { post, ask, transcript } = await overlapFixture(t, { LOOM_CLIENT: "codex" });
+  const text = "int f() { return 1; }\n";
+  const call = {
+    tool_name: "exec_command",
+    tool_use_id: "cmd",
+    tool_input: { cmd: "sed -n '1,1p' a.cpp" },
+    tool_response: text,
+  };
+  await post(call);
+  const inline = (extra = {}, end = "task_complete", session = "contract", middle = []) =>
+    transcript([
+      { type: "session_meta", payload: { id: session } },
+      { type: "event_msg", payload: { type: "task_started" } },
+      {
+        type: "response_item",
+        payload: {
+          type: "function_call_output",
+          call_id: "cmd",
+          output: "Process exited with code 0\nOutput:\n" + text,
+          ...extra,
+        },
+      },
+      { type: "event_msg", payload: { type: end } },
+      ...middle,
+    ]);
+  for (const invalid of [
+    { call_id: "other" },
+    { truncated: true },
+    { deferred: true },
+    { output: "Process exited with code 1\nOutput:\n" + text },
+    { output: "Process exited with code 0\nOutput:\n<persisted-output>" },
+  ]) {
+    inline(invalid);
+    await ask(false);
+  }
+  inline({}, "turn_aborted");
+  await ask(false);
+  inline({}, "task_complete", "another");
+  await ask(false);
+  inline({}, "task_complete", "contract", [{ type: "compacted" }]);
+  await ask(false);
+  inline();
+  await ask(true);
+  await post({}, "PreCompact");
+  await ask(false);
 });

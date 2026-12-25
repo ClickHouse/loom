@@ -37,13 +37,15 @@ export const PROFILE_UNSERVED = "This server does not run source profiles yet.";
 export const PROFILE_UNREAD = "This source's stored link profile could not be read.";
 
 /** The part of a source's inspect answer the section reads; without its `kind` the section
- *  shows only the rule keys every kind holds. */
+ *  leaves out the rule keys only some kinds hold. */
 export type ProfileDetail = Pick<KnowledgeSourceDetail, "name" | "profile" | "degraded"> &
   Partial<Pick<KnowledgeSourceDetail, "kind">>;
 
-/** The rule keys a source of `kind` holds (`ProfileRuleKind.kinds`). */
+/** The rule keys a source of `kind` holds (`ProfileRuleKind.kinds`, `.exceptKinds`). */
 const kindsFor = (kind: string | undefined) =>
-  PROFILE_RULE_KINDS.filter((k) => !k.kinds || (kind !== undefined && k.kinds.includes(kind)));
+  PROFILE_RULE_KINDS.filter((k) =>
+    kind === undefined ? !k.kinds : (k.kinds ?? [kind]).includes(kind) && !k.exceptKinds?.includes(kind),
+  );
 
 const SWITCHES = [
   {

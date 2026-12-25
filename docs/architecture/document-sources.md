@@ -1621,16 +1621,19 @@ set to withhold leaves its own documents out by their tag
 
 A withheld copy is still seen by the readers that do not serve it, each for one reason:
 
-| Reader                                                                               | Why it sees a withheld copy                                                |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| The worker subject's page of stored copies and its turn                              | A turn that verifies again uploads only what changed.                      |
-| Erasure, and the erasure export                                                      | A withheld copy is stored content, so an erasure covers it.                |
-| The retirement worker and the sync passes                                            | They retire and reconcile the stored rows.                                 |
-| A write at the address, a move, a restore                                            | A write goes over the stored head, as at a served address.                 |
-| The CLI's offline commands                                                           | They run on the operator's host and serve no request.                      |
-| Totals (`knowledge.inspect`, health, the limits) and the figures of `namespace.tune` | A count of stored rows names no document.                                  |
-| Reads of a mirror namespace                                                          | A mirror namespace holds no assigned source, so nothing in it is withheld. |
-| A store read inside a reader that applies the bound                                  | Its caller dropped the address or the row before or after the read.        |
+| Reader                                                                                                                  | Why it sees a withheld copy                                                         |
+| ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| The worker subject's page of stored copies and its turn                                                                 | A turn that verifies again uploads only what changed.                               |
+| Erasure, and the erasure export                                                                                         | A withheld copy is stored content, so an erasure covers it.                         |
+| The retirement worker and the sync passes                                                                               | They retire and reconcile the stored rows.                                          |
+| A write at the address, a move, a restore                                                                               | A write goes over the stored head, as at a served address.                          |
+| The CLI's offline commands                                                                                              | They run on the operator's host and serve no request.                               |
+| Totals (`knowledge.inspect`, health, the limits) and the figures of `namespace.tune`                                    | A count of stored rows names no document.                                           |
+| Reads of a mirror namespace                                                                                             | A mirror namespace holds no assigned source, so nothing in it is withheld.          |
+| A store read inside a reader that applies the bound                                                                     | Its caller dropped the address or the row before or after the read.                 |
+| The label note of a stewardship assign or review (`document_reads.note_documents`, `document_heads_split` with `noted`) | It answers nothing; the labels it notes only narrow who lists the call's audit row. |
+| A legal hold's coverage, its refusals and its admin's list of what it preserves                                         | A hold preserves a withheld copy as any other.                                      |
+| The bound itself: the tags it reads of addresses its caller holds                                                       | They decide which of those addresses a read leaves out.                             |
 
 `tests/unit/test_document_store_readers.py` lists every function that reads the document
 tables as applying the bound or as one of these. A statement an analyst runs against the

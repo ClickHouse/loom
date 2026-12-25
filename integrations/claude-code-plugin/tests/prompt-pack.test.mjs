@@ -1250,3 +1250,49 @@ test("historyQuery drops every cue phrase and keeps the topic", () => {
   assert.equal(historyQuery("why does this test fail"), searchQuery("why does this test fail"));
   assert.equal(historyQuery("why did we, last time?"), "");
 });
+
+test("compact overlap only changes close, independent hybrid candidates on the verified commit", () => {
+  const first = { path: "a.cpp", kind: "function", symbol: "computeCost", start_line: 10, end_line: 13, score: 1 };
+  const next = { path: "b.cpp", kind: "function", symbol: "assess", start_line: 5, end_line: 7, score: 0.98 };
+  const spans = new Map([["a.cpp", new Set([9, 10, 11, 14])]]);
+  const overlap = { spans, commit: "indexed" };
+  const answer = { results: [first, next], retrieval_risk: "low", route: "hybrid", as_of: { commit: "indexed" } };
+  const pick = (extra = {}, prompt = "Which functions compute the order total?", options = {}) =>
+    pointerBlock({ query: prompt }, { ...answer, ...extra }, prompt, { topK: 1, overlap, ...options }).pointers;
+  assert.deepEqual(pick(), [next]);
+  assert.deepEqual(pick({}, undefined, { overlap: undefined }), [first]);
+  assert.deepEqual(pick({}, "Does computeCost use the order discount?"), [first]);
+  assert.deepEqual(pick({}, "Which functions in a.cpp compute the total?"), [first]);
+  const short = { ...first, symbol: "f" };
+  assert.deepEqual(pick({ results: [short, next] }, "How does f get the order total?"), [short]);
+  assert.deepEqual(pick({ results: [first] }), [first]);
+  for (const extra of [
+    { route: "symbol_exact" },
+    { pick_confidence: "high" },
+    { partial: true },
+    { epistemic: "partial" },
+    { as_of: undefined },
+    { as_of: { commit: "other" } },
+    { as_of: { commit: "indexed", stale: true } },
+    { as_of: { commit: "indexed", memo_commit: "other" } },
+    { as_of: { commit: "indexed", page_stale: true } },
+  ])
+    assert.deepEqual(pick(extra), [first]);
+  for (const extra of [
+    { score: 0.97 },
+    { score: 0 },
+    { score: undefined },
+    { start_line: 0 },
+    { end_line: 0 },
+    { kind: "file_header" },
+    { path: "a.cpp", start_line: 10, end_line: 11 },
+    { path: "test/foo.py" },
+  ])
+    assert.deepEqual(pick({ results: [first, { ...next, ...extra }] }), [first]);
+  for (const extra of [{ abstain: true }, { retrieval_risk: "medium" }, { pick_confidence: "low" }])
+    assert.deepEqual(pick(extra), []);
+  spans.set("b.cpp", new Set([5, 6, 7]));
+  assert.deepEqual(pick(), [first]);
+  spans.clear();
+  assert.deepEqual(pick(), [first]);
+});

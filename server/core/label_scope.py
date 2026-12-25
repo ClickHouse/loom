@@ -25,7 +25,7 @@ row's target, never the shadow (`present`, `present_answer`).
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -444,7 +444,11 @@ class LabelScope:
     read whole. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those."""
+    the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
+    the label sets, or the grant of a namespace one names, could not be read, so `shadows`
+    may lack a set the request reads: a read serves fewer rows, while a caller that keeps
+    the readable sets past the request (an erasure's plan) refuses instead. The condition
+    does not read it, so `cache_key` leaves it out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -454,6 +458,7 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    shadows_unread: bool = False
 
     @property
     def narrows(self) -> bool:
@@ -932,6 +937,17 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
         return False  # the term binds the ids alone
     entries = [str(e) for e in get("input_namespaces", ()) or ()]
     return bool(entries) and set_admitted(entries, scope.admit)
+
+
+def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+    """The rows `admits` judges one key or address by, of its newest row under each name
+    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
+    version. A tombstone carries the label of the row it replaced, so a row deleted or
+    moved stays hidden from a caller who could not read it, and a live row under the other
+    name outranks it."""
+    live = [row for row in rows if row.get(deleted_column) is None]
+    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
 
 
 def present(namespace: str) -> str:

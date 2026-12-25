@@ -631,11 +631,11 @@ const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whether `text` names a unit's definition: the last segment of its name,
  *  four characters or more, is a whole word of the text. A shorter name is a
  *  word of too many prompts. */
-function namesDefinition(text, unit) {
+function namesDefinition(text, unit, minimum = 4) {
   const name = String(unit.symbol || "")
     .split(/::|\./)
     .pop();
-  return name.length >= 4 && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
+  return name.length >= minimum && new RegExp(`(?<![A-Za-z0-9_])${escapeRe(name)}(?![A-Za-z0-9_])`).test(text);
 }
 
 /** Whether `text` names the file at `path`, as the path spells it: by the
@@ -813,6 +813,53 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
   return { text: `${lead}\n${lines.join("\n")}` };
 }
 
+// Compact search ordinarily asks for one candidate. A verified read
+// can move the second ahead only when both would be independent places.
+// Scale the five percent penalty by the fraction of distinct lines seen.
+function compactChoice(body, res, prompt, overlap) {
+  const [first, next] = res.results;
+  const revision = res.as_of;
+  if (
+    !first ||
+    !next ||
+    res.route !== "hybrid" ||
+    res.pick_confidence ||
+    res.partial ||
+    res.epistemic === "partial" ||
+    revision?.commit !== overlap.commit ||
+    revision.stale ||
+    revision.memo_stale ||
+    revision.page_stale ||
+    (revision.memo_commit != null && revision.memo_commit !== overlap.commit) ||
+    (revision.page_commit != null && revision.page_commit !== overlap.commit)
+  )
+    return first;
+  for (const unit of [first, next]) {
+    if (
+      !Number.isFinite(unit.score) ||
+      unit.score <= 0 ||
+      !Number.isSafeInteger(unit.start_line) ||
+      !Number.isSafeInteger(unit.end_line) ||
+      unit.start_line < 1 ||
+      unit.end_line < unit.start_line ||
+      typeof unit.path !== "string" ||
+      !unit.path ||
+      namesDefinition(prompt, unit, 1) ||
+      namesFile(prompt, unit.path)
+    )
+      return first;
+  }
+  if (places({ results: [first, next] }, { query: body.query, text: prompt, cap: 2 }).length !== 2) return first;
+  const adjusted = (unit) => {
+    let count = 0;
+    for (const n of overlap.spans.get(unit.path) || []) {
+      if (n >= unit.start_line && n <= unit.end_line) count++;
+    }
+    return unit.score * (1 - (0.05 * count) / lineCount(unit));
+  };
+  return next.score <= first.score && adjusted(next) > adjusted(first) ? next : first;
+}
+
 /**
  * The pointer block of a search answer for the prompt: `pointers`, the units
  * sent (none unless the answer passes the gates, then its places to edit),
@@ -848,12 +895,15 @@ export function renderPack(res, { cap = 3, header, cause = "" } = {}) {
  * server that sends none, one longer than `CAUSE_MAX_CHARS` and any other
  * word leave the block as it is.
  */
-export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null } = {}) {
+export function pointerBlock(body, res, prompt, { topK = 3, minConfidence = null, overlap } = {}) {
   const word = res?.pick_confidence;
   const picked = word === "high" || word === "medium";
   // the label holds the answer back: where it is sent, the model's word alone admits it
   const onWord = picked && !accept(res, minConfidence);
   const cap = picked ? Math.min(topK, onWord ? 1 : PICK_CAP) : topK;
+  if (overlap && topK === 1 && accept(res, minConfidence, picked)) {
+    res = { ...res, results: [compactChoice(body, res, prompt, overlap)] };
+  }
   const pointers =
     accept(res, minConfidence, picked) && word !== "low"
       ? places(res, { query: body.query, text: prompt, cap, picked })

@@ -602,8 +602,8 @@ async def handle_memory_resolve_orphan_duplicates(
     """Re-activate orphaned duplicate rows in (org, namespace).
 
     Scans for active-head rows stuck at status='duplicate' whose canonical is
-    gone (duplicate_of empty, or pointing at a memory that's no longer a live
-    active head), then re-emits each with status='active', carrying every
+    gone (`memory_repo.find_orphan_duplicates`) or that name one another in a ring
+    (`duplicate_rings`), then re-emits each with status='active', carrying every
     column forward (conflicts_repo.mark_active_by_ids →
     memory_repo.write_versions_by_ids).
 
@@ -611,12 +611,15 @@ async def handle_memory_resolve_orphan_duplicates(
     re-activated row is no longer status='duplicate', so a re-run finds nothing.
     """
     import server.memory.store as memory_repo
+    from server.memory.app.dedup import duplicate_rings
     from server.memory.store import conflicts as conflicts_repo
 
+    # Every row, as the scan reads: one the caller's label scope leaves out can close a ring.
+    rings = await duplicate_rings(
+        input.org, label_scope.every_row(input.namespace), limit=input.limit
+    )
     rows = await memory_repo.find_orphan_duplicates(
-        input.org,
-        input.namespace,
-        batch_size=input.limit,
+        input.org, input.namespace, rings=rings, batch_size=input.limit
     )
     memory_ids = [r.memory_id for r in rows if r.memory_id]
 
