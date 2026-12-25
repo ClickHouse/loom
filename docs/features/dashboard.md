@@ -703,9 +703,10 @@ On the Runs page, `/runs?request=<id>` shows what one request served. A chip tha
 "Request" and the first 8 characters of the id sits over the list and removes the
 request, and a panel headed "Served by request" and the same 8 characters lists the
 memories, documents and skills the request served. A request that served nothing
-recorded says "This request served nothing that was recorded.", a read that fails says
-"The request could not be read." with **Retry**, and a server a release behind says that
-it cannot show what a request served yet. A
+recorded, or nothing that the reader may list, says "This request served nothing that
+was recorded, or nothing that you may list.", a read that fails says "The request could
+not be read." with **Retry**, and a server a release behind says that it cannot show
+what a request served yet. A
 [team vocabulary](team-vocabulary.md#in-a-coding-session) term that a coding-agent
 plugin matched on the person's machine went with no request, so neither this panel, a
 run nor Recall lists it: [Try a prompt](team-vocabulary.md#try-a-prompt) shows what a

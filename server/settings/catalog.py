@@ -129,6 +129,9 @@ class AssistantSettings(BaseModel):
     # Reasoning effort of an answer whose request names none ("" sends none), a default and
     # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
     assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends
+    # no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it.
+    assistant_thinking: Annotated[Literal["", "adaptive"], LIVE] = ""
     # Let the anthropic provider clear old tool results once a request's input tokens pass
     # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
     assistant_provider_compaction: Annotated[bool, LIVE] = False

@@ -42,7 +42,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     scope = _scope(c["scope"])
     prefix = "src/" if c["path_prefix"] else ""
-    tokens = ["__"] if c["token_gate"] == "underscores" else ["quota", "key"]
+    # One lookup per token: the statement's text follows the token count.
+    tokens = ["quota_key", "parse"][: c["tokens"]]
     await repo.lexical_search_chunks(
         ORG,
         NS,
@@ -51,6 +52,10 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         [1.0] * len(tokens),
         path_prefix=prefix,
         scope=scope,
+    )
+    # The count of what an audience withheld reads the same lookups.
+    await repo.lexical_candidate_counts(
+        ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
     await repo.vector_shortlist_ids(
@@ -826,7 +831,7 @@ def cases() -> list[Case]:
             {
                 "scope": ("none", "globs", "regex"),
                 "path_prefix": (False, True),
-                "token_gate": ("words", "underscores"),
+                "tokens": (2, 1),
             },
         ),
         Case(

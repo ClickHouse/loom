@@ -64,6 +64,7 @@ _COPY_RESETS: dict[str, Any] = {
     "derived_from_run": "",
     "tombstoned_at": None,
     "expires_at": None,
+    "capture_demote_days": None,
     "pinned": 0,
     "status": "active",
     "conflict_with": [],

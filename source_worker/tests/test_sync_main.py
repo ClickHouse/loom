@@ -10,7 +10,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,14 @@ import pytest
 import table_fakes
 from loom_source_worker import service_backend, sync, sync_main
 from loom_source_worker._startup import StartupError
-from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomOps, OpsUnavailable
+from loom_source_worker.loom_client import (
+    DOCUMENT_TURNS,
+    ClaimLost,
+    HttpLoom,
+    LoomError,
+    LoomOps,
+    OpsUnavailable,
+)
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
@@ -68,11 +75,14 @@ def test_an_unknown_settings_key_stops_the_process(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Fails when settings with an unknown or repeated key, a Loom origin that is not
-    https, a poll interval outside 15 to 3600 or a relative path start the process, or
-    the refusal repeats a value."""
+    https, a poll interval outside 15 to 3600, a turn's uploads outside 1 to 10,000, a
+    batch's outside 1 to 500, turns at once outside 1 to 16 or a relative path start the
+    process, or the refusal repeats a value."""
     good = _settings(tmp_path)
     parsed = parse_settings(json.dumps(good).encode())
-    assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.loom_ca_file) == (60, 40, None)
+    assert (parsed.poll_seconds, parsed.documents_per_turn, parsed.batch_entries) == (60, 500, 500)
+    assert parsed.turn_concurrency == 1
+    assert parsed.loom_ca_file is None
     for changed in (
         {"loom_tokenfile": "/run/token"},
         {"loom_origin": "http://loom.example"},
@@ -81,6 +91,11 @@ def test_an_unknown_settings_key_stops_the_process(
         {"poll_seconds": 3601},
         {"poll_seconds": "60"},
         {"documents_per_turn": 0},
+        {"documents_per_turn": 10_001},
+        {"batch_entries": 0},
+        {"batch_entries": 501},
+        {"turn_concurrency": 0},
+        {"turn_concurrency": 17},
         {"profiles_dir": "profiles"},
         {"loom_ca_file": "ca.pem"},
         {"org": ""},
@@ -256,7 +271,12 @@ class _Waits:
             stop.set()
 
 
-async def _serve(loom: LoomOps, backend: ServiceBackend, waits: _Waits, **options: Any) -> None:
+async def _serve(
+    loom: LoomOps,
+    backend: ServiceBackend,
+    waits: Callable[[asyncio.Event, float], Awaitable[None]],
+    **options: Any,
+) -> None:
     await serve(
         loom,
         backend,
@@ -432,6 +452,123 @@ async def test_sigterm_ends_after_the_current_op(caplog: pytest.LogCaptureFixtur
     assert not [record for record in caplog.records if "source turn" in record.message]
 
 
+async def test_a_stop_ends_the_batches_too() -> None:
+    """Fails when the guarded client sends a batch without its key, or one after the
+    process was told to stop."""
+    loom, stop = Loom(), asyncio.Event()
+    guarded = sync_main._UntilStopped(loom, stop)
+    batch = {"namespace": "team", "name": "wiki", "claim": "c", "entries": [{"document_id": "a"}]}
+
+    assert (await guarded.put_batch(batch, key="k:1"))["results"][0]["status"] == "stored"
+    stop.set()
+    with pytest.raises(sync_main._Stopped):
+        await guarded.put_batch(batch, key="k:2")
+    assert loom.keys == ["k:1"]
+
+
+async def test_the_settings_bound_a_turns_batches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the process does not run its turns with the settings' uploads a turn
+    and a batch, or as many at once as the settings say."""
+    changed = {"documents_per_turn": 900, "batch_entries": 25, "turn_concurrency": 4}
+    settings = parse_settings(json.dumps({**_settings(tmp_path), **changed}).encode())
+    ran: list[tuple[SyncLimits, int]] = []
+
+    async def serve(*_: Any, limits: SyncLimits, turn_concurrency: int, **__: Any) -> None:
+        ran.append((limits, turn_concurrency))
+
+    monkeypatch.setattr(sync_main, "serve", serve)
+    monkeypatch.setattr(sync_main, "stop_on_signals", lambda loop, stop: None)
+    backend = ServiceBackend([])
+    loom = HttpLoom(origin="https://loom.example", org="acme", token=lambda: "token")
+
+    await sync_main._run(settings, loom, backend, asyncio.Event())
+
+    assert ran == [(SyncLimits(documents_per_turn=900, batch_entries=25), 4)]
+
+
+class _Lanes(Loom):
+    """`Loom` that answers three claims, each for a source of its own, and holds every
+    put until three are in flight."""
+
+    def __init__(self, digest: str) -> None:
+        super().__init__(digest=digest, due=3)
+        self.in_flight = 0
+        self.overlapped = asyncio.Event()
+
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
+        if answer["status"] == "claimed":
+            number = 3 - self.due
+            answer["claim"] = f"w1.{number}.claim"
+            answer["source"].update(name=f"wiki-{number}", source_id=f"source-{number}")
+        return answer
+
+    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.in_flight += 1
+        if self.in_flight == 3:
+            self.overlapped.set()
+        await self.overlapped.wait()
+        return await super().put(arguments)
+
+
+async def test_turn_concurrency_runs_lanes() -> None:
+    """Fails when a worker with three turns at once runs them one after another, when
+    two lanes claim the same source, or when a stop leaves a lane running."""
+    backend = _backend()
+    loom = _Lanes(backend.digests[0])
+    waits: list[float] = []
+
+    async def wait(stop: asyncio.Event, seconds: float) -> None:
+        # Nothing is due once the three turns ended: the stop follows their last commit.
+        waits.append(seconds)
+        if len({commit["name"] for commit in loom.sent("commit") if commit["done"]}) == 3:
+            stop.set()
+        await asyncio.sleep(0)
+
+    await asyncio.wait_for(_serve(loom, backend, wait, turn_concurrency=3), 5)
+
+    assert loom.overlapped.is_set() and waits
+    ended = {commit["name"]: commit["claim"] for commit in loom.sent("commit") if commit["done"]}
+    assert ended == {f"wiki-{n}": f"w1.{n}.claim" for n in (1, 2, 3)}
+    assert len(loom.sent("put")) == 6
+
+
+async def test_an_error_that_escapes_a_lane_stops_every_lane(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an exception that escapes one lane's turn leaves another lane's turn
+    running, or when `serve` ends without raising it, which `main` reports as a stop on
+    an error."""
+    error = RuntimeError("a defect")
+    turns: list[str] = []
+
+    async def run_turn(*_: Any, **__: Any) -> sync.TurnReport:
+        # The first lane's turn waits on its upstream; the second lane's turn fails.
+        turns.append("started")
+        if len(turns) > 1:
+            raise error
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            turns.append("cancelled")
+            raise
+        return sync.TurnReport("none")
+
+    monkeypatch.setattr(sync_main, "run_turn", run_turn)
+    backend = _backend()
+    loom = Loom(digest=backend.digests[0])
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await asyncio.wait_for(_serve(loom, backend, _Waits(stop_after=1), turn_concurrency=2), 5)
+
+    assert raised.value.exceptions == (error,)
+    assert turns == ["started", "started", "cancelled"]
+
+
 def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
     """The settings of a worker whose token file holds a token."""
     settings = parse_settings(json.dumps(_settings(tmp_path)).encode())
@@ -439,6 +576,26 @@ def _settings_with_token(tmp_path: Path) -> sync_main._Settings:
     token.write_text("token")
     token.chmod(0o400)
     return settings
+
+
+def test_an_error_that_escapes_the_lanes_stops_the_process(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when an exception that escapes the lanes, which reaches `main` in an
+    ExceptionGroup, does not stop the process with its fixed line, or the line names
+    the exception's text."""
+
+    async def run_turn(*_: Any, **__: Any) -> sync.TurnReport:
+        raise RuntimeError("a defect at /run/secret")
+
+    monkeypatch.setitem(service_backend.READERS, "pages", Pages)
+    monkeypatch.setattr(sync_main, "run_turn", run_turn)
+    _settings_with_token(tmp_path)
+    (tmp_path / "profiles" / "pages.json").write_text(json.dumps(_PAGES))
+
+    with pytest.raises(SystemExit) as stopped:
+        _run_main(monkeypatch, tmp_path, _settings(tmp_path, turn_concurrency=2))
+    assert stopped.value.code == "loom-source-sync: the worker stopped on an error"
 
 
 async def test_sigterm_ends_the_wait_a_rate_limit_asked(tmp_path: Path) -> None:

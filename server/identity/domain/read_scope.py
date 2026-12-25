@@ -673,3 +673,15 @@ def honours_read_scope(op_name: str) -> bool:
     if op_name in SCOPED_OPS or op_name in NARROW_SAFE_OPS:
         return True
     return any(k.endswith(".") and op_name.startswith(k) for k in NARROW_SAFE_OPS)
+
+
+# Ops a read for an audience may call though a token pinned to one user may not
+# (`honours_read_scope`: their rows carry no user to narrow by), with the reason.
+AUDIENCE_SCOPED_OPS: dict[str, str] = {
+    "live.query": "each call reads only what the audience reads (server.live.app.reach)",
+}
+
+
+def keeps_audience(op_name: str) -> bool:
+    """Whether `op_name` may be served under an audience that narrows the read."""
+    return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS

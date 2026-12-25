@@ -64,12 +64,14 @@ def run(
     params: dict[str, Any] | None = None,
     *,
     path: Path | None = None,
+    settings: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `sql` returns after the `setup` statements, in a fresh `loom` database, or
-    in the one kept under `path` so a later call sees what this one wrote. Its
-    `{name:Type}` parameters are bound by type, as the server binds them, so a parameter
-    whose type does not fit its column fails or matches what it would in production."""
-    return _output(setup, sql, params, path=path, fmt="JSONEachRow")
+    in the one kept under `path` so a later call sees what this one wrote, under the
+    `settings` a statement is sent with. Its `{name:Type}` parameters are bound by type, as
+    the server binds them, so a parameter whose type does not fit its column fails or
+    matches what it would in production."""
+    return _output(setup, sql, params, path=path, fmt="JSONEachRow", settings=settings)
 
 
 class KeptClient:
@@ -242,6 +244,15 @@ class RecordedCH(LocalCH):
 
 # The fact read's LIMIT. The gap leg binds it too, but only under an overlay.
 FACT_READ = "{internal_limit:UInt32}"
+
+
+class SentCH(LocalCH):
+    """A `LocalCH` that runs each statement under the settings the code sends with it."""
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None, **_: Any
+    ) -> Any:
+        return run(self.setup, sql, params, settings=settings)
 
 
 class _MigrationClient:

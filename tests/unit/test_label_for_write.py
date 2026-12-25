@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import itertools
 import shlex
 from collections.abc import Iterator
 from datetime import timedelta
@@ -835,7 +836,7 @@ async def test_a_companions_chain_cut_before_its_reads_is_too_wide(
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.companions.add(("sa:y", "sa:x"))
     keys = [f"run:y{i}" for i in range(PARENT_CHAIN_MAX + 1)]
-    levels = {k: [_level_row(PARENT, after)] for k, after in zip(keys, keys[1:], strict=False)}
+    levels = {k: [_level_row(PARENT, after)] for k, after in itertools.pairwise(keys)}
     levels[keys[-1]] = [_level_row(READ, "r1")]
     _walked(monkeypatch, world, levels)
     got = await run_reads.cited(ORG, "y0", BOT)
@@ -1307,6 +1308,25 @@ async def test_one_call_reads_the_run_evidence_once_for_every_entry(world: World
     await labels.label_for_write(_ctx(), declared)
     await labels.label_for_write(_ctx(), declared)
     assert world.read_keys.count("tok:jti-x::") == 3
+
+
+async def test_one_call_reads_a_refused_cited_run_once_for_every_entry(world: World) -> None:
+    """Fails when a later entry of a bulk call that cites the same refused run reads its
+    record again: a call whose entries all cite a companion's run that read nothing would
+    walk the run's chain once per entry. Each entry is still refused, in the same body."""
+    world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
+    world.companions.add(("sa:y", "sa:x"))
+    details = []
+    with labels.one_call():
+        for _ in range(2):
+            with pytest.raises(DerivationUnknownError) as e:
+                await _label(op=EXPERIMENTAL, run="y0")
+            details.append(e.value.to_detail())
+    assert world.read_keys.count("run:y0") == 1
+    assert details[0] == details[1] and details[0]["reason"] == "derivation_unknown"
+    with pytest.raises(DerivationUnknownError):
+        await _label(op=EXPERIMENTAL, run="y0")
+    assert world.read_keys.count("run:y0") == 2
 
 
 async def test_one_call_reads_each_cited_item_once_for_every_entry(world: World) -> None:

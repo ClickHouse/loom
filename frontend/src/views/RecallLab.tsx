@@ -235,11 +235,11 @@ function RecallHistory() {
     };
   }, [identity, hours, runFilter, retry]);
 
-  // Recording is an operator switch (LOOM_SEARCH_TRACE_LOG_ENABLED) and the
-  // query wording needs the namespace's own consent on top, so "empty" has two
-  // very different causes. Saying which one avoids reading a settings choice as
-  // a broken page. A query Loom composed from stored records is not logged
-  // either way when they may hold a rolling source's copy.
+  // Recording is an operator switch (LOOM_SEARCH_TRACE_LOG_ENABLED), the query
+  // wording needs the namespace's own consent on top, and a query Loom composed
+  // from stored records is not recorded either way when they may hold a rolling
+  // source's copy, so "empty" has three very different causes. Saying which one
+  // avoids reading a settings choice as a broken page.
   const anyQueryText = rows != null && rows.some((r) => r.query !== "");
 
   return (
@@ -293,8 +293,8 @@ function RecallHistory() {
             <div className="mb-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted">
               Search wording isn&apos;t being recorded, so these rows show what was retrieved but not what was asked.
               Turn it on for this namespace in its settings &mdash;{" "}
-              <em>&ldquo;Record what I search and what I store&rdquo;</em>. A search Loom composed from stored records
-              is not recorded when they may hold a copy of a source with a rolling window.
+              <em>&ldquo;Record what I search and what I store&rdquo;</em>. The wording of a search Loom composed from
+              stored records isn&apos;t recorded when they may hold a copy of a source with a rolling window.
             </div>
           )}
           <div className="space-y-2" aria-busy={loading || undefined}>
