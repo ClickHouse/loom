@@ -130,6 +130,54 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     if not settings.code_pr_history_enabled:
         return _traced(out, input, org, key, [], [], started)
     repo = CodeRepo()
+    # The position and every part of the list are of one repository's pull requests.
+    position_key, paths, rows = await pr_history_source.steady(
+        target.cfg,
+        repo,
+        lambda read_from: _listed(
+            out, repo, org, target, read_from, kind, scope, since, until, input.limit, now
+        ),
+    )
+    if rows:
+        last = rows[-1]
+        if out.truncated:
+            out.next_since = cu.cursor_token(last["merged_at"], last["pr_number"])
+        if input.remember:
+            # A list from the caller's position ends past it; one from a date or a commit
+            # can end before it.
+            position = cu.encode_cursor(last["merged_at"], last["pr_number"])
+            past_kept = since.kind == "last"
+
+            async def remember() -> None:
+                out.remembered, out.remember_cause = await note_catch_up(
+                    input, org, target.namespace, position_key, position, past_kept=past_kept
+                )
+
+            await once_served(remember)
+    # The file or folder the list read, or the symbol's definition files.
+    read = paths if kind == "symbol" else [scope]
+    return _traced(out, input, org, key, read, rows, started)
+
+
+async def _listed(
+    out: CodeCatchUpOutput,
+    repo: CodeRepo,
+    org: str,
+    target: ReadableRepository,
+    read_from: str,
+    kind: cu.ScopeKind,
+    scope: str,
+    since: cu.Bound,
+    until: cu.Bound,
+    limit: int,
+    now: datetime,
+) -> tuple[str, list[str], list[dict[str, Any]]]:
+    """Fill `out` with the pull requests listed of the history read from the repository
+    `read_from` (`pr_history_source.steady`): (the caller's position key, the files read,
+    the ledger's rows)."""
+    key = cu.position_key(cu.scope_key(kind, scope), read_from, str(target.cfg.repo or ""))
+    out.groups, out.causes = [], []
+    out._run_decisions.clear()
     # Three reads that need nothing of each other; a refused commit cancels the others.
     try:
         async with asyncio.TaskGroup() as tg:
@@ -143,9 +191,7 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
     paths, dirs, files_cut = scoping.result()
     out.since_at, out.until_at = iso_z(since_at), iso_z(until_at or now)
     rows: list[dict[str, Any]] = []
-    remote = ""
     if paths or dirs:
-        remote = await pr_history_source.ledger_remote(target.cfg, repo)
         with code_span("catch_up.prs") as sp:
             rows = await repo.prs_merged_after(
                 org,
@@ -156,33 +202,16 @@ async def handle_code_catch_up(input: CodeCatchUpInput) -> CodeCatchUpOutput:
                 since_pr=since_pr,
                 until_at=until_at,
                 branch=str(target.cfg.git_branch or ""),
-                limit=input.limit + 1,
+                limit=limit + 1,
             )
             span_attrs(sp, results=len(rows))
-    out.truncated = len(rows) > input.limit
-    rows = rows[: input.limit]
+    out.truncated = len(rows) > limit
+    rows = rows[:limit]
+    remote = pr_history_source.ledger_remote(target.cfg, read_from)
     await _fill(out, repo, org, target, kind, scope, rows, remote)
     if files_cut:
         out.causes.append("symbol_files_cut")
-    if rows:
-        last = rows[-1]
-        if out.truncated:
-            out.next_since = cu.cursor_token(last["merged_at"], last["pr_number"])
-        if input.remember:
-            # A list from the caller's position ends past it; one from a date or a commit
-            # can end before it.
-            position = cu.encode_cursor(last["merged_at"], last["pr_number"])
-            past_kept = since.kind == "last"
-
-            async def remember() -> None:
-                out.remembered, out.remember_cause = await note_catch_up(
-                    input, org, target.namespace, key, position, past_kept=past_kept
-                )
-
-            await once_served(remember)
-    # The file or folder the list read, or the symbol's definition files.
-    read = paths if kind == "symbol" else [scope]
-    return _traced(out, input, org, key, read, rows, started)
+    return key, paths, rows
 
 
 def _scope(input: CodeCatchUpInput) -> tuple[cu.ScopeKind, str]:

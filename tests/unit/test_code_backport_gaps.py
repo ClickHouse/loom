@@ -34,6 +34,13 @@ from server.settings import settings
 from server.tracker.app import patch_history as ph
 from server.tracker.domain import backport as bp
 from server.tracker.domain import patch_presence as pp
+from tests.unit.claims_fake import history_stays
+
+
+@pytest.fixture(autouse=True)
+def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    history_stays(monkeypatch)
+
 
 pytestmark = pytest.mark.usefixtures("mirror_here")
 

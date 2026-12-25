@@ -25,6 +25,7 @@ from server.code.workers import pr_history
 from server.memory.app import decision_extract, pr_decision_extract
 from server.memory.domain import pr_block
 from server.settings import settings
+from tests.unit.claims_fake import history_stays
 from tests.unit.code_fixtures import repo_config
 
 ORG, TRUNK = "o", "code-shop"
@@ -208,6 +209,7 @@ def test_extract_pr_hands_on_the_author_of_an_entry_named_apart(
     from server.memory.app.decision_extract import ExtractReport
 
     monkeypatch.setattr(pr_history_source, "settle", AsyncMock(return_value=""))
+    history_stays(monkeypatch)
     stub = _Cli(monkeypatch, remote=f"https://github.com/{remote}.git")
     stub.body = "Retry with backoff, since a fixed delay overloaded the store. " * 10
     stub.report = ExtractReport("pr:github.com/acme/shop#7", False)

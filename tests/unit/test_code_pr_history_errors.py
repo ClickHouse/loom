@@ -15,7 +15,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from server.code.workers import pr_history as w
+from tests.unit.claims_fake import history_stays
 from tests.unit.code_fixtures import repo_config
+
+
+@pytest.fixture(autouse=True)
+def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    history_stays(monkeypatch)
 
 
 def _Cfg(*_a: Any, **_k: Any) -> Any:

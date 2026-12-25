@@ -9,7 +9,7 @@ preview says it was not searched.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from server.code.app import pr_history_source
@@ -32,24 +32,14 @@ def login_repositories(org: str) -> dict[str, str]:
     return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
-async def history_repository(org: str, ns: str) -> str:
-    """The repository `ns`'s stored history was read from (`pr_history_source.source`),
-    which is not its remote's until the step has run; '' unless `ns` is an entry of `org`
-    whose history names its authors by login (`_by_login`)."""
+async def of_history[T](org: str, ns: str, read: Callable[[str], Awaitable[T]]) -> T:
+    """`read`'s answer about `ns`'s stored history, given the repository it was read from,
+    which is not its remote's until the step has run (`pr_history_source.steady`); given ''
+    unless `ns` is an entry of `org` whose history names its authors by login (`_by_login`)."""
     for cfg in _by_login(org):
         if cfg.namespace == ns:
-            return await pr_history_source.source(cfg, CodeRepo())
-    return ""
-
-
-async def citation_repository(org: str, ns: str) -> str:
-    """The repository, lower-cased, that the citation of a decision read back from `ns`'s
-    stored history names (`pr_history_source.cited_repository`); '' unless `ns` is an
-    entry of `org` whose history names its authors by login (`_by_login`)."""
-    for cfg in _by_login(org):
-        if cfg.namespace == ns:
-            return await pr_history_source.cited_repository(cfg, CodeRepo())
-    return ""
+            return await pr_history_source.steady(cfg, CodeRepo(), read)
+    return await read("")
 
 
 def histories_elsewhere(org: str) -> dict[str, tuple[str, str]]:
@@ -92,9 +82,8 @@ async def rows_of(
 
 __all__ = [
     "authors_by_namespace",
-    "citation_repository",
     "histories_elsewhere",
-    "history_repository",
     "login_repositories",
+    "of_history",
     "rows_of",
 ]

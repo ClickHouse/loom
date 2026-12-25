@@ -625,7 +625,7 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
-        patch.setattr(person_rows, "citation_repository", AsyncMock(return_value="acme/app"))
+        patch.setattr(person_rows, "of_history", lambda _org, _ns, read: read("acme/app"))
         await speaker_saga._record_decisions(_speaker_run(uri), sw.NS)
     # The selection first, then the listed page's two loads, the edges citing the document
     # with no head, the late edges, the changes the person authored and the edges reading
@@ -647,6 +647,7 @@ async def _other_history_deletion(client: _SettingsRecorder) -> None:
         patch.setattr(pr_history_source, "settled", AsyncMock(return_value=False))
         patch.setattr(pr_history_source.machines, "fleet_at", AsyncMock(return_value=True))
         patch.setattr(pr_history_source, "get_client", lambda: client)
+        patch.setattr(pr_history_source.run_links, "get_client", lambda: client)
         patch.setattr(CodeRepo, "set_state", AsyncMock())  # the record: past the reads
         assert await pr_history_source.settle(cfg, CodeRepo(client)) == ""
     counts = [sql for sql, _ in client.sent if "count() AS n" in sql]

@@ -33,10 +33,16 @@ from server.settings import settings
 from server.workers import leader, pass_context, status_store
 from server.workers import supervisor as sup
 from server.workers.registry import WorkerSpec
-from tests.unit.claims_fake import FakeLeaseRows, install_lease_rows, lease_rows
+from tests.unit.claims_fake import FakeLeaseRows, history_stays, install_lease_rows, lease_rows
 from tests.unit.code_fixtures import repo_config
 from tests.unit.test_code_ingest_pass_budget import _cfg, _Clock, _wire_run
 from tests.unit.test_code_tier_round_robin import _ingest_plans, _StateRepo
+
+
+@pytest.fixture(autouse=True)
+def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    history_stays(monkeypatch)
+
 
 PODS = ("loom-workers-0", "loom-workers-1", "loom-workers-2")
 GRACE_S = 600

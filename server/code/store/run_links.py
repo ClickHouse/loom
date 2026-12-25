@@ -261,6 +261,41 @@ async def pending(
     return cast("list[dict[str, Any]]", rows)
 
 
+async def merged_links(ch: Any, org: str, repo_id: str) -> list[RunLinkRow]:
+    """Every link of the repository to a PR it holds as merged, whole, to be written again."""
+    rows = await ch.query_all(
+        f"""
+        SELECT {", ".join(RUN_LINK_COLUMNS)}
+        FROM loom.code_run_links FINAL
+        PREWHERE org = {{org:String}} AND repo_id = {{repo_id:String}} AND pr_number > 0
+        WHERE state = 'linked' AND merged
+        """,
+        params={"org": org, "repo_id": repo_id},
+    )
+    return cast("list[RunLinkRow]", rows)
+
+
+async def delete_derived(ch: Any, org: str, repo_id: str, rows: Sequence[RunLinkRow]) -> None:
+    """Delete those of `rows` the PR history gave a run (a trailer marker, a commit the
+    resolver linked): every version of their keys the run did not write itself. Deleted,
+    since any version of a marker's key keeps a new one from being written
+    (`markers_for_prs`)."""
+    keys = [
+        (int(r["pr_number"]), r["namespace"], r["run_id"], r["sha"])
+        for r in rows
+        if r["source"] != "explicit"
+    ]
+    for i in range(0, len(keys), MARKERS_LIMIT):
+        await ch.execute(
+            "DELETE FROM loom.code_run_links WHERE org = {org:String}"
+            " AND repo_id = {repo_id:String} AND source NOT IN ('explicit', '')"
+            " AND (pr_number, namespace, run_id, sha)"
+            " IN {keys:Array(Tuple(UInt32, String, String, String))}"
+            " SETTINGS lightweight_deletes_sync = 2",
+            params={"org": org, "repo_id": repo_id, "keys": keys[i : i + MARKERS_LIMIT]},
+        )
+
+
 async def insert_links(ch: Any, rows: Sequence[RunLinkRow]) -> None:
     """Write the link versions in one insert, in the order given (a `moved` version after
     the row that resolves it), answered once they are readable."""

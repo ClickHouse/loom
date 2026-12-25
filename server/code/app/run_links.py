@@ -52,7 +52,14 @@ from server.code.domain.run_links import (
 from server.code.store import run_links as store
 from server.code.store.run_links import RunLinkRow
 from server.core.ch import get_client, own_write_reads, query_tag
-from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, parse_iso_dt, to_naive_utc
+from server.core.ch_params import chunks
+from server.core.datetimes import (
+    iso_utc_ms,
+    naive_utc_now_ms,
+    parse_iso_dt,
+    to_naive_utc,
+    to_naive_utc_second,
+)
 from server.core.errors import caller_text
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.identity.app.request_scope import request_narrowed
@@ -713,6 +720,58 @@ async def record_trailers(cfg: Any, prs: Sequence[Any]) -> TrailerMarks:
         pass_context.check_stop()
         await store.insert_links(ch, rows)
     return TrailerMarks(len(rows), ambiguous)
+
+
+async def unlink(cfg: Any, repo: Any) -> None:
+    """Take back the links the entry's stored PR history gave its repository's runs, before
+    the history is deleted as another repository's (`pr_history_source.settle`): a link is
+    of that history when the history holds a PR of its number merged at its time. A trailer
+    marker is deleted, a commit the resolver linked waits for it again, and a link the run
+    made itself stays, without the merge facts it took from that PR."""
+    repo_id = repo_id_of_entry(cfg)
+    if not repo_id:
+        return
+    ch = get_client()
+    with query_tag(LINKS_TAG):
+        of_prs: dict[int, list[RunLinkRow]] = {}
+        for r in await store.merged_links(ch, cfg.org, repo_id):
+            of_prs.setdefault(int(r["pr_number"]), []).append(r)
+        merges: set[tuple[int, datetime]] = set()
+        for numbers in chunks(sorted(of_prs)):
+            merges.update(await repo.pr_authors(cfg.org, cfg.namespace, numbers))
+        taken = [
+            r
+            for n, links in of_prs.items()
+            for r in links
+            if r["merged_at"] and (n, to_naive_utc_second(r["merged_at"])) in merges
+        ]
+        await store.insert_links(ch, [row for r in taken if (row := _untold(r)) is not None])
+        await store.delete_derived(ch, cfg.org, repo_id, taken)
+
+
+def _untold(row: RunLinkRow) -> RunLinkRow | None:
+    """The link version that stands in place of `row` once its PR is another repository's;
+    None for a trailer marker."""
+    told: RunLinkRow = {
+        **row,
+        "merged": False,
+        "merge_sha": "",
+        "merged_at": None,
+        "version": time.time_ns(),
+    }
+    if row["source"] == "explicit":
+        return told
+    if not row["sha"]:
+        return None
+    klass = SOURCE_CLASS["explicit"]
+    return {
+        **told,
+        "pr_number": 0,
+        "state": "pending",
+        "source": "",
+        "source_class": klass,
+        "resolved_at": None,
+    }
 
 
 async def mirror_trailers(git_dir: str, tip: str, since: datetime) -> dict[str, set[int]]:

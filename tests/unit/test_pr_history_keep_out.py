@@ -25,7 +25,14 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import suppression
 from server.knowledge.app.removal_audit import address_sha256
+from tests.unit.claims_fake import history_stays
 from tests.unit.code_fixtures import repo_config
+
+
+@pytest.fixture(autouse=True)
+def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    history_stays(monkeypatch)
+
 
 ORG, NS = "acme", "code-acme-app"
 AT = datetime(2026, 12, 1, 10, 0)

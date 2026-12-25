@@ -171,12 +171,12 @@ async def _trunk(
         return  # the purge waits for no pass that starts after it
     set_worker_identity(WORKER, org=org, namespace=ns)
     pass_context.set_namespace(ns)
-    async with leases.cluster_lease(f"{WORKER}:{org}:{ns}", ttl_s=LEASE_TTL_S) as lease:
+    # The step that replaces the history takes this lease too, so what is read stays.
+    name = pr_history_source.mining_lease(org, ns)
+    async with leases.cluster_lease(name, ttl_s=LEASE_TTL_S) as lease:
         ch = get_client()
         now = naive_utc_now()
         with own_write_reads():  # the marks this worker wrote a moment ago
-            # Asked before a row is read: the step may end between the two reads, and a row
-            # listed before it did would be another repository's.
             if not await pr_history_source.settled(cfg, CodeRepo()):
                 return  # a history of another repository's: its step drops the queued rows
             due = await pr_decision_reads.due(ch, org, ns, now_ns=time.time_ns(), limit=DUE_READ)

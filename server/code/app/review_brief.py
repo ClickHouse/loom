@@ -35,7 +35,7 @@ from server.code.api.models_testing import (
     CodeTestGateInput,
     CodeTestHomeInput,
 )
-from server.code.app import pr_history_source, run_links
+from server.code.app import run_links
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -485,36 +485,25 @@ async def _build_at(
     store: bool,
     history_at_merge: bool,
 ) -> _Served:
-    """The brief built afresh at `sha` (an open PR's head, or the merge commit); served
-    and not stored while the change history it reads is another repository's."""
+    """The brief built afresh at `sha` (an open PR's head, or the merge commit)."""
     if is_open and not sha:
         return _Served(None, "missing")
     # Asked before the PR is read in the ledger.
-    read_from = await pr_history_source.steady_source(repo, org, ns) if store else None
+    read_from = await review_brief_build.history_source(repo, org, ns) if store else None
     if not is_open:
-        built = await _build_on_miss(
+        return await _build_on_miss(
             repo,
             org,
             ns,
             pr_number=pr_number,
             merge_sha=sha,
-            store=read_from is not None,
+            store=store,
             history_at_merge=history_at_merge,
             read_from=read_from,
         )
-    else:
-        built = await _build_open(
-            repo,
-            org,
-            ns,
-            pr_number=pr_number,
-            head_sha=sha,
-            store=read_from is not None,
-            read_from=read_from,
-        )
-    if store and read_from is None and built.payload is not None:
-        built.payload["stored"] = False
-    return built
+    return await _build_open(
+        repo, org, ns, pr_number=pr_number, head_sha=sha, store=store, read_from=read_from
+    )
 
 
 # On an outdated stored brief (`_outdated`): the version of a build that tried to replace
@@ -650,7 +639,7 @@ async def _mark_found_nothing(
     """Mark a row whose merged rebuild found nothing and noted nothing, unless another
     build stored or marked it meanwhile; serve the stored brief."""
     try:
-        read_from = await pr_history_source.steady_source(repo, org, ns)
+        read_from = await review_brief_build.history_source(repo, org, ns)
         row = await repo.review_brief(org, ns, pr_number=pr_number, merge_sha=sha)
         if row is None:
             return _stale_served(stale, REBUILD_FAILED, [BRIEF_MISSING])  # deleted meanwhile
@@ -670,8 +659,7 @@ async def _mark_found_nothing(
         marked["merge_sha"] = sha_text(row["merge_sha"])
         marked["built_at"] = row["built_at"]
         marked["version"] = int(row["version"]) + 1
-        if await pr_history_source.unmoved(repo, org, ns, read_from):
-            await repo.insert_rows("code_review_briefs", [marked])
+        await review_brief_build.store_brief(repo, marked, read_from)
     except Exception as e:  # noqa: BLE001 — unmarked, a later read builds it again
         logger.warning(
             "code.review_brief: row of PR %s not read again or marked after its rebuild: %s",

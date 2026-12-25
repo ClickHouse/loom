@@ -11,6 +11,7 @@ as it wrote them.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -23,6 +24,7 @@ import pytest
 
 from server.clients import github
 from server.clients.github import GhItem, MergedPR, ReviewComment
+from server.code.app import pr_history_source as source_step
 from server.code.domain.index.repos import RepoConfig, set_registry_repos
 from server.code.store import backport_gaps
 from server.code.store.index import CodeRepo, build_row, pr_decision_reads
@@ -924,7 +926,8 @@ async def test_what_was_made_of_a_history_the_step_replaced_is_not_stored(
     monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0)
     if moved:
         between.append(the_step_runs)
-        await make()
+        with contextlib.suppress(source_step.SourceMoved):  # a verdict's pass stops
+            await make()
         assert between == [] and await stored() == 0
         return
     # A build that starts before the step stores nothing, whether or not the step ends first.
@@ -1008,3 +1011,472 @@ async def test_a_ledger_row_is_linked_at_the_repository_it_was_read_from(
     del fleet["older"]
     assert (await w.run_pass()).errors == []
     assert await links("fork_4.py") == all_at("https://github.com/fork/app/pull/4")
+
+
+async def _moves_to(cfg: RepoConfig, repo: str) -> str:
+    """An operator moves the entry's remote to `repo` and the next pass takes the step: ''
+    or why it waits."""
+    moved = replace(cfg, git_remote=f"https://github.com/{repo}.git")
+    set_registry_repos([moved], frozenset())
+    return await source_step.settle(moved, CodeRepo())
+
+
+async def _sync(cfg: RepoConfig) -> None:
+    await w._sync_entry(cfg, CodeRepo(), w.CodePrHistoryResult(), [])
+
+
+async def _items(cfg: RepoConfig) -> None:
+    keep = w.KeepOut(cfg, w.WORKER_ACTOR)
+    await w._sync_items(cfg, CodeRepo(), w.CodePrHistoryResult(), keep)
+
+
+async def _heads(cfg: RepoConfig) -> None:
+    await w._fill_pr_heads(cfg, CodeRepo(), w.CodePrHistoryResult())
+
+
+async def _reviews(cfg: RepoConfig) -> None:
+    keep = w.KeepOut(cfg, w.WORKER_ACTOR)
+    await w._sync_reviews(cfg, CodeRepo(), cfg.org, cfg.namespace, [4], keep)
+
+
+async def _walk(cfg: RepoConfig) -> None:
+    await w.walk_window(cfg, CodeRepo(), months=1, max_prs=9)
+
+
+def _command(name: str) -> Callable[[RepoConfig], Any]:
+    async def run(_cfg: RepoConfig) -> None:
+        from server.cli import code_prs
+
+        args = argparse.Namespace(months=1, max_prs=100, prs=100, pages=5, since="")
+        if await getattr(code_prs, f"_backfill_{name}")(args) != 0:
+            raise source_step.SourceMoved("the command stopped")
+
+    return run
+
+
+# Each writer of rows read from the code host, and the read during which the source moves.
+WRITERS: dict[str, tuple[Callable[[RepoConfig], Any], str]] = {
+    "sync": (_sync, "merged_prs_since"),
+    "sync's reviews": (_reviews, "pr_review_comments"),
+    "sync's items": (_items, "github_items_since"),
+    "sync's heads": (_heads, "pr_head_and_base"),
+    "walk": (_walk, "merged_prs_window"),
+    "backfill-prs": (_command("prs"), "merged_prs_window"),
+    "backfill-reviews": (_command("reviews"), "pr_review_comments"),
+    "backfill-items": (_command("items"), "github_items_since"),
+    "backfill-assignees": (_command("assignees"), "merged_pr_assignees"),
+}
+
+
+@pytest.fixture
+async def settled_entry(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> RepoConfig:
+    """An entry that holds the open 7 and the merged 4 of its remote, `fork/app`, with every
+    cursor at the window's start; the commands are given it."""
+    from server.cli import code_prs
+
+    async def assignees(_repo: str, _t: str, **_k: Any) -> dict[int, list[str]]:
+        return {4: ["ann"]}
+
+    async def connected(_ch: Any, _args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(github, "merged_pr_assignees", assignees)
+    monkeypatch.setattr(code_prs, "connect_code_plane", connected)
+    cfg = entry("fork/app")
+    monkeypatch.setattr(code_prs, "_repo_cfg", lambda _args: cfg)
+    await _holds_4_and_7(cfg)
+    return cfg
+
+
+async def _holds_4_and_7(cfg: RepoConfig) -> None:
+    repo, who = CodeRepo(), cfg.remote_repo.partition("/")[0]
+    four = _merged(cfg.remote_repo, 4, 1)
+    rows = await w.pr_rows(repo, cfg.org, cfg.namespace, [four], repository=cfg.remote_repo)
+    await repo.insert_rows("code_pr_history", rows)
+    seven = {"number": 7, "is_pr": True, "state": "open", "author": who, "title": "7"}
+    await repo.insert_rows(
+        "code_gh_items",
+        [
+            build_row(
+                "code_gh_items",
+                org=cfg.org,
+                namespace=cfg.namespace,
+                opened_at=NOW,
+                updated_at=OLD_CURSOR,
+                **seven,
+            )
+        ],
+    )
+
+
+async def _holds_nothing(cfg: RepoConfig) -> None:
+    assert {t: rows for t, rows in (await _held(cfg)).items() if rows} == {}
+    state = await _state(cfg)
+    assert state.keys() & {"pr_cursor", "gh_items_cursor", "pr_backfill_date"} == set()
+    assert state["pr_history_source"] == "team/app"
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_a_page_fetched_before_the_source_moved_is_not_stored(
+    settled_entry: RepoConfig, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """The step runs while the writer waits for the code host: neither the page of the old
+    repository nor the cursor it moves lands in the new one's history."""
+    cfg, (write, read) = settled_entry, WRITERS[writer]
+    fetch, moves = getattr(github, read), []
+
+    async def move() -> None:
+        if not moves:
+            moves.append(await _moves_to(cfg, "team/app"))
+
+    async def fetched(*a: Any, **k: Any) -> Any:
+        await move()
+        return await fetch(*a, **k)
+
+    async def window(*a: Any, **k: Any) -> AsyncIterator[MergedPR]:
+        await move()
+        async for pr in fetch(*a, **k):
+            yield pr
+
+    monkeypatch.setattr(github, read, window if read == "merged_prs_window" else fetched)
+    with pytest.raises(source_step.SourceMoved):
+        await write(cfg)
+    assert moves == [""]
+    await _holds_nothing(cfg)
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+async def test_the_source_does_not_move_between_a_writers_check_and_its_last_write(
+    settled_entry: RepoConfig, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """The step asks for the history at each of the writer's writes, and waits: it leaves
+    nothing of what the writer stored when it runs afterwards."""
+    cfg, (write, _) = settled_entry, WRITERS[writer]
+    monkeypatch.setattr(source_step, "_WAIT_S", 0.0)
+    waits: list[str] = []
+
+    def moving_first(real: Any) -> Any:
+        async def write_later(*a: Any, **k: Any) -> Any:
+            if source_step.STATE_KEY not in a:
+                waits.append(await _moves_to(cfg, "team/app"))
+            return await real(*a, **k)
+
+        return write_later
+
+    with monkeypatch.context() as mp:
+        mp.setattr(CodeRepo, "insert_rows", moving_first(CodeRepo.insert_rows))
+        mp.setattr(CodeRepo, "set_state", moving_first(CodeRepo.set_state))
+        await write(cfg)
+    assert waits and all("another process holds it" in why for why in waits)
+    assert await _moves_to(cfg, "team/app") == ""
+    await _holds_nothing(cfg)
+
+
+@pytest.mark.parametrize("table", ["code_backport_gaps", "code_review_briefs"])
+async def test_a_brief_or_a_verdict_holds_the_source_while_it_is_stored(
+    settled_entry: RepoConfig, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    """The step starts at the write itself, after the writer's last check."""
+    from server.code.app.index import review_brief_build
+    from server.code.workers import backport_gaps as gaps
+
+    cfg, waits = settled_entry, []
+    monkeypatch.setattr(source_step, "_WAIT_S", 0.0)
+    owner = CodeRepo if table == "code_review_briefs" else backport_gaps.CodeBackportGapsRepo
+    real = owner.insert_rows
+
+    async def insert(*a: Any, **k: Any) -> Any:
+        waits.append(await _moves_to(cfg, "team/app"))
+        return await real(*a, **k)
+
+    monkeypatch.setattr(owner, "insert_rows", insert)
+    if table == "code_review_briefs":
+        row = build_row(
+            table, org=cfg.org, namespace=cfg.namespace, pr_number=4, merge_sha="f" * 40
+        )
+        await review_brief_build.store_brief(CodeRepo(), row, "fork/app")
+    else:
+        branch = {"namespace": "b", "branch": "1.0", "verdict": "covered", "epistemic": "exact"}
+
+        async def fixes(*_a: Any, **_k: Any) -> dict[int, dict[str, Any]]:
+            return {4: {"labels": ["pr-must-backport"], "title": "4", "merged_at": NOW}}
+
+        async def verdict(_req: Any) -> Any:
+            return SimpleNamespace(branches=[branch], fix={}, causes=[], tracker_unavailable=False)
+
+        monkeypatch.setattr(gaps, "collect_fixes", fixes)
+        sibling = replace(cfg, namespace="b", git_branch="1.0")
+        await gaps.refresh_namespace(
+            cfg,
+            [sibling],
+            backport_gaps.CodeBackportGapsRepo(),
+            CodeRepo(),
+            result=gaps.BackportGapsResult(),
+            now=NOW,
+            runner=verdict,
+        )
+    assert len(waits) == 1 and "another process holds it" in waits[0]
+    assert await _moves_to(cfg, "team/app") == ""
+    assert await _rows(cfg, "code_review_briefs") == [] and await _verdicts(cfg) == {}
+
+
+async def test_the_step_waits_for_the_worker_that_mines_the_trunk(
+    settled_entry: RepoConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision mined meanwhile would miss its author, and a mark of its queued row would
+    bring the row back."""
+    from server.code.app import pr_decisions_state
+    from server.code.domain.pr_decisions import PrDecisionsState
+    from server.code.workers import pr_decisions
+
+    cfg, waits = settled_entry, []
+    await _older_build_read(cfg, "fork/app")  # its 4 is queued
+    monkeypatch.setattr(source_step, "_WAIT_S", 0.0)
+    monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 1)
+    monkeypatch.setattr(pr_decisions_state, "model_ok", lambda: True)
+    monkeypatch.setattr(type(settings), "llm_disabled", lambda self: False)
+    monkeypatch.setattr(pr_decisions, "_over_cap", _never)
+
+    async def read_one(_cfg: Any, _row: Any, _lease: Any, _result: Any) -> None:
+        waits.append(await _moves_to(cfg, "team/app"))
+
+    monkeypatch.setattr(pr_decisions, "_read_one", read_one)
+    switch = PrDecisionsState(read_back=True, read_back_since=NOW - timedelta(days=30))
+    await pr_decisions._trunk(cfg, switch, pr_decisions._pass_budget(), pr_decisions.PassResult())
+    assert len(waits) == 1 and "another process holds it" in waits[0]
+    assert len(await _rows(cfg, "code_pr_decision_reads")) == 1
+    assert await _moves_to(cfg, "team/app") == ""
+    assert await _rows(cfg, "code_pr_decision_reads") == []
+
+
+async def _never(*_a: Any) -> bool:
+    return False
+
+
+@pytest.mark.parametrize("reader", ["bisect", "blame", "catch_up", "preview"])
+async def test_a_reader_pairs_no_repository_with_anothers_rows(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    reader: str,
+) -> None:
+    """The remote moves from org/app to fork/app, and fork/app's 4 is read, just before the
+    reader's rows are: both of its parts are fork/app's."""
+    from server.code.api.models_history import CodeCatchUpInput
+    from server.code.app import bisect_scan, blame, person_rows
+    from server.code.app.catch_up import handle_code_catch_up
+
+    monkeypatch.setattr(settings, "code_pr_history_enabled", True)
+    cfg = entry(remote="https://github.com/org/app.git")
+    both = [replace(_merged("org/app", 4, 3), files=["both.py"])]
+    repo, since = CodeRepo(), NOW - timedelta(days=10)
+    key = {"org": cfg.org, "ns": cfg.namespace}
+    await repo.insert_rows(
+        "code_pr_history", await w.pr_rows(repo, *key.values(), both, repository="")
+    )
+    moves: list[str] = []
+
+    def moving_first(real: Any) -> Any:
+        async def read(*a: Any, **k: Any) -> Any:
+            if not moves:
+                moves.append(await _moves_to(cfg, "fork/app"))
+                theirs = [replace(_merged("fork/app", 4, 1), files=["both.py"])]
+                rows = await w.pr_rows(repo, *key.values(), theirs, repository="")
+                await repo.insert_rows("code_pr_history", rows)
+            return await real(*a, **k)
+
+        return read
+
+    for name in (
+        "prs_touching_in_window",
+        "pr_history_in_window",
+        "prs_merged_after",
+        "rows_by_author",
+    ):
+        monkeypatch.setattr(CodeRepo, name, moving_first(getattr(CodeRepo, name)))
+
+    async def bisected() -> list[tuple[str, str]]:
+        plan = bisect_scan.ScanPlan(paths=["both.py"], after=since)
+        rows = await bisect_scan._code_history_rows(cfg.org, cfg.namespace, plan, limit=9)
+        return [(r["title"], r["url"]) for r in rows]
+
+    async def blamed() -> list[tuple[str, str]]:
+        window = blame.Window(
+            from_time=int(since.timestamp()), to_time=int((NOW + timedelta(days=1)).timestamp())
+        )
+        rows, _, _ = await blame._ledger_leg(repo, cfg.org, cfg.namespace, [cfg], "both.py", window)
+        return [(r["title"], r["git_remote"].removesuffix(".git") + "/pull/4") for r in rows]
+
+    async def caught() -> list[tuple[str, str]]:
+        out = await handle_code_catch_up(
+            CodeCatchUpInput(
+                org=cfg.org, namespace=cfg.namespace, path="both.py", since=since.date().isoformat()
+            )
+        )
+        return [(p.title, p.url) for g in out.groups for p in g.prs]
+
+    async def person(logins: list[str]) -> list[tuple[str, str]]:
+        async def of(repository: str) -> list[tuple[str, str]]:
+            found, _ = await person_rows.rows_of(cfg.org, cfg.namespace, logins, limit=9)
+            return [
+                (f"{repository} {r['number']}", f"https://github.com/{repository}/pull/4")
+                for r in found
+            ]
+
+        return await person_rows.of_history(cfg.org, cfg.namespace, of)
+
+    read = {
+        "bisect": bisected,
+        "blame": blamed,
+        "catch_up": caught,
+        "preview": lambda: person(["fork"]),
+    }[reader]
+    assert await read() == [("fork/app 4", "https://github.com/fork/app/pull/4")]
+    assert moves == [""]
+
+
+@pytest.mark.parametrize("late", [False, True])
+async def test_a_catch_up_position_is_of_one_repository(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    late: bool,
+) -> None:
+    """A position remembered in org/app's pull requests, or whose row is written only once
+    the source moved (`late`), skips none of fork/app's; back at org/app it stands."""
+    from server.code.api.models_history import CodeCatchUpInput
+    from server.code.app import catch_up
+
+    monkeypatch.setattr(settings, "code_pr_history_enabled", True)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _version: True)
+    cfg = entry(remote="https://github.com/org/app.git")
+    repo = CodeRepo()
+
+    async def hold(source: str, number: int, days: int) -> None:
+        pr = replace(_merged(source, number, days), files=["src/a.py"])
+        rows = await w.pr_rows(repo, cfg.org, cfg.namespace, [pr], repository=source)
+        await repo.insert_rows("code_pr_history", rows)
+
+    async def read(**k: Any) -> Any:
+        return await catch_up.handle_code_catch_up(
+            CodeCatchUpInput(org=cfg.org, namespace=cfg.namespace, prefix="src/", since="last", **k)
+        )
+
+    def titles(out: Any) -> list[str]:
+        return [p.title for g in out.groups for p in g.prs]
+
+    await hold("org/app", 10, 1)
+    served: list[Callable[[], Any]] = []
+
+    async def once_served(remember: Callable[[], Any]) -> None:
+        served.append(remember)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(catch_up, "once_served", once_served)
+        assert titles(await read(remember=True)) == ["org/app 10"]
+    if not late:
+        await served.pop()()
+        assert (await read()).since_resolved == "receipt"
+    assert await _moves_to(cfg, "fork/app") == ""
+    await hold("fork/app", 4, 2)
+    while served:
+        await served.pop()()
+    first = await read(remember=True)
+    assert (first.since_resolved, titles(first)) == ("default", ["fork/app 4"])
+    assert (await read()).since_resolved == "receipt"
+    assert await _moves_to(cfg, "org/app") == ""
+    await hold("org/app", 11, 0)
+    again = await read()
+    assert (again.since_resolved, titles(again)) == ("receipt", ["org/app 11"])
+
+
+async def test_the_step_takes_back_the_links_the_other_repositorys_prs_gave(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older build linked runs of the remote's repository by org/app's 4: a trailer marker
+    and a commit of the branch it was merged from. Both go with it, the commit waiting for
+    its pull request again; a link a run made itself stays, and so does the marker that
+    fork/app's own 3 gave through another entry."""
+    from server.code.app import run_links
+    from server.code.domain.run_links import CommitRef, RunRef
+    from server.tasks.store.runs import RunSession
+
+    cfg = entry()
+    repo_id = run_links.repo_id_of_entry(cfg)
+
+    async def sessions(_org: str, run_id: str) -> list[RunSession]:
+        return [RunSession("runs", run_id, NOW, None, "a", "u")]
+
+    monkeypatch.setattr(run_links, "run_sessions", sessions)
+
+    def ref(run_id: str, branch: str = "") -> RunRef:
+        return RunRef(
+            org=cfg.org,
+            namespace="runs",
+            run_id=run_id,
+            agent="a",
+            user_id="u",
+            session_id=run_id,
+            actor="",
+            client="",
+            presence="on",
+            repo_id=repo_id,
+            repo_name="app",
+            branch=branch,
+        )
+
+    async def linked() -> dict[str, list[tuple[int, str]]]:
+        found = await run_links.for_prs(cfg.org, repo_id, [3, 4])
+        out: dict[str, list[tuple[int, str]]] = {}
+        for r in found:
+            out.setdefault(r["run_id"], []).append((r["pr_number"], r["link_source"]))
+        return out
+
+    await _older_build_read(cfg)
+    four = replace(_merged("org/app", 4, 3), head_ref="fix", body="Loom-Run: told\nLoom-Run: both")
+    rows = await w.pr_rows(CodeRepo(), cfg.org, cfg.namespace, [four], repository="org/app")
+    await CodeRepo().insert_rows("code_pr_history", rows)
+    sha = "c" * 40
+    commit = CommitRef(sha, "fix", "s", NOW - timedelta(days=4))
+    assert await run_links.record(ref("pushed", "fix"), [commit], None) == 1
+    result = w.CodePrHistoryResult()
+    await run_links.resolve_pending(cfg, CodeRepo(), result)
+    assert (result.errors, result.links_resolved) == ([], 1)
+    await run_links.record_trailers(
+        cfg, [four, replace(MERGED["fork/app"][0], body="Loom-Run: own")]
+    )
+    await run_links.record(ref("both"), [], 4)
+    assert await linked() == {
+        "both": [(4, "explicit")],
+        "own": [(3, "trailer")],
+        "pushed": [(4, "branch")],
+        "told": [(4, "trailer")],
+    }
+
+    assert (await w.run_pass()).errors == []
+    assert await _titles(cfg) == FORKS_OWN
+    assert await linked() == {"both": [(4, "explicit")], "own": [(3, "trailer")]}
+    rows = await get_client().query_all(
+        "SELECT run_id, state, merged FROM loom.code_run_links FINAL"
+        " WHERE org = {org:String} AND repo_id = {r:String} AND state != 'moved' ORDER BY run_id",
+        {"org": cfg.org, "r": repo_id},
+    )
+    assert [(r["run_id"], r["state"], bool(r["merged"])) for r in rows] == [
+        ("both", "linked", False),
+        ("own", "linked", True),
+        ("pushed", "pending", False),
+    ]
+    # fork/app's own 4 names the run in turn: its marker is written.
+    await run_links.record_trailers(cfg, [replace(MERGED["fork/app"][1], body="Loom-Run: told")])
+    assert (await linked())["told"] == [(4, "trailer")]

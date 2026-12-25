@@ -134,6 +134,7 @@ async def _run(
     from server.code.app.index import shards
     from server.code.app.index.bootstrap import awaits_first_index
     from server.code.app.index.packs import tracker_on_loom_store
+    from server.code.app.pr_history_source import SourceMoved
     from server.code.domain.index.repos import derived_once
     from server.code.store.backport_gaps import CodeBackportGapsRepo
     from server.code.store.index import CodeRepo
@@ -168,6 +169,8 @@ async def _run(
                     started=started,
                 )
                 result.namespaces += 1
+            except SourceMoved as e:  # the next pass reads the history that replaced it
+                logger.info("code_backport_gaps: %s", e)
             except Exception as e:
                 result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
                 note_failure(e, f"code_backport_gaps:{cfg.namespace}")
@@ -344,12 +347,11 @@ async def refresh_namespace(
 ) -> None:
     """One trunk's pass: the labelled fixes of the window (ledger + QA), the
     table's stamps, then the composed read per fix — paced, capped, budgeted
-    — written in batches with one computed_at / version per pass. Nothing is written of a
-    history that `pr_history_source` is about to replace, or replaced since."""
+    — written in batches with one computed_at / version per pass. Nothing is made of a
+    history that `pr_history_source` is about to replace, nor written of one replaced since."""
     from server.code.app import pr_history_source
 
-    read_from = await pr_history_source.steady_source(code_repo, cfg.org, cfg.namespace)
-    if read_from is None:
+    if not await pr_history_source.settled(cfg, code_repo):
         return
     started = time.monotonic() if started is None else started
     days = int(settings.code_backport_gaps_days)
@@ -391,17 +393,17 @@ async def refresh_namespace(
             )
         )
         if len(batch) >= INSERT_EVERY * max(1, len(sibs)):
-            if not await pr_history_source.unmoved(code_repo, cfg.org, cfg.namespace, read_from):
-                return
-            await repo.insert_rows(batch)
+            async with pr_history_source.held(cfg, code_repo):
+                await repo.insert_rows(batch)
             result.statements += 1
             result.rows_written += len(batch)
             batch = []
         wait = pace - (time.monotonic() - t0)
         if wait > 0:
             await asyncio.sleep(wait)
-    if batch and await pr_history_source.unmoved(code_repo, cfg.org, cfg.namespace, read_from):
-        await repo.insert_rows(batch)
+    if batch:
+        async with pr_history_source.held(cfg, code_repo):
+            await repo.insert_rows(batch)
         result.statements += 1
         result.rows_written += len(batch)
 

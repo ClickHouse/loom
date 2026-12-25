@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from server.code.app import pr_history_source
 from server.code.app.index.pr_overlay import (
     HEAD_MOVED,
     NO_GIT_MIRROR,
@@ -77,7 +78,6 @@ from server.code.app.index.review_brief import (
     whole_files,
     wiring_kind,
 )
-from server.code.app.pr_history_source import steady_source, unmoved
 from server.code.app.symbol.diff import Hunk, _parse_unified_diff_full, is_blank
 from server.code.app.symbol.resolve import _parse_file_symbol
 from server.code.domain import lines_since
@@ -87,6 +87,7 @@ from server.code.domain.index.epistemic import (
     CAUSE_TRUNCATED,
     CAUSE_UNMAPPED,
 )
+from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path, run_first
 from server.code.domain.spread import round_robin_by_file
 from server.core import ch
@@ -1673,6 +1674,21 @@ def mark_held_back(payload: dict[str, Any]) -> list[str]:
     return why
 
 
+async def history_source(repo: Any, org: str, ns: str) -> str:
+    """The repository the change history a brief of `ns` is made of was read from, asked
+    before the first read of it; '' for a namespace with no entry."""
+    cfg = repo_for_namespace(org, ns)
+    return await pr_history_source.source(cfg, repo) if cfg else ""
+
+
+async def store_brief(repo: Any, row: dict[str, Any], read_from: str | None) -> None:
+    """Store a brief's row; `pr_history_source.SourceMoved` when the history it was made of
+    is no longer the one read (`history_source`), or is not the remote's."""
+    cfg = repo_for_namespace(row["org"], row["namespace"])
+    async with pr_history_source.held(cfg, repo, read_from):
+        await repo.insert_rows("code_review_briefs", [row])
+
+
 async def build_for_merge(
     repo: Any,
     org: str,
@@ -1705,12 +1721,12 @@ async def build_for_merge(
     (`mirrors.history_dir`): no git is started, and a brief of a PR that changed files
     is built from the caller's file list, names the gap and is not stored.
     `history_before` bounds the history section's record (`BriefInputs`). `read_from` is
-    `pr_history_source.steady_source` as asked before the caller read the PR in the ledger;
-    None for a caller that read nothing there: it is asked here."""
+    `history_source` as asked before the caller read the PR in the ledger; None for a caller
+    that read nothing there: it is asked here."""
     # the brief is stored only when the reads that built it noted nothing
     with degradations.unit():
         if store and read_from is None:
-            read_from = await steady_source(repo, org, ns)
+            read_from = await history_source(repo, org, ns)
         if not author:
             author = await _ledger_author(repo, org, ns, pr_number)
         m = await merged_diff(
@@ -1752,11 +1768,9 @@ async def build_for_merge(
         if store and why:
             logger.info("review_brief: PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
-        elif store and not await unmoved(repo, org, ns, read_from):
-            payload["stored"] = False
         elif store:
             try:
-                await repo.insert_rows("code_review_briefs", [brief_row(org, ns, payload)])
+                await store_brief(repo, brief_row(org, ns, payload), read_from)
             except Exception as e:  # noqa: BLE001 — served now, stored on a later call
                 logger.warning(
                     "review_brief: store of PR %s failed (served unstored): %s", pr_number, e
@@ -2091,7 +2105,7 @@ async def build_for_open(
         from server.code.app.index import gitrepo
 
         if store and read_from is None:
-            read_from = await steady_source(repo, org, ns)
+            read_from = await history_source(repo, org, ns)
 
         sent = diff is not None
         diff_failed = ""  # why the diff was not read
@@ -2145,13 +2159,10 @@ async def build_for_open(
         if store and why:
             logger.info("review_brief: open PR %s served unstored: %s", pr_number, ", ".join(why))
             payload["stored"] = False
-        elif store and not await unmoved(repo, org, ns, read_from):
-            payload["stored"] = False
         elif store:
             try:
-                await repo.insert_rows(
-                    "code_review_briefs", [brief_row(org, ns, {**payload, "merge_sha": head_sha})]
-                )
+                row = brief_row(org, ns, {**payload, "merge_sha": head_sha})
+                await store_brief(repo, row, read_from)
             except Exception as e:  # noqa: BLE001 — served now, stored on a later call
                 logger.warning(
                     "review_brief: store of open PR %s failed (served unstored): %s", pr_number, e

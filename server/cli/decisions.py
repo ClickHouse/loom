@@ -247,24 +247,32 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
                     "read-back calls no model"
                 )
                 return 0
-        report = await extract_pr(
-            args.org,
-            args.namespace,
-            PrText(
-                repo=repo,
-                repo_id=repo_id_of_entry(cfg),
-                number=pr.number,
-                title=pr.title,
-                body=stripped,
-                files=tuple(pr.files),
-                merged_at=pr.merged_at,
-                author_association=pr.author_association,
-                forge=cfg.pr_source,
-                block_claims=unedited_claims(pr.body),
-                author=pr.author if pr_history_source.may_be_replaced(cfg) else "",
-            ),
-            dry_run=bool(args.dry_run),
-        )
+        # From a last check of the history's repository to the edge's write: the step names
+        # the author of the edges it finds, and of none written later.
+        history = pr_history_source.held(None if args.dry_run else cfg, CodeRepo())
+        try:
+            async with history:
+                report = await extract_pr(
+                    args.org,
+                    args.namespace,
+                    PrText(
+                        repo=repo,
+                        repo_id=repo_id_of_entry(cfg),
+                        number=pr.number,
+                        title=pr.title,
+                        body=stripped,
+                        files=tuple(pr.files),
+                        merged_at=pr.merged_at,
+                        author_association=pr.author_association,
+                        forge=cfg.pr_source,
+                        block_claims=unedited_claims(pr.body),
+                        author=pr.author if pr_history_source.may_be_replaced(cfg) else "",
+                    ),
+                    dry_run=bool(args.dry_run),
+                )
+        except pr_history_source.SourceMoved as e:
+            print(f"error: {e}; run the command again", file=sys.stderr)
+            return 1
         print_report(report)
         return exit_code(report)
 

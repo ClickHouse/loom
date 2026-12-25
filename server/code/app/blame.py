@@ -473,17 +473,21 @@ async def _ledger_leg(
     # namespace is not a master candidate), and the remote its numbers are of.
     async def read(n: str) -> list[dict[str, Any]]:
         entry = next((c for c in siblings if c.namespace == n), None)
-        of = {"git_remote": await pr_history_source.ledger_remote(entry, repo)} if entry else {}
-        found = await repo.pr_history_in_window(
-            org,
-            n,
-            path,
-            since=since,
-            until=until,
-            limit=_LEDGER_LIMIT,
-            branch=branch_of.get(n, ""),
-        )
-        return [{**r, **of} for r in found]
+
+        async def rows(read_from: str) -> list[dict[str, Any]]:
+            of = {"git_remote": pr_history_source.ledger_remote(entry, read_from)} if entry else {}
+            found = await repo.pr_history_in_window(
+                org,
+                n,
+                path,
+                since=since,
+                until=until,
+                limit=_LEDGER_LIMIT,
+                branch=branch_of.get(n, ""),
+            )
+            return [{**r, **of} for r in found]
+
+        return await (pr_history_source.steady(entry, repo, rows) if entry else rows(""))
 
     results = await asyncio.gather(*(read(n) for n in namespaces), return_exceptions=True)
     rows: list[dict[str, Any]] = []

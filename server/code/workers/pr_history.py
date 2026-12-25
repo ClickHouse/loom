@@ -169,6 +169,9 @@ async def _run(result: CodePrHistoryResult) -> None:
                 await _sync_entry(cfg, repo, result, walkable)
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
+        except pr_history_source.SourceMoved as e:
+            result.note = str(e)
+            logger.info("code_pr_history: %s", e)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
             logger.exception("code_pr_history: repo %s failed", cfg.label)
@@ -198,7 +201,8 @@ async def _sync_entry(
         await _sync_items(cfg, repo, result, keep)
         await _fill_pr_heads(cfg, repo, result)
     # After the ledger and the PR heads are current; the trunk entry's alone.
-    await run_links.resolve_pending(cfg, repo, result)
+    async with pr_history_source.held(cfg, repo):
+        await run_links.resolve_pending(cfg, repo, result)
 
 
 def _not_read(cfg: Any) -> str:
@@ -263,6 +267,9 @@ async def _backfill_windows(
                 stop=stop,
                 wrote=wrote,
             )
+        except pr_history_source.SourceMoved as e:
+            result.note = str(e)
+            continue
         except Exception as e:  # one entry's walk must not stop the others'
             result.errors.append(f"{cfg.label} backfill: {type(e).__name__}")
             logger.exception("code_pr_history: backfill of %s failed", cfg.label)
@@ -378,27 +385,41 @@ async def walk_window(
         except GitHubError as e:
             out.error = e
         if read:
-            rows = await pr_rows(repo, org, ns, read, repository=cfg.issue_repo)
-            await keep.blank("code_pr_history", rows)
-            pass_context.check_stop()  # after the reads: a lost lease writes nothing
-            # While the full bodies are in hand: the ledger keeps an excerpt.
-            marks = await run_links.record_trailers(cfg, read)
-            queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(read))
-            await repo.insert_rows("code_pr_history", rows)
-            await keep.audit()
-            out.trailer_markers += marks.written
-            out.trailers_ambiguous += marks.ambiguous
-            out.pr_reads_queued += queued.queued
-            out.prs_unchanged += queued.unchanged
-            out.prs += len(rows)
-            wrote(len(rows))
+            await _store_prs(cfg, repo, read, keep, out)
+            out.prs += len(read)
+            wrote(len(read))
         if not whole:
             break
         progress(f"  {day}: {len(read)} merged PRs (total {out.prs})")
         day -= timedelta(days=1)
-        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
+        await _set_cursor(cfg, repo, "pr_backfill_date", day.isoformat())
     out.resume_day = day.isoformat()
     return out
+
+
+async def _store_prs(
+    cfg: Any, repo: Any, prs: list[Any], keep: KeepOut, out: CodePrHistoryResult | WindowStep
+) -> None:
+    """Store fetched PRs and what their descriptions say, while their full bodies are in
+    hand (the ledger keeps an excerpt), counted in `out`."""
+    rows = await pr_rows(repo, cfg.org, cfg.namespace, prs, repository=cfg.issue_repo)
+    await keep.blank("code_pr_history", rows)
+    readable = await keep.readable(prs)
+    async with pr_history_source.held(cfg, repo):
+        pass_context.check_stop()  # after the reads: a lost lease writes nothing
+        marks = await run_links.record_trailers(cfg, prs)
+        queued = await pr_decision_queue.enqueue_reads(cfg, readable)
+        await repo.insert_rows("code_pr_history", rows)
+    await keep.audit()
+    out.trailer_markers += marks.written
+    out.trailers_ambiguous += marks.ambiguous
+    out.pr_reads_queued += queued.queued
+    out.prs_unchanged += queued.unchanged
+
+
+async def _set_cursor(cfg: Any, repo: Any, key: str, value: str) -> None:
+    async with pr_history_source.held(cfg, repo):
+        await repo.set_state(cfg.org, cfg.namespace, key, value)
 
 
 def _pass_budget() -> Any:
@@ -736,25 +757,14 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
         result.cursor = cursor_raw
         return True
 
-    rows = await pr_rows(repo, org, ns, prs, repository=cfg.issue_repo)
-    await keep.blank("code_pr_history", rows)
-    pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
-    # While the full bodies are in hand: the ledger keeps an excerpt.
-    marks = await run_links.record_trailers(cfg, prs)
-    queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(prs))
-    await repo.insert_rows("code_pr_history", rows)
-    await keep.audit()
-    result.trailer_markers += marks.written
-    result.trailers_ambiguous += marks.ambiguous
-    result.pr_reads_queued += queued.queued
-    result.prs_unchanged += queued.unchanged
-    result.prs_upserted += len(rows)
+    await _store_prs(cfg, repo, prs, keep, result)
+    result.prs_upserted += len(prs)
     if token and settings.code_pr_reviews_enabled and cfg.pr_source == "github":
         result.reviews_upserted += await _sync_reviews(
             cfg, repo, org, ns, [pr.number for pr in prs], keep
         )
     new_cursor = max(pr.updated_at for pr in prs).isoformat()
-    await repo.set_state(org, ns, "pr_cursor", new_cursor)
+    await _set_cursor(cfg, repo, "pr_cursor", new_cursor)
     result.cursor = new_cursor
     return True
 
@@ -788,8 +798,9 @@ async def _sync_reviews(
     # retried pass rewrites the same rows).
     if rows:
         await keep.blank("code_pr_reviews", rows)
-        pass_context.check_stop()
-        await repo.insert_rows("code_pr_reviews", rows)
+        async with pr_history_source.held(cfg, repo):
+            pass_context.check_stop()
+            await repo.insert_rows("code_pr_reviews", rows)
         await keep.audit()
     return written
 
@@ -847,12 +858,13 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
         for it in items
     ]
     await keep.blank("code_gh_items", rows)
-    pass_context.check_stop()
-    await repo.insert_rows("code_gh_items", rows)
-    await keep.audit()
     nxt = items_cursor(items)
-    if nxt is not None:
-        await repo.set_state(org, ns, "gh_items_cursor", nxt.isoformat())
+    async with pr_history_source.held(cfg, repo):
+        pass_context.check_stop()
+        await repo.insert_rows("code_gh_items", rows)
+        if nxt is not None:
+            await repo.set_state(org, ns, "gh_items_cursor", nxt.isoformat())
+    await keep.audit()
 
 
 # ---- an open PR's head, base and files -----------------------------------------
@@ -1017,8 +1029,9 @@ async def _fill_pr_heads(cfg: Any, repo: Any, result: CodePrHistoryResult) -> No
             await _fill_from_github(cfg, missing, limit=settings.code_gh_items_head_github_batch)
         )
     if filled:
-        pass_context.check_stop()
-        await repo.insert_rows("code_gh_items", filled)
+        async with pr_history_source.held(cfg, repo):
+            pass_context.check_stop()
+            await repo.insert_rows("code_gh_items", filled)
         result.heads_filled += len(filled)
         logger.info(
             "code_gh_items: %s filled head/base/files on %d open PRs (%d from the mirror, %d open "

@@ -666,7 +666,10 @@ names a run only when one namespace holds the run id. The branch rule takes the 
 merged at or after the commit, not one open at the time: a commit pushed before its PR was
 opened belongs to it, and a PR on a reused branch name that merged before the commit is
 left out. The pass checks its lease before it writes, and two overlapping passes write the
-same keys. A failure is the pass's error and leaves the commits pending.
+same keys. A failure is the pass's error and leaves the commits pending. Before an entry's
+history is deleted as another repository's (`pr_history_source.settle`), `unlink` deletes
+the trailer markers it gave and writes the commits resolved by it pending again; a link the
+run made itself stays, without the merge facts it had copied.
 
 `run.get` reads the run's links (`for_run`), each commit and pull request named with its
 repository, and for a repository whose code namespace the caller reads, the merge facts
@@ -811,7 +814,12 @@ below the namespace is refused at admission.
    day: the oldest merge's day, from the read `ledger_horizon` keeps, without the mirror.
 4. With `remember`, `note_catch_up` writes the newest listed pull request as the
    caller's position: one receipt row, waited on, its `actor` the token's subject and its
-   run `-` ([catch-up cursors](read-receipts.md#catch-up-cursors)).
+   run `-` ([catch-up cursors](read-receipts.md#catch-up-cursors)). Its key names the
+   repository the listed history was read from when that is not the entry's own name
+   (`cu.position_key`), so a position in another repository's pull requests is none here.
+
+Steps 1 to 3 are made again when the repository the history was read from changed
+meanwhile (`pr_history_source.steady`).
 
 The runs are listed by goal, their checks and decisions summed up at the pull request,
 at most 5 a pull request and 200 in all; `LinkedViews.left_out` counts, by pull request,

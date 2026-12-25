@@ -157,7 +157,9 @@ _current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
 )
 
 
-async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
+async def _take_lease(
+    org: str, namespace: str, *, wait: bool, name: str = "", wait_s: float = 0.0
+) -> leases.Lease:
     """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease).
     `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
     not be taken."""
@@ -166,7 +168,7 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
         lease = await leases.take(
             name,
             ttl_s=entry_lease_ttl_s(),
-            wait_s=settings.code_entry_lock_wait_s if wait else 0.0,
+            wait_s=settings.code_entry_lock_wait_s if wait else wait_s,
             poll_s=2.0,
             poll_max_s=30.0,
         )
@@ -231,12 +233,14 @@ async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
 
 
 @contextlib.asynccontextmanager
-async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]:
+async def pass_lease(
+    kind: str, org: str, namespace: str, *, wait_s: float = 0.0
+) -> AsyncIterator[None]:
     """Hold the entry's `<kind>:<org>/<namespace>` lease for the block, renewed and fencing
-    the code store's writes: without waiting and without the host's file, `EntryLockHeld`
-    at once when another process holds it."""
+    the code store's writes, without the host's file: `EntryLockHeld` when another process
+    holds it past `wait_s`, at once by default."""
     name = f"{kind}:{_part(org)}/{_part(namespace)}"
-    lease = await _take_lease(org, namespace, wait=False, name=name)
+    lease = await _take_lease(org, namespace, wait=False, name=name, wait_s=wait_s)
     async with _holding(lease):
         yield
 

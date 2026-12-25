@@ -4,13 +4,17 @@ history backfills: reviews, items and assignees."""
 from __future__ import annotations
 
 import argparse
+import functools
 import getpass
 import sys
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.cli._ch import connect_code_plane
 from server.cli.code_run import _note, _repo_cfg, _require_token
 from server.core.datetimes import naive_utc_now
+
+_Command = Callable[[argparse.Namespace], Awaitable[int]]
 
 
 def _cli_actor() -> str:
@@ -31,6 +35,24 @@ async def _settled(cfg: Any) -> bool:
     return True
 
 
+def _of_one_source(command: _Command) -> _Command:
+    """`command`, stopped with the reason on stderr when the history it stores became
+    another repository's while it read (`pr_history_source.held`); a later run goes on."""
+
+    @functools.wraps(command)
+    async def run(args: argparse.Namespace) -> int:
+        from server.code.app.pr_history_source import SourceMoved
+
+        try:
+            return await command(args)
+        except SourceMoved as e:
+            print(f"{e}; run the command again", file=sys.stderr)
+            return 1
+
+    return run
+
+
+@_of_one_source
 async def _backfill_prs(args: argparse.Namespace) -> int:
     from server.clients.github import RateLimited
     from server.code.store.index import CodeRepo
@@ -166,8 +188,10 @@ async def _backfill_prs_forgejo(args: argparse.Namespace, cfg: Any) -> int:
     return 0
 
 
+@_of_one_source
 async def _backfill_reviews(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, pr_review_comments
+    from server.code.app import pr_history_source
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo
     from server.code.store.pr_reviews_rows import review_rows
@@ -221,7 +245,8 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
         # resumable: without it every comment-less PR came back "pending".
         fetched_rows = review_rows(org, ns, n, comments)
         await keep.blank("code_pr_reviews", fetched_rows)
-        await repo.insert_rows("code_pr_reviews", fetched_rows)
+        async with pr_history_source.held(cfg, repo):
+            await repo.insert_rows("code_pr_reviews", fetched_rows)
         await keep.audit()
         written += len(comments)
         if not comments:
@@ -233,10 +258,12 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
     return 0
 
 
+@_of_one_source
 async def _backfill_items(args: argparse.Namespace) -> int:
     from datetime import datetime, timedelta
 
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
+    from server.code.app import pr_history_source
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo, build_row
     from server.core.ch import get_client
@@ -298,11 +325,12 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     ]
     keep = KeepOut(cfg, _cli_actor())
     await keep.blank("code_gh_items", rows)  # a kept-out author's items are stored without a title
-    for i in range(0, len(rows), 1000):
-        await repo.insert_rows("code_gh_items", rows[i : i + 1000])
-    await keep.audit()
     newest = items_cursor(items) or since
-    await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
+    async with pr_history_source.held(cfg, repo):
+        for i in range(0, len(rows), 1000):
+            await repo.insert_rows("code_gh_items", rows[i : i + 1000])
+        await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
+    await keep.audit()
     prs = sum(1 for it in items if it.is_pr)
     print(
         f"backfill-items: {len(items)} items ({prs} PRs, {len(items) - prs} issues) since "
@@ -311,8 +339,10 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     return 0
 
 
+@_of_one_source
 async def _backfill_assignees(args: argparse.Namespace) -> int:
     from server.clients.github import GitHubError, RateLimited, merged_pr_assignees
+    from server.code.app import pr_history_source
     from server.code.store.index import CODE_PR_COLS, CodeRepo, build_row
     from server.core.ch import get_client
 
@@ -364,8 +394,9 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
             clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
         clean["assignees"] = want
         out.append(build_row("code_pr_history", **clean))
-    for i in range(0, len(out), 500):
-        await repo.insert_rows("code_pr_history", out[i : i + 500])
+    async with pr_history_source.held(cfg, repo):
+        for i in range(0, len(out), 500):
+            await repo.insert_rows("code_pr_history", out[i : i + 500])
     print(
         f"backfill-assignees: {len(fetched)} merged PRs listed, {len(with_assignees)} with "
         f"assignees, {len(rows)} stored here, {len(out)} rows updated"

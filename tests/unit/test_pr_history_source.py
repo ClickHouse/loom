@@ -5,6 +5,8 @@ tests/integration/test_pr_history_source.py."""
 
 from __future__ import annotations
 
+import ast
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -53,6 +55,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(step.machines, "fleet_at", ready)
     monkeypatch.setattr(step, "get_client", lambda: None)
     monkeypatch.setattr(speaker_decisions, "name_authors", AsyncMock(return_value=True))
+    monkeypatch.setattr(step.run_links, "unlink", AsyncMock())
     return ready
 
 
@@ -189,12 +192,135 @@ async def test_the_stored_rows_are_the_repositorys_that_supplied_them(
     cfg, ch = _entry(), _CH()
     monkeypatch.setattr(person_rows, "configured_repos", lambda: [cfg])
     monkeypatch.setattr(person_rows, "CodeRepo", lambda: CodeRepo(ch))
-    assert await person_rows.history_repository(cfg.org, cfg.namespace) == "org/app"
+
+    async def of(repository: str) -> str:
+        return repository
+
+    assert await person_rows.of_history(cfg.org, cfg.namespace, of) == "org/app"
     ch.state["pr_history_source"] = "fork/app"
-    assert await person_rows.history_repository(cfg.org, cfg.namespace) == "fork/app"
-    assert await person_rows.history_repository(cfg.org, "docs") == ""
+    assert await person_rows.of_history(cfg.org, cfg.namespace, of) == "fork/app"
+    assert await person_rows.of_history(cfg.org, "docs", of) == ""
 
 
 def test_the_gate_constant_names_its_file() -> None:
     names = [p.name for p in MIGRATIONS.glob("*_pr_history_source_gate.sql")]
     assert names == [f"{step.PR_HISTORY_SOURCE_MIGRATION:03d}_pr_history_source_gate.sql"]
+
+
+SERVER = Path(__file__).resolve().parents[2] / "server"
+# What stores something made of the change history: a call that names one of its tables or
+# cursors, or one of these.
+STORED = {
+    "code_pr_history",
+    "code_gh_items",
+    "code_pr_reviews",
+    "code_review_briefs",
+    *step._CURSORS,
+}
+STORES = {
+    "record_trailers",
+    "enqueue_reads",
+    "resolve_pending",
+    "strip_text_rows",
+    "extract_pr",
+    "_set_cursor",
+}
+# The writers outside `held` and `lease`, each with why the source cannot move under it.
+ELSEWHERE = {
+    "server/cli/code_prs.py:_backfill_prs_forgejo": "a Forgejo entry's source never changes",
+    "server/code/workers/pr_history.py:sync_git": "a mirror's history has no other source",
+    "server/code/workers/pr_history.py:_sync_repo": "`_set_cursor` holds it",
+    "server/code/workers/pr_history.py:walk_window": "`_set_cursor` holds it",
+    "server/code/workers/pr_decisions.py:_read_one": "under the trunk's `mining_lease`",
+}
+
+
+def _writers() -> Iterator[tuple[str, bool]]:
+    """(file:function, whether it is inside `held` or `lease`) of each such call."""
+
+    def visit(node: ast.AST, where: str, function: str, held: bool) -> Iterator[tuple[str, bool]]:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if isinstance(node, ast.AsyncWith):
+            held = held or any(
+                ast.unparse(i).startswith(("pr_history_source.held(", "pr_history_source.lease("))
+                or ast.unparse(i) == "history"
+                for i in node.items
+            )
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+            name = node.func.id if isinstance(node.func, ast.Name) else name
+            named = {a.value for a in node.args if isinstance(a, ast.Constant)}
+            of_history = named & STORED or where.endswith("workers/pr_history.py")
+            table = name in ("insert_rows", "set_state") and of_history
+            verdict = name == "insert_rows" and where.endswith("workers/backport_gaps.py")
+            if table or verdict or name in STORES:
+                yield f"{where}:{function}", held
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child, where, function, held)
+
+    for path in sorted(SERVER.rglob("*.py")):
+        text = path.read_text()
+        if any(word in text for word in (*STORED, *STORES, "code_backport_gaps")):
+            yield from visit(ast.parse(text), str(path.relative_to(SERVER.parent)), "", False)
+
+
+def test_every_writer_of_the_history_holds_its_source() -> None:
+    """A new one that does not is listed here with why, or goes inside
+    `pr_history_source.held`."""
+    found = list(_writers())
+    assert {where for where, held in found if not held} == set(ELSEWHERE)
+    assert {where for where, held in found if held} == {
+        "server/cli/code_prs.py:_backfill_assignees",
+        "server/cli/code_prs.py:_backfill_items",
+        "server/cli/code_prs.py:_backfill_reviews",
+        "server/cli/decisions.py:_run",
+        "server/code/app/index/review_brief_build.py:store_brief",
+        "server/code/workers/backport_gaps.py:refresh_namespace",
+        "server/code/workers/pr_history.py:_fill_pr_heads",
+        "server/code/workers/pr_history.py:_set_cursor",
+        "server/code/workers/pr_history.py:_store_prs",
+        "server/code/workers/pr_history.py:_sync_entry",
+        "server/code/workers/pr_history.py:_sync_items",
+        "server/code/workers/pr_history.py:_sync_reviews",
+        "server/erasure/app/speaker_saga.py:step_code_rows",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_step_waits_for_the_trunks_decision_worker(
+    monkeypatch: pytest.MonkeyPatch, fleet: AsyncMock
+) -> None:
+    from server.code.workers import pr_decisions
+
+    cfg, ch = _entry(), _CH()
+    mining = f"{pr_decisions.WORKER}:{cfg.org}:{cfg.namespace}"
+
+    async def take(name: str, **_: Any) -> HeldLease:
+        if name == mining:
+            raise leases.LeaseBusy(name)
+        return HeldLease(name)
+
+    monkeypatch.setattr(leases, "take", take)
+    assert "another process holds it" in await step.settle(cfg, CodeRepo(ch))
+    assert ch.writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_reader_reads_again_while_the_source_moves() -> None:
+    cfg, ch = _entry(), _CH(pr_history_source="org/app")
+    names = iter(["team/app", "fork/app"])
+
+    async def moves_twice(read_from: str) -> str:
+        if name := next(names, ""):
+            ch.state["pr_history_source"] = name
+        return read_from
+
+    assert await step.steady(cfg, CodeRepo(ch), moves_twice) == "fork/app"
+
+    async def always_moves(read_from: str) -> str:
+        ch.state["pr_history_source"] = read_from + "x"
+        return read_from
+
+    with pytest.raises(step.SourceMoved):
+        await step.steady(cfg, CodeRepo(ch), always_moves)

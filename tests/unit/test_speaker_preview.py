@@ -435,8 +435,8 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
 
-    async def history_repository(org: str, ns: str) -> str:
-        return w.read_from.get(ns, w.repositories[ns])
+    async def of_history(org: str, ns: str, read: Any) -> Any:
+        return await read(w.read_from.get(ns, w.repositories[ns]))
 
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
@@ -471,7 +471,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(person_rows, "authors_by_namespace", authors_by_namespace)
     monkeypatch.setattr(person_rows, "rows_of", rows_of)
     monkeypatch.setattr(person_rows, "login_repositories", lambda org: dict(w.repositories))
-    monkeypatch.setattr(person_rows, "history_repository", history_repository)
+    monkeypatch.setattr(person_rows, "of_history", of_history)
     monkeypatch.setattr(person_rows, "histories_elsewhere", lambda org: dict(w.elsewhere))
     monkeypatch.setattr(auth_context, "admitted", admitted)
     monkeypatch.setattr(legal_holds, "held_set", held_set)

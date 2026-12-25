@@ -19940,9 +19940,14 @@ in ClickHouse as before.
      the first time, `pr_history_source.settle` deletes its rows of `code_pr_history`,
      `code_gh_items`, `code_pr_reviews`, `code_pr_decision_reads`, `code_review_briefs`
      and `code_backport_gaps` and its three cursors, then writes the repository it reads
-     from now on as the `pr_history_source` row of `loom.code_index_state`, under a lease
-     of its own; a step cut short has no row and is done again. Before it deletes, it
-     writes the author's login of each pull request a stored decision was read back from
+     from now on as the `pr_history_source` row of `loom.code_index_state`, under the
+     entry's lease `code_pr_history_source:`, which every writer of these rows, cursors and
+     what is made of them holds from its last check of the source to its last write
+     (`pr_history_source.held`), and under the read-back worker's lease of the trunk; a step
+     cut short has no row and is done again. Before it deletes, it takes back the run links
+     those pull requests gave (`run_links.unlink`: `code_run_links` rows whose number and
+     merge time are one of theirs, never a link the run made itself), and writes the author's
+     login of each pull request a stored decision was read back from
      as the person key of the decision's edge (`speaker_keys` of `loom.decision_sources`),
      which N-1 keeps in every rewrite and erases with the edge. While `machines.fleet_at`
      finds a live replica below the migration, N neither deletes nor reads such an entry,

@@ -13,7 +13,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -100,6 +100,14 @@ def held_leases(monkeypatch: Any) -> list[HeldLease]:
     monkeypatch.setattr(leases, "take", take)
     keys_one_by_one(monkeypatch)
     return taken
+
+
+def history_stays(monkeypatch: Any) -> None:
+    """The stored PR history stays the remote's, and nobody else holds it: every block a
+    writer runs in `pr_history_source.held` runs, with no lease table asked."""
+    from server.code.app import pr_history_source
+
+    monkeypatch.setattr(pr_history_source, "held", lambda *_a, **_k: nullcontext())
 
 
 def keys_one_by_one(monkeypatch: Any) -> None:

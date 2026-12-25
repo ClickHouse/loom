@@ -1770,19 +1770,22 @@ async def _beside(
     elsewhere = ctx.elsewhere.get(ns)
     unchecked = [_elsewhere_line(*elsewhere)] if elsewhere else []
     if ns in ctx.ids.repositories:
-        repository = await person_rows.history_repository(org, ns)
-        found, more = await person_rows.rows_of(
-            org, ns, ctx.ids.logins, limit=MAX_PREVIEW_DOCUMENTS
-        )
-        rows = [
-            SpeakerCodeRow(
-                repository=repository,
-                number=int(r["number"]),
-                row_kind=cast(CodeRowKind, r["row_kind"]),
-                time=r["time"],
+
+        async def of(repository: str) -> tuple[list[SpeakerCodeRow], int]:
+            found, more = await person_rows.rows_of(
+                org, ns, ctx.ids.logins, limit=MAX_PREVIEW_DOCUMENTS
             )
-            for r in found
-        ]
+            return [
+                SpeakerCodeRow(
+                    repository=repository,
+                    number=int(r["number"]),
+                    row_kind=cast(CodeRowKind, r["row_kind"]),
+                    time=r["time"],
+                )
+                for r in found
+            ], more
+
+        rows, more = await person_rows.of_history(org, ns, of)
     return _Beside(
         _matched_ids(ctx, ns, matched, labels),
         rows,

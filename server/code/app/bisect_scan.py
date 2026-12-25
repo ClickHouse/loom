@@ -273,9 +273,15 @@ async def _code_history_rows(
     source = cfg.pr_source if cfg else ""
     try:
         with code_span("bisect.code_history", seeds=len(paths) or len(dirs)):
-            remote = await pr_history_source.ledger_remote(cfg, CodeRepo()) if cfg else ""
-            found = await CodeRepo().prs_touching_in_window(
-                org, ns, paths=paths, dirs=dirs, before=before, after=after, limit=limit
+
+            async def read(read_from: str) -> tuple[str, list[dict[str, Any]]]:
+                rows = await CodeRepo().prs_touching_in_window(
+                    org, ns, paths=paths, dirs=dirs, before=before, after=after, limit=limit
+                )
+                return pr_history_source.ledger_remote(cfg, read_from) if cfg else "", rows
+
+            remote, found = (
+                await pr_history_source.steady(cfg, CodeRepo(), read) if cfg else await read("")
             )
     except Exception as e:  # noqa: BLE001 — a failed history read is no candidates
         degradations.partial("code_index", "history_candidates_dropped", e)

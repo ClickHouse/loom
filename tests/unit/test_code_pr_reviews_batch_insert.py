@@ -7,6 +7,13 @@ from typing import Any
 
 import pytest
 
+from tests.unit.claims_fake import history_stays
+
+
+@pytest.fixture(autouse=True)
+def _history_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    history_stays(monkeypatch)
+
 
 class _Repo:
     def __init__(self) -> None:
