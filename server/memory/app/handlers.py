@@ -108,6 +108,7 @@ from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.labels import Pair
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -2674,7 +2675,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         content_sha256="" if omit_value else sha,
         verified_by=getattr(row, "verified_by", "") or "",
         actor=getattr(row, "actor", "") or "",
-        source_class=getattr(row, "source_class", "") or "",
+        source_class=fenced_class(getattr(row, "source_class", "") or ""),
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
         # From the stored hash, also when the answer omits it.
@@ -2770,7 +2771,7 @@ async def _memory_get_by_id_at(
             valid_to=row.valid_to,
             sensitivity=answer.sensitivity,
             actor=row.actor,
-            source_class=row.source_class,
+            source_class=fenced_class(row.source_class),
             status=row.status,
             coverage=read.coverage,
             **fields,

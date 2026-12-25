@@ -27,6 +27,7 @@ from server.memory.app.search.knobs import (
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
 from server.memory.app.search_tag_filter import tagged_row_hit as _tagged_row_hit
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_types import hit_sort_key
 from server.observability import degradations as _degradations
 
@@ -270,8 +271,11 @@ def _wire_hit(
 ) -> Any:
     """The wire hit for a vector-leg service hit (main or supplemental): every field the
     later stages read (`created_at` for the fresh-hit reread, `derived_from`, the provenance
-    pair), the row's tags kept privately for the belt, and on the wire only when asked."""
+    pair), the row's tags kept privately for the belt, and on the wire only when asked. A
+    memory row's hit (plane `fact`) names the class the fence reads its text by
+    (`provenance.fenced_class`); a chunk or a record keeps no class and names none."""
     tags = getattr(h, "tags", None)
+    stored = str(getattr(h, "source_class", "") or "")
     return _stamp_row_fields(
         h,
         _MemorySearchHit(
@@ -282,7 +286,7 @@ def _wire_hit(
             similarity=1.0 - h.distance,
             rank_score=rank_score,
             via_path=_graph_via_path(ctx, ns, h),
-            source_class=str(getattr(h, "source_class", "") or ""),
+            source_class=fenced_class(stored) if _plane_fields(h)["source"] == "fact" else stored,
             temporal_anchor=getattr(h, "temporal_anchor", "") or "",
             temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
             valid_at=getattr(h, "valid_at", "") or "",

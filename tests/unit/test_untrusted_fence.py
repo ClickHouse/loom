@@ -2807,6 +2807,190 @@ def test_a_memory_copied_from_outside_loom_is_fenced(source_class: str) -> None:
     assert text.startswith(UNTRUSTED_NOTE) and "<<data value " in text
 
 
+# A class stored before rows stored one (''), one this build does not know, and one of
+# text written in Loom, with the class each memory read names for it.
+_UNCLASSED: Final = pytest.mark.parametrize(
+    ("stored", "named"),
+    [("", "imported"), ("legacy", "imported"), ("asserted", "asserted")],
+    ids=["unclassed", "unknown", "asserted"],
+)
+
+
+def _stored_row(source_class: str, **over: Any) -> Any:
+    """A stored memory row of `source_class` whose value, trace and redaction reason hold
+    its writer's words."""
+    from server.memory.store.rows import MemoryRow
+
+    return MemoryRow(
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="deploy/order",
+        memory_type="semantic",
+        pinned=False,
+        expires_at=None,
+        value=_SAID,
+        confidence=1,
+        version=1,
+        created_at=datetime(2026, 1, 1),
+        memory_id="00000000-0000-4000-8000-000000000001",
+        source_class=source_class,
+        source_trace=f"import:{_SAID}",
+        **over,
+    )
+
+
+def _fences(answer: Mapping[str, Any], named: str, field: str, text: str) -> None:
+    """`answer`, one memory read's wire record of class `named`, through the MCP fence:
+    its `field` holding `text` is fenced when the class is copied; a record written in Loom
+    is served as it is."""
+    fenced, count = fence_untrusted(answer, NONCE)
+    if named == "asserted":
+        assert (fenced, count) == (answer, 0)
+    else:
+        assert fenced[field] == _fenced(field, text)
+
+
+@_UNCLASSED
+def test_a_memory_read_names_imported_for_a_row_that_names_no_class(
+    stored: str, named: str
+) -> None:
+    """`memory.get` (and each `memory.bulk_get` entry, which it builds), its answer and its
+    marker for another time, `memory.get_by_id` and an entry of `memory.list` at another
+    time name the class a row stores, and `imported` for one that stores none or a class
+    Loom does not know (`provenance.fenced_class`), so the fence reads the row's value and
+    redaction reason as copied. A row written in Loom keeps its class and is served as it
+    is. Fails when an unclassed row names `""` or its stored value: its text then reaches a
+    model unfenced."""
+    from server.memory.app.get_output import past_output, row_output
+    from server.memory.app.handlers import _by_id_output
+    from server.memory.app.past_time import KeyAnswer
+    from server.memory.app.past_time_list import _entry
+    from server.memory.domain.past_time import Decision
+
+    row = _stored_row(stored)
+    answers = {
+        "memory.get": row_output(
+            row, sha="", canonical_key=None, duplicate_of="", superseded_by=""
+        ),
+        "memory.get at another time": past_output(KeyAnswer(Decision("value", row)), None),
+        "memory.get_by_id": _by_id_output(row, sha="", omit_value=False),
+        "memory.list at another time": _entry(KeyAnswer(Decision("value", row)), row, 200),
+    }
+    for op, out in answers.items():
+        sent = out.model_dump(mode="json")
+        assert sent["source_class"] == named, op
+        _fences(sent, named, "value", _SAID)
+    reason = f"import:{_SAID}"
+    redacted = _stored_row(stored, redacted_at=datetime(2026, 2, 1), redaction_reason=reason)
+    marker = past_output(KeyAnswer(Decision("redacted", redacted)), None)
+    sent = marker.model_dump(mode="json")
+    assert sent["source_class"] == named and sent.get("value") is None
+    _fences(sent, named, "redaction_reason", reason)
+
+
+@_UNCLASSED
+def test_a_search_hit_names_imported_for_a_row_that_names_no_class(stored: str, named: str) -> None:
+    """A `memory.search` hit a vector leg reads from a memory row names the class the row
+    stores, and `imported` for one that stores none or a class Loom does not know
+    (`provenance.fenced_class`), so its excerpt is fenced as copied text. A chunk keeps no
+    class and names none, as before. Fails when an unclassed row's hit names `""`."""
+    from types import SimpleNamespace
+
+    from server.memory.app.search.vector_legs import _wire_hit
+    from server.memory.domain.search_types import SearchHit
+
+    ctx: Any = SimpleNamespace(input=SimpleNamespace(search_mode="semantic"))
+
+    def wire(leg_hit: SearchHit) -> dict[str, Any]:
+        hit = _wire_hit(ctx, "n", leg_hit, rank_score=0.8, score_components={}, include_tags=False)
+        dumped: dict[str, Any] = hit.model_dump(mode="json")
+        return dumped
+
+    fact = SearchHit("deploy/order", "semantic", _SAID, 0.2, source_class=stored)
+    sent = wire(fact)
+    assert sent["source_class"] == named
+    _fences(sent, named, "content_excerpt", _SAID)
+    chunk = SearchHit("chunk:s:1", "episodic", _SAID, 0.2, source="chunk")
+    assert wire(chunk)["source_class"] == ""
+
+
+@pytest.mark.asyncio
+@_UNCLASSED
+async def test_a_descended_row_names_the_class_its_statement_selects(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """The digest descent, which built its hits with no class, selects the row's class and
+    names it, `imported` for a row that stores none or a class Loom does not know, so a
+    copied or unclassed descended row's excerpt is fenced and a row written in Loom is not
+    labelled copied. Fails when the statement leaves the class out: the hit then names
+    `""` and its text reaches a model unfenced."""
+    from types import SimpleNamespace
+
+    import server.core.ch as ch_mod
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.digest_descent import _run_digest_descent
+
+    stored_row = {
+        "memory_key": "deploy/order",
+        "memory_type": "semantic",
+        "content_excerpt": _SAID,
+        "similarity": 0.9,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "s1",
+        "version": 1,
+        "source_class": stored,
+    }
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            selected = sql.split("FROM", 1)[0]
+            return [{c: v for c, v in stored_row.items() if re.search(rf"\b{c}\b", selected)}]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    digest = SimpleNamespace(
+        namespace="n",
+        memory_key="summary:s1",
+        source="summary",
+        rank_score=0.9,
+        score_components={"summary_cosine": 0.9},
+    )
+    ctx: Any = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", agent="a", query="q"),
+        all_hits=[digest],
+        actual_work={},
+        query_vec=[0.1],
+        embedder=SimpleNamespace(model_name="m"),
+    )
+    await _run_digest_descent(ctx)
+    (hit,) = ctx.all_hits[1:]
+    sent = hit.model_dump(mode="json")
+    assert sent["source_class"] == named
+    _fences(sent, named, "content_excerpt", _SAID)
+
+
+@pytest.mark.parametrize("codes", [False, True], ids=["exact", "codes_first"])
+def test_the_anchor_and_key_match_statements_select_the_row_s_class(
+    monkeypatch: pytest.MonkeyPatch, codes: bool
+) -> None:
+    """The anchor pool, the key-match arm and the descent build their hits from the rows
+    their statements read, so each selects the row's class, the anchor pool's codes-first
+    read too. Fails when one leaves it out: its hits then name `imported` for every row."""
+    from server.memory.app.search import sql
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", codes)
+    for statement in (
+        sql.anchor_pool_sql("1", 10),
+        sql.key_match_sql("1", "1"),
+        sql.digest_descent_sql("1"),
+    ):
+        assert re.search(r"\bsource_class\b", statement)
+
+
 def test_loom_search_fences_a_copied_memory_in_its_text_and_structure() -> None:
     """In `loom_search` an `external` memory hit's excerpt is fenced on its line and in the
     reader block, the note leads the text, and the structured hit keeps the class its

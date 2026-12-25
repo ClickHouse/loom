@@ -15,6 +15,7 @@ from server.memory.app.search.filters import leg_input
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_sql import agent_filter
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
@@ -166,6 +167,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                         source="anchor",
                         session_id=str(row.get("session_id") or ""),
                         source_resource_id=str(row.get("source_resource_id") or ""),
+                        source_class=fenced_class(str(row.get("source_class") or "")),
                         namespace=ns,
                     ),
                     row.get("tags"),

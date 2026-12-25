@@ -19338,6 +19338,26 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+807. **A memory read names `imported` for a row that names no class** (no migration; no
+     wire field added or removed). On `memory.get`, `memory.bulk_get`, `memory.get_by_id`,
+     `memory.list` and `memory.search`, N names the class a row stores, and `imported`
+     for one that stores none, written before rows stored one, or a class N does not know
+     (`provenance.fenced_class`); N-1 names the stored value, `""` for none. So over MCP N
+     fences such a row's value, excerpt, trace and other text, and N-1 serves them unfenced. N's anchor pool, key-match arm and digest descent
+     select each row's class and name it on their hits, and a set chunk N makes the hit of
+     its row names that row's class; N-1 names none on them, so it serves a copied row they
+     reach unfenced. A review record of a decision version that names no class names
+     `imported` on N and `""` on N-1. A `memory.search` page N-1 parked and N continues
+     serves its hits with the class N-1 stored in the page. The dashboard's pin, rewrite
+     and copy send back the class they read, and a bundle `loom export` writes declares it,
+     so a version written from such a row read on N, or imported from a bundle exported on
+     N, stores `imported`, where from N-1 the write stores the class it derives,
+     `asserted` for a direct write. Nothing else is stored in another form, so a rollback
+     needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
+     `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -69,6 +69,7 @@ from server.memory.app.search.telemetry import _schedule_exposure
 from server.memory.domain.context_block import cap_rows_per_key
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.query_intent import parse_query_intent
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
@@ -366,7 +367,7 @@ def _hit(
         status=row.status,
         version=row.version,
         created_at=_iso(row.created_at),
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
         source_resource_id=row.source_resource_id or "",
         tags=list(row.tags) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,

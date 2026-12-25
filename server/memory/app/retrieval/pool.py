@@ -158,14 +158,16 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
 
 
 class SetChunkRow(NamedTuple):
-    """The row a memory.set chunk was cut from, its vector's version and tags."""
+    """The row a memory.set chunk was cut from, its vector's version, tags and class."""
 
     identity: RowIdentity
     version: int
     tags: tuple[str, ...]
+    source_class: str = ""
 
 
-# the key's promoted row: tags unknown, so alone it fails a hard tag filter
+# the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class
+# unknown, so a chunk made its hit is fenced as copied text (`provenance.fenced_class`)
 _SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, ())
 
 
@@ -236,6 +238,7 @@ def _fold(
             session_id=session,
             version=row.version,
             tags=list(row.tags),
+            source_class=row.source_class,
             chunk=_chunk_of(h),
             score_components={
                 **dict(h.score_components or {}),
@@ -295,7 +298,8 @@ async def _set_chunk_rows(
             f"""
             SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                    e.memory_key AS memory_key, max(e.version) AS version,
-                   argMax(e.tags, e.version) AS tags
+                   argMax(e.tags, e.version) AS tags,
+                   argMax(e.source_class, e.version) AS source_class
             FROM loom.memory_embeddings AS e FINAL
             WHERE e.org = {{org:String}}
               AND {names}
@@ -334,7 +338,15 @@ async def _set_chunk_rows(
         for c in by_writer.get((row.agent, row.user_id, row.memory_key), []):
             if (c.chunk_index, c.sha) in cuts:
                 identity = (row.agent, row.user_id, row.session_id)
-                out.setdefault(c, SetChunkRow(identity, int(r["version"]), tuple(r["tags"])))
+                out.setdefault(
+                    c,
+                    SetChunkRow(
+                        identity,
+                        int(r["version"]),
+                        tuple(r["tags"]),
+                        str(r.get("source_class") or ""),
+                    ),
+                )
     return out
 
 
