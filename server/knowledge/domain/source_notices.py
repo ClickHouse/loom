@@ -20,15 +20,11 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.core.datetimes import iso_utc_ms, parse_iso_aware
-from server.knowledge.domain.source_worker_schedule import FAILED
+from server.knowledge.domain.source_worker_schedule import rate_limited
 from server.knowledge.domain.sources import sync_of_state
 from server.knowledge.domain.sync_health import FAILING, KNOWN
 
 OK: Final = "ok"
-# The reason of a worker source's turn its upstream rate-limited, which ends `failed`
-# (`source_worker_schedule.outcome`): the turn waits out the limit, as a native turn
-# that reads `rate_limited` does, so it reads "ok" too.
-RATE_LIMITED: Final = "rate_limited"
 # The sync detail key of the last notice: {state, at, sent}, `sent` mapping each
 # "<previous>><state>" transition to the time it was last sent.
 NOTIFIED: Final = "notified"
@@ -45,11 +41,12 @@ class Notice:
 def notice_state(detail: dict[str, Any]) -> str | None:
     """The shown status when it is failing, else "ok": a never-run, ok, importing,
     rate-limited or budget-unavailable status reads "ok", and so does a worker source's
-    rate-limited turn. None for a status this build does not know (`sync_health.KNOWN`)."""
+    rate-limited turn, which waits out the limit (`source_worker_schedule.rate_limited`).
+    None for a status this build does not know (`sync_health.KNOWN`)."""
     status: str = sync_of_state(detail).get("status", "")
     if status not in KNOWN:
         return None
-    if status not in FAILING or (status == FAILED and detail.get("reason") == RATE_LIMITED):
+    if status not in FAILING or rate_limited(status, detail.get("reason")):
         return OK
     return status
 

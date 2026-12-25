@@ -35,11 +35,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "`schedule.ended` and `holds.observed`, which copy the detail",
     ("knowledge/app/source_worker_turns.py", "_record", 0): "a held put's record, through "
     "`holds.hold` and `holds.admit`, which copy the detail",
-    ("knowledge/app/sources.py", "request_full_turn", 0): "a full-sync request, set on the "
-    "detail read under the lease",
-    ("knowledge/app/sources.py", "_update_state", 0): "merges its changes into the detail read",
-    ("knowledge/app/sources.py", "edit_sync_detail", 0): "an edit of the detail read under "
-    "the lease",
+    ("knowledge/app/sources.py", "_write_detail", 0): "writes back the detail its caller "
+    "read under the lease and changed: a full-sync request, a merge of changes or an edit",
     ("knowledge/app/source_sync.py", "_write_state", 0): "a native turn, recorded on the "
     "detail read under the lease",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 0): "a mirrored native "

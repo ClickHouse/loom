@@ -1,7 +1,7 @@
 """The writes that end a turn or edit a source's status send its state notice once that
-write returned, whatever ends the call after it: a turn's end, a worker's commit and an
-edit of the sync detail (`edit_sync_detail`). A write that raises sends nothing. A source
-not shared with its namespace sends none."""
+write returned and the sources lease is released, whatever ends the call after it: a
+turn's end, a worker's commit and an edit of the sync detail (`edit_sync_detail`). A
+write that raises sends nothing. A source not shared with its namespace sends none."""
 
 from __future__ import annotations
 
@@ -30,21 +30,38 @@ NAME = "design-decks"
 
 class _Announced(list[tuple[str, dict[str, Any]]]):
     """The (event, change) pairs announced, each change with `stored`: the notice record
-    the source's stored state held when it was announced, read by `read_stored`."""
+    the source's stored state held when it was announced, read by `read_stored`. `held`
+    says whether a sources lease is held, and `leased` counts those taken."""
 
     def __init__(self) -> None:
         super().__init__()
         self.read_stored: Any = lambda: None
+        self.held = False
+        self.leased = 0
 
 
 @pytest.fixture
 def announced(monkeypatch: pytest.MonkeyPatch) -> _Announced:
+    """Requested after `world`, whose sources lease it wraps: an announcement made while
+    the lease is held fails the call."""
     sent = _Announced()
+    inner = app.sources_lease
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **kw: Any) -> AsyncIterator[None]:
+        async with inner(org, namespace, **kw):
+            sent.held, sent.leased = True, sent.leased + 1
+            try:
+                yield
+            finally:
+                sent.held = False
 
     async def announce(changes: Any, **_: Any) -> bool:
+        assert not sent.held, "announced while the sources lease is held"
         sent.extend((event, {**change, "stored": sent.read_stored()}) for event, change in changes)
         return True
 
+    monkeypatch.setattr(app, "sources_lease", lease)
     monkeypatch.setattr(source_notices.webhooks, "announce", announce)
     return sent
 
@@ -79,7 +96,7 @@ def test_a_turn_that_fails_an_ok_source_sends_one_notice_after_its_write(
     for _ in range(2):
         asyncio.run(source_sync._write_state(src, fake.states[NAME], _turn("failed")))
     [(event, change)] = announced
-    assert event == "source.state_changed"
+    assert event == "source.state_changed" and announced.leased
     assert (change["org"], change["namespace"], change["source_id"]) == (ORG, NS, src.source_id)
     # Announced once the state holding its record was written.
     assert change["stored"]["state"] == "failed" and change["stored"]["at"] == change["at"]
@@ -149,6 +166,7 @@ def test_a_commit_to_needs_reconnect_sends_one_notice(world: _World, announced: 
     announced.read_stored = lambda: world.detail().get(NOTIFIED)
     _done(_claim().claim, listing="partial", error="reconnect_required")
     [(_, change)] = announced
+    assert announced.leased
     assert (change["previous_state"], change["source_state"]) == ("ok", "needs_reconnect")
     assert change["source_id"] == src.source_id
     assert change["stored"]["state"] == "needs_reconnect"
@@ -194,7 +212,7 @@ def test_an_edit_that_clears_a_failing_status_sends_one_notice(
 
     assert asyncio.run(app.edit_sync_detail(src, set_to(status)))
     assert asyncio.run(app.edit_sync_detail(src, set_to("")))
-    assert _states(announced) == [("ok", status), (status, "ok")]
+    assert _states(announced) == [("ok", status), (status, "ok")] and announced.leased
     assert announced[-1][1]["stored"]["state"] == "ok"
 
 

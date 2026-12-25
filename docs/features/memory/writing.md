@@ -1829,7 +1829,7 @@ a status set by another write, such as a governance block, is sent when a turn n
 writes the source's state. A rate-limited turn, a first import and a turn that never ran
 read as `ok`. The event names the source by `source_id`, which `knowledge.source.list`
 answers beside its name, and carries the state it left, the one it entered and the
-`actor` of the write that moved it; no name, error text, memory or identity tuple. A
+`actor` of the write that moved it; no name, error text, memory, agent, user or session. A
 source that flaps sends at most one event of each transition within
 `LOOM_SOURCE_PROBE_INTERVAL_SECONDS` (300 by default); its next move after that sends.
 Each move is announced at most once: when its outbox row cannot be written, that event is

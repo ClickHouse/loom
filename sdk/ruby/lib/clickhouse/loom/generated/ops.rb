@@ -4878,7 +4878,7 @@ module ClickHouse
         end
 
         # `webhook.register` (admin, Idempotency-Key, experimental).
-        # Register a URL that is told when memory in the namespace changes, or when a source
+        # Register a URL that is told of the namespace's memory changes and source state changes.
         # Required: org, namespace, url, secret_ref.
         def register(body = nil, request_options: nil, **fields)
           call_op("webhook.register", body, fields, request_options)

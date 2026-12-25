@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from scripts.gates import mixed_version
@@ -1094,6 +1097,110 @@ def test_n_stores_a_document_bound_above_the_gate_once_n_1_stops(
     assert steps[:2] == [f"save {saves[0]}", "stop"]
     assert steps[-2:] == ["clear", "start"]
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+def test_the_receiver_keeps_the_path_and_body_of_each_post() -> None:
+    with mixed_version.receiver() as (url, took):
+        assert httpx.post(f"{url}/N", json={"type": "memory.written"}).status_code == 204
+    assert took == [("/N", {"type": "memory.written"})]
+
+
+_SOURCE_COLUMNS = "410_webhook_source_events.sql"
+_SOURCE_REFUSED: tuple[int, dict[str, object]] = (
+    503,
+    {"code": "OVERLOADED", "retry_after_s": 30, "reason": "rollout_incomplete"},
+)
+_SECRET_REF = "LOOM_WEBHOOK_SECRET_ORG__GATE"
+
+
+@pytest.mark.parametrize(
+    ("carried", "source", "posts", "failures"),
+    [
+        pytest.param((), _SOURCE_REFUSED, ("/N-1", "/N"), 0, id="refused-then-posted"),
+        pytest.param((), (200, {}), ("/N-1", "/N"), 2, id="stored-beside-n-1"),
+        pytest.param(
+            (), (503, {**_SOURCE_REFUSED[1], "reason": "busy"}), ("/N-1", "/N"), 1, id="busy"
+        ),
+        pytest.param((), _SOURCE_REFUSED, ("/N",), 1, id="one-webhook-posted"),
+        pytest.param((), _SOURCE_REFUSED, (), 1, id="nothing-posted"),
+        pytest.param((_SOURCE_COLUMNS,), _SOURCE_REFUSED, (), 0, id="base-carries-the-columns"),
+    ],
+)
+def test_n_registers_the_source_event_only_once_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    source: tuple[int, dict[str, object]],
+    posts: tuple[str, ...],
+    failures: int,
+) -> None:
+    """Fails when N stores a webhook naming `source.state_changed` beside a replica of a
+    base build without the outbox's source columns, when its refusal is not 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, or when N-1's delivery
+    worker, restarted alone with the webhooks' secret, posts a write N served to fewer
+    than both memory webhooks within SETTLE_S. N-1 restarts without its workers after.
+    Beside a base build that carries the columns, only the memory webhooks register."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    took: list[tuple[str, dict[str, object]]] = []
+    stored: list[str] = []
+    written: list[str] = []
+    steps: list[str] = []
+
+    @contextlib.contextmanager
+    def receiver() -> Iterator[tuple[str, list[tuple[str, dict[str, object]]]]]:
+        yield "http://gate", took
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (op, body["secret_ref"]) == ("webhook.register", _SECRET_REF)
+        steps.append(f"{build} {str(body['url']).removeprefix('http://gate')}")
+        status, detail = source if body["events"] == ["source.state_changed"] else (200, {})
+        if status == 200:
+            stored.append(str(body["url"]))
+        return status, detail
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        steps.append(f"{build} {op}")
+        if op == "memory.set":
+            written.append(str(body["memory_key"]))
+        return {"webhooks": [{"url": url} for url in stored]}
+
+    def restart() -> None:
+        steps.append(f"restart {base.workers}")
+        if base.workers == "auto":
+            assert base.extra_env == {_SECRET_REF: "gate-signing-secret"}
+            took.extend(
+                (path, {"type": "memory.written", "memory_key": written[0]}) for path in posts
+            )
+
+    base = SimpleNamespace(tree=tmp_path, workers="off", extra_env={}, restart=restart)
+    monkeypatch.setattr(mixed_version, "receiver", receiver)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base, "N": SimpleNamespace()}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.source_events_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == ["N-1 /N-1", "N /N"]
+        return
+    assert steps == [
+        "N /source",
+        "N webhook.list",
+        "N-1 /N-1",
+        "N /N",
+        "N memory.set",
+        "restart auto",
+        "restart off",
+    ]
+    assert (base.workers, base.extra_env) == ("off", {})
+    assert clock.t <= mixed_version.SETTLE_S + 2
 
 
 def test_each_build_promotes_a_fact_the_other_s_shared_copy_does_not_refuse(tmp_path) -> None:

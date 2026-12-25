@@ -54,6 +54,11 @@ Then it writes from each build and reads from the other, and checks:
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
   stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
   and `max_parts` (beside an N-1 with the table, at once);
+- a webhook registered for the memory events alone is stored by either build; while N-1
+  serves, N refuses one that names `source.state_changed` with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and stores nothing; N-1's delivery worker,
+  run alone, posts the memory event of a write N served, reading N's outbox row by its
+  own columns (both skipped where N-1 carries the outbox's source columns);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -236,6 +241,7 @@ import asyncio
 import contextlib
 import dataclasses
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -245,6 +251,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -260,6 +267,7 @@ if str(ROOT) not in sys.path:  # run as a file: this checkout's server, not an i
     sys.path.insert(0, str(ROOT))
 
 from server.core.sql_literal import sql_string  # noqa: E402
+from server.core.webhook_secrets import webhook_secret_org_prefix  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
 from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
@@ -437,6 +445,31 @@ def base_tree(rev: str, into: Path) -> Path:
     return into
 
 
+@contextlib.contextmanager
+def receiver() -> Iterator[tuple[str, list[tuple[str, dict[str, Any]]]]]:
+    """A webhook receiver on a free local port: its URL, and the path and JSON body of
+    each POST it took."""
+    took: list[tuple[str, dict[str, Any]]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            took.append((self.path, json.loads(body)))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_: Any) -> None:
+            """Quiet: the gate prints what it checks."""
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", took
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 class Server:
     """One Loom process of one build; `restart` keeps its port."""
 
@@ -447,6 +480,8 @@ class Server:
         self.log = logs / f"{name}.log"
         self.proc: subprocess.Popen[bytes] | None = None
         self.workers = "off"
+        # Variables one check adds for a restart, such as a webhook's signing secret.
+        self.extra_env: dict[str, str] = {}
 
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
@@ -470,6 +505,10 @@ class Server:
             LOOM_CONFLICT_THRESHOLD="0.5",
             LOOM_OTEL_ENABLED="false",
             LOOM_INSTANCE_LABEL=f"ci:mixed-version-{self.name}",
+            # The gate's own webhook receiver, on this host.
+            LOOM_MEMORY_WEBHOOK_ALLOW_HTTP="true",
+            LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS="127.0.0.1",
+            **self.extra_env,
         )
         if self.workers != "off":
             env["LOOM_DEPLOYMENT"] = "1"  # one shared lease, not one per instance label
@@ -763,6 +802,8 @@ class Scenario:
         self.sign_in_across()
         self.dashboard_loads_across()
         self.shared_history_across()
+        # Runs N-1's workers: last before every process runs them.
+        self.source_events_wait_for_the_fleet()
         self.one_leader()
         return self.failures
 
@@ -1636,6 +1677,73 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def source_events_wait_for_the_fleet(self) -> None:
+        """Webhooks on a mixed fleet. A registration of the memory events alone is stored
+        by either build: it reads no fleet. While N-1 serves, N refuses one that names
+        `source.state_changed` 503 `OVERLOADED` `rollout_incomplete` with a 30-second retry
+        and stores nothing: N-1's delivery worker would send a source event shaped as a
+        memory event, and its `webhook.list` could not read the type. N-1's delivery
+        worker, run alone, posts the memory event of a write N served to both webhooks,
+        reading N's outbox row, which carries the source columns, by its own columns. A
+        base build that carries those columns is no such replica."""
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        secret_ref = f"{webhook_secret_org_prefix(self.org)}GATE"
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        lacks_columns = not any(migrations.glob("*_webhook_source_events.sql"))
+        with receiver() as (url, took):
+
+            def register(build: str, path: str, events: list[str]) -> tuple[int, dict[str, Any]]:
+                body = {**scope, "url": url + path, "secret_ref": secret_ref, "events": events}
+                return self.answer(build, "webhook.register", body)
+
+            if lacks_columns:
+                status, detail = register("N", "/source", ["source.state_changed"])
+                self.check(
+                    (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+                    == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                    "N refuses a webhook naming source.state_changed with a 503 OVERLOADED "
+                    "rollout_incomplete and a 30-second retry while N-1 serves",
+                )
+                listed = self.call("N", "webhook.list", scope)["webhooks"]
+                self.check(
+                    all(w["url"] != url + "/source" for w in listed),
+                    "N stores no webhook it refused for the source event",
+                )
+            else:
+                print("  skip  the source event's fleet gate: N-1 has the outbox's source columns")
+            memory = ["memory.written"]
+            for build in self.builds:
+                self.check(
+                    register(build, f"/{build}", memory)[0] == 200,
+                    f"{build} registers a webhook for a memory event while the other serves",
+                )
+            if not lacks_columns:
+                return
+            key = f"webhooks/{uuid.uuid4().hex[:8]}"
+            self.call("N", "memory.set", {**self.ident, "memory_key": key, "value": "posted"})
+            base = self.builds["N-1"]
+            base.workers, base.extra_env = "auto", {secret_ref: "gate-signing-secret"}
+            base.restart()
+            try:
+                deadline = time.monotonic() + SETTLE_S
+
+                def posted() -> set[str]:
+                    return {
+                        path
+                        for path, body in took
+                        if (body.get("type"), body.get("memory_key")) == ("memory.written", key)
+                    }
+
+                while posted() != {"/N-1", "/N"} and time.monotonic() < deadline:
+                    time.sleep(2)
+                self.check(
+                    posted() == {"/N-1", "/N"},
+                    f"N-1's delivery worker posts a write N served to both webhooks ({posted()})",
+                )
+            finally:
+                base.workers, base.extra_env = "off", {}
+                base.restart()
 
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while

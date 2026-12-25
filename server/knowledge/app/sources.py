@@ -3693,14 +3693,7 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         if not edit(detail):
             return False
         with notices.recorded(fresh, detail):
-            await store.write_state(
-                fresh.org,
-                fresh.namespace,
-                fresh.name,
-                source_id=fresh.source_id,
-                state_value=state.get("state_value", ""),
-                detail=detail,
-            )
+            await _write_detail(fresh, state, detail)
     return True
 
 
@@ -3735,14 +3728,7 @@ async def request_full_turn(src: KnowledgeSource) -> None:
         detail.update(requested_at=_request_stamp(), full=True)
         if accepted:
             detail["accept_absent"] = detail["requested_at"]
-    await store.write_state(
-        src.org,
-        src.namespace,
-        src.name,
-        source_id=src.source_id,
-        state_value=state.get("state_value", ""),
-        detail=detail,
-    )
+    await _write_detail(src, state, detail)
 
 
 def _full_request_waiting(state: dict[str, str]) -> bool:
@@ -3768,6 +3754,14 @@ async def _update_state(
     stamp."""
     detail = domain.json_object(state.get("detail", ""))
     detail.update(changes)
+    await _write_detail(src, state, detail)
+
+
+async def _write_detail(
+    src: KnowledgeSource, state: dict[str, str], detail: dict[str, Any]
+) -> None:
+    """Write `detail`, decoded from the sync state `state` read under the lease and
+    changed, back over that state, keeping its stamp."""
     await store.write_state(
         src.org,
         src.namespace,

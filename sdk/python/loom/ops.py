@@ -40752,7 +40752,7 @@ class WebhookInfo(TypedDict, total=False):
 
 
 class WebhookRegisterInput(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes, or when a source"
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: Required[str]
     namespace: Required[str]
@@ -40774,7 +40774,7 @@ class WebhookRegisterInput(TypedDict, total=False):
 
 
 class WebhookRegisterBody(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes, or when a source"
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -327,12 +327,13 @@ _FRESH = {
     ("app.sources", "retire_owner_inactive"),
 }
 # Writers that write the state their caller read: each of their callers must read it.
-_HANDED = {("app.source_sync", "_write_mirrored_state"), ("app.sources", "_update_state")}
+_HANDED = {("app.source_sync", "_write_mirrored_state"), ("app.sources", "_write_detail")}
+# Helpers that hand the state their caller read on to a writer of `_HANDED`: each of their
+# callers must read it too.
+_HANDING = {("app.sources", "_update_state")}
 _READ_MODIFY_WRITE = {
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
-    ("app.sources", "request_full_turn"),
-    ("app.sources", "edit_sync_detail"),
     ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_record"),
     *_HANDED,
@@ -442,8 +443,9 @@ def test_every_read_a_write_starts_from_reads_the_maps() -> None:
     """Each read-modify-write, each caller of a writer handed its state, each helper they
     read through and each read that mines by the maps reads the state with its maps."""
     calls = _calls()
-    handed = {name for _, name in _HANDED}
+    handed = {name for _, name in _HANDED | _HANDING}
     callers = {where for where, found in calls.items() if _calls_named(found, handed)}
+    callers -= _HANDING
     for where in (_READ_MODIFY_WRITE - _HANDED) | callers | _MAPS_HELPERS | _MAPS_READERS:
         assert _reads_maps(calls[where]), where
 

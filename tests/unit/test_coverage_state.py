@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.app import source_revocation
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -153,6 +154,12 @@ def test_every_status_a_sync_turn_writes_is_placed() -> None:
                 written.add(node.args[0].value)
     assert {"credential_invalid", "rate_limited"} <= written  # the scan finds the turns
     assert written - KNOWN == set()
+
+
+def test_a_token_refused_as_revoked_for_a_day_is_failing() -> None:
+    """The revocation clock writes its status by name, which the scan above cannot read,
+    and only a new token ends it."""
+    assert source_revocation.STATUS in FAILING
 
 
 def test_a_paused_assignment_reads_paused_whatever_its_state() -> None:

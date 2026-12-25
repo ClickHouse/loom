@@ -43,7 +43,7 @@ The namespace's webhooks.
 
 ## `webhook.register`
 
-Register a URL that is told when memory in the namespace changes, or when a source shared with the namespace enters or leaves a failing state.
+Register a URL that is told of the namespace's memory changes and source state changes.
 
 `POST /v1/webhook.register` · MCP `loom_webhook_register` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 

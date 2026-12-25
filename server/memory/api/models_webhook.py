@@ -19,8 +19,9 @@ DeliveryStatus = Literal["pending", "delivered", "dead"]
 
 
 class WebhookRegisterInput(BaseModel):
-    """Register a URL that is told when memory in the namespace changes, or when a source
-    shared with the namespace enters or leaves a failing state."""
+    """Register a URL that is told of the namespace's memory changes and source state changes.
+    A source state change is a source shared with the namespace entering or leaving a
+    failing state."""
 
     org: str
     namespace: str
