@@ -19773,6 +19773,20 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` and `tests/unit/test_catalog_cards.py` check
      N's side; the mixed-version gate does not check this rule.
 
+821. **A stored `memory.ask` answer is keyed by what its search may read** (no migration;
+     no column changes). N hashes into each precedent's shape the label scope of each
+     namespace the ask's search reads (the addressed one, or the `all_mine` fan-out), read
+     alone as the search reads it: the namespaces read beside the addressed one while every
+     reader of each reads the same rows, else each scope whole. N stores no answer whose
+      window holds a row of a namespace the key does not read, or a labelled row those
+      scopes leave out. N-1 hashes no label scope, so no shape of N equals one of N-1's: N
+      matches no precedent N-1 stored, and N-1 none N stored. During the upgrade N-1 serves
+      its own precedents to its own readers without the label scope, so a deployment with
+      `memory_ask_precedents` on turns it off until every replica runs N. N-1's precedents
+      expire with the table's 30-day TTL. A rollback needs no step.
+      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
