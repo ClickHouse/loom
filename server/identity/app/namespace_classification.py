@@ -103,9 +103,9 @@ _closed: dict[str, frozenset[str]] = {}
 # org -> each code namespace's effective join rule, from the same read (`code_join_policy`).
 _code_join: dict[str, dict[str, str]] = {}
 # org -> one set per ClickHouse read of the org under way and per call that waits for
-# one: the names `note_restricted` noted meanwhile, which `_keep` adds to what the read
-# read and `_after_read` to what the call is served (`_noting`).
-_noted: dict[str, list[set[str]]] = {}
+# one, by the set's id: the names `note_restricted` noted meanwhile, which `_keep` adds to
+# what the read read and `_after_read` to what the call is served (`_noting`).
+_noted: dict[str, dict[int, set[str]]] = {}
 # What a ClickHouse read answers the calls that wait for it: the restricted names it kept
 # for each org it named.
 _Restricted = dict[str, frozenset[str]]
@@ -198,7 +198,7 @@ def note_restricted(org: str, namespace: str) -> None:
     out the TTL."""
     if pg.enabled():
         _head.heard(org, namespace)  # read again at its next use, before the notice lands
-    for names in _noted.get(org, ()):
+    for names in _noted.get(org, {}).values():
         names.add(namespace)  # a read under way may return the rows from before the write
     hit = _cache.get(org)
     if hit is None:
@@ -385,8 +385,8 @@ async def _after_read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> 
         started.add_done_callback(functools.partial(_read_ended, idle))
         _reading.update(dict.fromkeys(idle, started))
     reads = {org: _reading[org] for org in orgs}
-    # A name noted while the call waits joins its answer: the read of its org may have
-    # ended before the note, and a `reset` since leaves no snapshot for the name to join.
+    # A name noted while the call waits joins its answer: its org's read may have ended
+    # before the note, and `_answer` serves what that read kept.
     with _noting(orgs) as noted:
         while True:
             # Each org's stand-in is read once a pass, so that the wait and the answer
@@ -399,8 +399,10 @@ async def _after_read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> 
                 continue
             young, left = _young(reads.values())
             if not young:
+                served = {org: _answer(org, read, stale[org]) for org, read in reads.items()}
                 return {
-                    org: _answer(org, read, stale[org]) | noted[org] for org, read in reads.items()
+                    org: names | noted[org] if noted[org] else names
+                    for org, names in served.items()
                 }
             await asyncio.wait(young, timeout=left)
 
@@ -458,16 +460,16 @@ def _noting(orgs: Iterable[str]) -> Iterator[dict[str, set[str]]]:
     or waits for their reads."""
     noted: dict[str, set[str]] = {org: set() for org in orgs}
     for org, names in noted.items():
-        _noted.setdefault(org, []).append(names)
+        _noted.setdefault(org, {})[id(names)] = names
     try:
         yield noted
     finally:
         for org, names in noted.items():
-            others = [held for held in _noted.get(org, ()) if held is not names]
-            if others:
-                _noted[org] = others
-            else:
-                _noted.pop(org, None)
+            held = _noted.get(org)
+            if held is not None:
+                held.pop(id(names), None)
+                if not held:
+                    del _noted[org]
 
 
 def _stand_in(org: str) -> frozenset[str] | None:

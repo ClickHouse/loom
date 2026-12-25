@@ -574,6 +574,7 @@ async def test_a_cancelled_call_leaves_the_read_running_and_its_result_is_kept(
         with pytest.raises(asyncio.CancelledError):
             await starter
         assert slow.running == 1
+        assert len(nc._noted["clickhouse"]) == 1  # the read's collector: the call's is gone
         after = ({"vault"}, STAND_IN_WAIT_S - 1) if held else (fresh, 11.0)
         assert await _waited(nc.restricted_set("clickhouse"), clock) == after
         await asyncio.sleep(12)
@@ -777,20 +778,20 @@ async def test_a_call_waits_for_no_read_past_the_wait_bound_while_a_younger_one_
     slow: _Slow, clock: ManualClock
 ) -> None:
     """A read of 12 s of one org is 4 s under way when a call spans that org and one
-    whose read of 1 s it starts, a snapshot in hand for both. The call waits the 1 s the
-    first read has left of the bound, by when the read it started has answered, and is
-    served the first org's snapshot in hand and what the second read. Fails when the
-    call waits for every read under the bound together, which holds it until the first
-    read is 9 s old."""
+    whose read of 3 s it starts, a snapshot in hand for both. The call waits the 1 s the
+    first read has left of the bound, looks again, and waits for the read it started,
+    which is still under the bound: it is served the first org's snapshot in hand and
+    what the second read, after 3 s. Fails when the call waits for every read under the
+    bound together, which holds it until the first read is 9 s old."""
     slow.restricted = {"globex": {"g"}, "initech": {"i"}}
     await _lapsed(slow, clock, "globex", "initech")
     slow.restricted["globex"].add("g-2")  # stored after the snapshots in hand
-    slow.each = [12, 1]
+    slow.each = [12, 3]
     with idle_time(asyncio.get_running_loop(), clock):
         first = asyncio.create_task(_waited(nc.restricted_set("initech"), clock))
         await asyncio.sleep(4)
         served = await _waited(nc.restricted_sets(["globex", "initech"]), clock)
-        assert served == ({"globex": {"g", "g-2"}, "initech": {"i"}}, 1.0)
+        assert served == ({"globex": {"g", "g-2"}, "initech": {"i"}}, 3.0)
         assert await first == ({"i"}, STAND_IN_WAIT_S)
         await asyncio.sleep(12)  # the first read has ended
     assert slow.sent == [["initech"], ["globex"]]
