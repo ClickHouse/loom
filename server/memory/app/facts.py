@@ -152,7 +152,10 @@ async def handle_facts_list(input: FactsListInput) -> FactsListOutput:
     """The relations of a namespace. A relation is listed only while a live row's
     current value states it (`store.graph_support`), once the relink pass has gone past
     the namespace; inside the replication window after the namespace's last graph write
-    the read is sequential, as a walk."""
+    the read is sequential, as a walk. A request that reads none of the namespace's graph
+    (`graph_support.withheld`) is served no relation."""
+    if await _withheld(input.org, input.namespace):
+        return _dated(FactsListOutput(rows=[]), input)
     out = await _reads_own_graph_writes(
         "facts.list", input.org, input.namespace, lambda: _facts_list(input)
     )
@@ -790,7 +793,13 @@ async def handle_facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     """Return the entities that co-occur with `input.entity` via any
     relation, ranked by total co_occur (DESC). Read as `facts.list` is: a relation
     counts only while a live row's current value states it, and the read is sequential
-    inside the replication window after the namespace's last graph write."""
+    inside the replication window after the namespace's last graph write. A request that
+    reads none of the namespace's graph (`graph_support.withheld`) is served no neighbour."""
+    if await _withheld(input.org, input.namespace):
+        spellings = entity_spellings(input.entity)
+        return _dated(
+            FactsRelatedOutput(entity=spellings[0] if spellings else "", related=[]), input
+        )
     out = await _reads_own_graph_writes(
         "facts.related", input.org, input.namespace, lambda: _facts_related(input)
     )
@@ -998,6 +1007,13 @@ async def _needs_support(org: str, namespace: str) -> bool:
     return await graph_support.applies(org, namespace)
 
 
+async def _withheld(org: str, namespace: str) -> bool:
+    """Whether the request reads none of the namespace's graph (`graph_support.withheld`)."""
+    from server.memory.app import graph_support
+
+    return bool(await graph_support.withheld(org, [namespace]))
+
+
 async def _supported_rows(
     ch: Any, op: str, windowed: str, whole: str, params: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -1183,7 +1199,9 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
 
     A closure's relation is checked first, against the namespace's ontology snapshot: a
     relation unmarked or retired is refused at once, never served from the memo, and the
-    refusal neither waits for the graph projections nor reads the seed."""
+    refusal neither waits for the graph projections nor reads the seed. A request that reads
+    none of the namespace's graph (`graph_support.withheld`) walks no node and never reads
+    the memo."""
     follow: Closure | None = None
     rmap = relation_map.IDENTITY
     types: NodeTypes | None = None
@@ -1202,6 +1220,8 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
         rmap = snap.relation_map
     elif input.labeled or input.relations:
         rmap = await _relation_map_for_read(input.org, input.namespace, "facts.traverse")
+    if await _withheld(input.org, input.namespace):
+        return _dated(FactsTraverseOutput(seed=_spelled(input.seed_entity)[0], nodes=[]), input)
     return _dated(await _remembered_walk(input, follow=follow, rmap=rmap, types=types), input)
 
 
@@ -1764,7 +1784,24 @@ async def colour_by_community(
 
 
 async def handle_facts_path(input: FactsPathInput) -> FactsPathOutput:
+    """`_facts_path`; a request that reads none of the namespace's graph
+    (`graph_support.withheld`) finds no path."""
+    if await _withheld(input.org, input.namespace):
+        return _dated(_no_path(_spelled(input.entity_a)[0], _spelled(input.entity_b)[0]), input)
     return _dated(await _facts_path(input), input)
+
+
+def _spelled(raw: str) -> list[str]:
+    """The spellings a stored node can have for the asked name `raw` (`entity_spellings`),
+    or `raw` lower-cased when it has no canonical form."""
+    return entity_spellings(raw) or [raw.strip().lower()]
+
+
+def _no_path(a_text: str, b_text: str) -> FactsPathOutput:
+    """The answer of a path search between `a_text` and `b_text` that found none."""
+    return FactsPathOutput(
+        entity_a=a_text, entity_b=b_text, found=False, path=[], edges=[], hops=0, truncated=False
+    )
 
 
 async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
@@ -1802,8 +1839,7 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
 async def _path_between(input: FactsPathInput) -> FactsPathOutput:
     """`_facts_path` once the graph projections in flight landed: each end is its
     cluster in the namespace's identity, and a hidden end is no node."""
-    a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
-    b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
+    a_spellings, b_spellings = _spelled(input.entity_a), _spelled(input.entity_b)
     a_text, b_text = a_spellings[0], b_spellings[0]
     asked = [input.entity_a, input.entity_b]
     identity = await identity_app.resolve(
@@ -1813,16 +1849,7 @@ async def _path_between(input: FactsPathInput) -> FactsPathOutput:
     block = identity.block() or None
     a_names = list(identity.matching(input.entity_a)) or a_spellings
     b_names = list(identity.matching(input.entity_b)) or b_spellings
-    ends = FactsPathOutput(
-        entity_a=a_text,
-        entity_b=b_text,
-        found=False,
-        path=[],
-        edges=[],
-        hops=0,
-        truncated=False,
-        identity=block,
-    )
+    ends = _no_path(a_text, b_text).model_copy(update={"identity": block})
     if identity.hidden(a_text) or identity.hidden(b_text):
         return ends
     if identity.display(a_text) == identity.display(b_text):

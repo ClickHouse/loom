@@ -1364,15 +1364,15 @@ The source that waited longest is claimed first; a claim that names a source (`n
 `namespace`, the name read as `sync_now` reads it) is offered that source alone. `claim`
 answers `retry_after_s`, between 15 seconds and the sync interval, when nothing is due.
 
-| How the turn ended                                                        | `status`            | `reason` | Next turn                                                                                  |
-| ------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
-| `listing: complete`, no error                                             | `ok`                |          | After the interval                                                                         |
-| `listing: partial`, no error                                              | `importing`         |          | At once                                                                                    |
-| `reconnect_required`                                                      | `needs_reconnect`   |          | After the row changes or `sync_now`                                                        |
-| `tool_not_allowed`, `server_off`, `mapping_changed`                       | `blocked`           | the code | After the row changes or `sync_now`                                                        |
-| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal` | `failed`            | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
-| `access_revoked`                                                          | `revoked`           |          | Only after the source is assigned again                                                    |
-| `upstream_disabled`                                                       | `upstream_disabled` | the code | After the row changes or `sync_now`                                                        |
+| How the turn ended                                                         | `status`            | `reason` | Next turn                                                                                  |
+| -------------------------------------------------------------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `listing: complete`, no error                                              | `ok`                |          | After the interval                                                                         |
+| `listing: partial`, no error                                               | `importing`         |          | At once                                                                                    |
+| `reconnect_required`                                                       | `needs_reconnect`   |          | After the row changes or `sync_now`                                                        |
+| `tool_not_allowed`, `server_off`, `mapping_changed`, `api_version_changed` | `blocked`           | the code | After the row changes or `sync_now`                                                        |
+| `rate_limited`, `upstream_unavailable`, `timeout`, `protocol`, `internal`  | `failed`            | the code | After the interval doubled per failure, six hours at most; `sync_now` does not wait for it |
+| `access_revoked`                                                           | `revoked`           |          | Only after the source is assigned again                                                    |
+| `upstream_disabled`                                                        | `upstream_disabled` | the code | After the row changes or `sync_now`                                                        |
 
 A status that waits for a person is pinned to the row version it was decided on, so
 assigning the source again offers it once more. The documents a turn leaves out because
@@ -4475,12 +4475,13 @@ that revision, by leg 1 or by the daily walk, leaves it out again unread; a repl
 the revision, so the thread is read and written once a person replies, and a listing at
 another revision or of a stored copy drops the entry. So does a listing of a thread a
 legal hold covers that started before the retention cut-off, since the hold keeps the
-messages the cut would remove, unless the rule left the thread out with those messages,
-under a hold then too: that entry is stored as `{"revision": ..., "uncut": true}` and
-holds, after the hold ends as well, since the cut then leaves part of the same bots'
-messages. Without retention a hold changes nothing and the entry holds. An entry is kept
-while its thread starts at or above its channel's walk floor (`_walk_floor`), the lowest a
-listing reaches; the entries of a channel the turn did not resolve (a followed channel
+messages the cut would remove, unless the rule left the thread out while a hold kept
+those messages in its render: that entry is stored as `{"revision": ..., "uncut": true}`
+and holds while the hold covers the thread and after it ends, since the cut then keeps
+only some of the same bots' messages, which the rule leaves out as well. Without
+retention a hold changes nothing and the entry holds. An entry is kept while its thread
+starts at or above its channel's walk floor (`_walk_floor`), the lowest a listing
+reaches; the entries of a channel the turn did not resolve (a followed channel
 whose follow listing failed) are kept as they were. The map holds at most
 `knowledge_source_max_documents` entries, the threads that started first dropped first and
 counted in `bot_threads_forgotten`. The turn applies the rule only once every live process

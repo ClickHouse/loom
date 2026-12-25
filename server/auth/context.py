@@ -112,11 +112,7 @@ def principal_of(auth: AuthInfo | None) -> str:
         org=auth.org,
         subject=auth.subject,
         acting_party=_tagged(
-            creator=auth.creator,
-            impersonated_by=auth.impersonated_by,
-            agent_principal=auth.agent_principal,
-            act=auth.act,
-            delegation_id=auth.delegation_id,
+            creator=auth.creator, delegation_id=auth.delegation_id, **acting_parties(auth)
         ),
         audience=bound.audience.wire() if bound is not None else "",
         reach=auth.ns_roles or [(ns, "") for ns in auth.namespaces],
@@ -152,6 +148,26 @@ def _tagged(**claims: str | bool) -> str:
     claims never hashes alike; '' when none is set."""
     held = {name: value for name, value in claims.items() if value}
     return json.dumps(held, sort_keys=True, separators=(",", ":")) if held else ""
+
+
+def acting_parties(auth: AuthInfo | None) -> dict[str, str]:
+    """The parties a call runs through, by claim, each only when set: the caller acting for
+    the subject (`impersonated_by`: a trusted caller, or an end user's issuer), the bot a
+    delegation token acts as (`act`) and the agent an end user's token names
+    (`agent_principal`). Empty for a principal acting as itself, and with no token.
+
+    A stored answer's key holds each party under its claim (`idempotency.scoped_key`),
+    where a ledger row names one party for the call (`ledger.acting_party`). `creator` and
+    `delegation_id` are no party of a call: who made the token, and the consent it reads
+    under."""
+    if auth is None:
+        return {}
+    claims = {
+        "impersonated_by": auth.impersonated_by,
+        "act": auth.act,
+        "agent_principal": auth.agent_principal,
+    }
+    return {claim: party for claim, party in claims.items() if party}
 
 
 def org_quota_key(org: str) -> str:

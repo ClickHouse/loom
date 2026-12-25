@@ -15,8 +15,10 @@
 //
 // Select one bounded lookup for a qualifying indexed-code question: symbol,
 // callers or impact for a clear named target, otherwise search. Self-contained
-// and local-only tasks skip it. Render the actual evidence without a cross-turn
-// cache; later prompts may follow working-tree or index changes. Each unit of
+// and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
+// allows recent files to break ties and a verified inline read to retire
+// its exact location pointer. LOOM_PROMPT_CONNECTIVITY selects a graph
+// ranker for a structural search. Both are off by default. Each unit of
 // a search answer is held to the place test on its own (`places` in
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
@@ -172,6 +174,16 @@ async function indexedRepo(root, timeoutMs) {
   return ownIndexed(entry) ? entry : { indexed: false };
 }
 
+// Named targets already have their own routes. The server also requires
+// independent matches before it walks the graph.
+function structuralQuestion(query) {
+  return (
+    /\b(?:calls?|callers?|callees?|flow|chain|connects?|dependencies|depends|routes?|dispatch(?:es)?|impact|affected)\b/i.test(
+      query,
+    ) && !/\b[\w.-]+\.[a-z0-9]+(?::\d+)?\b/i.test(query)
+  );
+}
+
 function requestLookup(op, body, options) {
   if (op === "code.edit_context") return postBounded("code.edit_context", body, options);
   if (op === "code.symbol") return postBounded("code.symbol", body, options);
@@ -306,7 +318,21 @@ async function main() {
     return;
   }
 
+  const focus =
+    lookup.compact && process.env.LOOM_PROMPT_FOCUS === "on"
+      ? (await import("../lib/prompt-focus.mjs")).promptFocus(payload, view, root, repo, lookup, token, until)
+      : {};
+  if (focus.visible) {
+    scheduleExit(0);
+    return;
+  }
   const body = lookupBody(repo, lookup, { topK: TOP_K, token });
+  if (lookup.compact && lookup.op === "code.search") {
+    if (focus.paths?.length) body.focus_paths = focus.paths;
+    const method = process.env.LOOM_PROMPT_CONNECTIVITY;
+    if (["support", "pagerank", "weighted"].includes(method) && structuralQuestion(body.query))
+      body.connectivity = method;
+  }
   const left = until - Date.now();
   // The repository lookup used the bound up: the prompt goes on without pointers.
   if (!body || left <= 0) {
@@ -315,7 +341,7 @@ async function main() {
   }
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
-  if (pick) body.deadline_ms = pickDeadline(left);
+  if (pick || body.connectivity) body.deadline_ms = pickDeadline(left);
   const options = { token, serverUrl: resolveServerUrl(), timeoutMs: left };
   const res = await requestLookup(lookup.op, body, options);
   // A search answer sends its places to edit, and the test line reads the same ones.
@@ -323,7 +349,8 @@ async function main() {
     lookup.op === "code.search"
       ? pointerBlock(body, res, prompt, { topK: lookup.compact ? 1 : TOP_K, minConfidence: MIN_CONF })
       : null;
-  const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  let text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {
     scheduleExit(0);

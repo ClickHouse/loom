@@ -111,16 +111,14 @@ vector search once the worker's walk over every memory reaches them, one slice o
    version, and an import refuses a bundle of another: export with a build whose bundles
    the target's build reads, such as the same release.
 
-   A bundle carries no label, removal or cited run
-   ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a memory or a
-   document of the namespace that carries one refuses the export. A write whose label
-   holds an entry, a namespace or a person, is stored in the derived shadow of the
-   namespace it is written to (`<namespace>~derived`). A deletion of such a memory that
-   refuses its value again, as `memory.delete` does, and an erasure of it record their
-   refusals under the shadow. A namespace whose shadow holds a live memory or document,
-   or such a refusal, refuses the export before anything is written, and the refusal
-   names each such namespace. Deleting the shadow's memories with `memory.delete` does
-   not lift the refusal, since each such deletion records one under the shadow.
+   A write whose label holds an entry, a namespace or a person, is stored in the derived
+   shadow of the namespace it is written to (`<namespace>~derived`). The bundle carries
+   the shadow's memories with their labels, but not the deletion refusals recorded
+   there: a deletion of such a memory that refuses its value again, as `memory.delete`
+   does, and an erasure of it record their refusals under the shadow. A namespace whose
+   shadow holds such a refusal refuses the export before anything is written, and the
+   refusal names each such namespace. Deleting the shadow's memories with `memory.delete`
+   does not lift the refusal, since each such deletion records one under the shadow.
 
    A bundle carries no label settings either: a namespace to export whose settings
    differ from the defaults refuses the export before anything is written. So does such
@@ -194,6 +192,25 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 Imported memories do not retain capture provenance. Capture credentials are issued by
 the destination deployment and apply to new writes there.
+
+A memory keeps its label: the bundle carries the rows of each namespace's derived shadow
+with their label entries, each row's removals, and the incarnation of each namespace they
+name. An entry or removal that names a namespace the plan lands names that landing on the
+target, and one that names a namespace the plan does not land keeps its name, which no
+reader on the target holds. The plan refuses such a name while the target org has a
+namespace of it or the plan lands one: map that namespace, or skip the namespaces whose
+rows name it. A row labelled with a namespace erased on the source since the row was
+written is read by no one there and stays behind, counted as `memories_of_erased_labels`.
+A label that names a person names the `user:` subject the plan maps them to, in any case,
+and a bot's form of it keeps the bot only where the plan maps the bot; a row labelled for
+a person the plan drops, or maps to two users by the case of their name, stays behind,
+counted as `memories_of_dropped_users`. The plan refuses a bundle with labelled rows
+until every server of the target runs a build that stores them. A merge refuses a row
+that carries a label or removals, which `memory.bulk_set` would store without them: land
+the namespace as a created one. A document that carries removals stays behind, named in
+`left_behind` as `documents_with_removals`, and so does a document of a derived shadow,
+as `documents_labelled`
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)).
 
 ## From the dashboard, the API or the SDK
 
@@ -293,8 +310,10 @@ During a rolling upgrade, `instance.export`, `instance.import` and an upload's f
 part answer 503 until every replica serves the transfer tables
 ([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of a build without
 the derived shadow check of [step 3](#procedure) exports a namespace without its shadow
-and leaves behind a labelled write stored there: during an upgrade to a build with the
-check, export once every replica runs it
+and leaves behind a labelled write stored there, and one of a build that carries no label
+refuses a namespace whose shadow holds a live memory or document, or whose own memory or
+document carries a label, a removal or a cited run: during an upgrade, export once every
+replica runs the build that carries labels
 ([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
 `instance.bundle.get_part` write an audit row; the map file stays out of it.

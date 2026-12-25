@@ -1396,7 +1396,9 @@ async def _sets(
 
 def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: AuthInfo | None) -> str:
     """The digest a cursor is bound to: the request's filters, the namespaces read in
-    their order, and who asks, so a cursor another principal replays is refused."""
+    their order, and who asks with the audience it reads for (`principal_of`), so a cursor
+    another principal replays, or the same one under another audience or none, is
+    refused."""
     return filters_digest(
         {
             "org": input.org,
@@ -1413,9 +1415,17 @@ def _filters(input: KnowledgeCatalogInput, namespaces: Sequence[str], auth: Auth
 
 def _arguments(input: KnowledgeCatalogInput, cursor: str) -> dict[str, Any]:
     """The arguments of the call that reads on: the request's own, less the org the
-    caller's token names, at `cursor`."""
-    sent = input.model_dump(mode="json", exclude_defaults=True, exclude={"org", "cursor"})
-    return {**sent, "namespace": input.namespace, "cursor": cursor}
+    caller's token names, at `cursor`, and the `audience` the request named by its
+    argument, header or token (`reach.sent_argument`), which the cursor's digest binds."""
+    sent = input.model_dump(
+        mode="json", exclude_defaults=True, exclude={"org", "cursor", "audience"}
+    )
+    return {
+        **sent,
+        **reach.sent_argument(),
+        "namespace": input.namespace,
+        "cursor": cursor,
+    }
 
 
 def _without_entries(

@@ -580,6 +580,8 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
             "value": f"Alice {i}",
             "version": 1,
             "content_sha256": "",
+            "label_set_id": 0,
+            "reach_removed": [],
         }
         for i in range(6)
     ]

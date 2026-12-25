@@ -43,7 +43,7 @@ server/code/app/grep.py::_extra_related_source::timeout::1                      
 server/code/app/grep_bodies.py::definitions_for::timeout::1                            deadline  # cut at what the caller's deadline_ms left; definitions_partial says so
 server/code/app/grep_dependencies.py::add_dependencies::timeout::1                     deadline  # cut at what the caller's deadline_ms left; partial_reason names the lookup
 server/code/app/grep_dependencies.py::forwarded_dependency::timeout::1                 deadline  # cut at what the caller's deadline_ms left; partial_reason names the lookup
-server/code/app/grep_source.py::recover_page_context::timeout::1                       deadline  # cut at what the caller's deadline_ms left; the budget records the cut
+server/code/app/grep_source.py::_read_verified::timeout::1                             deadline  # cut at what the caller's deadline_ms left; the budget records the cut
 server/code/app/grep_source.py::recover_source_chunks::timeout::1                      deadline  # cut at what the caller's deadline_ms left; the summary and its warning stay
 server/code/app/index/audience_config.py::_apply_all::1                                logged_only_nonanswer  # one operator entry's grants in the refresher's application: counted as an error, the other entries applied, and this one applied again at the next registry read
 server/code/app/index/audience_config.py::apply_once::1                                logged_only_nonanswer  # the code-repos refresher's application of the operator entries' audience grants: counted as an error and applied again at the next registry read, while the reader narrows by the entry at once

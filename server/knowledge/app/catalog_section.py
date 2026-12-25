@@ -506,13 +506,20 @@ async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_S
 
 async def _label(org: str, hits: Sequence[CatalogSearchHit]) -> None:
     """Set each of `hits`' audience label, from one lookup over their namespaces: its
-    namespace's, or `item_access` for an operation, which its live source's card lists
-    only to the roles and subjects the operation admits, not to every reader of the
-    namespace."""
-    named = {h.namespace for h in hits if h.type != "operation"}
+    namespace's as the request reads it (`audience_labels`), but `item_access` for an
+    operation's under no audience that narrows the read. Read so, its live source's card
+    lists the operations the caller's role and subject admit, which another reader of the
+    namespace may not be admitted to, and the hit does not say which. Under an audience
+    that narrows the read, the card lists only an operation every reader of the namespace
+    may call (`LiveReach.audience_admits`), of a source that reads no person's account
+    (`cards._admitted`), so the namespace's label holds for it as for the card."""
+    narrowed = reach.narrowed()
+    named = {h.namespace for h in hits if narrowed or h.type != "operation"}
     labels = await audience_label.audience_labels(org, named) if named else {}
     for h in hits:
-        h.audience_label = ITEM_ACCESS if h.type == "operation" else labels[h.namespace]
+        h.audience_label = (
+            ITEM_ACCESS if h.type == "operation" and not narrowed else labels[h.namespace]
+        )
 
 
 def _note(shown: Sequence[_Shown]) -> None:
@@ -571,7 +578,10 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     parameters, for the audience the search named. None when the card does not list it,
     as for an operation the reader's role or subject is not admitted to, and under an
     audience that narrows the request for one its spec keeps to a role or a subject
-    (`LiveReach.audience_admits`)."""
+    (`LiveReach.audience_admits`), for every one of a source that reads a person's
+    account, and for every one in a namespace `LiveReach.admits` does not admit, such as
+    a bot's working namespace in its delegated or strict run that the audience does not
+    read (`cards._admitted`)."""
     ops = card.live.operations if card.live is not None else []
     op = next((o for o in ops if o.id == r.item_key), None)
     if op is None:

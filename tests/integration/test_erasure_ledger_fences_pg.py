@@ -2,9 +2,10 @@
 (`pg_ledger.unfinished_since`, `unfinished_reaching`, `open_namespace_erasures`): the rows
 each returns, the index `erasure_ledger_unfinished` each statement reads among an org's
 many completed rows, a running saga's row reopened after each abandonment and completed
-whatever the recovery pass copies, and the sweep keeping an unfinished row as long as
-ClickHouse's ledger does. Each test runs in a database of its own (`own_database`); needs
-only LOOM_PG_DSN."""
+whatever the recovery pass copies, a namespace erasure's plan kept whichever of the saga
+and the recovery pass writes its row first, and the sweep keeping an unfinished row as long
+as ClickHouse's ledger does. Each test runs in a database of its own (`own_database`);
+needs only LOOM_PG_DSN."""
 
 from __future__ import annotations
 
@@ -189,6 +190,7 @@ def _request(requested: datetime) -> dict[str, Any]:
         "urgency": "normal",
         "requested_at": requested,
         "mirror_marked": False,
+        "detail": "",
     }
 
 
@@ -273,6 +275,33 @@ async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
             "completed_at": completed_at,
         }
         assert dict(await admin.fetchrow(sql, ORG, row["id"])) == done
+
+
+async def test_a_row_copied_before_its_saga_recorded_it_keeps_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery pass copies a namespace erasure's plan with ClickHouse's row, a record
+    fills a row copied with none, and neither replaces a stored plan: a replay after a
+    ClickHouse restore runs `label_reached.erase` by the plan its saga registered."""
+    requested = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
+    plan = json.dumps({"label_reach": "org"})
+    copied, bare = _request(requested), _request(requested + timedelta(seconds=1))
+    sql = "SELECT detail FROM loom.erasure_ledger WHERE org = $1 AND id = $2"
+    ch = _ClickHouse()
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    async with _ledger(monkeypatch) as admin:
+        # ClickHouse's row is copied in before the saga records it.
+        ch.rows = [_ch_row({**copied, "detail": plan})]
+        await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
+        await pg_ledger.record({**copied, "detail": plan})
+        assert await admin.fetchval(sql, ORG, copied["id"]) == plan
+        # A row copied with none, as a build that copied no detail left it.
+        await admin.execute(_INSERT, ORG, bare["id"], "namespace", NS, requested, None, None)
+        await pg_ledger.record({**bare, "detail": plan})
+        assert await admin.fetchval(sql, ORG, bare["id"]) == plan
+        ch.rows = [_ch_row({**bare, "detail": json.dumps({"label_reach": {}})})]
+        await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
+        assert await admin.fetchval(sql, ORG, bare["id"]) == plan
 
 
 async def test_the_sweep_keeps_an_unfinished_row_while_clickhouse_keeps_it(
