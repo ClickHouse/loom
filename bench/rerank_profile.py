@@ -1,0 +1,400 @@
+"""Reranker latency profile: how long a rerank endpoint of the common shape takes to order
+a knowledge search's head, at fixed head sizes, as the rows of the measured CPU profile
+in `docs/operations/reranker.md`.
+
+The protocol: each query of `--queries` is searched once through `knowledge.search` in a
+namespace the token reads, unreranked (`rerank: "none"`, so a deployment default reranker
+does not run during the fetch) and before sections collapse (the reranker reads chunks),
+at the largest head. Each hit becomes the excerpt a search sends its reranker
+(`rerank_excerpt`): the title and section breadcrumb as its context, then its text, cut
+at `--excerpt-chars`; a hit is served without its document's description, so the excerpt
+leaves that out. Then, per head, every query with at least that many hits sends its first
+`head` excerpts straight to the endpoint in the common shape's body
+(`common_shape_body`), shortest first as the search sends them, after `--warm` calls that
+are not counted. A row is the head's p50 and p95 by nearest rank over the measured calls,
+the pairs a second (head × calls ÷ wall seconds), the timeout the page's rule gives
+(1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s` allows at that rate.
+
+    export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
+    PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \\
+        --queries queries.txt --label "small English cross-encoder" --params-m 22 \\
+        --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
+
+The endpoint's URL comes from the environment (`--url-env`), with no credential, query
+or fragment, which the search's settings refuse too; a token goes in `--token-env` and is
+sent as `Authorization: Bearer`, never printed. `--queries` is a BEIR `queries.jsonl`
+(each line's `text`) or one query per line, `#` lines skipped. The model, size,
+precision, cores and placement are recorded as given, never measured: run on the node
+Loom's servers run on, so the network hop counts, with the endpoint held to `--cores` by
+its container's CPU limit. A row needs at least 100 queries with that many hits, and one
+failed call fails the run: a failed call is not a latency. Calls are not cut at the
+search's timeout: a call past 60 s fails.
+
+The run writes nothing and calls no model provider: the fetch embeds each query on the
+server, and only the endpoint scores. It prints the instrument (with the 1-minute load
+before and after the measured calls, to check that a dedicated node was idle) and one
+JSON row per head; `--out` writes the same JSON, timings and counts only, never a query
+or an excerpt; `--markdown` prints the rows in the page's columns.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import platform
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import Any, Final, Literal, get_args
+
+import httpx
+
+from bench._http import post_json
+from bench.bench_namespaces import SyncPost
+from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
+from server.knowledge.domain.section_split import SEPARATOR
+from server.memory.app.rerank import common_shape_body
+from server.settings import Settings
+from server.settings.catalog import rerank_url_fault
+
+COLUMNS: Final = (
+    "Model",
+    "Parameters",
+    "Precision",
+    "Cores",
+    "Placement",
+    "Head",
+    "Concurrency",
+    "Queries",
+    "p50 ms",
+    "p95 ms",
+    "Pairs/s",
+    "Timeout s",
+)
+MIN_QUERIES: Final = 100  # fewer calls give no p95 worth a timeout
+DEFAULT_HEADS: Final = (20, 30, 40)
+HEAD_MIN: Final = 2  # one hit makes no call
+HEAD_MAX: Final = 100  # the bound of `knowledge_search_rerank_top`
+Placement = Literal["dedicated", "shared"]
+PLACEMENTS: Final[tuple[Placement, ...]] = get_args(Placement)
+URL_ENV: Final = "LOOM_RERANK_PROFILE_URL"
+TOKEN_ENV: Final = "LOOM_RERANK_PROFILE_TOKEN"
+# not a setting: a measured call is never cut short of its whole latency
+_ENDPOINT_TIMEOUT: Final = httpx.Timeout(connect=2.0, read=60.0, write=10.0, pool=10.0)
+_SEARCH = "/v1/knowledge.search"
+
+
+@dataclass(frozen=True, slots=True)
+class Instrument:
+    """What a profile measured: the model class and node as given, and the node the run
+    read them on."""
+
+    model: str  # a class description, never a product name
+    params_m: int
+    precision: str
+    cores: int
+    placement: Placement
+    concurrency: int
+    excerpt_chars: int
+    warm: int
+    machine: str
+    cpu_count: int
+    load_1m_start: float
+    load_1m_end: float
+
+
+@dataclass(frozen=True, slots=True)
+class HeadRow:
+    """One head's measurement."""
+
+    head: int
+    queries: int
+    skipped: int  # queries with fewer than `head` hits
+    p50_ms: int
+    p95_ms: int
+    pairs_per_s: int
+    timeout_s: float
+    budget_head: int  # the head `--budget-s` allows at `pairs_per_s`
+
+
+def nearest_rank(values: Sequence[float], q: float) -> float:
+    """The `q` quantile of `values` by nearest rank: no interpolation, never the maximum
+    of a handful of values. ValueError on no value."""
+    if not values:
+        raise ValueError("no values to rank")
+    rank = math.ceil(round(q * len(values), 9))
+    return sorted(values)[max(rank, 1) - 1]
+
+
+def timeout_for(p95_ms: int) -> float:
+    """The timeout the page's rule gives a p95, in seconds: 1.5 × p95, rounded up to
+    10 ms."""
+    return -(-3 * p95_ms // 20) / 100
+
+
+def read_queries(path: Path) -> list[str]:
+    """The queries of `path`: each line's `text` in a `.jsonl` file (a BEIR queries file),
+    else one query a line; blank lines and lines starting with `#` are skipped."""
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    if path.suffix == ".jsonl":
+        return [json.loads(line)["text"] for line in lines if line]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def excerpts(hits: Sequence[Mapping[str, Any]], chars: int) -> list[str]:
+    """What a search sends its reranker of each hit (`rerank_excerpt`), from what the hit
+    serves: its title and breadcrumb, then its text."""
+    return [
+        rerank_excerpt(
+            chunk_context(h.get("title", ""), "", SEPARATOR.join(h.get("section_path", []))),
+            h["content"],
+            chars,
+        )
+        for h in hits
+    ]
+
+
+def fetch_heads(
+    post: SyncPost, org: str, namespace: str, queries: Sequence[str], top_k: int, chars: int
+) -> list[list[str]]:
+    """Each query's fused hits as rerank excerpts, at most `top_k`: unreranked and before
+    sections collapse. SystemExit when a server ignored a field, so the fetch did not run as
+    sent."""
+    out = []
+    for query in queries:
+        answer = post(
+            _SEARCH,
+            {
+                "org": org,
+                "namespace": namespace,
+                "namespace_scope": "this",
+                "query": query,
+                "top_k": top_k,
+                "rerank": "none",
+                "collapse_sections": False,
+            },
+        )
+        if ignored := answer.get("ignored_args"):
+            raise SystemExit(f"knowledge.search ignored {ignored}: the fetch did not run as sent")
+        out.append(excerpts(answer["results"], chars))
+    return out
+
+
+async def _ok(client: httpx.AsyncClient, url: str, body: dict[str, Any]) -> bool:
+    """Whether the endpoint answered `body` with an order: a 200 holding a `results` list."""
+    try:
+        r = await client.post(url, json=body)
+        payload = r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return False
+    return isinstance(payload, dict) and isinstance(payload.get("results"), list)
+
+
+async def time_head(
+    client: httpx.AsyncClient,
+    url: str,
+    heads: Sequence[tuple[str, list[str]]],
+    head: int,
+    *,
+    concurrency: int,
+    warm: int,
+    budget_s: float,
+    clock: Callable[[], float] = time.monotonic,
+) -> HeadRow:
+    """One row: each of `heads` (a query and its excerpts, `head` of them) posted once,
+    `concurrency` at a time, after the first `warm` are posted one at a time and not
+    counted. SystemExit when a call failed."""
+    bodies = [common_shape_body(query, docs)[0] for query, docs in heads]
+    failed = 0
+    for body in bodies[:warm]:
+        failed += not await _ok(client, url, body)
+    latencies: list[float] = []
+    gate = asyncio.Semaphore(concurrency)
+
+    async def measured(body: dict[str, Any]) -> bool:
+        async with gate:
+            start = clock()
+            ok = await _ok(client, url, body)
+            latencies.append((clock() - start) * 1000)
+            return ok
+
+    t0 = clock()
+    failed += sum(not ok for ok in await asyncio.gather(*map(measured, bodies)))
+    wall = clock() - t0
+    if failed:
+        raise SystemExit(
+            f"{failed} of {len(bodies) + min(warm, len(bodies))} calls at head {head} failed: "
+            "a failed call is not a latency"
+        )
+    p95 = round(nearest_rank(latencies, 0.95))
+    pairs = round(head * len(bodies) / wall)
+    return HeadRow(
+        head=head,
+        queries=len(bodies),
+        skipped=0,
+        p50_ms=round(nearest_rank(latencies, 0.50)),
+        p95_ms=p95,
+        pairs_per_s=pairs,
+        timeout_s=timeout_for(p95),
+        budget_head=math.floor(budget_s * pairs),
+    )
+
+
+def markdown_row(inst: Instrument, row: HeadRow) -> str:
+    """`row` as a line of the page's measured CPU profile, its cells in `COLUMNS` order."""
+    cells = (
+        inst.model,
+        f"{inst.params_m}M",
+        inst.precision,
+        inst.cores,
+        inst.placement,
+        row.head,
+        inst.concurrency,
+        row.queries,
+        row.p50_ms,
+        row.p95_ms,
+        row.pairs_per_s,
+        f"{row.timeout_s:g}",
+    )
+    return "| " + " | ".join(map(str, cells)) + " |"
+
+
+def _heads(raw: str) -> list[int]:
+    try:
+        heads = sorted({int(h) for h in raw.split(",")})
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"{raw!r} is not a comma-separated list of heads"
+        ) from None
+    if not heads or not all(HEAD_MIN <= h <= HEAD_MAX for h in heads):
+        raise argparse.ArgumentTypeError(f"each head is {HEAD_MIN} to {HEAD_MAX}")
+    return heads
+
+
+def _endpoint(url_env: str, token_env: str) -> tuple[str, dict[str, str]]:
+    """The endpoint's URL and the header its token rides in; SystemExit naming the
+    variable, never the URL, when the URL is unset or carries a credential or a query."""
+    url = os.environ.get(url_env, "")
+    if not url:
+        raise SystemExit(f"set {url_env} to the endpoint URL")
+    if fault := rerank_url_fault(url):
+        raise SystemExit(f"{url_env} {fault}: a token goes in {token_env}")
+    token = os.environ.get(token_env, "")
+    return url, {"Authorization": f"Bearer {token}"} if token else {}
+
+
+async def _time_heads(
+    url: str,
+    headers: dict[str, str],
+    fetched: list[tuple[str, list[str]]],
+    args: argparse.Namespace,
+) -> list[HeadRow]:
+    """A row per head of `args.heads`, ascending, over the queries with that many hits."""
+    rows = []
+    async with httpx.AsyncClient(
+        headers=headers, timeout=_ENDPOINT_TIMEOUT, follow_redirects=False
+    ) as client:
+        for head in args.heads:
+            usable = [(q, ex[:head]) for q, ex in fetched if len(ex) >= head]
+            if len(usable) < args.min_queries:
+                raise SystemExit(
+                    f"head {head}: {len(usable)} queries have {head} hits; a row needs "
+                    f"{args.min_queries}"
+                )
+            print(f"head {head}: {len(usable)} queries", file=sys.stderr)
+            row = await time_head(
+                client,
+                url,
+                usable,
+                head,
+                concurrency=args.concurrency,
+                warm=args.warm,
+                budget_s=args.budget_s,
+            )
+            rows.append(replace(row, skipped=len(fetched) - len(usable)))
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    ap.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", "http://localhost:7777"))
+    ap.add_argument("--token", default=os.environ.get("LOOM_API_KEY", ""))
+    ap.add_argument("--org", required=True)
+    ap.add_argument(
+        "--namespace", required=True, help="a namespace the token reads; nothing is written"
+    )
+    ap.add_argument("--queries", type=Path, required=True, help="queries.jsonl or one a line")
+    ap.add_argument("--url-env", default=URL_ENV, help="the variable holding the endpoint URL")
+    ap.add_argument("--token-env", default=TOKEN_ENV, help="the variable holding its token")
+    ap.add_argument("--label", required=True, help="the model class, never a product name")
+    ap.add_argument("--params-m", type=int, required=True, help="parameters, in millions")
+    ap.add_argument("--precision", required=True, help="such as int8 or fp32")
+    ap.add_argument("--cores", type=int, required=True, help="the endpoint's CPU limit")
+    ap.add_argument("--placement", choices=PLACEMENTS, required=True)
+    ap.add_argument(
+        "--heads", type=_heads, default=list(DEFAULT_HEADS), help="comma-separated, each 2-100"
+    )
+    ap.add_argument(
+        "--excerpt-chars",
+        type=int,
+        default=Settings.model_fields["knowledge_search_rerank_excerpt_chars"].default,
+    )
+    ap.add_argument("--concurrency", type=int, default=1)
+    ap.add_argument("--warm", type=int, default=5, help="uncounted calls before each head")
+    ap.add_argument("--budget-s", type=float, default=1.0, help="the rerank's share of a search")
+    ap.add_argument("--min-queries", type=int, default=MIN_QUERIES)
+    ap.add_argument("--out", type=Path, help="write the instrument and rows as JSON")
+    ap.add_argument("--markdown", action="store_true", help="print the rows as table lines")
+    args = ap.parse_args(argv)
+    if args.min_queries < MIN_QUERIES:
+        ap.error(f"--min-queries is at least {MIN_QUERIES}")
+    if args.concurrency < 1:
+        ap.error("--concurrency is at least 1")
+    url, endpoint_headers = _endpoint(args.url_env, args.token_env)
+    queries = read_queries(args.queries)
+    if len(queries) < args.min_queries:
+        raise SystemExit(f"{len(queries)} queries: a row needs at least {args.min_queries}")
+
+    base = args.base_url.rstrip("/")
+    loom_headers = {"Authorization": f"Bearer {args.token}"} if args.token else {}
+    with httpx.Client(headers=loom_headers) as client:
+
+        def post(path: str, body: dict[str, Any]) -> Any:
+            return post_json(client, f"{base}{path}", body, attempts=3, timeout_s=120.0)
+
+        found = fetch_heads(
+            post, args.org, args.namespace, queries, max(args.heads), args.excerpt_chars
+        )
+    fetched = list(zip(queries, found, strict=True))
+    load_start = os.getloadavg()[0]
+    rows = asyncio.run(_time_heads(url, endpoint_headers, fetched, args))
+    inst = Instrument(
+        model=args.label,
+        params_m=args.params_m,
+        precision=args.precision,
+        cores=args.cores,
+        placement=args.placement,
+        concurrency=args.concurrency,
+        excerpt_chars=args.excerpt_chars,
+        warm=args.warm,
+        machine=platform.machine(),
+        cpu_count=os.cpu_count() or 0,
+        load_1m_start=round(load_start, 2),
+        load_1m_end=round(os.getloadavg()[0], 2),
+    )
+    report = {"instrument": asdict(inst), "rows": [asdict(r) for r in rows]}
+    if args.out:
+        args.out.write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+    if args.markdown:
+        print("\n".join(markdown_row(inst, r) for r in rows))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,21 @@
+{
+  "op": "knowledge.vector_search_status",
+  "request": {"org": "acme", "namespace": "docs"},
+  "answer": {
+    "classes": [
+      {
+        "vector_class": "documents",
+        "default": "hnsw",
+        "exact_tables": [],
+        "embedding_model": "acme-embed",
+        "embedding_dim": 1024,
+        "vector_copy": null,
+        "scopes": [
+          {"scope": "", "label": "", "configured": "hnsw", "serving": "hnsw", "phase": "ready", "source": "default", "reason": "", "detail": "", "progress": null, "recall": 0.97, "clusters": null, "rows": 5000000, "indexed_rows": 5000000, "memory_bytes": 21474836480, "memory_counted_by": "observed", "parts": 12, "warnings": []}
+        ]
+      }
+    ],
+    "can_change_defaults": false,
+    "org_budget": {"memory_share": 0.38, "parts_share": null}
+  }
+}

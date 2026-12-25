@@ -1,0 +1,11 @@
+{
+  "op": "collection.budget_set",
+  "request": {"org": "acme", "namespace": "docs", "daily_cost_cap_usd": 400.0},
+  "answer": {
+    "namespace": "docs",
+    "changed": true,
+    "daily_cost_cap_usd": 400.0,
+    "daily_user_cost_cap_usd": 0.0,
+    "budget_alert_inbox": ""
+  }
+}

@@ -338,7 +338,8 @@ stops it and serves the fused order before its cut. No other section is reranked
 `knowledge` leg names the reranker in `rerank`: `state: "applied"`, or `"skipped"` with its `reason` and
 `words`, the sentence the CLI's `ranked by:` line and the dashboard print as sent. Each hit says what
 ordered it in `ranked_by`. The MCP listing leaves the field out. A server a release behind names it in
-`ignored_args` and applies the deployment's default.
+`ignored_args` and applies the deployment's default. To size a self-hosted reranker's head and timeout, see
+[reranker operations](../operations/reranker.md).
 
 ### Reading the memory section
 

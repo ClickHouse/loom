@@ -13,6 +13,7 @@ from server.core import cut_deadline
 from server.core.read_envelope import RerankLeg
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput, _SearchHit
 from server.knowledge.app import knowledge_search as ks
+from server.knowledge.domain.chunking import rerank_excerpt
 from server.memory.app import rerank as rerank_mod
 from server.observability import degradations
 from server.settings import settings
@@ -105,6 +106,8 @@ async def test_the_head_takes_the_rerankers_order_and_shows_each_chunks_context(
     # the context takes at most half the excerpt, then the chunk's own text follows
     assert excerpts == ["Lantern handboo\n\ntext of a.md", "text of b.md"]
     assert seen["endpoint"] == "builtin:openai" and seen["query"] == "refunds"
+    # the excerpt the reranker latency profile builds is the one the search sends
+    assert excerpts == [rerank_excerpt(h._context, h.content, 30) for h in hits[:2]]
 
 
 @pytest.mark.asyncio

@@ -7809,7 +7809,8 @@ not used and is reported as the health finding `rerank_endpoint_unmatched`.
 calls, skips by reason and call time ([monitoring](../operations/monitoring.md)). A call
 that a `search.query` section's cut stopped, or that its section had no time left to
 make, counts neither a call nor a skip, and `degraded` names it:
-`rerank: input_order_kept (section cut)`.
+`rerank: input_order_kept (section cut)`. To size a self-hosted reranker's head and
+timeout, see [reranker operations](../operations/reranker.md).
 
 **Fan-out and private-first.** Under `all_mine` the namespaces are the caller's
 namespaces of the kinds in `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` (default

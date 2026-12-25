@@ -1,0 +1,12 @@
+{
+  "size": "full",
+  "rows": {
+    "rate": {"verdict": "pass", "reason": ""},
+    "refusals": {"verdict": "pass", "reason": "no request was refused with a 429", "by_tier": {}},
+    "answers": {"verdict": "pass", "reason": ""},
+    "core": {"verdict": "pass", "reason": ""},
+    "links": {"verdict": "pass", "reason": ""},
+    "facets": {"verdict": "pass", "reason": ""}
+  },
+  "verdict": {"verdict": "pass", "reasons": []}
+}

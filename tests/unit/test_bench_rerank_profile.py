@@ -1,0 +1,273 @@
+"""bench/rerank_profile.py: the percentiles and the timeout rule, the excerpts it sends,
+the timing of one head against a scripted endpoint, and what a run refuses, sends and
+records, with no server, endpoint or network.
+
+A defect these fail on: an interpolated or maximum p95, a timeout rounded down, warm-up
+calls counted, a body built apart from the search's (unsorted, or a `top_n` other than
+the head), a failed call timed as a latency, a fetch a deployment default reranker or a
+section collapse changes, a run on too few queries, an endpoint URL that carries a
+credential, a token or URL printed, a report that holds query or excerpt text, and a
+table line the page's docs test cannot read."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from bench import rerank_profile as rp
+from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
+from server.memory.app.rerank import common_shape_body
+from tests.unit._docs_tables import table
+from tests.unit.clock_fake import ManualClock
+
+LOOM = "http://loom.example.com"
+ENDPOINT = "http://reranker.example.com/rerank"
+TOKEN = "profile-bearer-secret"
+QUERY = "how long do refunds take"
+# The clients a run builds, which a test hands its scripted server to.
+_CLIENTS = {"Client": httpx.Client, "AsyncClient": httpx.AsyncClient}
+CONTENT = "Acme refunds settle within fourteen days of the request. " * 60
+
+
+def _hits(n: int) -> list[dict[str, Any]]:
+    """`n` hits, each shorter than the one before."""
+    return [
+        {
+            "title": "Acme handbook",
+            "section_path": ["Billing", "Refunds"],
+            "content": f"{i} {CONTENT[: 2400 - 40 * i]}",
+        }
+        for i in range(n)
+    ]
+
+
+def test_nearest_rank_takes_the_rank_without_interpolating() -> None:
+    values = [float(v) for v in range(100, 0, -1)]
+    assert rp.nearest_rank(values, 0.50) == 50
+    assert rp.nearest_rank(values, 0.95) == 95
+    with pytest.raises(ValueError):
+        rp.nearest_rank([], 0.95)
+
+
+def test_the_timeout_is_one_and_a_half_p95_rounded_up_to_ten_ms() -> None:
+    assert rp.timeout_for(336) == 0.51
+    assert rp.timeout_for(100) == 0.15
+    assert rp.timeout_for(101) == 0.16
+
+
+def test_a_hit_becomes_the_excerpt_the_search_sends() -> None:
+    [hit] = _hits(1)
+    context = chunk_context("Acme handbook", "", "Billing > Refunds")
+    assert rp.excerpts([hit], 800) == [rerank_excerpt(context, hit["content"], 800)]
+    assert len(rp.excerpts([hit], 800)[0]) == 800
+
+
+def test_queries_are_read_from_lines_or_a_beir_file(tmp_path: Path) -> None:
+    plain = tmp_path / "queries.txt"
+    plain.write_text("# a comment\nrefund time\n\nregion list\n")
+    assert rp.read_queries(plain) == ["refund time", "region list"]
+    beir = tmp_path / "queries.jsonl"
+    beir.write_text('{"_id": "q1", "text": "refund time"}\n\n{"_id": "q2", "text": "regions"}\n')
+    assert rp.read_queries(beir) == ["refund time", "regions"]
+
+
+def _endpoint(clock: ManualClock, seen: list[dict[str, Any]], reply: Callable[[int], Any]):
+    """An endpoint that answers each call `reply(call number)` after 200 ms of `clock`."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        clock.advance(0.2)
+        return httpx.Response(200, json=reply(len(seen)))
+
+    return httpx.MockTransport(handle)
+
+
+def _time(transport: httpx.MockTransport, clock: ManualClock, head: int, warm: int) -> rp.HeadRow:
+    heads = [(f"{QUERY} {i}", rp.excerpts(_hits(head), 4000)) for i in range(100)]
+
+    async def go() -> rp.HeadRow:
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await rp.time_head(
+                client, ENDPOINT, heads, head, concurrency=1, warm=warm, budget_s=1.0, clock=clock
+            )
+
+    return asyncio.run(go())
+
+
+def test_a_head_is_timed_over_its_calls_after_the_warm_up() -> None:
+    clock, seen = ManualClock(), []
+    row = _time(_endpoint(clock, seen, lambda _: {"results": []}), clock, head=30, warm=2)
+    assert len(seen) == 102  # the two warm-up calls, then each query once
+    assert (row.queries, row.p50_ms, row.p95_ms) == (100, 200, 200)
+    assert row.pairs_per_s == round(30 * 100 / 20.0)
+    assert (row.timeout_s, row.budget_head) == (0.3, row.pairs_per_s)
+    # the body the search sends: the documents, given longest first, go shortest first
+    sent = rp.excerpts(_hits(30), 4000)
+    for body in seen:
+        assert body == common_shape_body(body["query"], sent)[0]
+        assert body["top_n"] == 30 and body["documents"] == sent[::-1]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda n: httpx.Response(500) if n == 40 else httpx.Response(200, json={"results": []}),
+        lambda n: httpx.Response(200, json={"ranked": []} if n == 40 else {"results": []}),
+    ],
+    ids=["a 500", "no results list"],
+)
+def test_one_failed_call_fails_the_head_with_the_count(answer: Callable[[int], Any]) -> None:
+    clock, seen = ManualClock(), []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        clock.advance(0.2)
+        return answer(len(seen))
+
+    with pytest.raises(SystemExit, match="1 of 102 calls at head 30 failed"):
+        _time(httpx.MockTransport(handle), clock, head=30, warm=2)
+
+
+class _Wires:
+    """Loom's search and the endpoint, each answering from what the test set, and the
+    calls each received with their headers."""
+
+    def __init__(self, hits: int = 45, search: dict[str, Any] | None = None) -> None:
+        self.hits, self.search = hits, search or {}
+        self.searches: list[dict[str, Any]] = []
+        self.ranked: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if str(request.url).startswith(LOOM):
+            assert request.url.path == "/v1/knowledge.search"
+            self.searches.append(json.loads(request.content))
+            return httpx.Response(200, json={"results": _hits(self.hits), **self.search})
+        assert str(request.url) == ENDPOINT
+        self.ranked.append(request)
+        return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}]})
+
+
+def _run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    wires: _Wires,
+    *extra: str,
+    queries: int = 100,
+    url: str | None = ENDPOINT,
+) -> int:
+    for name, real in _CLIENTS.items():
+
+        def wired(*a: Any, _real: Any = real, **kw: Any) -> Any:
+            return _real(*a, transport=httpx.MockTransport(wires), **kw)
+
+        monkeypatch.setattr(rp.httpx, name, wired)
+    monkeypatch.delenv(rp.URL_ENV, raising=False)
+    if url is not None:
+        monkeypatch.setenv(rp.URL_ENV, url)
+    monkeypatch.setenv(rp.TOKEN_ENV, TOKEN)
+    path = tmp_path / "queries.txt"
+    path.write_text("".join(f"{QUERY} {i}\n" for i in range(queries)))
+    argv = ["--base-url", LOOM, "--org", "acme", "--namespace", "docs", "--queries", str(path)]
+    argv += ["--label", "small English cross-encoder", "--params-m", "22", "--precision", "int8"]
+    argv += ["--cores", "16", "--placement", "dedicated", "--heads", "20,30,40", *extra]
+    return rp.main(argv)
+
+
+def test_a_run_fetches_unreranked_heads_and_records_timings_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wires, out = _Wires(), tmp_path / "profile.json"
+    assert _run(monkeypatch, tmp_path, wires, "--out", str(out), "--markdown") == 0
+    assert len(wires.searches) == 100
+    for body in wires.searches:
+        assert (body["rerank"], body["collapse_sections"], body["top_k"]) == ("none", False, 40)
+        assert (body["org"], body["namespace"], body["namespace_scope"]) == ("acme", "docs", "this")
+    # each head: five warm-up calls, then each query once
+    assert [len(json.loads(r.content)["documents"]) for r in wires.ranked[::105]] == [20, 30, 40]
+    assert {r.headers["authorization"] for r in wires.ranked} == {f"Bearer {TOKEN}"}
+    report = out.read_text()
+    assert QUERY not in report and "Acme" not in report and "refunds" not in report
+    assert [row["head"] for row in json.loads(report)["rows"]] == [20, 30, 40]
+    printed = capsys.readouterr()
+    assert TOKEN not in printed.out + printed.err and ENDPOINT not in printed.out + printed.err
+    lines = [line for line in printed.out.splitlines() if line.startswith("|")]
+    assert len(lines) == 3 and all(len(line.split(" | ")) == len(rp.COLUMNS) for line in lines)
+
+
+def test_a_table_line_is_a_row_of_the_pages_table(tmp_path: Path) -> None:
+    inst = rp.Instrument(
+        model="small English cross-encoder",
+        params_m=22,
+        precision="int8",
+        cores=16,
+        placement="dedicated",
+        concurrency=1,
+        excerpt_chars=800,
+        warm=5,
+        machine="aarch64",
+        cpu_count=32,
+        load_1m_start=0.1,
+        load_1m_end=1.2,
+    )
+    row = rp.HeadRow(30, 120, 0, 150, 336, 190, 0.51, 190)
+    page = tmp_path / "page.md"
+    header = "| " + " | ".join(rp.COLUMNS) + " |\n|" + " --- |" * len(rp.COLUMNS) + "\n"
+    page.write_text("# Page\n\n## Table\n\n" + header + rp.markdown_row(inst, row) + "\n")
+    [parsed] = table(page, "## Table", list(rp.COLUMNS))
+    assert parsed == {
+        "Model": "small English cross-encoder",
+        "Parameters": "22M",
+        "Precision": "int8",
+        "Cores": "16",
+        "Placement": "dedicated",
+        "Head": "30",
+        "Concurrency": "1",
+        "Queries": "120",
+        "p50 ms": "150",
+        "p95 ms": "336",
+        "Pairs/s": "190",
+        "Timeout s": "0.51",
+    }
+
+
+@pytest.mark.parametrize(
+    ("url", "says"),
+    [
+        (None, f"set {rp.URL_ENV}"),
+        ("http://user:pw@reranker.example.com/rerank", "carries a credential or a query"),
+        ("http://reranker.example.com/rerank?key=pw", "carries a credential or a query"),
+    ],
+    ids=["unset", "userinfo", "query"],
+)
+def test_an_endpoint_url_is_required_and_carries_no_credential(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    url: str | None,
+    says: str,
+) -> None:
+    wires = _Wires()
+    with pytest.raises(SystemExit) as stop:
+        _run(monkeypatch, tmp_path, wires, url=url)
+    printed = capsys.readouterr()
+    assert says in str(stop.value) and "pw" not in str(stop.value) + printed.out + printed.err
+    assert wires.searches == [] and wires.ranked == []
+
+
+def test_too_few_queries_or_hits_and_an_ignored_field_refuse_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(SystemExit, match="99 queries: a row needs at least 100"):
+        _run(monkeypatch, tmp_path, _Wires(), queries=99)
+    with pytest.raises(SystemExit, match="head 40: 0 queries have 40 hits"):
+        _run(monkeypatch, tmp_path, _Wires(hits=39))
+    with pytest.raises(SystemExit, match="ignored .*collapse_sections"):
+        _run(monkeypatch, tmp_path, _Wires(search={"ignored_args": ["collapse_sections"]}))
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, tmp_path, _Wires(), "--min-queries", "99")

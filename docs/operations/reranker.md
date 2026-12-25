@@ -1,0 +1,150 @@
+# Reranker operations
+
+Size and configure a reranker for knowledge search: which model fits a CPU node, how many
+hits it reads, and how long a search waits for it. Needs an endpoint in
+`LOOM_RERANK_ENDPOINTS_JSON`.
+
+## How a search reranks
+
+A `knowledge.search` call, and each knowledge section of a `search.query`, sends its fused
+head to the reranker: the first `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` hits, in one batch
+sorted by length, each cut to `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` characters of
+its context and text ([knowledge search](../features/knowledge.md#searching),
+[unified search](../features/unified-search.md#reranking-the-knowledge-section)). Hits the
+query's literal identifier matched lead the page and are not sent, and fewer than two hits
+make no call. Only hits the caller may read are sent. Past the timeout or on an error the search
+serves the fused order, and the knowledge leg's coverage says `rerank: skipped` with its
+reason. Loom runs no model behind an endpoint: you serve one in the common shape, which
+takes `{"query", "documents", "top_n"}` and answers
+`{"results": [{"index", "relevance_score"}]}`.
+
+## CPU profile
+
+### Measured CPU profile
+
+| Model                                             | Parameters | Precision | Cores | Placement | Head | Concurrency | Queries | p50 ms | p95 ms | Pairs/s | Timeout s |
+| ------------------------------------------------- | ---------- | --------- | ----- | --------- | ---- | ----------- | ------- | ------ | ------ | ------- | --------- |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 16    | dedicated | 20   | 1           |         |        |        |         |           |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 16    | dedicated | 30   | 1           |         |        |        |         |           |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 16    | dedicated | 40   | 1           |         |        |        |         |           |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 8     | dedicated | 30   | 1           |         |        |        |         |           |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 4     | dedicated | 30   | 1           |         |        |        |         |           |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 16    | shared    | 30   | 1           |         |        |        |         |           |
+| small English cross-encoder (default CPU profile) | 22M        | int8      | 16    | dedicated | 30   | 4           |         |        |        |         |           |
+| multilingual cross-encoder                        | 280M       | int8      | 16    | dedicated | 30   | 1           |         |        |        |         |           |
+| multilingual cross-encoder                        | 280M       | int8      | 8     | dedicated | 30   | 1           |         |        |        |         |           |
+| large multilingual cross-encoder                  | 570M       | int8      | 16    | dedicated | 30   | 1           |         |        |        |         |           |
+
+Cores is the endpoint's CPU limit. Placement `dedicated` means the node ran nothing else;
+`shared` means it ran beside ClickHouse under search load. Concurrency is the calls in
+flight at once. Pairs/s is the head times the calls, over the wall seconds of the measured
+calls. Timeout s is 1.5 × p95, rounded up to 10 ms.
+
+Each row is one run of `bench/rerank_profile.py` from a Loom server node: the endpoint held
+to the row's cores by its container's CPU limit, the excerpts real chunks cut at
+`LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` (800) as the search cuts them, at least 100
+queries after warm-up, and p95 by nearest rank. Compare the `shared` row with the
+`dedicated` row of the same model, head and cores: contention beside ClickHouse is the
+realistic case, so size from a shared row when the endpoint shares its node.
+
+### Head rule
+
+Choose the head from the budget a search gives the rerank: head ≤ budget × pairs per
+second, from the row of your model and cores at concurrency 1. A head also stays at or
+below the index bound: head ≤ 41 keeps the vector leg on its index read, because the legs
+fetch three rows for each head row and the index read asks for eight candidates for each,
+at most 1,000. Past it the leg scans (`page_size` in
+[document vector search](../features/document-vector-search.md#read-the-status)), and the
+server logs the head once. `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` is 30. The harness prints
+the head its `--budget-s` (1 s by default) allows at each row's rate as `budget_head`.
+
+### Timeout rule
+
+Set each endpoint's `timeout_s` in `LOOM_RERANK_ENDPOINT_OPTIONS_JSON` to 1.5 × p95
+measured at the configured head and model, at the concurrency your searches reach. An
+endpoint with no `timeout_s` waits `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s), as the
+builtin rerankers do, so a remote endpoint keeps reranking. The timeout fires on Loom's
+side: the endpoint keeps computing the batch it started, so size its workers for the
+search rate and give it a request deadline of its own. A timeout longer than what a
+`search.query` section has left never fires, because the section stops the call before
+its cut and serves the fused order.
+
+### Larger models
+
+The multilingual rows show where a CPU node stops. When a class's Timeout s at head 30 is
+longer than your searches can give the rerank, lower its head by the head rule, or serve
+the model on a GPU or on a remote endpoint of the common shape.
+
+## Configure an endpoint
+
+Two live settings add an endpoint with no restart: the URL map with one entry, then its
+options, with `timeout_s` from the Timeout s of your model's row:
+
+```bash
+loom settings set rerank_endpoints_json '{"cpu-small": "http://reranker:8080/rerank"}'
+loom settings set rerank_endpoint_options_json '{"cpu-small": {"shape": "common"}}'
+```
+
+The URL carries no credential, query or fragment, which Loom refuses. An endpoint that
+checks a token gets it from `LOOM_RERANK_ENDPOINT_TOKENS_JSON`, keyed by the endpoint's
+URL (`{"http://reranker:8080/rerank": "<token>"}`), set in the environment with a restart
+and sent as a bearer token. A plain-HTTP endpoint off loopback, or one without a token,
+receives a restricted namespace's hits only once `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED`
+lists its host with a reason; otherwise the call is refused before it is sent and the
+search keeps the fused order. The host also passes the outbound host check
+(`LOOM_OUTBOUND_HOSTS_MODE`). A search then names the entry in `rerank`
+(`loom call search.query rerank=cpu-small ...`).
+
+## Measure your node
+
+Run the harness from the node Loom's servers run on, so the network hop counts:
+
+```bash
+export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
+PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \
+  --queries queries.txt --label "small English cross-encoder" --params-m 22 \
+  --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
+```
+
+The run calls no model provider and writes nothing. It prints one table row per head in
+this page's columns, and refuses fewer than 100 queries or any failed call. Its JSON
+records the node's 1-minute load before and after the measured calls: on a `dedicated`
+row it stays near the endpoint's own cores.
+
+## Change the default reranker
+
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT` stays empty until a paired run shows the reranked
+arm non-inferior to the fused arm on nDCG@10: the 95% paired bootstrap lower bound above
+−3 points in every query class, each class at least 300 queries, judged by
+`bench/retrieval_gate.py` (`pass`, `fail`, `unresolved` or `withheld`). Run it on your own
+labelled questions and on a public set, ingested once
+([document search](../benchmarks/running.md#document-search)):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --namespace beir-scifact --phase search --param rerank=none --out /tmp/fused.json
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact \
+  --namespace beir-scifact --phase search --param rerank=cpu-small --out /tmp/reranked.json
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py /tmp/fused.json /tmp/reranked.json \
+  --arm-field rerank
+```
+
+Any labelled set can be gated: a report in the shape `bench/beir_knowledge.py --out`
+writes holds `instrument`, `params`, and `queries` rows with `id`, `kind`, `cluster` and
+`metrics`. The gate exits 0 only when every class passes
+([the verdict](../benchmarks/methodology.md#the-verdict)).
+
+## Skips and incidents
+
+The reasons a skipped rerank names in coverage are listed under
+[knowledge search](../features/knowledge.md#searching). An endpoint whose timed-out or
+failed calls pass `LOOM_KNOWLEDGE_SEARCH_RERANK_SKIP_INCIDENT_SHARE` over 15 minutes raises
+[LoomRerankSkipping](alerts.md#loomrerankskipping).
+
+## Related
+
+- [Knowledge search](../features/knowledge.md)
+- [Unified search](../features/unified-search.md)
+- [Document vector search](../features/document-vector-search.md)
+- [Benchmark methodology](../benchmarks/methodology.md)
+- [Configuration reference](../reference/configuration.md)

@@ -1,0 +1,31 @@
+{
+  "op": "knowledge.source.list_org",
+  "request": {"org": "acme"},
+  "answer": {
+    "sources": [
+      {
+        "namespace": "docs",
+        "name": "wiki",
+        "kind": "table",
+        "state": "current",
+        "first_full_at": "",
+        "progress": {
+          "engine": "worker",
+          "pages_listed": 412,
+          "documents_done": 206000,
+          "documents_total_estimate": 1000000,
+          "rate_per_hour": 118000,
+          "listing_started_at": "2030-02-27T22:00:00Z"
+        }
+      },
+      {
+        "namespace": "docs",
+        "name": "handbook",
+        "kind": "table",
+        "state": "current",
+        "first_full_at": "2030-02-27T23:10:00Z",
+        "last_full_at": "2030-02-27T23:10:00Z"
+      }
+    ]
+  }
+}
