@@ -56,9 +56,9 @@ class Graph(EditRepo):
         self.generation += 1
         return self.generation if self.drift else 1
 
-    async def get_state(self, org, ns, key):
-        assert key == "git_head"
-        return SHA
+    async def get_states(self, org, ns, keys):
+        assert (org, ns) == ("o", "n") and "git_head" in keys
+        return {"git_head": SHA}
 
     async def symbols_by_name(self, org, ns, name, **kwargs):
         rows = await super().symbols_by_name(org, ns, name, **kwargs)
@@ -747,3 +747,86 @@ async def test_inconsistent_source_and_indexed_locations_do_not_prove_a_path(gra
     result = await run()
     assert result["status"] == "no_path"
     assert result["boundaries"][0]["form"] == "invocation_unverified"
+
+
+@pytest.mark.parametrize("queue", ["dependents_owed", "dependents_pending", "dependents_scans"])
+async def test_pending_repair_at_a_stable_head_withholds_even_a_direct_hop(graph, queue):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    states = {"git_head": SHA, queue: "1"}
+
+    async def read_states(org, ns, keys):
+        assert (org, ns) == ("o", "n")
+        assert set(keys) == {
+            "git_head",
+            "dependents_pending",
+            "dependents_scans",
+            "dependents_owed",
+        }
+        return states
+
+    graph.get_states = read_states
+    assert await run() == {"status": "drift", "stop": "repair_pending"}
+    assert not graph.reads
+    states[queue] = "0"
+    assert (await run())["status"] == "found"
+
+
+async def test_unread_repair_state_cannot_prove_a_flow(graph):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+
+    async def fail(org, ns, keys):
+        raise OSError("no state")
+
+    graph.get_states = fail
+    assert await run() == {"status": "drift", "stop": "repair_state_unread"}
+    assert not graph.reads
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("head", "index_changed"),
+        ("queue", "repair_pending"),
+        ("unread", "repair_state_unread"),
+    ],
+)
+async def test_flow_rechecks_publication_after_reading_files(graph, change, reason):
+    """A lagging replica may report a different state even at the same version sum."""
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    initial = graph.get_states
+
+    async def states(org, ns, keys):
+        state = await initial(org, ns, keys)
+        if graph.reads:
+            if change == "head":
+                state["git_head"] = OTHER
+            elif change == "queue":
+                state["dependents_scans"] = "1"
+            else:
+                raise OSError("state unavailable after traversal")
+        return state
+
+    graph.get_states = states
+    assert await run() == {"status": "drift", "stop": reason}
+
+
+async def test_local_flow_read_keeps_sequential_consistency_scoped_to_walk(graph):
+    from server.core.ch import sequential_reads_active
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    observed = []
+    original = graph.edges_for_symbols
+
+    async def edges(*args, **kwargs):
+        observed.append(sequential_reads_active())
+        return await original(*args, **kwargs)
+
+    graph.edges_for_symbols = edges
+    before = sequential_reads_active()
+    assert (await run())["status"] == "found"
+    assert observed and all(observed)
+    assert sequential_reads_active() == before

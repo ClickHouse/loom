@@ -589,6 +589,11 @@ _INSTEAD: dict[str, str] = {
         "composite's parts, its lint findings and the digest first",
         "the CLI's `loom call` with this operation, the composite's name and its digest",
     ),
+    "knowledge.source.worker_approve": person_decision(
+        "a namespace admin approves a source worker profile by its digest under Worker "
+        "profiles in the Sources section of the dashboard's Documents page, over HTTP or an SDK",
+        "with `loom knowledge source worker-approve`",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
@@ -781,6 +786,12 @@ _PERSON_FIELD_INSTEAD = {
         "same call with `preview_sha256=<hash>` in place of `dry_run:=true` stores it. Tell "
         f"the user which labels and principals to map. {_NO_WORKAROUND}"
     ),
+    "tier_override_reason": (
+        "A namespace admin records a tier override, in the dashboard (the source's Tier) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> --tier <tier> "
+        "--tier-override-reason <why>`. Tell the user the tiers differ. "
+        f"{_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
@@ -850,6 +861,14 @@ _PERSON_FIELD_INSTEAD = {
         'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
+    ),
+    "profile_digest": (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

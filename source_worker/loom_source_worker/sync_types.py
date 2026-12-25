@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from .budget import Observation
@@ -35,6 +35,9 @@ ReaderCode = Literal[
     # longer ago than the source's permission lag: none of it left the worker.
     "access_missing",
     "acl_stale",
+    # The upstream reports another API version than the one its mapping was reviewed
+    # against: a person reviews the mapping again.
+    "api_version_changed",
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn. A
 # code added here that it counts `failed` is a new reason of a commit's `failed_reasons`,
@@ -56,10 +59,11 @@ class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
     headers alone (`budget.observation`), which the turn reports to the server. `detail`
-    is text the approved mapping itself holds, never the upstream's: with
-    `upstream_disabled`, what an upstream admin does to turn the API on again.
-    `follow_up` says a fetch failed in a call after its first, one that reads more of
-    the document: the document is counted under that reason, and the failure says
+    is text the approved mapping itself holds, never the upstream's, or with
+    `api_version_changed` the version the upstream reported, at most 64 visible ASCII
+    characters: with `upstream_disabled`, what an upstream admin does to turn the API on
+    again. `follow_up` says a fetch failed in a call after its first, one that reads more
+    of the document: the document is counted under that reason, and the failure says
     nothing of whether the document is there or readable."""
 
     def __init__(
@@ -166,12 +170,18 @@ class SyncDocument:
     is never filled from the other one. `fields_digest` names the field profile its
     record was read through, '' for none. `links` and `facets` are what the upstream
     states of the document, which the conformance harness judges (`relations`,
-    `facets`); a put carries neither. `labels` names the namespaces whose Loom reads the
-    document was produced from, `()` for content from outside Loom and None when the
-    reader declares nothing; `derived_from_run` a run whose recorded reads it derives
-    from, '' for none. `dropped` counts the elements the HTML conversion of its text left
-    out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`); empty for
-    a document no conversion made."""
+    `facets`); a put carries neither. `entry_links` are the link objects the upstream
+    declares for it (`relation`, `target`, optional `attributes`) and `entry_facets` its
+    field values by field, which its put carries and the server checks; `links_invalid`
+    and `facets_invalid` count those the reader could not read, which are not sent. The
+    table reader fills the `entry_*` pair alone: a row's link objects carry attributes,
+    which a `LinkOut` does not hold, and the server, not the reader, checks them against
+    its relation registry and the source's profile. `labels` names the namespaces whose
+    Loom reads the document was produced from, `()` for content from outside Loom and
+    None when the reader declares nothing; `derived_from_run` a run whose recorded reads
+    it derives from, '' for none. `dropped` counts the elements the HTML conversion of its
+    text left out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`);
+    empty for a document no conversion made."""
 
     id: str
     title: str
@@ -187,6 +197,10 @@ class SyncDocument:
     fields_digest: str = ""
     links: tuple[LinkOut, ...] = ()
     facets: tuple[FacetOut, ...] = ()
+    entry_links: tuple[Mapping[str, Any], ...] = ()
+    entry_facets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    links_invalid: int = 0
+    facets_invalid: int = 0
     labels: tuple[str, ...] | None = None
     derived_from_run: str = ""
     dropped: tuple[tuple[str, int], ...] = ()
@@ -220,6 +234,16 @@ class ToolCaller(Protocol):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
     ) -> ToolResult: ...
+
+
+@runtime_checkable
+class ServesVersion(Protocol):
+    """A `ToolCaller` whose session learns the version its server names when it opens
+    (`serverInfo.version`). A host's channel and a recording name none."""
+
+    async def server_version(self, deadline: float) -> str:
+        """The version the server named, the session opened first; '' for none."""
+        ...
 
 
 class SourceReader(Protocol):
@@ -348,6 +372,16 @@ class ReportsOptions(Protocol):
 
 
 @runtime_checkable
+class ReportsContract(Protocol):
+    """A reader that declares the table contract it reads under and what the turn's
+    contract checks found: every last commit of the turn reports `contract_summary()`,
+    the commit's `table_contract`, so a refused grant reaches the source's row. A
+    check's text names a column, a type or a grant, never a value."""
+
+    def contract_summary(self) -> dict[str, Any]: ...
+
+
+@runtime_checkable
 class Profiled(Protocol):
     """A reader that reads each record through a field profile before it builds the
     record's document: `fields_digest` names the profile, '' for none, and each document
@@ -385,9 +419,10 @@ class FollowsMoves(Protocol):
     was listed at, when `follows_moves` answers True. A listing names where a document
     was, so the id it moved to is known only from the upstream. A fetch that failed
     after the move still names the id through `moved_to`. A listed document that holds
-    no copy and gets no put, after `over_cap` or `over_budget`, is not fetched: when a
-    full listing leaves a copy unnamed, the engine asks `locate` where such documents
-    live instead."""
+    no copy and gets no put, after `over_cap` or `over_budget`, or older than the turn's
+    item floor, is not fetched: when a full listing leaves a copy unnamed, the engine
+    asks `locate` where such documents live instead, about those the floor kept out
+    only while `removed` does not report the unnamed copy gone."""
 
     def follows_moves(self) -> bool: ...
 

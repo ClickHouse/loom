@@ -91,8 +91,18 @@ symbols at one call token produce no edge. Direct recursion keeps its edge.
 
 The source comes from the checkout at `--commit` or the document's embedded
 text. When both are present they must match exactly. A mismatch or a file
-over the 4 MiB parser limit skips that document. Without either source the
-converter keeps symbols and relationships and omits calls. The delta's
+over the 4 MiB parser limit skips that document. A file with both a callable
+definition and references to bind needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter skips the file.
+The server keeps its rows and marks it stale. Files without a binding to
+check can still supply symbols and relationships.
+
+An explicit `--source-root ''` disables checkout reads. For a file the
+converter can still map, missing embedded text then leaves only symbols
+and relationships. Applying that file removes any calls it held.
+JavaScript and TypeScript workspace definitions still need a package
+mapping. The converter skips unmapped definitions and affected callers.
+The delta's
 `stats` count documents without source, unmapped reference occurrences and
 conflicting bindings as `documents_without_source`, `unmapped_references` and
 `binding_conflicts`. These counts describe the converter's inputs. They
@@ -297,7 +307,9 @@ What the converter makes of a scip-typescript symbol
   `package.json` files (`--source-root`), so the qualified name is the
   tree-sitter tier's module-scoped name
   (`packages.shared.src.server.repositories.scores::getScoreById`) and
-  reads merge the tiers by qualified name;
+  reads merge the tiers by qualified name. A missing workspace mapping
+  skips the defining document and callers that need that definition.
+  External references alone do not require a workspace mapping.
 - `Name#` is a class / interface / type alias / enum (the keyword on the
   definition's line decides), `f().` a function or method, `x.` a
   const — or a function when its definition has a body span (a const-bound
@@ -308,6 +320,11 @@ What the converter makes of a scip-typescript symbol
   and `typeof` type queries give `uses_type` edges. The `is_implementation`
   relationships are `inherits` (types, interfaces included) / `overrides`
   (methods);
+- a `x.` term defined in the index without a body span needs a source line
+  to identify its kind. The converter uses checkout or embedded text.
+  If neither is usable, it skips the definition's file and any selected
+  caller whose edge needs that kind, even when the definition is outside
+  the update window.
 - a reference to a `x.` term whose definition the index does not hold (a delta
   that indexed one member, the term in another) is read as a function only
   by the store: the converter lists the edge in the file's `held_edges`, apart
@@ -659,9 +676,9 @@ source of every document to bound its call edges, under `--source-root`, else
 the index's `project_root`: the directory at `--commit` that the index's
 document paths are relative to. For one module's scip-java index converted
 with `--path-prefix`, that is the module directory; for an index
-`semanticdb_to_scip.py --prefix` merged, the repository checkout. A document
-whose source the root does not hold carries no call edges, and the converter
-prints one warning with their count and the root it read.
+`semanticdb_to_scip.py --prefix` merged, the repository checkout. The converter
+warns with the count of documents missing source and the root it read. A
+document that needs that source to bind references is skipped.
 The path lists are NUL-separated, as every harness's are (`git_paths`).
 
 A root whose build fails (scip-java or Maven nonzero, or no index) does not stop the

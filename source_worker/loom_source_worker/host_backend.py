@@ -192,4 +192,5 @@ class HostBackend:
                 MappedOperation(op, mapping, binder_of, spacing=spacing) for op in mapping.live_ops
             ),
             link_pattern=mapping.link_pattern or "",
+            api_version=mapping.approved_api_version,
         )

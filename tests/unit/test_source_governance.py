@@ -139,6 +139,29 @@ def test_controls_written_between_two_batches_stop_the_leg_before_the_second(
     assert "retention_after" not in w.detail(src)  # the next visit reads the new controls
 
 
+def test_an_assigned_sources_copies_past_retention_are_removed_and_a_mirrored_one_is_left(
+    w: GovWorld,
+) -> None:
+    """Fails when the pass skips a source assigned to a worker whose copies live in the
+    namespace, or visits a mirrored one, whose copies live in the mirror."""
+    worker = {"kind": "mcp", "credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    tickets = KnowledgeSource(org=ORG, namespace=NS, name="tickets", source_id=sid(2), **worker)
+    mirrored = KnowledgeSource(
+        org=ORG, namespace=NS, name="wiki", source_id=sid(3), access="mirrored", **worker
+    )
+    w.sources += [tickets, mirrored]
+    w.held.setdefault(NS, HeldSet({}, {}))
+    w.retention(tickets, 30)
+    w.retention(mirrored, 30)
+    w.doc(tickets, "mcp://tickets/old", 40, item_type="other_document")
+    w.doc(tickets, "mcp://tickets/new", 2, item_type="other_document")
+    w.doc(mirrored, "mcp://wiki/old", 40, item_type="other_document")
+    tally, _ = _pass(w)
+    assert [call["uris"] for call in w.removals] == [["mcp://tickets/old"]]
+    assert w.live(tickets) == ["mcp://tickets/new"] and w.live(mirrored) == ["mcp://wiki/old"]
+    assert tally.sources == 1
+
+
 def test_a_source_with_no_retention_and_no_due_change_reads_its_controls_once(
     w: GovWorld,
 ) -> None:
@@ -385,6 +408,19 @@ def test_the_rows_of_removed_sources_are_settled_and_emptied(w: GovWorld) -> Non
     assert w.cancelled == ["pc_2", "pc_3", "pc_4"]
     assert all(w.states[(ORG, NS, n)][1]["unsettled"] == [] for n in ("gone-a", "gone-b", "gone-c"))
     assert w.states[(ORG, "erased", "gone-d")][1]["unsettled"] == ["pc_9"]
+
+
+def test_the_cancelled_change_of_a_source_switched_to_a_mirror_is_settled(w: GovWorld) -> None:
+    """Fails when the change id a switch to a mirror cancelled keeps its candidates open:
+    the source is active, but takes retention no more, so its row is an orphan's."""
+    worker = {"kind": "mcp", "credential_mode": "worker", "worker_subject": "sa:fleet:scout"}
+    mirrored = KnowledgeSource(
+        org=ORG, namespace=NS, name="wiki", source_id=sid(3), access="mirrored", **worker
+    )
+    w.sources.append(mirrored)
+    w.states[(ORG, NS, "wiki")] = (sid(3), {"v": 1, "unsettled": ["pc_7"]})
+    _pass(w)
+    assert w.cancelled == ["pc_7"] and w.states[(ORG, NS, "wiki")][1]["unsettled"] == []
 
 
 def test_a_source_added_again_settles_the_old_ids_before_its_first_row(w: GovWorld) -> None:

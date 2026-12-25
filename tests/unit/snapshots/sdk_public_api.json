@@ -3305,6 +3305,7 @@
           "namespaces",
           "repo_group",
           "focus_paths",
+          "delivered_ranges",
           "connectivity",
           "include_lessons"
         ],
@@ -4002,7 +4003,8 @@
           "subjects"
         ],
         "revoke": [
-          "subject"
+          "subject",
+          "dry_run"
         ]
       }
     },

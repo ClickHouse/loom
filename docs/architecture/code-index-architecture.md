@@ -571,9 +571,21 @@ For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
 nodes. The innermost callable must have a compiler identity and the invocation
 must be in its body and inside any compiler bounds. This separates adjacent
 methods on one line and prevents a callback body from leaking into its caller.
-In `register(handler)`, only `register` is invoked. Missing source, unmappable
-positions and conflicting targets leave gaps in call coverage. When embedded
-source disagrees with checkout bytes the converter skips the document.
+In `register(handler)`, only `register` is invoked. Unmappable positions and
+conflicting targets leave gaps in call coverage. When embedded source disagrees
+with checkout bytes the converter skips the document. A file with a callable
+definition and references to bind also needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter lists the file in
+`skipped_files`. The apply keeps the earlier rows and marks the file stale.
+An explicit `--source-root ''` permits a conversion without source that can
+replace calls with an empty list.
+
+TypeScript resolves workspace packages from the checkout's `package.json`
+files. A term without a compiler body span needs its source line to distinguish
+a function from a constant or field. The definition pass uses the same
+checkout or embedded text as the call check. A missing package mapping or
+unresolved term kind protects both the definition and any caller whose edge
+depends on it, including callers in a window that excludes the definition.
 
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.
@@ -1145,6 +1157,24 @@ a candidate only when both rows have just that type. A literal event such as
 `paid()` keeps its parentheses. An `on` key that exactly matches an observer method
 such as `subscribe()` can also denote a callback passed to that method. The reader
 leaves these ambiguous keys out of event matches in both directions.
+
+A handler registered inside an `if` branch, a conditional expression, a switch or
+match case, or a loop body or increment keeps the qualifier `conditionally`.
+The same applies to exception handlers, a Python `try` statement's `else` branch,
+the right side of a short-circuit expression or assignment and an optional member
+access such as `bus?.on("paid", bill)`.
+
+An earlier statement in the same block can skip a registration. For example,
+`if (!enabled) return;` can skip the next call to `bus.on`. The check follows
+explicit returns and raises or throws up to the function boundary. A JavaScript
+`catch` or bare Python `except` stops an exception from the `try` body. A typed
+handler might let it through. An exit from the body still runs `finally`.
+
+These checks also apply to additions to callback lists. The `receiver` field
+prefixes the emitter or list tokens with `conditional:`. The handler contributes
+no candidate in either direction. A matching emitter reports the first conditional
+registration's path and line and a count of any others. An unguarded registration
+on that bus still counts.
 
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such

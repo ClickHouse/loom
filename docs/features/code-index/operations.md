@@ -288,8 +288,13 @@ model or retrieving history or memory.
   spans. `stop` names a bound that cut the read. A deadline returns
   `status: deadline`.
 - For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
-  `same_endpoint` indicates a single definition. On `drift` the index has no
-  published head or changed during the read. Retry against a settled index.
+  `same_endpoint` indicates a single definition. On `drift`, check `stop`.
+  The index can lack a published head or change during the read. Loom checks
+  the generation, head and repair queues before the walk and again after
+  checking the files it read.
+  `repair_pending` means callers can still change at the same commit.
+  `repair_state_unread` means Loom could not check for pending repairs.
+  Retry against a settled index.
 
 `flow.head` names the indexed head. Each symbol gives its own file's
 `indexed_commit`. Its `source` prefixes each physical line with its one-based
@@ -332,6 +337,18 @@ pairs as `ranges` and `edit_budget.indexed_commit` as `expected_commit`.
 The read refuses a mismatched or unavailable file revision. Resolve the edit
 again if the file changed. The check applies to each requested range and
 cannot be used with a prefix bundle.
+
+For one edit with a positive budget or `source_mode: local_read`, Loom looks
+up lessons only after it verifies a single definition. It checks links at
+the file revision and keeps reviewed guidance marked `follow_if_applicable`
+for that symbol or a verified forwarding caller. Changed dependencies,
+unresolved disputes and undecided proposals keep a lesson out. A changed
+dependency on any matching link excludes the lesson even when the answer
+cannot name that dependency. A definition of a term requires a completed
+dispute check in a single readable lesson namespace. A read spanning several
+namespaces leaves that check unknown. A lesson read that runs out of
+time sets `lessons_unread` on the target. Use `code.symbol` for the wider
+set of lessons and their review or recheck instructions.
 
 The window keeps up to three lines on each side before spending the rest on
 test examples, tests, callers, callees, related source, lessons and descriptions.
@@ -448,8 +465,10 @@ the 256 names a response lists.
   another `diff` of those files' hunks, which takes up to the bound of files and reads
   each definition once.
 - Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
-  definitions and candidates answered, in the diff's order, a definition two reads return
-  counted once. The first read is answered whatever its size, so a name sent back always
+  definitions and candidates answered, in the diff's order. A definition shared by two
+  reads counts once. Its cost includes the merged caller and callee details and the
+  first available test link result. A read that exceeds the budget adds no evidence
+  to earlier definitions. The first read is answered whatever its size, so a name sent back always
   gets an answer. The answer ends at the first read after it that does not fit, and the
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
@@ -720,6 +739,33 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+A client that still sees inline source can pass `delivered_ranges` to
+`code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
+repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
+at most 2,000 lines), the checkout's Git head in `commit` and the file's Git
+blob ID in `blob_sha`. Both IDs take 40 lowercase hexadecimal characters.
+
+- Include only lines the current session still sees. A pointer, a truncated
+  body or a search hit alone cannot establish that. Omit the ranges on
+  edits, compaction, a workspace or session change, an explicit recheck,
+  or any doubt about visibility. The default is an empty list. The compact
+  plugin option `LOOM_PROMPT_OVERLAP` keeps its ranges local and applies
+  its own preference once.
+- Search checks the published head and live file metadata for candidate
+  paths. Within the same active-file priority, a result can move down one
+  slot if discounting its score by 5% times the fraction of lines already
+  visible puts it below its neighbor. Overlapping lines count once.
+  Reported scores stay the same. Exact lookups, named definitions, reranked
+  results, partial answers, `fresh` searches and searches across repositories
+  skip this preference.
+- `retrieval_work.delivered_ranges`, `overlap_units` and `overlap_swaps` count
+  distinct verified ranges, candidates with covered lines and moves. If
+  verification runs out of time or fails, `overlap_unavailable` is 1 and
+  search skips the preference. A request with ranges skips the shared
+  response memo. The event ledger excludes the ranges from its argument
+  digest. Repeat the same set with the same caller for a cursor.
+  Start a new search if visibility or the head changes.
+
 Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
 through HTTP or the SDK to favor files active in the current task. Send up to
 20 repository-relative paths. Include the same set with a cursor. Omit it
@@ -763,8 +809,10 @@ The walk makes at most 16 read attempts through Loom's ClickHouse client,
 including its retries. Each read can scan up to 250,000 rows and 32 MB.
 The walk gets 150 ms or the remaining request budget less 50 ms for the page,
 whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
-or change of index head leaves the search order intact and sets `partial`
-with a reason on every page.
+or pending dependency repair leaves the search order intact and sets `partial`
+with a reason on every page. The walk checks the versions of the indexed head,
+compiler watermarks, name table, shipment and repair counters at both ends.
+If any changed, even at the same commit, the page keeps the search order.
 `retrieval_work` gives the seed, node, edge and compiler edge counts, read
 attempts and elapsed milliseconds. A parser-only result can rank when the
 compiler tier is absent. The walk requires a live source extent and a call

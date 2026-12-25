@@ -73,6 +73,7 @@ def _row(**over: Any) -> dict[str, Any]:
         "bot_threads_exclude": 1,
         "bot_threads_keep_channels": [CID],
         "bot_threads_keep_authors": [ALERTS_BOT, ANA],
+        "backfill_days": None,
         "version": 3,
         **over,
     }

@@ -752,9 +752,7 @@ def _restricted_is_refused(base: str, ch_client: Any, restricted: str) -> None:
     stored = rule.stored()
     r = rule.save(schedule_hours=24, schedule_revision=1)
     message = rule.refused(r, 422, "VALIDATION_FAILED")
-    assert message == (
-        "a scheduled run never reads a restricted namespace or one with a default label"
-    )
+    assert message == "a scheduled run never reads a restricted namespace"
     assert r.json()["detail"]["reason"] == "restricted"
     assert rule.stored() == stored and rule.listed()["schedule"] is None
 

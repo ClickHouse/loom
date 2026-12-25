@@ -9,16 +9,17 @@ The entries are taken in order and the call stops at the first one that fails: t
 entry answers `failed` with the code a put of it alone would be refused with, every
 later entry answers `not_attempted`, and nothing of those is written. An entry is
 written whole or not at all. The batch is read and decided before anything is written:
-one keyed read of the copies at the entries' addresses (`store.documents_at`), the
-exclusion list and the card's tags once, each entry planned (its access list, its
-fields, its payload, a document type extracted), one read of the person erasures'
-keep-out entries, one screen of every text to write, then the address another
-writer holds, the source's copy cap, the unchanged rule and each entry's label, as put
-decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes, however far
-their payloads inflate: the entry past it answers `failed` with `BATCH_SPLIT`. The
-entries left are written by one chunks insert and one documents commit; a whole-call
-failure of that write (the turn's guard, a store, the provider) writes none of them, and
-its first entry answers `failed`.
+one keyed read of the copies at the entries' addresses and at the listed ids moved
+documents name (`store.documents_at`), the exclusion list, the source's controls and
+the card's tags once, each entry planned (its access list, its fields, its payload, the
+source's retention and first-run window, a document type extracted), one read of the
+person erasures' keep-out entries, one screen of every text to write, then the address
+another writer holds, the source's copy cap, the unchanged rule and each entry's label,
+as put decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes,
+however far their payloads inflate: the entry past it answers `failed` with
+`BATCH_SPLIT`. The entries left are written by one chunks insert and one documents
+commit; a whole-call failure of that write (the turn's guard, a store, the provider)
+writes none of them, and its first entry answers `failed`.
 
 A copy a person erasure's keep-out holds is retired as the keep-out entries are read,
 before any entry is decided, as a put retires it before its screen. It stays retired
@@ -75,7 +76,15 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
     KnowledgeSourceWorkerPutBatchOutput,
 )
-from server.knowledge.app import catalog_tags, extractors, screening, source_push_turns, writes
+from server.knowledge.app import (
+    catalog_tags,
+    extractors,
+    item_links_write,
+    screening,
+    source_profile,
+    source_push_turns,
+    writes,
+)
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
@@ -84,6 +93,7 @@ from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, AccessRefused
 from server.knowledge.store import documents as documents_repo
@@ -108,6 +118,12 @@ _DEPENDENCY = (
     ProviderUnavailableError,
     PostgresUnavailableError,
     HoldsUnreadableError,
+)
+# The results that count no declared link or facet value of their entry: a failed or
+# unattempted one is sent again and counts them then, and one whose text was not read,
+# too large or with no extraction, stores no copy for them, as a put's `too_large`.
+_UNCOUNTED = frozenset(
+    {"failed", "not_attempted", "too_large", "no_extractor", "extraction_failed"}
 )
 
 
@@ -158,6 +174,12 @@ class _Lane:
         # Whether the source's card says its documents are produced from Loom reads.
         self.derived = derived
         self.uris = [copy_uri(turn.src, e.document_id) for e in entries]
+        # The copies read at once: at the entries' addresses, and at the listed id each
+        # moved document names (`moved_from`), whose copy holds it for the first-run window.
+        self._read = [
+            *self.uris,
+            *(copy_uri(turn.src, e.moved_from) for e in entries if e.moved_from),
+        ]
         self.home = ""  # where the copies live, once `enter` took it
         self.results: list[Result | None] = [None] * len(entries)
         self.stop = len(entries)  # the entry that ended the batch; their count for none
@@ -167,6 +189,10 @@ class _Lane:
         self.withheld: list[tuple[int, str]] = []
         self.admitted: list[str] = []  # the documents answered as their puts admit them
         self.held_back: list[HeldDocument] = []  # the one a required suite held
+        # Each checked entry's declared links and facet values its copy does not keep, and
+        # the counts of each copy the write derived, by its address.
+        self.invalid: dict[int, tuple[int, int]] = {}
+        self.derive_counts: dict[str, WriteCounts] = {}
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
         self._private = private
@@ -174,11 +200,22 @@ class _Lane:
     async def enter(self, turn: turns.Turn) -> None:
         """Take `turn`'s home as where the call's copies live: a mirror's work is private
         from here to the end of the call (`turns.mirror_scope`), and the copies at the
-        entries' addresses are read there once."""
+        entries' addresses, and at the listed ids moved documents name, are read there
+        once."""
         self.turn, self.home = turn, turn.home
         await self._private.enter_async_context(turns.mirror_scope(turn.src, turn.home))
         with sequential_reads():  # a replica behind a person's write would say free
-            self.held = await store.documents_at(turn.src.org, turn.home, self.uris)
+            self.held = await store.documents_at(turn.src.org, turn.home, self._read)
+
+    def holds(self, i: int) -> bool:
+        """Whether the source holds entry `i`'s document: a copy at its address, or the
+        source's own copy at the listed id a moved document names (`moved_from`), which
+        the commit retires once the moved one is stored."""
+        if self.uris[i] in self.held:
+            return True
+        moved_from = self.entries[i].moved_from
+        listed = self.held.get(copy_uri(self.turn.src, moved_from)) if moved_from else None
+        return listed is not None and listed["actor"] == SYNC_WORKER_ACTOR
 
     def withheld_counts(self) -> Counter[str]:
         """The access lists kept from readers, by reason, of the entries up to the one
@@ -209,12 +246,19 @@ class _Lane:
         return self._wanted
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
-        return KnowledgeSourceWorkerPutBatchOutput(
-            results=[
-                r if r is not None and i <= self.stop else Result(status="not_attempted")
-                for i, r in enumerate(self.results)
-            ]
-        )
+        """One result an entry. An entry answered once its upload was checked counts what
+        of it its copy does not keep and its copy's derive did not store
+        (`turns.upload_counts`), unless its result is `_UNCOUNTED`, and one answered
+        before (such as `access_missing`) counts none."""
+        results = []
+        for i, r in enumerate(self.results):
+            if r is None or i > self.stop:
+                r = Result(status="not_attempted")
+            elif r.status not in _UNCOUNTED and i in self.invalid:
+                counts = self.derive_counts.get(r.source_uri)
+                r = r.model_copy(update=turns.upload_counts(*self.invalid[i], counts))
+            results.append(r)
+        return KnowledgeSourceWorkerPutBatchOutput(results=results)
 
 
 async def handle_knowledge_source_worker_put_batch(
@@ -313,6 +357,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     if turn.home != lane.home:
         await lane.enter(turn)
     upload = turns.checked_upload(entry)
+    lane.invalid[i] = (upload.links_invalid, upload.facets_invalid)
     address = assigned_uri(src.source_id, entry.document_id)
     hidden: hidden_text.HiddenMarks | None = None
     textual = entry.mime_type in observations.MIME_TYPES
@@ -327,6 +372,10 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
     # No status of its own: the exclusion list names a document by its address in the
     # namespace, and a worker that does not know one fails its turn on it.
     if await lane.excluded(address):
+        lane.admitted.append(uri)
+        raise Answered("unchanged", source_uri=uri)
+    # As a put answers it: a copy past retention is left to the governance pass.
+    if await turns.kept_by_controls(turn, upload.date, held=lane.holds(i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
@@ -490,8 +539,8 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
     """The entries left written by one bulk write in the turn's home, whole or absent:
     each answers `stored`, up to the first the write refuses alone, which ends the batch
     with its code. When the model gateway refuses the embedding call, each entry before
-    that one answers `over_budget`. Any other failure of the write ends the batch at its
-    first entry."""
+    that one answers `over_budget`. Any other failure of the write, a call not sent for
+    its endpoint (MODEL_ENDPOINT_INSECURE) included, ends the batch at its first entry."""
     turn, src = lane.turn, lane.turn.src
     first = to_write[0].p.i
     entries = []
@@ -517,24 +566,28 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
                     src.org, lane.home, uris, include_superseded=True
                 )
             }
-        done = await writes.store_source_batch(
-            KnowledgeBulkAddInput(
-                org=src.org, namespace=lane.home, source_class="imported", entries=entries
-            ),
-            writes.SourceBatch(
-                author=src.worker_subject,
-                review_route=turns.WORKER_PUT_BATCH,
-                commit_guard=functools.partial(turns.commit_guard, turn),
-                priors=priors,
-                screens={w.p.uri: w.seen for w in to_write},
-                access_json={
-                    w.p.uri: access_list.to_json(w.p.permissions)
-                    for w in to_write
-                    if w.p.permissions is not None
-                },
-                hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
-            ),
-        )
+        with (
+            item_links_write.counts_into(lane.derive_counts),
+            source_profile.pass_profiles(turns.turn_profiles(turn)),
+        ):
+            done = await writes.store_source_batch(
+                KnowledgeBulkAddInput(
+                    org=src.org, namespace=lane.home, source_class="imported", entries=entries
+                ),
+                writes.SourceBatch(
+                    author=src.worker_subject,
+                    review_route=turns.WORKER_PUT_BATCH,
+                    commit_guard=functools.partial(turns.commit_guard, turn),
+                    priors=priors,
+                    screens={w.p.uri: w.seen for w in to_write},
+                    access_json={
+                        w.p.uri: access_list.to_json(w.p.permissions)
+                        for w in to_write
+                        if w.p.permissions is not None
+                    },
+                    hidden={w.p.uri: w.p.hidden for w in to_write if w.p.hidden is not None},
+                ),
+            )
     except EmbedderInputTooLarge as failure:
         # The provider does not say which window it refused: a smaller batch finds it.
         if len(to_write) > 1:

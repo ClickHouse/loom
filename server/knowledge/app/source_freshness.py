@@ -4,11 +4,13 @@
 The sync pass publishes it from the sync states it already read and decoded: each active
 source's last successful turn (`sync_health.last_success`) and its freshness bound, the
 one bound coverage and the catalogue card read (`sync_health.health_rows`). A source that
-never succeeded counts from its registration. A source its admin paused, and one with no
-bound (a status this build does not know), are left out of the gauges. A paused source's
-deletion clock still runs, so a namespace source whose last complete listing grows too
-old still raises the `deletion_lag` contract incident (`catalog.contract_incidents`). No
-budget pause is read: a source a budget pause keeps past its bound is behind.
+never succeeded counts from its registration. A source its admin paused, one held for its
+environment tier (`source_tiers.held`, which `loom.knowledge.source.tier_held` counts),
+and one with no bound (a status this build does not know), are left out of the gauges. A
+paused source's deletion clock still runs, so a namespace source whose last complete
+listing grows too old still raises the `deletion_lag` contract incident
+(`catalog.contract_incidents`). No budget pause is read: a source a budget pause keeps
+past its bound is behind.
 The gauges compute ages at scrape, so a pass that stops publishing still lets them grow.
 """
 
@@ -19,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.knowledge.app import sync_health
+from server.knowledge.app import source_tiers, sync_health
 from server.knowledge.domain.sources import KnowledgeSource, source_key, wire_kind
 from server.knowledge.domain.sync_health import last_success
 from server.observability import metrics_gauges
@@ -42,7 +44,7 @@ def publish(
     deadlines: dict[str, list[float]] = defaultdict(list)
     for src in sources:
         h = health[src.source_id]
-        if h.state == "paused" or h.lag_bound_s is None:
+        if h.state == "paused" or h.lag_bound_s is None or source_tiers.held(src):
             continue
         if (last := last_success(src, keyed[src.source_id], h)) is None:
             continue

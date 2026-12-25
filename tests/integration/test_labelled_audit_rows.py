@@ -7,7 +7,9 @@ alone lists the target's own rows and none of the labelled writes' (docs/archite
 The bot's revoke of an attestation its row does not hold, which writes nothing, and its
 deletes of those rows are listed the same way, and a plain writer's write or delete of a
 key or address that also holds a version hidden from it is listed to every reader of the
-target, as it would be with no such version.
+target, as it would be with no such version. A stewardship assign of a memory or a
+document a labelled write moved into the shadow is listed only to a reader of its label,
+and the document is no stewardship item to a reader of the target alone.
 
 Skips without LOOM_BASE_URL.
 """
@@ -212,3 +214,95 @@ def test_a_write_or_delete_over_a_hidden_version_is_listed_to_the_targets_reader
             max_wait=60.0,
             description="the writer's own audit rows listed",
         )
+
+
+@pytest.mark.slow
+def test_a_stewardship_assign_of_a_memory_moved_to_the_shadow_goes_only_to_its_readers(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An admin of the target puts `summary` under stewardship while every reader of the
+    target reads it, and the bot then writes it again in a run that read r1, which stores
+    it in the target's derived shadow. An admin of both changes its interval: the audit
+    row of that change, which names the key, is listed to a reader of both and to no
+    reader of the target alone, whom `memory.get` answers `found: false`, under either
+    authority (under Postgres the item reads `missing`, and the assign still writes)."""
+    w = _World(control_plane_url, mint_test_token)
+    x = w.token(w.r1, w.c)
+    key = {"namespace": w.c, "agent": "x", "memory_key": "summary"}
+    w.ok(x, "memory.set", {**key, "value": OWN_VALUE})
+    target = {"namespace": w.c, "target_kind": "memory", "target_key": "summary", "agent": "x"}
+    w.ok(w.token(w.c, role="admin"), "stewardship.assign", {**target, "review_every_days": 90})
+    w.labelled(x, "summary")
+    alone = w.token(w.c, role="viewer")
+    assert w.ok(alone, "memory.get", key)["found"] is False
+    changed = w.ok(
+        w.token(w.c, w.r1, role="admin"),
+        "stewardship.assign",
+        {**target, "review_every_days": 60},
+    )
+    assert changed["changed"] is True, changed
+
+    def assigns(token: str) -> list[int]:
+        return [
+            int(s["review_every_days"])
+            for s in w.audit(token)
+            if s["event"] == "stewardship.assign" and s.get("target_key") == "summary"
+        ]
+
+    both = w.token(w.c, w.r1, role="viewer")
+    wait_until(
+        lambda: sorted(assigns(both)) == [60, 90],
+        max_wait=60.0,
+        description="both assigns' audit rows listed",
+    )
+    assert assigns(alone) == [90], w.audit(alone)
+
+
+@pytest.mark.slow
+def test_a_document_moved_to_the_shadow_is_named_only_to_its_readers_by_stewardship(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """An admin of the target puts a document under stewardship while every reader of the
+    target reads it, and the bot then writes it again in a run that read r1, which stores
+    it in the target's derived shadow and deletes its row under the target with a
+    tombstone that carries that row's own label. A reader of the target alone, whom
+    `knowledge.get` answers `found: false`, is listed no item of it and `stewardship.get`
+    answers `found: false`; a reader of both reads it `missing`, since stewardship reads a
+    document's head under the target alone. An admin of both changes its interval: the
+    audit row of that change, which names the address, is listed to a reader of both and
+    to no reader of the target alone, under either authority."""
+    w = _World(control_plane_url, mint_test_token)
+    x = w.token(w.r1, w.c)
+    # Content from outside Loom, which every reader of the target reads.
+    plain = {"namespace": w.c, "source_uri": URI, "content": OWN_VALUE, "labels": []}
+    w.ok(x, "knowledge.upsert", plain)
+    target = {"namespace": w.c, "target_kind": "document", "target_key": URI}
+    w.ok(w.token(w.c, role="admin"), "stewardship.assign", {**target, "review_every_days": 90})
+    w.labelled(x, uris=(URI,))
+    alone = w.token(w.c, role="viewer")
+    both = w.token(w.c, w.r1, role="viewer")
+    assert w.ok(alone, "knowledge.get", {"namespace": w.c, "source_uri": URI})["found"] is False
+    assert w.ok(alone, "stewardship.list", {"namespace": w.c})["items"] == []
+    assert w.ok(alone, "stewardship.get", target)["found"] is False
+    listed = w.ok(both, "stewardship.list", {"namespace": w.c})["items"]
+    assert [(i["target_key"], i["state"]) for i in listed] == [(URI, "missing")], listed
+    changed = w.ok(
+        w.token(w.c, w.r1, role="admin"),
+        "stewardship.assign",
+        {**target, "review_every_days": 60},
+    )
+    assert changed["changed"] is True, changed
+
+    def assigns(token: str) -> list[int]:
+        return [
+            int(s["review_every_days"])
+            for s in w.audit(token)
+            if s["event"] == "stewardship.assign" and s.get("target_key") == URI
+        ]
+
+    wait_until(
+        lambda: sorted(assigns(both)) == [60, 90],
+        max_wait=60.0,
+        description="both assigns' audit rows listed",
+    )
+    assert assigns(alone) == [90], w.audit(alone)

@@ -226,6 +226,10 @@
             "generation": {
               "type": "integer"
             },
+            "item_floor": {
+              "default": "",
+              "type": "string"
+            },
             "items": {
               "items": {
                 "$ref": "#/$defs/KnowledgeSourceWorkerItem"
@@ -494,6 +498,16 @@
               "minimum": 0,
               "type": "integer"
             },
+            "facets_dropped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "facets_invalid": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "failed": {
               "default": 0,
               "minimum": 0,
@@ -503,6 +517,24 @@
               "default": 0,
               "minimum": 0,
               "type": "integer"
+            },
+            "links_capped": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "links_invalid": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "links_refused": {
+              "additionalProperties": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxProperties": 16,
+              "type": "object"
             },
             "listed": {
               "default": 0,
@@ -700,6 +732,88 @@
           },
           "required": [
             "status"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerTableContract": {
+          "properties": {
+            "access": {
+              "enum": [
+                "namespace",
+                "per_document"
+              ],
+              "type": "string"
+            },
+            "contract": {
+              "const": 1,
+              "type": "integer"
+            },
+            "deletion_mode": {
+              "enum": [
+                "column",
+                "snapshot",
+                "listing"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "default": "table",
+              "enum": [
+                "table",
+                "push"
+              ],
+              "type": "string"
+            },
+            "kit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/KnowledgeSourceWorkerTableKit"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "permission_lag_s": {
+              "anyOf": [
+                {
+                  "maximum": 604800,
+                  "minimum": 60,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "contract",
+            "access",
+            "deletion_mode"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerTableKit": {
+          "properties": {
+            "check": {
+              "default": "",
+              "maxLength": 32,
+              "type": "string"
+            },
+            "detail": {
+              "default": "",
+              "maxLength": 200,
+              "type": "string"
+            },
+            "passed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "passed"
           ],
           "type": "object"
         },
@@ -994,6 +1108,12 @@
           },
           "type": "array"
         },
+        "observed_api_version": {
+          "default": "",
+          "maxLength": 64,
+          "pattern": "^[\\x21-\\x7e]*$",
+          "type": "string"
+        },
         "org": {
           "type": "string"
         },
@@ -1096,6 +1216,17 @@
         "seq": {
           "minimum": 1,
           "type": "integer"
+        },
+        "table_contract": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerTableContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -1331,6 +1462,11 @@
           "minLength": 1,
           "type": "string"
         },
+        "facets": {
+          "additionalProperties": true,
+          "maxProperties": 32,
+          "type": "object"
+        },
         "labels": {
           "anyOf": [
             {
@@ -1348,6 +1484,14 @@
           ],
           "default": null
         },
+        "links": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
         "mime_type": {
           "pattern": "^text/(plain|markdown)$",
           "type": "string"
@@ -1355,6 +1499,11 @@
         "modified_at": {
           "default": "",
           "maxLength": 40,
+          "type": "string"
+        },
+        "moved_from": {
+          "default": "",
+          "maxLength": 2048,
           "type": "string"
         },
         "name": {
@@ -1470,6 +1619,28 @@
           ],
           "default": null
         },
+        "facets_dropped": {
+          "default": 0,
+          "type": "integer"
+        },
+        "facets_invalid": {
+          "default": 0,
+          "type": "integer"
+        },
+        "links_capped": {
+          "default": 0,
+          "type": "integer"
+        },
+        "links_invalid": {
+          "default": 0,
+          "type": "integer"
+        },
+        "links_refused": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
         "reason": {
           "default": "",
           "type": "string"
@@ -1582,6 +1753,11 @@
               "minLength": 1,
               "type": "string"
             },
+            "facets": {
+              "additionalProperties": true,
+              "maxProperties": 32,
+              "type": "object"
+            },
             "labels": {
               "anyOf": [
                 {
@@ -1599,6 +1775,14 @@
               ],
               "default": null
             },
+            "links": {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "maxItems": 200,
+              "type": "array"
+            },
             "mime_type": {
               "maxLength": 127,
               "pattern": "^(text/(plain|markdown)|application/[a-z0-9][a-z0-9.+-]{0,100})$",
@@ -1607,6 +1791,11 @@
             "modified_at": {
               "default": "",
               "maxLength": 40,
+              "type": "string"
+            },
+            "moved_from": {
+              "default": "",
+              "maxLength": 2048,
               "type": "string"
             },
             "payload": {
@@ -1705,6 +1894,28 @@
             "error_code": {
               "default": "",
               "type": "string"
+            },
+            "facets_dropped": {
+              "default": 0,
+              "type": "integer"
+            },
+            "facets_invalid": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_capped": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_invalid": {
+              "default": 0,
+              "type": "integer"
+            },
+            "links_refused": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
             },
             "reason": {
               "default": "",

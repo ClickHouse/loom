@@ -396,7 +396,107 @@ Omit `--samples` to skip concurrent reads. With it, three readers in one organiz
 one in another request the same symbol at the same path. Their callers differ. Each
 reader checks the answer and times up to 100 requests after a warm-up. The reported p50,
 p95 and p99 measure local HTTP round trips on a small fixture. Fleet sizing needs a
-representative index and load, and replica lag needs a separate replicated stack.
+representative index and load.
+
+### Code index recovery and tenant limits
+
+The recovery drill requires Docker and the code extra.
+
+```bash
+LOOM_ENV_FILE= .venv/bin/python -m scripts.gates.code_recovery --samples 20
+```
+
+The drill starts one private server and one ClickHouse container with embedded Keeper,
+limited to three CPUs and 2400 MiB. It removes both on exit. It uses fake providers.
+
+- Eight changed paths share a queue with room for one. With that repair pending, the
+  drill stops one of two edge replicas from applying writes and checks that
+  `code.callers` reports an empty lower bound with `repair_pending`. After replication
+  resumes, it compares all edge rows and checks the caller again. Both replicas run on
+  one host. The backlog marks the incomplete graph. This does not test detection of lag
+  without a backlog or failover between hosts.
+- A native backup captures edges, unresolved calls and index state before the queue
+  drains. The drill restores those tables after revoking a reader, checks that the
+  reader stays revoked and drains the saved queue one path at a time. It also forces
+  expiry of eight-day-old shipment and compiler parts and checks that one-day-old
+  parts survive.
+- Three readers compete for one request slot in one organization. A reader in another
+  organization must still get its own caller at the same path. The drill reports
+  refusals and the quiet reader's p50, p95 and p99 HTTP latency alone and under load.
+  `--samples` sets the quiet reads per condition, from 1 to 30 (default 10).
+
+### Code reads during a node outage
+
+The failover drill requires Docker and the code extra.
+
+```bash
+LOOM_ENV_FILE= .venv/bin/python -m scripts.gates.code_failover --samples 20 --output failover.json
+```
+
+This simulates two nodes on one physical host. Each node has a Loom process, its own
+ClickHouse container limited to one CPU and 1408 MiB, and a separate data volume. Only
+edges and revoked tokens replicate. The other tables start from the same fixture.
+The standby's embedded Keeper coordinates the two replicated tables.
+
+The drill pauses edge replication without queuing a repair. The standby knows the
+requested symbol but returns no caller. Its answer must be a lower bound. A missing
+`repair_pending` cause does not establish that a replica is current. The drill resumes
+replication and verifies every edge field before using that replica for failover.
+
+The test client keeps reading as the primary server stops. On connection loss it reads
+from the standby. With the primary container stopped, the standby serves reads,
+revokes a second reader and writes a different confidence for the same edge. On
+restart, the drill waits for both replicated tables to match before serving from the
+primary. Both servers must refuse both revoked readers.
+
+`--samples` sets the reads per phase, from 1 to 20 (default 10). The optional
+`--output` file records each attempt and the local HTTP p50 and p95 before the outage,
+during it and after recovery. The drill measures client-directed switching on a small
+fixture. Testing router policy, Keeper quorum loss or a physical host outage requires
+a separate deployment.
+
+#### Check recorded failover evidence offline
+
+Use the first command for the local simulation. Use the second for an independently
+provisioned pair of isolated physical hosts. Neither command starts or contacts a server.
+
+```bash
+.venv/bin/python -m scripts.gates.code_failover --verify failover.json
+.venv/bin/python -m scripts.gates.code_failover --verify external.json --placement placement.json
+```
+
+For a separate deployment, use the local report as the field reference. Record fresh
+observations for each run. Set `single_host` to `false` only after confirming physical
+placement against inventory. Use unique nonzero 32-digit lowercase hexadecimal
+identifiers for the run and each attempt. Record positive `start_ms` offsets and
+`elapsed_ms` on one monotonic client clock. Keep the failed connection, every
+revocation poll and every successful read. Keep credentials, host names, paths and
+response bodies out of the report.
+
+1. On both nodes publish the same fixture with no queued repairs. Pause edge replication
+   before copying the primary's edges into the replicated table. Record the positive
+   replication queue size, the primary's caller and the standby's empty lower bound
+   for the same symbol. Resume and compare the complete live edge rows.
+2. Warm the two identities on both nodes. Revoke the first on the primary and confirm
+   both servers reach 401. Record the baseline, the primary connection loss and the
+   first standby answer. Confirm the first denial again. Record the outage sample
+   with the primary stopped.
+3. Revoke the second reader on the standby and check its denial. Change the live
+   edge's confidence from 1 to 0.875 and verify the replacement before restarting
+   the primary. Wait for both tables to match, check both denials on both nodes and
+   sample the returning primary. Use the same sample count for all three phases.
+   Set `passed` only when the checks and cleanup succeeded.
+
+Obtain the separate placement record from the controller that observed the outage.
+Authenticate that record independently. Its `run_id` must match the report, and
+`report_sha256` is the lowercase SHA-256 digest of the exact report bytes. Each of
+`primary` and `standby` holds a `host` and a `volume` alias in the same 32-digit
+format. Derive the aliases from stable physical inventory and storage identities.
+Two containers or VMs on the same physical host must share a host alias.
+`stopped_ms` and `restart_ms` bound the confirmed downtime on the client's time
+axis. The checker verifies consistency, sample order, access decisions, edge versions
+and recalculated percentiles. Authenticity of the inventory and controller events
+requires independent evidence.
 
 ### Against Loom Lite
 
@@ -649,7 +749,7 @@ repository access (`permissions: contents: read`).
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability in four parts (`LOOM_TEST_SHARD`, dealt by `tests/shard_weights_postgres.json`), each followed by the whole-database restore drills over its own database; the first part also runs the durability drills on private physical standbys. Isolation covers the auth-on gates. Every integration test that needs a Postgres runs in one of the job's pytest steps, and `tests/unit/test_storage_profile_census.py` fails when one is left out. Each job uses its own stores and keeps the 90-minute job limit ([Postgres](../operations/postgres.md)) |
 | `tenant-isolation`     | `tests/integration/test_cross_principal_leakage.py` and `test_read_scope_isolation.py`, whole, against a server that requires auth, one check per mode: `tenant isolation (clickhouse)`, `(postgres-16)` and `(postgres-18)`, with integration-postgres's standby and pool caps, and `tenant isolation (chdb)` on Loom Lite (`tests/integration/_lite_server.py --auth`), on the newest chdb-core at or above Lite's floor. No other job runs the two files, and `tests/unit/test_isolation_gate_census.py` fails when one does, when a check narrows them or runs with auth off, or when either file holds a shape the census's docstring lists, a store write of its own among them                                                                                                |
 | `mixed-version`        | `scripts/gates/mixed_version.py`, twice: builds N-1 and N side by side on one ClickHouse. First N-1 is `HEAD~1` (on a pull request the first parent of its merge commit, the branch it targets as the merge was made; on a push the previous commit) and boots first. Then N-1 is a published release that starts on the schema N created (`--schema-from-head`): it serves beside N; creating its own schema, and N migrating it, are not checked                                                                                                                                                                                                                                                                                                                                   |
-| `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist`, the Anthropic 1.11 band and the `@openai/agents` 0.25 band on Node 22.13.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12 at the newest release each extra allows, and on Python 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                                                                                                                                                                                                                                                                                                                          |
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |

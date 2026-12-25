@@ -50,6 +50,18 @@ async def test_search_leaves_budget_and_bodies_to_the_server_unless_given() -> N
 
 
 @pytest.mark.asyncio
+async def test_visible_ranges_only_travel_on_the_call_that_sets_them() -> None:
+    ag = _Agent()
+    c = CodeClient(ag)  # type: ignore[arg-type]
+    hint = dict(path="src/total.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)
+    await c.search("where is total computed", delivered_ranges=[hint])
+    await c.search("where is total computed")
+    given, reset = (body for _, body in ag.transport.calls)
+    assert given["delivered_ranges"] == [hint]
+    assert "delivered_ranges" not in reset
+
+
+@pytest.mark.asyncio
 async def test_search_grep_trace_verify_coverage_wire_fields() -> None:
     ag = _Agent()
     c = CodeClient(ag)  # type: ignore[arg-type]

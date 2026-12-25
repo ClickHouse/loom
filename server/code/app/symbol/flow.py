@@ -19,6 +19,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.gitrepo import SOURCE_BYTES_PER_REQUEST
 from server.code.app.read import fill_verified_ranges
 from server.code.app.spans import code_span, set_code_span_attributes
+from server.code.app.symbol.coverage import repair_state
 from server.code.app.symbol.edit_budget import _price, _too_small
 from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
 from server.code.app.symbol.edit_reads import _revision
@@ -53,11 +54,11 @@ from server.core.errors import ValidationError
 from server.observability.budgets import effective_budget_ms
 from server.settings.catalog import OP_BUDGETS_P99_MS
 
-# Bound source reads independently of the graph. Each caller is parsed at most once.
-# Past a bound the trace answers with what it read, so none is a capacity to raise.
+# Bound source reads and peer lookups independently of the graph. Each caller is parsed at
+# most once. Past a bound the trace answers with what it read, so none is a capacity to raise.
 _MAX_BODIES = 24  # not a setting: a bound on one trace's source reads and peer lookups
-_MAX_SOURCE_CHARS = 64 * 1024  # not a setting: the same bound, in characters of one body
-_MAX_SOURCE_LINES = 4000  # not a setting: the same bound, in lines of one body
+_MAX_SOURCE_CHARS = 64 * 1024  # not a setting: a bound on one body read, in characters
+_MAX_SOURCE_LINES = 4000  # not a setting: a bound on one body read, in lines
 
 
 def _pairs(rows: list[Row]) -> dict[str, str]:
@@ -608,7 +609,8 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
-            return await _stable_read(read, input)
+            with sequential_reads():
+                return await _stable_read(read, input)
         before = shipment.watch(ns)
         if before.unread or before.unfinished:
             return dict(status="drift", stop="shipment_unfinished")
@@ -623,13 +625,24 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
 
 async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
-    generation = await repo.state_generation(org, ns)
-    head = await repo.get_state(org, ns, "git_head")
+    generation, (head, gap) = await asyncio.gather(
+        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+    )
+    if gap:
+        return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
     flow = await read.find(input)
     files = await repo.file_rows_for_paths(org, ns, sorted(read.files))
-    if files != read.files or await repo.state_generation(org, ns) != generation:
+    if files != read.files:
+        return dict(status="drift", stop="index_changed")
+    # Two replicas can hold different head or queue values at the same version sum.
+    settled, (latest, gap) = await asyncio.gather(
+        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+    )
+    if gap:
+        return dict(status="drift", stop=gap)
+    if settled != generation or latest != head:
         return dict(status="drift", stop="index_changed")
     return dict(flow, head=head, epistemic="lower_bound")
 

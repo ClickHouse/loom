@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from server.core import grant_cache, pg, pg_groups
+from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
@@ -49,9 +49,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Ancestors a collection inherits from, at most; `collection.move` refuses a
-# deeper tree.
-MAX_DEPTH = 8  # not a setting: a lower value would cut inheritance in trees already stored
 # What a request names its end user's personal collection by.
 PERSONAL_ALIAS = "@me"
 
@@ -83,12 +80,7 @@ class Tree:
     def lineage(self, namespace: str) -> list[str]:
         """`namespace` and its ancestors, nearest first, at most MAX_DEPTH of
         them. A cycle stops the walk where it repeats."""
-        out = [namespace]
-        node = self.parent.get(namespace, "")
-        while node and node not in out and len(out) <= MAX_DEPTH:
-            out.append(node)
-            node = self.parent.get(node, "")
-        return out
+        return collection_tree.lineage(self.parent, namespace)
 
     @cached_property
     def children(self) -> dict[str, list[str]]:
@@ -111,7 +103,7 @@ class Tree:
         MAX_DEPTH levels down."""
         out: list[str] = []
         seen, level = {namespace}, [namespace]
-        for _ in range(MAX_DEPTH):
+        for _ in range(collection_tree.MAX_DEPTH):
             level = sorted(c for ns in level for c in self.children.get(ns, ()) if c not in seen)
             if not level:
                 break
@@ -123,7 +115,7 @@ class Tree:
         """`roots` and every collection below one of them, MAX_DEPTH levels down."""
         seen = set(roots)
         level = list(roots)
-        for _ in range(MAX_DEPTH):
+        for _ in range(collection_tree.MAX_DEPTH):
             level = [c for ns in level for c in self.children.get(ns, ()) if c not in seen]
             if not level:
                 break

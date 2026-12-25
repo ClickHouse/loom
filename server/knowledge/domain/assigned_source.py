@@ -369,6 +369,18 @@ def assigned_config(config_json: str) -> AssignedSourceConfig:
         raise AssignedSourceRefused("assigned source unavailable") from None
 
 
+def holds_owner_data(source: KnowledgeSource) -> bool:
+    """Whether `source`, active or retired, is an assigned source of a reader whose copies
+    the owner keeps in its own system (`OWNER_READERS`)."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        return False
+    try:
+        return assigned_config(history.config_json).reader in OWNER_READERS
+    except AssignedSourceRefused:
+        return False
+
+
 def decode_assigned_source(
     source: KnowledgeSource,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
@@ -535,6 +547,7 @@ __all__ = [
     "decode_assigned_source",
     "default_bound_s",
     "encode_assigned_source",
+    "holds_owner_data",
     "is_copy_address",
     "outside_copies_sql",
     "stated_bound_s",

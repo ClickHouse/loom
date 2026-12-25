@@ -62,6 +62,10 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
+- while N-1 serves without a document source's tier columns, N answers a
+  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
+  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
+  its inspect answers it (skipped where N-1 carries the migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -372,6 +376,12 @@ Then it writes from each build and reads from the other, and checks:
   its id (skipped where N-1 reads no private channel);
 - a preview of an assignment sent to an N-1 that does not serve it answers 404
   and neither build then lists a source of the name;
+- a revoke dry run sent to each build is refused with a 422 `UNKNOWN_ARGUMENT` or
+  answered as a dry run, and both builds then list the grant active;
+- a bot's row N writes into a place from a collection everyone in the org reads carries
+  a removal of the collection, which each build serves to a reader of the place alone;
+  once N revokes `everyone`, each build withholds the row from that reader within a
+  grant poll and still serves it to a reader of the collection;
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -669,6 +679,11 @@ def stored_event_columns(table: boundary.Table) -> str:
     return ", ".join(f"toString({derived.get(c.name, c.name)})" for c in table.columns)
 
 
+# How long a grant change may take to bind a build that did not make it: its next poll
+# of the grant watermark, or a grant cache TTL, and a read.
+GRANT_WAIT_S = 60.0
+
+
 _PORTS: list[int] = []
 
 
@@ -712,21 +727,24 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
     return cmd
 
 
+def wait_clickhouse(port: int) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.HTTPError):
+            if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
+                return
+        time.sleep(1)
+    raise RuntimeError("ClickHouse did not start")
+
+
 @contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
+def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
     cmd = clickhouse_run_args(name, port)
-    subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
+    subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            with contextlib.suppress(httpx.HTTPError):
-                if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
-                    break
-            time.sleep(1)
-        else:
-            raise RuntimeError("ClickHouse did not start")
+        wait_clickhouse(port)
         yield port
     finally:
         if not keep:
@@ -1063,7 +1081,7 @@ class StoreRows:
 def mint(
     org: str,
     ns: str,
-    role: str = "admin",
+    role: str | list[str] = "admin",
     subject: str = "sa:mixed-version",
     person: bool = False,
     bot_flags: dict[str, Any] | None = None,
@@ -1072,12 +1090,12 @@ def mint(
     first_party: bool = False,
     also: tuple[str, ...] = (),
 ) -> str:
-    """A token every build verifies; `person`: a person's, which the admin routes that
-    make lasting credentials require; `bot_flags`: the flags a bot's row gives its token;
-    `session_id`: the sign-in session it comes from, which a person's own ops require;
-    `parents`: the ids whose revocation ends it; `first_party`: a sign-in at Loom's own
-    page, which a person's approval of a bot requires; `also`: namespaces it reaches
-    beside `ns`."""
+    """A token every build verifies, with one role or a list; `person`: a person's, which
+    the admin routes that make lasting credentials require; `bot_flags`: the flags a bot's
+    row gives its token; `session_id`: the sign-in session it comes from, which a person's
+    own ops require; `parents`: the ids whose revocation ends it; `first_party`: a sign-in
+    at Loom's own page, which a person's approval of a bot requires; `also`: namespaces it
+    reaches beside `ns`."""
     os.environ.setdefault("LOOM_JWT_SECRET", JWT_SECRET)
     import jwt
 
@@ -1087,7 +1105,7 @@ def mint(
         subject=subject,
         org=org,
         namespaces=[ns, *also],
-        roles=[role],
+        roles=[role] if isinstance(role, str) else role,
         ttl_seconds=3600,
         secret=JWT_SECRET,
         is_service_account=not person,
@@ -1203,6 +1221,7 @@ class Scenario:
         self.access_lists_wait_for_the_fleet()
         self.receipt_reads_wait_for_the_fleet()
         self.evidence_pack_waits_for_the_fleet()
+        self.assigned_retention_waits_for_the_fleet()
         self.bot_rows_across()
         self.flagged_bots_wait_for_the_fleet()
         self.person_sources_wait_for_the_fleet()
@@ -1269,14 +1288,18 @@ class Scenario:
         self.withheld_copy_across()
         self.private_channels_across()
         self.assignment_preview_unknown_to_base()
+        self.revoke_dry_run_across()
+        self.removal_lapse_across()
         self.qualification_across()
         self.declared_contract_across()
+        self.table_contract_across()
         self.access_probe_across()
         self.put_dates_across()
         self.link_pattern_across()
         self.revision_turn_across()
         self.key_outputs_across()
         self.put_batch_across()
+        self.api_version_hold_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -1287,6 +1310,7 @@ class Scenario:
         self.recheck_across()
         self.write_labels_across()
         self.facets_across()
+        self.source_tier_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -4425,6 +4449,66 @@ class Scenario:
         ]
         self.check(ids == [1], f"N-1 lists the entry N wrote with its upstream id ({ids})")
 
+    def assigned_retention_waits_for_the_fleet(self) -> None:
+        """N refuses retention and a first-run window on a source assigned to a worker
+        subject, 503 `rollout_incomplete` with a 30-second retry, while N-1 serves, and
+        answers a dry run: N-1 applies neither to such a source's uploads. N-1 refuses the
+        retention (`not_governable`), and both builds list the source with no retention and
+        no window, since nothing was written. The source is removed after the check. An N
+        that assigns no source while N-1 serves is printed and not judged, and a base build
+        that carries the window migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_controls_backfill.sql")):
+            print("  skip  assigned retention: N-1 reads a first-run window")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        at = {**scope, "name": "gate-window"}
+        assignment = {
+            **at,
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-2",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+        }
+        status, detail = self.answer("N", "knowledge.source.worker_assign", assignment)
+        if status != 200:
+            print(f"  note  N assigns no source while N-1 serves ({status} {detail.get('reason')})")
+            return
+        op = "knowledge.source.set_retention"
+        try:
+            for sent in ({"retention_days": 30}, {"backfill_days": 30}):
+                status, detail = self.answer("N", op, {**at, **sent})
+                refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+                self.check(
+                    refused == (503, 30, "rollout_incomplete"),
+                    f"N refuses {sorted(sent)} on an assigned source while N-1 serves {refused}",
+                )
+            preview = self.answer("N", op, {**at, "retention_days": 30, "dry_run": True})
+            self.check(
+                preview[0] == 200, f"N previews an assigned source's retention ({preview[0]})"
+            )
+            status, detail = self.answer("N-1", op, {**at, "retention_days": 30})
+            self.check(
+                (status, detail.get("reason")) == (422, "not_governable"),
+                f"N-1 refuses retention on an assigned source ({status} {detail.get('reason')})",
+            )
+            for build in self.builds:
+                listed = self.call(build, "knowledge.source.list", scope).get("sources") or []
+                entry = next((s for s in listed if s.get("name") == "gate-window"), {})
+                # A base build that lists no assigned source is not judged on it.
+                shown = bool(entry) or build == "N-1"
+                self.check(
+                    shown
+                    and not entry.get("retention_days")
+                    and entry.get("backfill_days") is None,
+                    f"{build} lists the assigned source with no retention or window",
+                )
+        finally:
+            self.call("N", "knowledge.source.remove", {**at, "confirm": "gate-window"})
+
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""
         r = httpx.post(
@@ -6856,6 +6940,128 @@ class Scenario:
             "the preview sent to N-1 answers 404 and neither build lists a source of the name",
         )
 
+    def revoke_dry_run_across(self) -> None:
+        """A revoke dry run sent to each build. N answers `dry_run: true`; N-1, whose
+        revoke may have no `dry_run`, refuses it with 422 UNKNOWN_ARGUMENT or answers it the
+        same. On either answer the grant stays active, as both builds list it."""
+        scope = {"org": self.org, "namespace": "mixed-revoke"}
+        token = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
+        grant = {**scope, "subject": "gate-reader@example.com", "role": "viewer"}
+        try:
+            self.call("N", "grants.create", grant, token)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N grants the subject a revoke dry run then names")
+            return
+        body = {**scope, "subject": grant["subject"], "dry_run": True}
+        for label, srv in self.builds.items():
+            r = httpx.post(
+                f"{srv.url}/v1/grants.revoke",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: dict[str, Any] = {}
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            detail = answer.get("detail")
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if r.status_code == 422 and label == "N-1":
+                self.check(
+                    code == "UNKNOWN_ARGUMENT",
+                    f"{label} refuses a revoke dry run it cannot honour ({code})",
+                )
+            else:
+                self.check(
+                    r.status_code == 200
+                    and (answer.get("dry_run"), answer.get("revoked")) == (True, False),
+                    f"{label} answers a revoke dry run as one ({r.status_code} {r.text[:200]})",
+                )
+        for label in self.builds:
+            try:
+                rows = self.call(label, "grants.list", scope, token).get("rows") or []
+            except AssertionError as e:
+                print(f"  {e}")
+                rows = []
+            self.check(
+                any(
+                    row.get("subject") == grant["subject"] and row.get("status") == "active"
+                    for row in rows
+                ),
+                f"{label} lists the grant active after the dry runs",
+            )
+
+    def removal_lapse_across(self) -> None:
+        """A bot's row N writes into the place `t` from the collection `n`, which everyone
+        in the org reads, carries a removal of `n`. Both builds serve it to a reader of `t`
+        alone; once N revokes `everyone` on `n`, each withholds it from that reader within
+        `GRANT_WAIT_S` and still serves it to a reader of `n`."""
+        tag = uuid.uuid4().hex[:6]
+        n, t, key = f"col-mixed-lapse-{tag}", f"mixed-lapse-{tag}", "lapse_plan"
+        owner_subject = f"gate-owner-{tag}"
+        owner = mint(self.org, "*", role=["admin", "org_admin"], subject=owner_subject)
+        writer = mint(self.org, t, role="writer", subject=f"gate-bot-{tag}", also=(n,))
+        lacking = mint(self.org, t, role="viewer", subject=f"gate-reader-{tag}")
+        holding = mint(self.org, t, role="viewer", subject=owner_subject, also=(n,))
+        at = {"org": self.org, "namespace": t, "agent": "bot"}
+        text = "The lighthouse keeper logs the tide twice a day."
+        everyone = {"org": self.org, "namespace": n, "subject": "everyone"}
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": n}, owner)
+            self.call("N", "grants.create", {**everyone, "role": "viewer"}, owner)
+            source = {**at, "namespace": n, "memory_key": "src", "value": text, "labels": []}
+            self.call("N", "memory.set", source, owner)
+            derived = {**at, "memory_key": key, "value": text, "derived_from": [f"memory:{n}/src"]}
+            self.call("N", "memory.set", derived, writer)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N writes a row from a collection everyone in the org reads")
+            return
+        stored = sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(reach_removed, ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": t, "key": key},
+        )
+        self.check(
+            stored.startswith(f"{n}#") and stored.endswith(":everyone") and "," not in stored,
+            f"N stores the row with a removal of the collection ({stored!r})",
+        )
+
+        def served(label: str, token: str) -> bool | None:
+            """Whether the build lists the row to `token`; None when it does not answer."""
+            try:
+                entries = self.call(label, "memory.list", at, token).get("entries") or []
+            except AssertionError as e:
+                print(f"  {e}")
+                return None
+            return any(entry.get("memory_key") == key for entry in entries)
+
+        for label in self.builds:
+            self.check(
+                served(label, lacking) is True,
+                f"{label} serves the row to a reader of the place alone before the revoke",
+            )
+        try:
+            self.call("N", "grants.revoke", everyone, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N revokes everyone on the collection")
+            return
+        for label in self.builds:
+            deadline = time.monotonic() + GRANT_WAIT_S
+            while (lacked := served(label, lacking)) is not False and time.monotonic() < deadline:
+                time.sleep(1)
+            self.check(
+                lacked is False,
+                f"{label} withholds the row from a reader who cannot read the collection",
+            )
+            self.check(
+                served(label, holding) is True,
+                f"{label} still serves the row to a reader of the collection",
+            )
+
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source
         holds, so the answer is `none`. None from a base build with no claim op: it
@@ -7033,6 +7239,144 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
+                )
+
+    def table_contract_across(self) -> None:
+        """A worker turn N claimed puts a document's declared links and facets and reports
+        a table contract on its done commit. A base build that knows none of the three
+        stores the copy without them and answers the done commit `ok`, naming each in
+        `ignored_args`, so N shows the source no contract. The next turn, served by N,
+        stores the links and facets with the document's next revision, and its done
+        commit's contract, which list and inspect then answer. A base build that stores
+        the links and facets is not checked, nor is one that serves no worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-table"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-tabler"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version table contract").hexdigest()
+        source = {**scope, "name": "gate-table"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        contract = {
+            "contract": 1,
+            "kind": "table",
+            "access": "namespace",
+            "deletion_mode": "snapshot",
+            "kit": {"passed": True},
+        }
+        declared = {
+            "links": [{"relation": "references", "target": "https://wiki.example.com/a"}],
+            "facets": {"priority": ["high"]},
+        }
+
+        def put(build: str, claimed: str, revision: str, text: str) -> dict[str, Any]:
+            body = {
+                **source,
+                "claim": claimed,
+                "document_id": "page-1",
+                "revision": revision,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "title": "Pump schedule",
+                "mime_type": "text/markdown",
+                "payload": text,
+                **declared,
+            }
+            return self.call(build, "knowledge.source.worker.put", body, worker)
+
+        def entries(uri: str) -> list[int]:
+            """Whether the live copy keeps declared links, and declared facets."""
+            row = sql(
+                self.ch_port,
+                "SELECT JSONHas(metadata, 'entry_links'), JSONHas(metadata, 'entry_facets') "
+                "FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri = {uri:String} "
+                "AND superseded_at IS NULL FORMAT JSONCompactEachRow",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            return list(json.loads(row)) if row else []
+
+        def shown() -> list[Any]:
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            return [
+                *(s.get("table_contract") for s in listed if s.get("name") == source["name"]),
+                inspected.get("table_contract"),
+            ]
+
+        try:
+            if self.base_worker_features(poll, worker) is None:
+                print("  skip  table contract: N-1 serves no worker turn")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            claimed = str(turn["claim"])
+            first = put("N-1", claimed, "r1", "The pump runs at dawn.")
+            ignored = set(first.get("ignored_args") or [])
+            if not {"links", "facets"} <= ignored:
+                print("  skip  table contract: N-1 stores declared links and facets")
+                return
+            uri = str(first.get("source_uri"))
+            self.check(
+                first.get("status") == "stored" and entries(uri) == [0, 0],
+                "N-1 stores a put declaring links and facets without them and names both "
+                "in ignored_args",
+            )
+            done = {**source, "seq": 1, "done": True, "table_contract": contract}
+            ended = self.call("N-1", commit, {**done, "claim": claimed}, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and "table_contract" in (ended.get("ignored_args") or []),
+                "N-1 answers a done commit carrying a table contract ok and names it in "
+                "ignored_args",
+            )
+            before = shown()
+            self.check(
+                before == [None, None],
+                f"N shows no contract for a source whose report N-1 dropped ({before})",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = str(self.call("N", claim, poll, worker)["claim"])
+            second = put("N", again, "r2", "The pump runs at dawn and at dusk.")
+            self.check(
+                second.get("status") == "stored"
+                and (second.get("links_invalid"), second.get("facets_invalid")) == (0, 0)
+                and entries(uri) == [1, 1],
+                "N stores the declared links and facets with the document's next revision",
+            )
+            stored = self.call("N", commit, {**done, "claim": again}, worker)
+            self.check(
+                stored.get("status") == "ok"
+                and "table_contract" not in (stored.get("ignored_args") or []),
+                "N stores the table contract the next done commit reports",
+            )
+            after = shown()
+            self.check(
+                len(after) == 2
+                and all(
+                    isinstance(c, dict)
+                    and (c.get("contract"), c.get("kind"), c.get("kit_passed"))
+                    == (1, "table", True)
+                    for c in after
+                ),
+                f"N's list and inspect answer the stored contract ({after})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a put declaring links and a table contract")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-table"}, admin
                 )
 
     def access_probe_across(self) -> None:
@@ -7618,6 +7962,72 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-batches"}, admin
+                )
+
+    def api_version_hold_across(self) -> None:
+        """A worker ends a turn whose upstream reports another API version
+        `api_version_changed` only for a build whose claim answer lists
+        `api_version_hold`. A base build that does not list it, and claimed the turn, is
+        sent `mapping_changed` with no `observed_api_version`: it answers that last commit
+        ok, and N then shows the source blocked as `mapping_changed` with no hold. A base
+        build whose claim answer lists the word is not checked, nor is one that serves no
+        worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-api-version"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-versioned"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version api version").hexdigest()
+        source = {**scope, "name": "gate-api-version"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  api version hold: N-1 serves no worker turn")
+                return
+            if "api_version_hold" in features:
+                print("  skip  api version hold: N-1 lists api_version_hold")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N-1", claim, poll, worker)
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            ended = self.call(
+                "N-1",
+                "knowledge.source.worker.commit",
+                {**last, "error": "mapping_changed"},
+                worker,
+            )
+            self.check(
+                ended.get("status") == "ok",
+                "N-1 answers the last commit a worker sends it for another API version, "
+                "mapping_changed",
+            )
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            sync = next(
+                (s.get("sync") or {} for s in listed if s.get("name") == source["name"]), {}
+            )
+            shown = (sync.get("status"), sync.get("reason"), sync.get("api_version_held"))
+            self.check(
+                shown == ("blocked", "mapping_changed", None),
+                f"N shows the source blocked as mapping_changed, with no hold ({shown})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a turn that ends on another API version")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-api-version"}, admin
                 )
 
     def links_by_fact_maintained(self) -> None:
@@ -8629,6 +9039,64 @@ class Scenario:
                 ),
                 "the Python SDK raises NotAppliedError for the facet counts N-1 did not apply",
             )
+
+    def source_tier_across(self) -> None:
+        """A document source's environment tier on a mixed fleet (rule 855 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
+        a source row drops the tier, so N stores none while N-1 serves. N answers an
+        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry, the source still with no tier, and once N-1 has stopped stores it and
+        answers it from inspect. The source is retired after the check. A base build that
+        carries the migration is no such replica."""
+        from server.knowledge.domain.sources import KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_knowledge_source_tier.sql")):
+            print("  skip  a source tier: N-1 stores one")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-tiered",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        tiered = {**named, "tier": "production"}
+        try:
+            status, detail = self.answer("N", "knowledge.source.update", tiered)
+            refused = (status, detail.get("code"), detail.get("retry_after_s"))
+            self.check(
+                (*refused, detail.get("reason")) == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"N stores no source tier while N-1 serves {refused}",
+            )
+            shown = self.call("N", "knowledge.source.inspect", named)
+            self.check("tier" not in shown, "N holds no tier for the source while N-1 serves")
+            base = self.builds["N-1"]
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                while (
+                    self.answer("N", "knowledge.source.update", tiered)[0] == 503
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(2)
+                shown = self.call("N", "knowledge.source.inspect", named)
+                self.check(
+                    shown.get("tier") == "production",
+                    "N stores a source's tier once N-1 has stopped",
+                )
+            finally:
+                base.start()
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

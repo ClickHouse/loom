@@ -47,6 +47,9 @@ _ERRORS: dict[str, tuple[str, bool]] = {
     "tool_not_allowed": (BLOCKED, True),
     "server_off": (BLOCKED, True),
     "mapping_changed": (BLOCKED, True),
+    # The upstream reports another API version than the profile's mapping was reviewed
+    # against: a person assigns the source a profile whose mapping names it.
+    "api_version_changed": (BLOCKED, True),
     "rate_limited": (FAILED, True),
     "upstream_unavailable": (FAILED, True),
     "timeout": (FAILED, True),
@@ -144,6 +147,13 @@ FAILED_REASONS = (
     "upstream_unavailable",
     "validation_failed",
 )
+# What a turn that ended `api_version_changed` leaves in the sync state,
+# `{"digest", "approved", "reported", "at"}`: the profile digest it ran under, the version
+# that profile's stored report named ('' for none), the version the upstream reported and
+# when. A turn that ends otherwise drops it, and it is shown only while the source is
+# assigned that digest and its last turn's reason is still `api_version_changed`
+# (`api_version_held`).
+_API_VERSION_HELD = "api_version_held"
 
 
 def _text(value: Any) -> str:
@@ -679,6 +689,42 @@ def _asked_since(detail: dict[str, Any], claimed_at: datetime) -> bool:
     return asked is not None and asked > claimed_at
 
 
+def api_version_noted(
+    detail: dict[str, Any], *, profile_digest: str, approved: str, reported: str, now: datetime
+) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it `api_version_changed` under
+    `profile_digest`: the source held, `approved` against the version the upstream
+    `reported`."""
+    held = {
+        "digest": profile_digest,
+        "approved": approved,
+        "reported": reported,
+        "at": now.replace(microsecond=0).isoformat(),
+    }
+    return {**detail, _API_VERSION_HELD: held}
+
+
+def api_version_dropped(detail: dict[str, Any]) -> dict[str, Any]:
+    """The sync state of a turn whose last commit ended it otherwise: no hold."""
+    after = dict(detail)
+    after.pop(_API_VERSION_HELD, None)
+    return after
+
+
+def api_version_held(detail: dict[str, Any], profile_digest: str) -> dict[str, str] | None:
+    """The API version hold the sync block shows, `{approved, reported, at}`; None for
+    none, for one held under another profile digest than `profile_digest`, since
+    assigning the source another profile ends the hold, and for one beside another
+    reason, which a build that does not know the hold carried over with the rest of the
+    state when it ended a turn."""
+    held = detail.get(_API_VERSION_HELD)
+    if not isinstance(held, dict) or not profile_digest or held.get("digest") != profile_digest:
+        return None
+    if detail.get("reason") != "api_version_changed":
+        return None
+    return {key: _text(held.get(key)) for key in ("approved", "reported", "at")}
+
+
 def cut_reason_of(state: TurnState) -> str:
     """Which bound cut an assigned source's ended turn short; '' when it ran to its end.
     A partial listing is the worker's or its reader's own bound: the commit says only
@@ -703,7 +749,8 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     names them, why its failed documents failed, the counts its reader last reported, the
     elements the HTML conversion of the turn's documents left out, whether a changed
     profile is still to be rewritten, what the turn's field profile did (None for
-    nothing), and with `upstream_disabled` what an admin of the upstream does."""
+    nothing), the links and facet values of its uploads not kept or not stored, and with
+    `upstream_disabled` what an admin of the upstream does."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -739,8 +786,21 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "dropped_elements": _whole_counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
+        "links_invalid": counts.get("links_invalid", 0),
+        "links_capped": counts.get("links_capped", 0),
+        "links_refused": links_refused(detail),
+        "facets_dropped": counts.get("facets_invalid", 0) + counts.get("facets_dropped", 0),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
     }
+
+
+def links_refused(detail: dict[str, Any]) -> dict[str, int]:
+    """The links of the turn's copies the relation registry refused, by reason, as its
+    counts hold them; a count that is no whole number above 0 is left out."""
+    counts = detail.get("counts")
+    if not isinstance(counts, dict):
+        return {}
+    return {reason: n for reason, n in _whole_counts(counts, "links_refused").items() if n}
 
 
 def _fields(counts: dict[str, int]) -> dict[str, Any] | None:

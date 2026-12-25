@@ -436,14 +436,14 @@ A read of `memory` by a memory id or a key name alone narrows the sort key only 
 namespace, so `FINAL` merges every head of the namespace. The heads behind a set of ids or
 key names can be read in two steps instead: the sort keys of the stored versions that match,
 without `FINAL` (`final_reads.keys_holding` builds that term), then the heads of those keys
-under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids` and
-`heads_sql` in `server/memory/store/sql.py`, `FINAL` merges only those keys' rows and reads
-the other columns only in the granules they sit in. `heads_sql` serves the `graph_relink`
-worker's reads of a page of rows and the write path's judgement the worker calls on a page
-with candidates. A key's head can carry another id than an older version of that key, so a
-condition on ids is tested again after `FINAL`. A write keeps one `FINAL` read (`final_sql`)
-for its own few rows: two steps measured slower for them in a small namespace, the chain
-read included.
+under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids`,
+`dedup.superseded_successors` and `heads_sql` in `server/memory/store/sql.py`, `FINAL`
+merges only those keys' rows and reads the other columns only in the granules they sit in.
+`heads_sql` serves the `graph_relink` worker's reads of a page of rows and the write path's
+judgement the worker calls on a page with candidates. A key's head can carry another id than
+an older version of that key, so a condition on ids is tested again after `FINAL`. A write
+keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
+them in a small namespace, the chain read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
@@ -3465,7 +3465,7 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
-| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                   |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
 | Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
@@ -3976,8 +3976,9 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache, except the fact leg's statement and the canonical rows read
-(`dedup.canonical_rows_by_ids`), which turn it off for a reason of their own
+Other reads keep the cache, except the fact leg's statement, the canonical rows read
+(`dedup.canonical_rows_by_ids`) and the read that names a replaced fact's successor
+(`dedup.superseded_successors`), which turn it off for a reason of their own
 ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not a decision
 read, so the mirror candidate stream, whose every candidate still passes the permission
 check, keeps what the cache skips. Two registry reads keep it too: the repository counts of

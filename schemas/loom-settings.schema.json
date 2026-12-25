@@ -3674,6 +3674,17 @@
           "type": "integer",
           "description": "Seconds between the entity extractor's mirror divergence heal, a FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day if run every pass). Divergence arrives a few rows a day."
         },
+        "environment_tier": {
+          "default": "",
+          "enum": [
+            "",
+            "production",
+            "staging",
+            "development"
+          ],
+          "type": "string",
+          "description": "This deployment's environment tier. A document source of another tier needs a namespace admin's override reason to be added, and does not sync while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
+        },
         "erasure_compaction_interval_hours": {
           "default": 24,
           "minimum": 1,
@@ -4152,7 +4163,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails, the classifications also while one runs past 5 s."
         },
         "jwt_trusted_issuers": {
           "default": "",
