@@ -656,7 +656,9 @@ def _would_withdraw(args: argparse.Namespace, answer: Mapping[str, Any], found: 
         f"would withdraw: {_record_line(kind, record)}",
         f"  {'reason':<12}{_line(args.reason)}",
     ]
-    if record.get("current"):
+    # Removing a record sends its name to review only when the record still holds and
+    # the name does not need review already (another pair of it still differs).
+    if record.get("current") and _state(_named_dispute(args, answer)) != "suspected":
         lines.append("The name needs review again once it is withdrawn.")
     print("\n".join([*lines, APPLY_HINT]))
     _print_notes(answer)

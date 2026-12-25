@@ -818,7 +818,8 @@ def test_a_server_without_the_dispute_read_writes_nothing(
 def test_withdraw_is_a_dry_run_that_names_the_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    server = _wired(monkeypatch, tmp_path, _Server([_dispute(exceptions=[_allowed()])]))
+    settled = _dispute(exceptions=[_allowed()], state="allowed")
+    server = _wired(monkeypatch, tmp_path, _Server([settled]))
     code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
@@ -835,7 +836,18 @@ def test_withdraw_is_a_dry_run_that_names_the_record(
     server.disputes = [_dispute(exceptions=[_allowed(current=False)])]
     code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
     assert (code, err) == (0, "") and "needs review" not in out and "not current" in out
-    assert server.calls == [(READ, {**SCOPE, "term": "RW"})] * 3
+    # A record that holds for a name that needs review already (another pair of it still
+    # differs) sends it nowhere: the line is left out.
+    server.disputes = [_dispute(exceptions=[_allowed()])]
+    code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        f"would withdraw: {ALLOWED_LINE}",
+        "  reason      The EU text changed.",
+        HINT,
+        "",
+    ]
+    assert server.calls == [(READ, {**SCOPE, "term": "RW"})] * 4
 
 
 @pytest.mark.parametrize("kind", ["allowed", "confirmed"])
