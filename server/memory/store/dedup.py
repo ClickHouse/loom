@@ -579,11 +579,12 @@ async def superseded_successors(
         "org = {org:String} AND (namespace, agent, user_id, session_id, memory_key) "
         "IN {rows:Array(Tuple(String, String, String, String, String))}"
     )
+    # A key's versions from before it was replaced name nothing: '' would add the zero id.
     in_keys = final_reads.keys_holding(
         "loom.memory",
         "namespace, agent, user_id, session_id, memory_key",
-        f"org = {{org:String}} AND {in_names} AND memory_id IN "
-        f"(SELECT toUUIDOrZero(superseded_by) FROM loom.memory WHERE {pooled})",
+        f"org = {{org:String}} AND {in_names} AND memory_id IN (SELECT "
+        f"toUUIDOrZero(superseded_by) FROM loom.memory WHERE {pooled} AND superseded_by != '')",
     )
     found = await query_all_sliced(
         ch,
