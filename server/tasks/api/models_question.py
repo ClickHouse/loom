@@ -10,7 +10,7 @@ A question asked, or an answer given, after a per-item read is stored by the per
 rule (`per_item_outcome`): a question kept for its person reaches that person and its
 asker alone, a labelled one the readers its items admit, and an answer that carries items
 stays on the question instead of a decision, read as `answered_privately` by every reader
-but its answerer when it was kept.
+but its answerer when it was kept, and by every reader its items refuse.
 """
 
 from __future__ import annotations

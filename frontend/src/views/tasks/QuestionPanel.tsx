@@ -11,7 +11,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { questionBrief, questionState, type QuestionBrief } from "../../lib/questions";
 import { openRun } from "../../lib/runLinks";
 import { answeredViaWords, decisionMaker, prLabel, questionFor, viaNamesMaker } from "../../lib/runWords";
-import { ANSWERED_PRIVATELY, answerKeptLine } from "../../lib/labelWords";
+import { ANSWERED_PRIVATELY, QUESTION_KEPT, answerKeptLine } from "../../lib/labelWords";
 import { useStore } from "../../lib/state";
 import { toastError } from "../../components/Toast";
 import { PanelSection as Section } from "./TaskBits";
@@ -243,8 +243,9 @@ function Answer({
 }
 
 /** The body of a question in the task panel, in place of a brief's Objective: the question,
- *  whom it is for, its options with the recommendation, its links, the precedents like it,
- *  the run that asked and, once closed, its answer. The reads fail quietly to a line; none
+ *  whom it is for and, when it is kept for the viewer, where, its options with the
+ *  recommendation, its links, the precedents like it, the run that asked and, once closed,
+ *  its answer. The reads fail quietly to a line; none
  *  of them stands in the way of answering. */
 export function QuestionPanel({
   identity,
@@ -365,6 +366,7 @@ export function QuestionPanel({
       </Section>
       <Section title="For">
         <p className="m-0">{questionFor(brief.addressedTo, subject)}</p>
+        {task.kept_for_you && <p className="mt-1 mb-0 text-xs text-text-muted">{QUESTION_KEPT}</p>}
       </Section>
       <Options brief={brief} />
       <Links links={brief.links} onOpenPr={prRepo ? () => setPrBrief(true) : null} />

@@ -38,12 +38,13 @@ from server.tasks.store.rows import (
 
 # The rows `question_counts` answers: one per (namespace, inbox, for_me).
 COUNT_ROWS = 1000  # not a setting: a bound on one statement, not a knob
-# The rows an `open_counts_by_run` slice answers: one per run and question namespace, so
-# at most six per run that holds a bound id, in any namespace (a run holds at most six
-# open questions: five, and one more after a race). `run.active` binds at most 5,000 ids
-# (`FLEET_ROWS`), so the bound holds three runs of each id with questions in six
-# namespaces each, and a run's questions mostly wait in its own namespace, one row. A
-# cut, with no ORDER BY, would drop arbitrary runs' rows.
+# The rows an `open_counts_by_run` slice answers: one per run, question namespace and
+# labelled item set (`line_set`), each holding at least one of the run's open questions,
+# so at most six per run that holds a bound id (a run holds at most six open questions:
+# five, and one more after a race). `run.active` binds at most 5,000 ids (`FLEET_ROWS`),
+# so the bound holds three runs of each id with six such rows each, and a run's questions
+# mostly wait in its own namespace with no item set, one row. A cut, with no ORDER BY,
+# would drop arbitrary runs' rows.
 OPEN_COUNT_ROWS = 100_000  # not a setting: six rows a run, at the fleet read's 5,000 ids
 
 # The statements filtered by the `q_run_id` bloom index skip granules exactly: a skipped

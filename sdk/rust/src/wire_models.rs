@@ -113981,6 +113981,8 @@ pub struct TaskPayload {
     pub created_at: String,
     pub updated_at: String,
     pub version: Integer,
+    #[serde(default = "default_task_payload_kept_for_you")]
+    pub kept_for_you: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139566,6 +139568,9 @@ fn default_task_payload_outcome() -> std::collections::HashMap<String, Value> {
 }
 fn default_task_payload_last_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_task_payload_kept_for_you() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_task_output_seq() -> Integer {
     serde_json::from_str("0").expect("schema default")

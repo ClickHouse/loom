@@ -13239,8 +13239,8 @@ in ClickHouse as before.
      410; before that the write is refused 503 `OVERLOADED`, reason `rollout_incomplete`,
      and nothing is stored. A rollback below migration 410 is refused by
      `loom doctor --rollback-to` while a question or its event carries a line with items or
-     readers, or a question holds an answer kept for another identity
-     (`rollback_question_lines`). N-1 ignores `per_item_outcome` on `question.ask`
+     readers, or a question holds an answer whose line its row does not carry (an
+     `answer_set` in its outcome; `rollback_question_lines`). N-1 ignores `per_item_outcome` on `question.ask`
      and `question.answer` and names it in `ignored_args`, and refuses `question.answer`'s
      `dry_run` (`arg_check.DRY_RUN_KEYS`), recording nothing. An event's readers ride the
      Postgres outbox's JSON row. `tests/unit/test_question_lines.py` and

@@ -1255,19 +1255,25 @@ readers of the namespace that owns the question's inbox.
   event of a question carries the question's readers, and an event with no line of its own
   takes the question's.
 - **Answering.** An answer that carries items, the question's or the answerer's own,
-  records no decision, since a decision carries no line. It closes the question with its
-  choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). When the answer's
-  line is kept for the question's holder, or labelled, the row takes the joined line. When
-  it is kept for another identity, the row keeps the question's line, and the outcome names
-  that identity (`kept_for`). Every other reader of the question reads the outcome as
-  `{"answered_privately": true}` (`per_item.question_outcome`), and the poll's answer as
-  `answered_privately` with no choice, text, note or time. The `done` event takes the
-  row's line, as every event of the question does. When an answer moves the row onto a
-  line that leaves out a caller who read the question before, the caller's waiting poll
-  and a retry of the ask's key read the answer as `answered_privately` too, and a later
-  poll finds no question. An answer that carries no item records its decision as before.
-  `question.answer` takes `dry_run` (hidden on MCP), which answers `withheld` and stores
-  nothing; the dashboard's answer dialog sends it once when it opens.
+  records no decision, since a decision carries no line. Its words meet the blacklist of
+  the question's namespace first, as a decision's do, and it closes the question with its
+  choice, text and note in the outcome (`questions.HELD_OUTCOME_KEYS`). The row keeps its
+  line and readers, so the question, and its `done` event, stay served to every reader
+  they were: a kept question's row takes the items of an answer kept for its own holder,
+  whose readers read it whole. Any other answer whose line is not the row's, kept for
+  another identity or carrying items the question does not, names its item set in the
+  outcome (`answer_set`) and, when kept, that identity (`kept_for`). A reader other than
+  the one it is kept for, or whose check refuses `answer_set`, reads the outcome as
+  `{"answered_privately": true}` (`per_item.question_outcome`, with the sets
+  `per_item.admitted_answers` admits), and the poll's answer as `answered_privately` with
+  no choice, text, note or time; a reader it serves reads the outcome without
+  `answer_set`. `answer_set` is how a pass that finds rows by their items reaches an
+  answer the row's line does not carry, and the rollback check matches it. An answer that
+  carries no item records its decision as before. `question.answer` takes `dry_run`
+  (hidden on MCP), which answers `withheld` and stores nothing; the dashboard's answer
+  dialog sends it once when it opens. A task read answers `kept_for_you` on a task whose
+  line is kept for the caller, so the Tasks page and `loom questions` say where a kept
+  question is kept.
 - **Reads.** Every question statement that serves or counts questions
   (`server/tasks/store/questions.py` and its Postgres twins) leaves out the rows whose
   readers leave the caller out, in the statement (`LeftOut.readers`). The one exception is
@@ -1287,7 +1293,9 @@ readers of the namespace that owns the question's inbox.
 - **Erasure.** `readers` names a kept question's person, and a user erasure deletes every
   version of a question whose readers name the user, as it deletes one addressed to them
   or posted by their token (`predicates.QUESTION_PEOPLE` and its Postgres twin): a
-  personal agent's question kept for its person goes with that person.
+  personal agent's question kept for its person goes with that person. Its events, whose
+  `readers` name the person too, go with the user's own events
+  (`predicates.TASK_EVENT_PEOPLE`).
 
 ## One current version per key
 

@@ -46,7 +46,8 @@ async def handle_task_get(input: TaskGetInput) -> TaskGetOutput:
     task = await repo.fetch_task(input.org, input.task_id)
     if task is None or not await _readable(task):
         return TaskGetOutput(found=False, task=None)
-    return TaskGetOutput(found=True, task=_payload(task))
+    admitted = await per_item.admitted_answers(input.org, (task,))
+    return TaskGetOutput(found=True, task=_payload(task, admitted))
 
 
 async def handle_task_list(input: TaskListInput) -> TaskListOutput:
@@ -94,6 +95,7 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
         )
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
+    admitted = await per_item.admitted_answers(input.org, rows)
     out = []
     for r in rows:
         if input.fields:
@@ -102,7 +104,7 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
                 if k in d:
                     d[k] = _loads(d[k], {})
             # The line's text as the caller reads it; its columns are the server's own.
-            reason, outcome = per_item.task_text(r, d.get("outcome"))
+            reason, outcome = per_item.task_text(r, d.get("outcome"), admitted)
             if "reason" in d:
                 d["reason"] = reason
             if "outcome" in d:
@@ -115,7 +117,7 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
         else:
             # As it is: the transport makes the JSON-mode dump of the answer, and cuts a
             # brief or an outcome its encoder cannot write.
-            out.append(_payload(r).model_dump())
+            out.append(_payload(r, admitted).model_dump())
     return TaskListOutput(tasks=out, truncated=truncated)
 
 

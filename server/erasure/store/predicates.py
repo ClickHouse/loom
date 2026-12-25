@@ -529,6 +529,9 @@ QUESTION_PEOPLE = (
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
+# The task events a user erasure deletes: those the user's calls logged (`user_id`), and
+# every event of a question kept for them, each of which carries the question's `readers`.
+TASK_EVENT_PEOPLE = f"({UID} OR hasAny(readers, {{spellings:Array(String)}}))"
 
 
 def label_actors(spellings: Iterable[str]) -> list[str]:

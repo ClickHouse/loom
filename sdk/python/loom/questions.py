@@ -112,7 +112,9 @@ def view_of(task: Mapping[str, Any], *, now: datetime | None = None) -> dict[str
     The answer's text, note and answerer live in the decision: `QuestionsClient.get`
     serves them. An answer drawn from per-item reads records no decision: its key is '',
     `other`'s label is its text, `kept` says it is kept in the reader's own scope, and
-    `answered_privately` that it is kept for another person, its other fields empty."""
+    `answered_privately` that it holds what the reader may not read, its other fields
+    empty. `kept_for_you` says the question itself is kept for the reader, who reads it
+    with the agent that asked it alone."""
     brief = task.get("brief") or {}
     outcome = task.get("outcome") or {}
     if not isinstance(brief, Mapping):
@@ -157,6 +159,7 @@ def view_of(task: Mapping[str, Any], *, now: datetime | None = None) -> dict[str
         "asked_at": task.get("created_at"),
         "deadline": task.get("deadline"),
         "answer": answer,
+        "kept_for_you": bool(task.get("kept_for_you")),
     }
 
 

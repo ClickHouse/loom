@@ -44,8 +44,9 @@ RESERVED_CHOICES: Final = frozenset({"other", "recommended"})
 # The precedents a brief and an answer name.
 SHOWN_PRECEDENTS: Final = 3
 # The actor of an answered question's `done` event and its row's `last_actor`: the
-# answerer is named in the decision alone, so the task holds no answerer. No token's
-# actor either, as QUESTION_INBOX_CREATOR.
+# answerer is named in the decision, and an answer kept for its answerer names only the
+# identity it is kept for (`KEPT_FOR`), so no event or `last_actor` names who answered. No
+# token's actor either, as QUESTION_INBOX_CREATOR.
 ANSWER_ACTOR: Final = "system:question_answer"
 # What an answered question's `outcome` holds: the choice and the decision record version
 # the answer wrote, never the answer's text, its note or who gave it. A settled question's
@@ -61,8 +62,9 @@ ANSWER_OUTCOME_KEYS: Final = (
 )
 # What an answer that carries items holds instead (`question.answer` records no decision
 # for it, since a decision carries no per-item line): the choice, its text and note, kept
-# on the question's row under the row's line, and `KEPT_FOR` when the answer is kept for
-# another identity than the question's. Its `done` event names these keys.
+# on the question's row under the row's line. An answer whose line is not the row's names
+# its item set (`ANSWER_SET`), and the identity it is kept for (`KEPT_FOR`) when it is
+# kept for another identity than the question's. Its `done` event names these keys.
 HELD_OUTCOME_KEYS: Final = (
     "choice",
     "text",
@@ -73,8 +75,11 @@ HELD_OUTCOME_KEYS: Final = (
 )
 # The identity an answer kept for another identity than its question's is read by.
 KEPT_FOR: Final = "kept_for"
-# An answer kept for another identity, as every other reader of its question reads it:
-# no choice, text, note or time.
+# The item set of an answer whose line the row does not take: one kept for another
+# identity, served to that identity alone, or one that carries items the question's line
+# does not, served to a reader whose check admits the set.
+ANSWER_SET: Final = "answer_set"
+# An answer a reader is not served, as that reader reads it: no choice, text, note or time.
 PRIVATE_ANSWER: Final[Mapping[str, Any]] = MappingProxyType({"answered_privately": True})
 SETTLED_OUTCOME_KEYS: Final = (
     "settled_by_precedent",

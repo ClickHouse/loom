@@ -26,9 +26,10 @@ reaches a question answered a moment ago. An older question, or one closed in an
 inbox, needs its full id.
 
 `show` prints the question, its context, its options numbered with the recommended one
-marked, why it is recommended, its links and precedents, whom it is for, its status and
-its answer. While it is open, it says what an answer does and how to give one; in an
-agent's shell, that an answer from there is recorded as the agent's.
+marked, why it is recommended, its links and precedents, whom it is for, where it is kept
+when it is kept for you, its status and its answer. While it is open, it says what an
+answer does and how to give one; in an agent's shell, that an answer from there is
+recorded as the agent's.
 
 `answer` takes an option's id, the option's number as `show` prints it, `recommended`,
 or `other` with `--text` in your own words; `--note` is recorded as the decision's
@@ -153,7 +154,10 @@ TEXT: Mapping[str, str] = {
     "answered_held": (
         "Answered {id}: {label}. Kept with the question, for its readers; no decision was recorded."
     ),
-    "answered_privately": "Answered privately: the answer is kept for the person who gave it.",
+    "answered_privately": "Answered privately: the answer holds something you may not read.",
+    "question_kept": (
+        "Kept in your own scope: only you and the agent that asked read this question."
+    ),
     "dismissed_now": "Dismissed {id}.",
     "was_dismissed": "This question was dismissed.",
     "closed": "This question is already {status}.",
@@ -647,9 +651,10 @@ def render_question(
     repeated: Sequence[str],
 ) -> list[str]:
     """One question as lines: its text and context, its options numbered, why the
-    recommended one, links, precedents, whom it is for, status, its answer, whether the
-    asking run ended, and while it is open what an answer does and how to give one. In an
-    agent's shell (`by_agent`), the note says an answer from there is the agent's."""
+    recommended one, links, precedents, whom it is for, where it is kept when it is kept
+    for the reader, status, its answer, whether the asking run ended, and while it is open
+    what an answer does and how to give one. In an agent's shell (`by_agent`), the note
+    says an answer from there is the agent's."""
     out = [_escaped(text) for text in str(question["question"]).splitlines()]
     out += [_escaped(text) for text in str(question["context"]).splitlines()]
     out += _option_lines(question)
@@ -659,6 +664,8 @@ def render_question(
     out += _precedent_line(precedents)
     mine = (question["question_id"],) if for_me else ()
     out.append(_escaped(for_whom(question, mine)))
+    if question.get("kept_for_you"):
+        out.append(TEXT["question_kept"])
     status = question["status"].replace("_", " ")
     asked = f"asked {ago(question['asked_at'])} in {question['inbox']}"
     out.append(_escaped(f"Status: {status}, {asked}"))

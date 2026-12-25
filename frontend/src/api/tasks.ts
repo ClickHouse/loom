@@ -57,6 +57,9 @@ export interface TaskRow {
   created_at: string;
   updated_at: string;
   version: number;
+  /** True when the task's line is kept for the caller; absent from a server a release behind
+   *  and from a list's projection. */
+  kept_for_you?: boolean;
 }
 
 /** The list's projection: what a row and a card render. `outcome` rides along for a done

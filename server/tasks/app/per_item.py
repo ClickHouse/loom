@@ -11,14 +11,16 @@ refuses is not served, listed or counted, and a run board line's text reads as '
 A question is its own line: a kept question names its `readers`, its person and its
 poster, and is served, listed and counted to them alone, with every event it logs; a
 labelled one is left out as a labelled line is. An answer kept for another identity than
-the question's reads as answered privately (`question_outcome`).
+the question's, and one whose items the request's check refuses, read as answered
+privately (`question_outcome`); the question itself stays served.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from server.auth import namespace_labels
@@ -28,7 +30,7 @@ from server.core.label_scope import KEPT_PRIVATE_TEXT
 from server.core.logging_config import log_value
 from server.memory.app import labels
 from server.settings import settings
-from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, is_question
+from server.tasks.domain.questions import ANSWER_SET, KEPT_FOR, PRIVATE_ANSWER, is_question
 from server.tasks.store import pg_tasks
 from server.tasks.store import repo as repo
 from server.tasks.store.rows import (
@@ -111,14 +113,56 @@ def private(row: Mapping[str, Any]) -> bool:
     return not labels.holds_line(holder)
 
 
-def question_outcome(row: Mapping[str, Any], outcome: Any) -> Any:
-    """A question's outcome as the current request reads it: an answer kept for another
-    identity than the request's reads as answered privately, with no choice, text, note or
-    time; every other outcome, and every other task's, as stored."""
+def kept_for_you(row: Mapping[str, Any]) -> bool:
+    """Whether `row`'s line is kept for an identity the current request holds lines by
+    (`labels.line_holders`); never with auth off, when no request has an identity."""
+    holder = str(row.get("kept_person") or "")
+    if not (holder and _set_of(row)):
+        return False
+    return holder in (labels.line_holders() or ())
+
+
+def question_outcome(
+    row: Mapping[str, Any], outcome: Any, admitted: Collection[int] = frozenset()
+) -> Any:
+    """A question's outcome as the current request reads it. An answer kept for another
+    identity than the request's, and one whose item set (`ANSWER_SET`) is not in
+    `admitted` (`admitted_answers`), read as answered privately, with no choice, text, note
+    or time; every other outcome as stored, without the answer's item set; every other
+    task's as stored."""
     if not (is_question(row) and isinstance(outcome, dict)):
         return outcome
     holder = str(outcome.get(KEPT_FOR) or "")
-    return dict(PRIVATE_ANSWER) if holder and not labels.holds_line(holder) else outcome
+    answer = int(outcome.get(ANSWER_SET) or 0)
+    served = labels.holds_line(holder) if holder else not answer or answer in admitted
+    if not served:
+        return dict(PRIVATE_ANSWER)
+    return {k: v for k, v in outcome.items() if k != ANSWER_SET} if answer else outcome
+
+
+def answer_set(row: Mapping[str, Any]) -> int:
+    """The item set `row`'s answer names (`ANSWER_SET`): 0 for none, and for a task that is
+    no question."""
+    outcome = row.get("outcome")
+    if not is_question(row) or not outcome:
+        return 0
+    if isinstance(outcome, str):
+        if ANSWER_SET not in outcome:
+            return 0
+        try:
+            outcome = json.loads(outcome)
+        except ValueError:
+            return 0
+    return int(outcome.get(ANSWER_SET) or 0) if isinstance(outcome, dict) else 0
+
+
+async def admitted_answers(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[int]:
+    """The item sets of `rows`' answers (`answer_set`) the current request's check admits,
+    which `question_outcome` serves: one read of the sets for every row."""
+    ids = {s for r in rows if (s := answer_set(r))}
+    if not ids:
+        return frozenset()
+    return frozenset(ids - await refused_sets(org, ({"item_set_id": i} for i in ids)))
 
 
 async def refused_sets(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[int]:
@@ -282,13 +326,15 @@ def row_line(row: Mapping[str, Any]) -> labels.Line:
     )
 
 
-def task_text(row: Mapping[str, Any], outcome: Any) -> tuple[str, Any]:
+def task_text(
+    row: Mapping[str, Any], outcome: Any, admitted: Collection[int] = frozenset()
+) -> tuple[str, Any]:
     """A task row's reason and outcome as the request reads them: the placeholder for a
     line kept for another identity, and a question's answer as `question_outcome` reads
-    it."""
+    it with the answer sets `admitted`."""
     if private(row):
         return PRIVATE_FIELDS["reason"], PRIVATE_FIELDS["outcome"]
-    return str(row.get("reason") or ""), question_outcome(row, outcome)
+    return str(row.get("reason") or ""), question_outcome(row, outcome, admitted)
 
 
 def event_text(row: Mapping[str, Any], patch: Any) -> tuple[str, str, Any]:

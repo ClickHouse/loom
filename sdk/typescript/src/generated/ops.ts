@@ -23028,6 +23028,7 @@ export interface TaskPayload {
   created_at: string; // date-time
   updated_at: string; // date-time
   version: number;
+  kept_for_you?: boolean;
 }
 
 export interface TaskOutput {

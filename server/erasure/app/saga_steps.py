@@ -487,9 +487,17 @@ async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_person_tasks_by_user(org: str, user_id: str) -> int:
-    """The reminder tasks whose brief names the user and the questions addressed to them
-    or posted by their token, under every spelling the directory ties to them."""
+    """The reminder tasks whose brief names the user and the questions addressed to them,
+    posted by their token or kept for them, under every spelling the directory ties to
+    them."""
     return await ledger_steps.delete_person_tasks_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_task_events_by_user(org: str, user_id: str) -> int:
+    """The task events the user's calls logged, and the events of the questions kept for
+    them under every spelling the directory ties to them."""
+    spellings = await folded_spellings(org, user_id)
+    return await ledger_steps.delete_task_events_by_user(org, user_id, spellings)
 
 
 async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
@@ -1448,7 +1456,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("ontology_code_refs.purge", _step_purge_ontology_code_refs_by_ns),
 )
 _LATE_STEPS_USER: tuple[UserStep, ...] = (
-    ("tasks.delete", ledger_steps.delete_task_events_by_user),
+    ("tasks.delete", _step_delete_task_events_by_user),
     ("conversations.tombstone", ledger_steps.delete_conversations_by_user),
     ("context_blobs.tombstone", ledger_steps.delete_context_blobs_by_user),
     ("session_briefs.delete", ledger_steps.delete_session_briefs_by_user),

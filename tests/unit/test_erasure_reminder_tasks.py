@@ -1,8 +1,9 @@
 """A user erasure of the tasks that name a person: every row version of a reminder whose
 brief names the user under any of their spellings goes, and so does every version of a
-question addressed to them, posted by their token or kept for them; a reminder or
-question of others and a task of another kind stay, and the step runs under the lease the
-namespace's task erasure holds. The deletes run as real SQL on clickhouse-local."""
+question addressed to them, posted by their token or kept for them, with every event of
+a question kept for them; a reminder or question of others and a task of another kind
+stay, and the step runs under the lease the namespace's task erasure holds. The deletes
+run as real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -20,7 +21,12 @@ from server.erasure.app import saga_steps
 from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_pg
 from server.erasure.store.census import _CENSUS
-from server.erasure.store.predicates import PERSON_TASKS, REMINDER_ACCOUNTS, label_actors
+from server.erasure.store.predicates import (
+    PERSON_TASKS,
+    REMINDER_ACCOUNTS,
+    TASK_EVENT_PEOPLE,
+    label_actors,
+)
 from server.observability.budget_notifications import writer_lease_name
 from server.tasks.domain.questions import QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
@@ -303,3 +309,48 @@ def test_the_postgres_step_matches_a_question_kept_for_the_user() -> None:
     }
     assert names(kept)
     assert not names({**kept, "readers": ["alice@example.com", "sub:agent-erin"]})
+
+
+def _event(seq: int, *, user_id: str, readers: list[str]) -> str:
+    return (
+        "INSERT INTO loom.task_events (org, inbox, namespace, task_id, seq, event, user_id,"
+        f" readers) VALUES ('o', 'questions-support', 'support', '{T1}', {seq}, 'created',"
+        f" '{user_id}', {readers})"
+    )
+
+
+@sql
+async def test_a_user_erasure_deletes_the_events_of_the_questions_kept_for_the_user(
+    tmp_path: Path, held: list[tuple[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an event of a question kept for the user outlives the question, since
+    its readers name them whoever logged it, or when the events of a question kept for
+    someone else go. The census counts what the step deletes."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("task_events"),
+        # Logged by erin's personal agent, for her: goes by its readers.
+        _event(1, user_id="-", readers=["erin@example.com", "sub:agent-erin"]),
+        # Logged by erin's own call: goes by its user.
+        _event(2, user_id="Erin@Example.com", readers=[]),
+        # Kept for someone else, and a plain event of another user: stay.
+        _event(3, user_id="-", readers=["alice@example.com", "sub:agent-erin"]),
+        _event(4, user_id="alice@example.com", readers=[]),
+    )
+
+    async def spellings(org: str, user_id: str) -> list[str]:
+        return [user_id]
+
+    monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr("server.erasure.store.mutations._default_client", lambda: ch)
+    named = f"SELECT count() AS n FROM loom.task_events WHERE org = 'o' AND {TASK_EVENT_PEOPLE}"
+    params = {"uid": "Erin@Example.com", "spellings": ["erin@example.com"]}
+    assert (await ch.query_one(named, params))["n"] == 2
+
+    assert await saga_steps._step_delete_task_events_by_user("o", "Erin@Example.com") == 2
+
+    rows = await ch.query_all("SELECT seq FROM loom.task_events ORDER BY seq")
+    assert [r["seq"] for r in rows] == [3, 4]
+    (row,) = [s for s in _CENSUS if s.table == "loom.task_events"]
+    assert row.user_pred is TASK_EVENT_PEOPLE and row.owner("user_id") == "tasks.delete"
+    assert [name for name, _ in held] == [writer_lease_name("o")]

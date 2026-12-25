@@ -62,6 +62,7 @@ from server.erasure.store.predicates import (
     STEWARD_OR_ACTOR,
     SUGGESTION_ERASED,
     SUGGESTION_PERSON,
+    TASK_EVENT_PEOPLE,
     UID,
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
@@ -775,9 +776,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace. Its user axis is the
     # reminder task, whose brief names the accounts that should act, and the question,
-    # addressed to a person or posted by their token.
+    # addressed to a person, posted by their token or kept for them; and the events the
+    # user's calls logged, with every event of a question kept for them.
     Substrate("loom.tasks", PERSON_TASKS, "tasks.delete", "tasks.person_delete"),
-    Substrate("loom.task_events", UID, "tasks.delete", "tasks.delete"),
+    Substrate("loom.task_events", TASK_EVENT_PEOPLE, "tasks.delete", "tasks.delete"),
     Substrate("loom.agent_runs", UID, "agent_runs.delete", "agent_runs.delete"),
     # A run's live state: in the user scope the rows of the user's runs, by user id or by
     # the run's person, up to the second the erasure was recorded in.

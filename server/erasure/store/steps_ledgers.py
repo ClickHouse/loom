@@ -60,6 +60,7 @@ from server.erasure.store.predicates import (
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
+    TASK_EVENT_PEOPLE,
     UID,
     label_actors,
     session_pred,
@@ -1556,10 +1557,19 @@ async def _tasks_writer_lease(org: str, ch: _CHClient | None) -> AsyncIterator[N
         yield
 
 
-async def delete_task_events_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+async def delete_task_events_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The events the user's calls logged, and every event of a question kept for them
+    under any of their spellings (`TASK_EVENT_PEOPLE`): such an event names them in its
+    `readers`, whoever logged it."""
     async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
-            "loom.task_events", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+            "loom.task_events",
+            org=org,
+            scope_where=TASK_EVENT_PEOPLE,
+            params={"uid": user_id, "spellings": sorted(set(spellings))},
+            ch=ch,
         )
 
 
@@ -1577,9 +1587,10 @@ async def delete_person_tasks_by_user(
 ) -> int:
     """Every row version of every task that names the user under any of their spellings
     (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
-    question addressed to them or posted by their token. One mutation by predicate, under
-    the lease `delete_tasks_by_namespace` holds. The tasks' events stay: they hold no
-    brief and no question text."""
+    question addressed to them, posted by their token or kept for them. One mutation by
+    predicate, under the lease `delete_tasks_by_namespace` holds. The tasks' events hold no
+    brief and no question text; those of a question kept for the user name them in
+    `readers`, and `delete_task_events_by_user` deletes them."""
     async with _tasks_writer_lease(org, ch):
         return await delete_scoped(
             "loom.tasks",

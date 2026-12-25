@@ -2,12 +2,12 @@
 test_questions_ask.py: a kept question names its readers (its person and its asker) and
 reaches them alone, with every event it logs; a labelled one names none; no question
 carries an item before every build reads question lines. An answer that carries items
-records no decision: it stays on the question, under the joined line, or kept for its
-answerer and read as answered privately by every other reader, as it is by a poll that
-read the question before the joined line left it out. A dry run records nothing
-and answers where the answer would be kept. The line each write stores is set by the test
-(`lines`), as is the request's identities; the reads' candidate filter, the event's line
-and the count folds are checked alone."""
+records no decision and leaves the question served to every reader it was: it stays on
+the question, read whole by the readers its items admit, or kept for its answerer, and
+read as answered privately by every other reader. Its words meet the blacklist first. A
+dry run records nothing and answers where the answer would be kept. The line each write
+stores is set by the test (`lines`), as is the request's identities; the reads' candidate
+filter, the event's line and the count folds are checked alone."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.auth import machines
 from server.core.errors import NotFoundError, OverloadedError
@@ -26,18 +27,19 @@ from server.core.label_scope import (
     QUESTION_READERS_MIGRATION,
     ItemRef,
 )
-from server.memory.app import labels, run_reads
+from server.memory.app import blacklist_guard, labels, run_reads
 from server.memory.app.labels import NO_LINE, Line
 from server.memory.domain.labels import LabelSet, Resolved
 from server.tasks.api.models_question import QuestionAnswer
 from server.tasks.app import common, per_item, questions
-from server.tasks.domain.questions import HELD_OUTCOME_KEYS, KEPT_FOR
+from server.tasks.domain.questions import ANSWER_SET, HELD_OUTCOME_KEYS, KEPT_FOR
 from server.tasks.store import repo, rows
 from server.tasks.store.rows import LeftOut
 from tests.unit.test_questions_answer import answer
 from tests.unit.test_questions_ask import (  # noqa: F401 — fixtures
     ORG,
     World,
+    _pattern,
     ask,
     fake,
     world,
@@ -227,7 +229,8 @@ async def test_an_answer_kept_for_its_answerer_reads_as_answered_privately(
     out = await answer(asked.question_id, "b", note="see the page")
     assert world.recorded == [] and "kept in your own scope" in out.next
     row = _row(world, asked.question_id)
-    assert json.loads(row["outcome"])[KEPT_FOR] == PERSON
+    stored = json.loads(row["outcome"])
+    assert (stored[KEPT_FOR], stored[ANSWER_SET]) == (PERSON, 9)
     assert (row["item_set_id"], row["kept_person"], row["readers"]) == (0, "", [])
     # The event takes the question's line, which is none: it names the outcome's keys.
     done = _events(world, asked.question_id)[-1]
@@ -238,7 +241,7 @@ async def test_an_answer_kept_for_its_answerer_reads_as_answered_privately(
     assert polled.answer == QuestionAnswer(answered_privately=True)
     assert "Decide without it" in polled.next
     assert common._payload(row).outcome == {"answered_privately": True}  # type: ignore[arg-type]
-    keys = [*HELD_OUTCOME_KEYS, KEPT_FOR]
+    keys = [*HELD_OUTCOME_KEYS, KEPT_FOR, ANSWER_SET]
     assert common._event_payload(done).patch == {"outcome_keys": keys}  # type: ignore[arg-type]
     lines.held = (PERSON,)
     mine = await ask(question_id=asked.question_id)
@@ -264,14 +267,15 @@ async def test_an_answer_kept_for_its_answerer_logs_its_event_under_the_question
     assert await per_item.served(ORG, [done]) == []
 
 
-async def test_a_poll_waiting_when_an_answer_moves_its_question_out_of_reach_reads_it_privately(
+async def test_an_answer_whose_items_the_question_does_not_carry_leaves_the_question_served(
     world: World,  # noqa: F811
     lines: SimpleNamespace,
 ) -> None:
-    """Fails when a poll that read a question before it was answered serves the answer
-    after the answer moved the row onto a line the poller's check refuses: the waiting
-    poll and a retry of the ask's key read it as answered privately, and the next poll
-    finds no question."""
+    """Fails when a labelled answer that carries items its question does not moves the row
+    onto its line, so that a reader its items refuse, the asking agent among them, loses
+    the question: the row keeps its line, the outcome names the answer's set, and that
+    reader, a waiting poll, a later poll, a retry of the ask's key and `task.get` alike,
+    reads it as answered privately, while a reader the items admit reads it whole."""
     asked = await ask()
     waiting = asyncio.create_task(
         ask(question_id=asked.question_id, to=asked.inbox, wait_seconds=10)
@@ -279,17 +283,49 @@ async def test_a_poll_waiting_when_an_answer_moves_its_question_out_of_reach_rea
     await asyncio.sleep(0.05)
     lines.answer, lines.refused = Line(9, ""), frozenset({9})
     out = await answer(asked.question_id, "other", text="Pin the image", note="it drifted")
-    assert "only when the items admit that agent" in out.next
-    assert _row(world, asked.question_id)["item_set_id"] == 9
+    assert "reads that it was answered privately" in out.next
+    row = _row(world, asked.question_id)
+    assert (row["item_set_id"], json.loads(row["outcome"])[ANSWER_SET]) == (0, 9)
+    assert json.loads(_events(world, asked.question_id)[-1]["patch"]) == {
+        "outcome_keys": [*HELD_OUTCOME_KEYS, ANSWER_SET]
+    }
     polled = await asyncio.wait_for(waiting, 5)
     assert polled.status == "answered"
     assert polled.answer == QuestionAnswer(answered_privately=True)
     assert "Decide without it" in polled.next
-    replayed = await ask()
-    assert replayed.question_id == asked.question_id
-    assert replayed.answer == QuestionAnswer(answered_privately=True)
-    with pytest.raises(NotFoundError):
-        await ask(question_id=asked.question_id)
+    for again in (await ask(), await ask(question_id=asked.question_id)):
+        assert again.question_id == asked.question_id
+        assert again.answer == QuestionAnswer(answered_privately=True)
+    refused = await per_item.admitted_answers(ORG, [row])
+    assert common._payload(row, refused).outcome == {"answered_privately": True}  # type: ignore[arg-type]
+    lines.refused = frozenset()
+    admitted = await per_item.admitted_answers(ORG, [row])
+    assert admitted == {9}
+    outcome = common._payload(row, admitted).outcome  # type: ignore[arg-type]
+    assert outcome["text"] == "Pin the image" and ANSWER_SET not in outcome
+    whole = await ask(question_id=asked.question_id)
+    assert whole.answer is not None and whole.answer.text == "Pin the image"
+
+
+async def test_an_answer_whose_words_are_blacklisted_is_refused_before_anything_is_stored(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    """Fails when an answer kept on its question skips the blacklist that `decision.record`
+    runs on a decision's words, or when the check runs after the answer's line stores its
+    item set: a dry run is refused alike, and the question stays open."""
+    lines.ask = Line(5, "")
+    asked = await ask()
+    blacklist_guard._cache = blacklist_guard._by_org([_pattern("forbidden plan")])
+    for dry_run in (True, False):
+        with pytest.raises(HTTPException) as refused:
+            await answer(asked.question_id, "a", note="see the forbidden plan", dry_run=dry_run)
+        assert refused.value.detail["code"] == "BLACKLISTED"
+    assert [c for c in lines.calls if c[0] == "question.answer"] == []
+    assert _row(world, asked.question_id)["status"] == "blocked" and world.recorded == []
+    out = await answer(asked.question_id, "a", note="see the page")
+    assert json.loads(_row(world, asked.question_id)["outcome"])["note"] == "see the page"
+    assert out.answer.decision_key == ""
 
 
 async def test_an_answer_with_no_item_records_its_decision(
@@ -402,6 +438,31 @@ async def test_a_task_count_subtracts_the_rows_whose_readers_leave_the_caller_ou
 
 
 # --- loom questions -------------------------------------------------------------------------
+
+
+async def test_a_question_kept_for_the_caller_says_so_to_its_holder_alone(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+) -> None:
+    """Fails when the person a question is kept for is not told, or another reader is: its
+    asker is a reader of the question, not its holder."""
+    from loom import cli_questions
+    from loom.questions import view_of
+
+    lines.ask = Line(5, PERSON)
+    asked = await ask()
+    row = _row(world, asked.question_id)
+    task = common._payload(row).model_dump()  # type: ignore[arg-type]
+    assert task["kept_for_you"] is True
+    shown = cli_questions.render_question(
+        view_of(task), precedents=[], for_me=None, run_ended=False, by_agent=False, repeated=()
+    )
+    assert shown.count(cli_questions.TEXT["question_kept"]) == 1
+    lines.held = ()
+    assert common._payload(row).kept_for_you is False  # type: ignore[arg-type]
+    lines.ask, lines.held = Line(6, ""), (PERSON,)
+    labelled = await ask(idempotency_key="labelled")
+    assert common._payload(_row(world, labelled.question_id)).kept_for_you is False  # type: ignore[arg-type]
 
 
 def test_loom_questions_says_once_where_an_answer_with_items_is_kept() -> None:

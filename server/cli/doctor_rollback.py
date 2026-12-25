@@ -29,7 +29,8 @@ board row carries a line with items, read from Postgres too for the tasks it hol
 its memory authority. Below the release that reads a question's line and readers
 (`label_scope.QUESTION_READERS_MIGRATION`) a build would serve a question asked or answered
 after a per-item read to every reader of its inbox, so the check refuses while a question
-or its event carries a line with items or readers.
+or its event carries a line with items or readers, or a question holds an answer its row's
+line does not cover.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ from server.core.label_scope import (
     QUESTION_READERS_MIGRATION,
 )
 from server.settings import settings
-from server.tasks.domain.questions import KEPT_FOR
+from server.tasks.domain.questions import ANSWER_SET
 
 Line = tuple[str, str, str]
 Query = Callable[[str, dict[str, Any]], list[dict[str, Any]]]
@@ -137,23 +138,24 @@ SELECT (SELECT count() FROM loom.tasks WHERE item_set_id != 0)
 # The same for the tasks the Postgres twin holds.
 _PG_TASK_LINE = "SELECT 1 FROM loom.tasks WHERE item_set_id <> 0 LIMIT 1"
 
-# An answer kept for another identity than its question's leaves the question's own line
-# on the row and names that identity in the outcome; a quote in an answer's text is
-# escaped in the JSON, so only the key matches.
-_KEPT_ANSWER = f'"{KEPT_FOR}":'
+# An answer whose line the row does not take (kept for another identity than its
+# question's, or carrying items its question does not) leaves the question's own line on
+# the row and names its item set in the outcome; a quote in an answer's text is escaped in
+# the JSON, so only the key matches.
+_HELD_ANSWER = f'"{ANSWER_SET}":'
 # Whether a question or a question's event carries a line with items or readers, or a
-# question holds an answer kept for another identity: any version.
+# question holds an answer whose line its row does not take: any version.
 _QUESTION_LINES = f"""
 SELECT (SELECT count() FROM loom.tasks
         WHERE kind = 'question'
           AND (item_set_id != 0 OR notEmpty(readers)
-               OR position(outcome, '{_KEPT_ANSWER}') > 0))
+               OR position(outcome, '{_HELD_ANSWER}') > 0))
      + (SELECT count() FROM loom.task_events
         WHERE inbox LIKE 'questions-%' AND (item_set_id != 0 OR notEmpty(readers))) AS n"""
 # The same for the questions the Postgres twin holds: a row with readers carries items.
 _PG_QUESTION_LINE = (
     "SELECT 1 FROM loom.tasks WHERE kind = 'question' "
-    f"AND (item_set_id <> 0 OR strpos(outcome, '{_KEPT_ANSWER}') > 0) LIMIT 1"
+    f"AND (item_set_id <> 0 OR strpos(outcome, '{_HELD_ANSWER}') > 0) LIMIT 1"
 )
 
 # The shadow rows of one labelled table by label set: row metadata alone.
@@ -383,9 +385,10 @@ def _task_lines_line(query: Query, pg_query: Query | None) -> Line:
 
 
 def _question_lines_line(query: Query, pg_query: Query | None) -> Line:
-    """FAIL while a question or its event carries a line with items or readers: a build
-    below `QUESTION_READERS_MIGRATION` reads a question with no check of its line or
-    readers, so it serves it to every reader of its inbox. Under the Postgres memory
+    """FAIL while a question or its event carries a line with items or readers, or a
+    question holds an answer whose line its row does not take: a build below
+    `QUESTION_READERS_MIGRATION` reads a question with no check of its line, readers or
+    answer, so it serves them to every reader of its inbox. Under the Postgres memory
     authority (`pg_query`) the questions are read there as well."""
     try:
         rows = int(query(_QUESTION_LINES, {})[0]["n"])
@@ -501,7 +504,7 @@ def rollback_checks(
         if target_schema < LINE_PER_ITEM_MIGRATION:
             lines.append(_task_lines_line(run, pg_read))
         # Below every target: a build that reads task lines serves a question whatever its
-        # readers, and an answer kept for another identity on a question with no line
-        # leaves none on its row or event, so only the outcome's `kept_for` shows it.
+        # readers, and an answer whose line its row does not take leaves none on a
+        # question asked with no line, so only the outcome's `answer_set` shows it.
         lines.append(_question_lines_line(run, pg_read))
     return lines

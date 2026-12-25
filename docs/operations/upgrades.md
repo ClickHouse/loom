@@ -2366,10 +2366,11 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   instead.
 - `rollback_question_lines`, below the release that stores a question's line and readers
   (migration 410), fails while a question or a question's event carries a line with items
-  or readers, or a question holds an answer kept for another identity than the question's:
+  or readers, or a question holds an answer its row's line does not carry, kept for
+  another identity than the question's or drawn from items the question does not carry:
   the older build reads a question with no check of either, so it serves a question kept
-  for its person, or labelled for the readers its items admit, and an answer kept for its
-  answerer, to every reader of the inbox. Under the Postgres memory authority it also
+  for its person, or labelled for the readers its items admit, and such an answer, to
+  every reader of the inbox. Under the Postgres memory authority it also
   reads the questions Postgres holds. Erase those questions first, or roll forward
   instead.
 

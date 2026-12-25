@@ -147,13 +147,16 @@ def test_under_postgres_a_question_line_postgres_holds_fails(
     assert grades.get("rollback_task_lines", PASS) == PASS
 
 
-def test_the_question_read_finds_an_answer_kept_for_another_identity() -> None:
-    """Such an answer leaves the question's own line, possibly none, on the row: the
-    statements match the outcome's key, which a quote in the answer's note cannot spell."""
-    kept = json.dumps({"choice": "a", "kept_for": "kim@example.com", "note": ""}, sort_keys=True)
-    quoted = json.dumps({"choice": "a", "note": 'it said "kept_for": me'}, sort_keys=True)
-    pattern = doctor_rollback._KEPT_ANSWER
-    assert pattern in kept and pattern not in quoted
+def test_the_question_read_finds_an_answer_its_rows_line_does_not_cover() -> None:
+    """An answer kept for another identity, or carrying items its question does not,
+    leaves the question's own line, possibly none, on the row: the statements match the
+    outcome's key, which a quote in the answer's note cannot spell."""
+    kept = {"choice": "a", "kept_for": "kim@example.com", "answer_set": 9, "note": ""}
+    labelled = {"choice": "a", "answer_set": 9, "note": ""}
+    quoted = json.dumps({"choice": "a", "note": 'it said "answer_set": 9'}, sort_keys=True)
+    pattern = doctor_rollback._HELD_ANSWER
+    assert all(pattern in json.dumps(o, sort_keys=True) for o in (kept, labelled))
+    assert pattern not in quoted
     assert f"'{pattern}'" in doctor_rollback._QUESTION_LINES
     assert f"'{pattern}'" in doctor_rollback._PG_QUESTION_LINE
 

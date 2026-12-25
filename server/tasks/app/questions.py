@@ -2,20 +2,23 @@
 waits as a task of kind `question` in a `questions-` inbox until a writer of the inbox's
 owner namespace answers it, and the answer is recorded there as a decision.
 
-No question text goes into a task event's `patch`, `note` or `reason`, and the task holds
+No question text goes into a task event's `patch`, `note` or `reason`, and the task names
 no answerer: its `outcome` keeps `ANSWER_OUTCOME_KEYS`, and the answer's `done` event and
-`last_actor` name `ANSWER_ACTOR`. User erasure reaches a question by its brief, poster and
-readers, never by an event's actor. A served answer reads the decision record version the
-answer wrote (`answer_view`).
+`last_actor` name `ANSWER_ACTOR`. The one identity an outcome may name is the one an
+answer is kept for (`KEPT_FOR`), which is its answerer. User erasure reaches a question by
+its brief, poster and readers, never by an event's actor. A served answer reads the
+decision record version the answer wrote (`answer_view`).
 
 A question asked after a per-item read is stored with the line of those reads
 (`labels.line_label`, judged for the readers of the inbox's owner namespace): a kept one
 names its `readers`, its holder and its asker, and is served to them alone; a labelled
 one to the readers its items admit. An answer that carries items, the question's or the
 answerer's own, records no decision, which carries no line: its choice, text and note
-(`HELD_OUTCOME_KEYS`) stay in the question's `outcome` under the question's line, and one
-kept for an identity other than the question's holder reads as answered privately to
-every other reader (`per_item.question_outcome`).
+(`HELD_OUTCOME_KEYS`) stay in the question's `outcome`. The row keeps its line, so the
+question stays served to every reader it was; an answer whose line is not the row's names
+its item set (`ANSWER_SET`) and, when it is kept for another identity than the question's
+holder, that identity, and reads as answered privately to every reader it does not serve
+(`per_item.question_outcome`).
 """
 
 from __future__ import annotations
@@ -111,6 +114,7 @@ from server.tasks.app.trust import _decide_mode, _require_poster
 from server.tasks.domain.questions import (
     ANSWER_ACTOR,
     ANSWER_OUTCOME_KEYS,
+    ANSWER_SET,
     HELD_OUTCOME_KEYS,
     KEPT_FOR,
     MAX_OPEN_PER_RUN,
@@ -912,17 +916,16 @@ async def answer_view(
     the label of an `other` answer, the text, the note and the answerer ''. `versions`:
     the versions a caller read already, by record id. An answer that carries items is
     served from the task (`HELD_OUTCOME_KEYS`), and as answered privately alone to a
-    reader other than the one it is kept for (`per_item.question_outcome`), and to one
-    the row's line leaves out: an answer moves its row onto the answer's line, which a
-    request that read the question before it (a long poll, a retry of the ask's key) may
-    not be served."""
+    reader it does not serve (`per_item.question_outcome`) and to one the row's line
+    leaves out, which a retry of the ask's key, reading its question by the key alone,
+    may be."""
     if task["status"] != "done":
         return None
-    outcome = per_item.question_outcome(task, _loads(task.get("outcome"), {}))
+    org = str(task["org"])
+    admitted = await per_item.admitted_answers(org, (task,))
+    outcome = per_item.question_outcome(task, _loads(task.get("outcome"), {}), admitted)
     held = _answer_on_question(outcome)
-    if outcome.get("answered_privately") or (
-        held and await per_item.left_out(str(task["org"]), task)
-    ):
+    if outcome.get("answered_privately") or (held and await per_item.left_out(org, task)):
         return QuestionAnswer(answered_privately=True)
     if held:
         return _held_view(outcome, brief)
@@ -992,11 +995,9 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
     """Answer an open question as a writer of its inbox's owner namespace: the answer is
     recorded there as a decision, then the question closes and its asker wakes. An answer
     that carries items, the question's or the answerer's own per-item reads, records no
-    decision: it closes the question with its choice, text and note in the outcome, under
-    the question's line joined with the answer's, or, when the answer is kept for an
-    identity other than the question's holder, under the question's own line with that
-    identity named (`KEPT_FOR`). A dry run answers how the answer would be stored and
-    records nothing."""
+    decision: it closes the question with its choice, text and note in the outcome
+    (`_kept_on_question`). Its words meet the namespace's blacklist first, as a decision's
+    do. A dry run answers how the answer would be stored and records nothing."""
     task, brief = await _answerable(input.org, input.question_id)
     task_id = str(task["task_id"])
     if input.dry_run:
@@ -1011,6 +1012,8 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
             raise NotFoundError(NO_QUESTION)
         task = fresh
         given = _given(input, task, brief)
+        spent = blacklist_guard.regex_work_spent()
+        await _refuse_blacklisted(input.org, task, given)
         via = answer_via()
         by = _actor(f"process:{input.agent}")
         line = await _answer_line(input, task)
@@ -1018,6 +1021,9 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
         if line.item_set_id:
             closing = _kept_on_question(task, given, via, line)
         else:
+            # `decision.record` checks these words again with the rest of the decision:
+            # charged once.
+            blacklist_guard.rewind_regex_work(spent)
             closing, pending = await _recorded_as_decision(input, task, brief, given, via, by)
         await _drop_lease(task)
         try:
@@ -1078,6 +1084,14 @@ class _Given:
     text_unused: bool
 
 
+async def _refuse_blacklisted(org: str, task: TaskRow, given: _Given) -> None:
+    """422 BLACKLISTED for an answer whose words match a pattern of the question's
+    namespace, before anything of it is stored: `decision.record` refuses a decision's
+    words so, and an answer kept on its question records none."""
+    words = "\n".join(t for t in (given.label, given.text, given.note) if t)
+    await blacklist_guard.enforce_on_insert(org=org, namespace=str(task["namespace"]), value=words)
+
+
 def _given(input: QuestionAnswerInput, task: TaskRow, brief: Brief) -> _Given:
     """The answer to the open question `task`, as given: 409 for a closed one, 422 for a
     choice it does not offer."""
@@ -1105,11 +1119,12 @@ class _Closing:
 
 
 def _kept_on_question(task: TaskRow, given: _Given, via: str, line: Line) -> _Closing:
-    """An answer that carries items, kept on its question (`HELD_OUTCOME_KEYS`) under
-    the joined `line` when that line is the question holder's or labelled. One kept for
-    another identity leaves the question's own line on the row, so its `done` event too
-    reaches only the question's readers, and its outcome names that identity
-    (`KEPT_FOR`)."""
+    """An answer that carries items, kept on its question (`HELD_OUTCOME_KEYS`). The row
+    keeps its line and readers, so the question, and its `done` event, stay served to
+    every reader they were: a kept question's row takes the items of an answer kept for
+    its own holder, which its readers read whole. Any other answer whose `line` is not the
+    row's names its item set (`ANSWER_SET`), and the identity it is kept for when it is
+    kept (`KEPT_FOR`): every reader it does not serve reads it as answered privately."""
     outcome: dict[str, Any] = {
         "choice": given.choice,
         "text": given.text,
@@ -1118,15 +1133,13 @@ def _kept_on_question(task: TaskRow, given: _Given, via: str, line: Line) -> _Cl
         "answered_at": utc_now().isoformat(),
         "noted": bool(given.note),
     }
-    if line.kept_person and line.kept_person != str(task.get("kept_person") or ""):
-        outcome[KEPT_FOR] = line.kept_person
-        return _Closing(outcome, (*HELD_OUTCOME_KEYS, KEPT_FOR), {})
-    columns = {
-        "item_set_id": line.item_set_id,
-        "kept_person": line.kept_person,
-        "readers": list(line.readers),
-    }
-    return _Closing(outcome, HELD_OUTCOME_KEYS, columns)
+    holder = str(task.get("kept_person") or "")
+    if holder and line.kept_person == holder:
+        return _Closing(outcome, HELD_OUTCOME_KEYS, {"item_set_id": line.item_set_id})
+    named: dict[str, Any] = {KEPT_FOR: line.kept_person} if line.kept_person else {}
+    if named or line.item_set_id != int(task.get("item_set_id") or 0):
+        named[ANSWER_SET] = line.item_set_id
+    return _Closing({**outcome, **named}, (*HELD_OUTCOME_KEYS, *named), {})
 
 
 async def _recorded_as_decision(
@@ -1198,6 +1211,12 @@ def _answered_next(line: Line, stored: Mapping[str, Any]) -> str:
             "The answer is kept in your own scope: the question's asker and its other "
             "readers read that it was answered privately, and no decision is recorded."
         )
+    if stored.get(ANSWER_SET):
+        return (
+            "The answer is kept with the question, for the readers its items admit, and no "
+            "decision is recorded. Every other reader of the question, the asking agent "
+            "among them unless the items admit it, reads that it was answered privately."
+        )
     if line.kept_person:
         return (
             "The answer is kept with the question, for the person it is kept for and its "
@@ -1205,9 +1224,8 @@ def _answered_next(line: Line, stored: Mapping[str, Any]) -> str:
         )
     if line.item_set_id:
         return (
-            "The answer is kept with the question, for the readers its items admit, and no "
-            "decision is recorded. The asking agent's next poll returns it only when the "
-            "items admit that agent too."
+            "The answer is kept with the question, for whoever reads the question, and no "
+            "decision is recorded."
         )
     return "The asking agent's next poll returns this answer."
 
@@ -1218,6 +1236,7 @@ async def _dry_answer(
     """How `input`'s answer would be stored, recording nothing: no decision, no item set
     and no change to the question."""
     given = _given(input, task, brief)
+    await _refuse_blacklisted(input.org, task, given)
     line = await _answer_line(input, task, dry_run=True)
     return QuestionAnswerOutput(
         question_id=str(task["task_id"]),

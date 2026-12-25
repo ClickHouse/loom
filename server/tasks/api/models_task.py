@@ -86,6 +86,10 @@ class TaskPayload(BaseModel):
     created_at: datetime
     updated_at: datetime
     version: int
+    # True when the task's line is kept for the caller: drawn from per-item reads that
+    # only the caller's own scope may read. A question kept for the caller is served to the
+    # caller and the token that asked it alone.
+    kept_for_you: bool = False
 
 
 class TaskEventPayload(BaseModel):

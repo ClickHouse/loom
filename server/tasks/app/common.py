@@ -28,7 +28,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import UTC, datetime
 from typing import Any, Final, cast, overload
 
@@ -323,10 +323,12 @@ def _loads(text: Any, default: Any) -> Any:
         return default
 
 
-def _payload(row: TaskRow) -> TaskPayload:
+def _payload(row: TaskRow, admitted: Collection[int] = frozenset()) -> TaskPayload:
     """The task as the request reads it: a line kept for another identity reads as the
-    placeholder (`per_item.task_text`)."""
-    reason, outcome = per_item.task_text(row, _loads(row.get("outcome"), {}))
+    placeholder, and a question's answer as `per_item.question_outcome` reads it with the
+    answer sets `admitted` (`per_item.admitted_answers`; none: an answer that names a set
+    reads as answered privately)."""
+    reason, outcome = per_item.task_text(row, _loads(row.get("outcome"), {}), admitted)
     return TaskPayload(
         task_id=str(row["task_id"]),
         org=row["org"],
@@ -357,6 +359,7 @@ def _payload(row: TaskRow) -> TaskPayload:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         version=int(row["version"]),
+        kept_for_you=per_item.kept_for_you(row),
     )
 
 
