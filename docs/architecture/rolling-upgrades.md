@@ -21170,6 +21170,23 @@ in ClickHouse as before.
      again. `scripts/gates/mixed_version.py` checks the gate (`unfurl_option_across`) and
      the carry of the sections (`unfurl_sections_across`).
 
+872. **A full listing's unread sample is stored once every replica runs the table**
+     (`loom.knowledge_source_unread`, migration `434_knowledge_source_unread.sql`): N
+     records the summary of what a complete full listing did not read in the sync
+     state's `unread` at every such listing, and inserts its sample of addresses only
+     once every live replica runs migration 434 (`source_unread.flush`,
+     `machines.fleet_at_cached`), since N-1's namespace erasure has no statement for the
+     table. Before the mark inspect answers the summary's counts and keep-out lines with
+     no sampled row. N-1 copies the `unread` key it does not know when it rewrites a state
+     and never moves it, so while both builds run a source shows the last listing a turn
+     on N recorded; N-1 answers no `unread` field, and the dashboard then draws no Not
+     read section. A rollback leaves rows nothing reads, which the table's 30-day TTL
+     removes; erasing a namespace on N-1 leaves its rows until then.
+     `tests/unit/test_knowledge_source_sync.py` checks the gate. The mixed-version gate
+     does not check this rule: N-1 keeps the key because its turn and commit update the
+     state they read in place, and a complete full listing there comes only from a
+     worker source, whose listing writes no row on either build.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
