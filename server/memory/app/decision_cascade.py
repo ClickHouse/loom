@@ -22,7 +22,9 @@ org's decision attestations in line with their review records and stores an upgr
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
 pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
 extractor from the decision maker of the records an older build mined, for at most
-MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
+MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it. After the ring,
+the pass counts the open decisions of the orgs it visited whose owner left past the alert
+days, for their gauge (`decision_owners.publish_aged`)."""
 
 from __future__ import annotations
 
@@ -54,6 +56,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage,
     decision_lineage_links,
+    decision_owners,
     decision_purge,
     decision_review,
 )
@@ -289,6 +292,7 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         if counts["page_cut"]:
             pass_context.mark_behind()
         _record_lags(lags, ring, reached)
+        await _owners_gauge({org for org, _ in ring})
         pass_context.set_cursor(json.dumps(cursor))
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
         rec.outcome = dict(counts)
@@ -382,6 +386,15 @@ def _record_lags(
             waiting.append(now - seen.purge_waiting_since)
     metrics_gauges.set_lineage_lag(metrics_gauges.CASCADE_LAG, max(terms, default=0.0))
     metrics_gauges.set_lineage_lag(metrics_gauges.DECISION_PURGE_LAG, max(waiting, default=0.0))
+
+
+async def _owners_gauge(orgs: Collection[str]) -> None:
+    """Publish the open decisions of `orgs` whose owner left past the alert days; a read
+    that fails is noted and publishes nothing."""
+    try:
+        await decision_owners.publish_aged(sorted(orgs))
+    except Exception as e:  # noqa: BLE001 — the owners gauge must not fail the cascade's pass
+        pass_context.note_failure(e, "owners_inactive")
 
 
 async def _namespaces(

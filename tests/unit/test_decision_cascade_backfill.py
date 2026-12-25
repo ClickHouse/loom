@@ -98,6 +98,7 @@ class _World:
         self.deadline = 100.0
         self.reviewed_orgs: list[str] | Exception = []
         self.review_legs: list[str] = []
+        self.gauged: list[list[str]] = []  # the orgs of each owners gauge published
         self.leg_answers: dict[str, Any] = {}
         self.leg_cost = 0.0
 
@@ -192,6 +193,9 @@ class _World:
             self.clock.mono += self.leg_cost
             return got
 
+        async def publish_aged(orgs: Any) -> None:
+            self.gauged.append(list(orgs))
+
         for name, fake in (
             ("edge_namespaces", edge_namespaces),
             ("document_fingerprints", document_fingerprints),
@@ -212,6 +216,7 @@ class _World:
         monkeypatch.setattr(decision_reviews, "reviewed_orgs", reviewed_orgs)
         monkeypatch.setattr(decision_review, "review_records_leg", review_records_leg)
         monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: refused is not None)
+        monkeypatch.setattr(dc.decision_owners, "publish_aged", publish_aged)
         monkeypatch.setattr(dc, "time", self.clock)
         monkeypatch.setattr(dc, "_SEEN", OrderedDict())
         monkeypatch.setattr(dc, "_DISCOVERED", set())
@@ -516,6 +521,16 @@ async def test_the_namespaces_are_taken_round_robin_from_the_cursor(
     monkeypatch.setattr(dc, "sweep_namespace", fast)
     _out, ctx = await world.run(cursor)
     assert swept[3:] == ["a", "b", "c"] and "after" not in json.loads(ctx.cursor)
+
+
+async def test_each_pass_publishes_the_owners_gauge_over_the_orgs_of_its_ring(
+    world: _World,
+) -> None:
+    """Fails when a pass leaves the gauge of decisions whose owner left unpublished, or
+    counts an org twice or one outside its ring."""
+    world.discovered = [("o", "n1"), ("o", "n2"), ("p", "n1")]
+    await world.run()
+    assert world.gauged == [["o", "p"]]
 
 
 async def test_a_failed_discovery_keeps_the_namespaces_found_before(world: _World) -> None:

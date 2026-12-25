@@ -79,6 +79,7 @@ from server.memory.app import (
     upstream_worklist,
     user_corrections_worklist,
 )
+from server.memory.app import decision_owners as decision_owners_app
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import entity_suggestions as entity_suggestions_app
 from server.memory.app import stewardship as stewardship_app
@@ -115,6 +116,7 @@ from server.memory.domain.worklist import (
 )
 from server.memory.store import change_requests as change_requests_store
 from server.memory.store import curator as curator_store
+from server.memory.store import decision_owners as decision_owners_store
 from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
 from server.memory.store import link_suggestions as suggestions_store
@@ -229,6 +231,7 @@ FIXED_ORDER = [
     "stale_verification",
     "review",
     "discussion_decision",
+    "decision_owner_inactive",
     "proposal",
     "link_suggestion",
     "change_request",
@@ -800,6 +803,46 @@ def decision_queue(monkeypatch: pytest.MonkeyPatch) -> _DecisionQueue:
     return queue
 
 
+class _OwnersWhoLeft:
+    """The open decisions of the namespace's owners who left, as the directory and the
+    decision rows answer them: none until a test adds a count."""
+
+    def __init__(self) -> None:
+        self.counts: list[decision_owners_store.OwnerCount] = []
+        self.names: dict[str, str] = {}
+        self.error: Exception | None = None
+
+    async def inactive_keys(self, org: str) -> decision_owners_app.InactiveOwners:
+        assert org == "o"
+        if self.error is not None:
+            raise self.error
+        return decision_owners_app.InactiveOwners()
+
+    async def count_by_owner(
+        self, org: str, namespace: str | None, owners: Any, **_: Any
+    ) -> list[decision_owners_store.OwnerCount]:
+        assert (org, namespace) == ("o", "n")
+        return self.counts
+
+    async def quoted(self, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+        return {k: self.names[k] for k in keys if k in self.names}
+
+
+def _left(person: int, open_count: int) -> decision_owners_store.OwnerCount:
+    """The open decisions of the `person`th owner who left, the oldest said at `AT`."""
+    return decision_owners_store.OwnerCount(person, open_count, AT, f"decision:topic-{person}")
+
+
+@pytest.fixture(autouse=True)
+def owners_who_left(monkeypatch: pytest.MonkeyPatch) -> _OwnersWhoLeft:
+    """No owner of an open decision left, until a test says one did."""
+    held = _OwnersWhoLeft()
+    monkeypatch.setattr(decision_owners_app, "inactive_keys", held.inactive_keys)
+    monkeypatch.setattr(decision_owners_app.store, "count_by_owner", held.count_by_owner)
+    monkeypatch.setattr(decision_owners_app, "_quoted_owners", held.quoted)
+    return held
+
+
 # The read the `captures` fixture stands in for, kept for a test that runs it.
 REAL_VISIBLE_TO = worklist_app.capture_review.visible_to
 
@@ -1256,6 +1299,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "answer_report",
         "stale_verification",
         "discussion_decision",
+        "decision_owner_inactive",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -1369,6 +1413,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("answer_report", 0),
         ("stale_verification", 0),
         ("discussion_decision", 0),
+        ("decision_owner_inactive", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -1555,6 +1600,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("stale_verification", 0),
         ("review", 0),
         ("discussion_decision", 0),
+        ("decision_owner_inactive", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -2024,6 +2070,12 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
+            {
+                "kind": "decision_owner_inactive",
+                "cause": "role",
+                "listing_role": "writer",
+                "code": "",
+            },
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "live_operation", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2132,6 +2184,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A meeting or chat decision is every reader's to see, a writer's to review and a
         # participant's to confirm.
         "discussion_decision": ("viewer", "decision.review", "writer", 1),
+        # The open decisions of an owner who left are a writer's to see and to record again
+        # with a new owner.
+        "decision_owner_inactive": ("writer", "decision.record", "writer", 1),
         # A seeder's candidate is every reader's to see, as learnings.list shows it, and
         # its admins' to decide.
         "learning": ("viewer", "learnings.review", "admin", 1),
@@ -2675,6 +2730,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     stale_terms: _StaleTerms,
     entity_suggestions: list[tuple[str, int, datetime]],
     answer_reports: list[dict[str, Any]],
+    owners_who_left: _OwnersWhoLeft,
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
@@ -2682,6 +2738,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     answer_reports.append(
         {"run_id": "assistant-" + "a" * 32, "labeler": "ada", "label": "wrong", "ts": AT}
     )
+    owners_who_left.counts.append(_left(1, 3))
     slack_sources.waiting("eng-slack", "C0API")
     slack_sources.proposed("ops-slack", "C0OPS")
     entity_suggestions.append(("person", 4, AT))
@@ -2718,6 +2775,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "channel_pending_notice": 1,
         "channel_proposed": 1,
         "curator_draft": 1,
+        "decision_owner_inactive": 1,
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
@@ -3039,6 +3097,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("stale_verification", 0),
         ("review", 0),
         ("discussion_decision", 0),
+        ("decision_owner_inactive", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -3213,6 +3272,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "stale_verification",
         "review",
         "discussion_decision",
+        "decision_owner_inactive",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -3533,11 +3593,14 @@ def test_window_and_limit_bounds() -> None:
         NamespaceWorklistInput(org="o", namespace="n", **good)
     default = NamespaceWorklistInput(org="o", namespace="n")
     assert (default.window_days, default.limit, default.kinds) == (30, 10, None)
-    # At most 20 names of at most 64 characters, so an echoed unknown name stays small.
-    for bad in (["k"] * 21, ["k" * 65]):
+    # At most 64 names of at most 64 characters, so an echoed unknown name stays small and
+    # a call may name every kind the table holds.
+    assert len(KINDS) <= 64
+    for bad in (["k"] * 65, ["k" * 65]):
         with pytest.raises(ValidationError):
             NamespaceWorklistInput(org="o", namespace="n", kinds=bad)
-    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 20)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=["k"] * 21)
+    NamespaceWorklistInput(org="o", namespace="n", kinds=["k" * 64] * 64)
 
 
 def test_the_wire_text_names_no_op() -> None:
@@ -4932,6 +4995,67 @@ def test_the_discussion_kind_is_unavailable_while_a_replica_reads_no_review_reco
         (n.kind, n.cause, n.code) for n in out.not_listed
     ]
     assert decision_queue.limits == []
+
+
+def test_an_owner_who_left_is_listed_to_a_writer_with_the_count_of_open_decisions(
+    monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
+) -> None:
+    """Fails when the open decisions of an owner who left are not one entry per person
+    with the count, when the entry is not named by the owner as the decision quotes them,
+    when the count is served on an entry of another kind, or when the count of people
+    is cut to the limit."""
+    _as(monkeypatch, "writer")
+    _ch([]).install(monkeypatch)
+    owners_who_left.counts.extend([_left(1, 3), _left(2, 1)])
+    owners_who_left.names = {"decision:topic-1": "Ann Lee"}
+    out = _run(kinds=["decision_owner_inactive"], limit=1)
+    kind = _kind_named(out, "decision_owner_inactive")
+    assert (kind.total, kind.truncated, kind.settle_op, kind.settle_role) == (
+        2,
+        True,
+        "decision.record",
+        "writer",
+    )
+    (entry,) = out.entries
+    assert (entry.label, entry.open_count, entry.target_kind, entry.target_key) == (
+        "Ann Lee",
+        3,
+        "memory",
+        "",
+    )
+    assert entry.waiting_since == AT
+    assert '"open_count":3' in entry.model_dump_json()
+    # The second person's oldest decision quotes no owner: the entry says who it is for.
+    out = _run(kinds=["decision_owner_inactive"], limit=5)
+    assert [(e.label, e.open_count) for e in out.entries] == [
+        ("Ann Lee", 3),
+        (decision_owners_app.UNNAMED, 1),
+    ]
+    # Every other kind's entry answers as before: no count key at all.
+    other = WorklistEntry(**vars(_entry("stale_section", 1)))
+    assert "open_count" not in other.model_dump()
+
+
+def test_an_owner_who_left_is_not_listed_to_a_viewer_and_a_directory_failure_fails_the_kind(
+    monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
+) -> None:
+    """Fails when a viewer learns who left or how many decisions they own, or when a
+    directory that cannot be read answers that nobody left, or fails the whole call."""
+    _ch([]).install(monkeypatch)
+    owners_who_left.counts.append(_left(1, 3))
+    _as(monkeypatch, "viewer")
+    out = _run()
+    assert all(k.kind != "decision_owner_inactive" for k in out.kinds)
+    assert ("decision_owner_inactive", "role", "writer") in [
+        (n.kind, n.cause, n.listing_role) for n in out.not_listed
+    ]
+    assert all(e.kind != "decision_owner_inactive" for e in out.entries)
+    _as(monkeypatch, "writer")
+    owners_who_left.error = BackendUnavailableError("the directory read failed")
+    out = _run()
+    assert all(k.kind != "decision_owner_inactive" for k in out.kinds)
+    assert ("decision_owner_inactive", "unavailable") in [(n.kind, n.cause) for n in out.not_listed]
+    assert any(k.kind == "conflict" for k in out.kinds)
 
 
 def test_the_suggestion_kind_says_why_no_suggestion_is_made(
