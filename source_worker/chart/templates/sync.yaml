@@ -56,7 +56,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       # Above the worker's wait for one op's answer: a stop ends after the op in flight.
-      terminationGracePeriodSeconds: 150
+      terminationGracePeriodSeconds: 210
       dnsPolicy: None
       dnsConfig:
         nameservers:

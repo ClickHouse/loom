@@ -282,6 +282,7 @@ in every answer.
 | `cut_off`      | `deadline` or `bytes`     |                                                                                                          | Ask for a longer `deadline_ms`, fewer `fields` or a narrower call. A call cut at `bytes` keeps the rows read. A reduction cut off answers no groups, with the handle it read.                                                                                |
 | `cut_off`      | `series`                  |                                                                                                          | A PromQL call returned more series than the source's `max_series`: the first ones by their labels are kept, `truncated` is true and `rows_total` counts them all. Narrow the query's selectors or aggregate it ([PromQL sources](#promql-sources)).          |
 | `skipped`      | `budget`                  |                                                                                                          | Retry, or send fewer calls at once: the call waited until its deadline for a slot among the calls in flight, or the server held as many live rows as it may ([limits](#limits)).                                                                             |
+| `skipped`      | `audience`                |                                                                                                          | The source reads a person's account, which no audience reads: call it without the audience ([read for an audience](#read-for-an-audience)).                                                                                                                  |
 | `unavailable`  | `budget`                  |                                                                                                          | Retry after `retry_after_s`: Loom could not store the call's rows to reduce them.                                                                                                                                                                            |
 | `refused`      | `reply_budget_too_small`  | `min_reply_chars`, `bound_by`                                                                            | The call's first row does not fit the reply. Ask for fewer `fields`, or a larger `reply_chars` when `bound_by` is `call`.                                                                                                                                    |
 | `not_found`    | `handle_not_found`        |                                                                                                          | Run the call that made the handle again: the handle is unknown, or another caller's.                                                                                                                                                                         |
@@ -291,6 +292,29 @@ An address in a namespace you cannot read answers exactly as one that names noth
 listed for the first four distinct addresses of a request. Past 512 operations you can
 call, they come from the sources whose address is nearest the one sent. A call whose close
 matches cannot be read answers its sentence alone.
+
+## Read for an audience
+
+A request sent for an audience (its `audience` field, over HTTP the `X-Loom-Audience`
+header, or a token bound to one by its `aud_principal` claim) runs a call only in a
+namespace both you and the audience read
+([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). A call to
+an operation in any other namespace answers `not_found`, as an operation that does not
+exist does, and nothing is sent to its source. So does an operation whose spec keeps it
+to a role or a subject (`role:writer`, `role:admin`, `subject:<s>`), whatever your own
+role: the audience reads as a viewer and is no subject. Close matches, handle pages and
+the search operations a search runs follow the same rule. A call to a source that reads a
+person's account (`connected` or `obo`) answers `skipped` with reason `audience`: that
+account reads for its person alone. Its leg keeps the answer's `coverage` incomplete, and
+the summary does not name it.
+
+Every `next` the answer names (a cut's next page, a reduction's wider plan, an expired
+handle's call made again) carries the audience. A handle is paged only for the audience
+its call was cut for; for another, or for none, it answers `handle_not_found`. Under an
+audience a search lists no operation hit, since an operation's hit calls it with no
+audience; its live leg still runs the search operations the audience may read. A token
+pinned to one user (`read_user_id`) is refused `live.query`, with an audience or without
+one.
 
 ## Estimates and ceilings
 
