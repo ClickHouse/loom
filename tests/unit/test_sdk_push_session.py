@@ -2,8 +2,9 @@
 
 A scripted server behind the Agent's transport answers the claim, keeps the source's
 copies, answers `stored` from them, stores what `put_batch` sends unless a test scripts its
-answer or refuses the call whole, and retires what a commit's `absent` observations name. The TypeScript SDK's
-`push-session.test.ts` holds the same cases.
+answer or refuses the call whole, and retires what a commit's `absent` observations name.
+The TypeScript SDK's `push-session.test.ts` holds the same cases, and one of its own for a
+runtime without Web Crypto.
 """
 
 from __future__ import annotations

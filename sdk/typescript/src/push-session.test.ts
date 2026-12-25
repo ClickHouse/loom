@@ -522,6 +522,21 @@ describe("PushSession", () => {
     expect(result).toMatchObject({ written: 2, unchanged: 2, retired: 0 });
   });
 
+  it("keeps documents only in a full session", async () => {
+    const { bot } = harness();
+    await PushSession.run(bot, OPTS, async (push) => {
+      await expect(push.keep(["a"])).rejects.toThrow("full session");
+    });
+  });
+
+  it("puts a document once a session", async () => {
+    const { bot } = harness();
+    await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      await expect(push.put(doc("a"))).rejects.toThrow("once");
+    });
+  });
+
   // A full request still waits, so the turn is full: the incremental session's listing names
   // only what it sent, and must not stand as the source's full listing.
   it("ends a full turn partial from an incremental session", async () => {
