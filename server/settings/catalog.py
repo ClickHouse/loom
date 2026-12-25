@@ -162,7 +162,8 @@ class AssistantSettings(BaseModel):
     # Empty, unparsable, another fingerprint's or failing judges nothing, and Health says why.
     answer_judge_calibration: Annotated[str, LIVE] = Field(default="", max_length=16_384)
     # Share of a namespace's daily model cost cap the online answer judge may spend there,
-    # 0 to 1; a spend that cannot be read judges nothing.
+    # 0 to 1; a spend that cannot be read judges nothing, and a namespace with no daily cap
+    # leaves the judge bounded by answer_judge_sample_rate alone.
     answer_judge_cap_share: Annotated[float, LIVE] = Field(default=0.05, ge=0, le=1)
     # Characters one answer-feedback note may hold; a longer note is refused (422), never
     # cut, and 0 refuses every note.

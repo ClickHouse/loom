@@ -1593,7 +1593,8 @@ settings:
   # answer_judge_calibration: ""
 
   # Share of a namespace's daily model cost cap the online answer judge may spend there,
-  # 0 to 1; a spend that cannot be read judges nothing. [live]
+  # 0 to 1; a spend that cannot be read judges nothing, and a namespace with no daily
+  # cap leaves the judge bounded by answer_judge_sample_rate alone. [live]
   # answer_judge_cap_share: 0.05
 
   # Characters one answer-feedback note may hold; a longer note is refused (422), never

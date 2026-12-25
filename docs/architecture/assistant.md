@@ -2099,8 +2099,9 @@ sample on every replica. Only an answer whose record was stored is offered: a mi
 answer, an answer that failed and an answer with `feedback_recorded` false are never
 judged. A sampled answer waits after delivery on a bounded queue of 200 in the memory of
 the process that served it ([queues drained in the server process](../reference/workers.md#queues-drained-in-the-server-process)),
-holding its question, its text and its evidence there only: they reach no log, span or
-stored row. The evidence is the excerpt of each item a citation of the answer names, in
+holding its question, its text and its evidence there only: they reach no log or stored
+row, and a model-call span records them only under capture consent `all`, as for any
+content stage. The evidence is the excerpt of each item a citation of the answer names, in
 citation order, then of every other item the answer's tool calls returned, in call order;
 an item with no text takes no slot. A full queue drops the answer, and shutdown drops the
 backlog; both are counted.
@@ -2109,13 +2110,17 @@ backlog; both are counted.
 none of its text before the consent check:
 
 1. the sample rate, read again, so a rate set to 0 skips what is queued;
-2. capture consent `all` on every namespace the answer read, the most restrictive level
-   among them; a level that cannot be read reads `off`;
+2. capture consent `all` on every namespace whose text the judge's calls carry, the most
+   restrictive level among them: each namespace the answer read, and each namespace, of
+   its org or another, whose text its tool calls returned, such as a code namespace; text
+   of no single namespace, such as a mirror's documents, reads `off`, as does a level
+   that cannot be read;
 3. readiness, below;
 4. every live replica runs migration 442, whose erasure deletes the judge's rows;
 5. spend left: after this process's pending cost events are flushed, the judge's spend in
    the answer's home namespace today stays under `answer_judge_cap_share` (default 0.05)
-   of the namespace's daily model cost cap; a spend that cannot be read counts as over;
+   of the namespace's daily model cost cap; a spend that cannot be read counts as over,
+   and a namespace with no daily cap leaves the judge bounded by the sample rate alone;
 6. the answer's record still holds this answer, the same text hash.
 
 **Grading.** Each criterion is one blind call: `supported` (the evidence backs the
@@ -2128,8 +2133,11 @@ reply reads `unknown`. An answer whose estimated input passes
 `answer_judge_max_input_tokens` costs no call. The calls go to `answer_judge_model` alone,
 through its own client with no fallback model, at the `answer_judge` output budget, as
 JSON. They are the org's calls for the asker, and their cost is booked as
-`worker.answer_judge` in the home namespace, failed calls included. A provider error, or
-an org whose model calls are held, writes nothing.
+`worker.answer_judge` in the home namespace, failed calls included. Each call is judged
+by every namespace whose text it carries, as the answer's own turns are, so a restricted
+one holds a call to a plain-HTTP or keyless endpoint that is neither loopback nor listed
+in `model_endpoint_insecure_allowed` before anything is sent. A provider error, an org
+whose model calls are held or a held call writes nothing.
 
 **Scoring.** The scoring table labels the verdicts by its first matching rule: `unknown`
 when `supported` or `answers_question` is `unknown`, `wrong` when `supported` is `no`,
@@ -2194,11 +2202,11 @@ model's provider:
    judge's budgets), and the most the run can cost.
 
    ```bash
-   python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \
+   .venv/bin/python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \
        --judge-model <model>
-   python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \
+   .venv/bin/python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \
        --judge-model <model> --paid --max-spend-usd 20 --out judgments.jsonl
-   python bench/judge_calibration.py --mode snapshot --judgments judgments.jsonl \
+   .venv/bin/python bench/judge_calibration.py --mode snapshot --judgments judgments.jsonl \
        --labels labels.jsonl --out snapshot.json
    ```
 

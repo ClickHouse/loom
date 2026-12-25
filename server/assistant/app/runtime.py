@@ -1184,19 +1184,20 @@ def _offer_to_judge(
     if ticket.asker_labeler is None or not answer_judge.wants(answer.run_id):
         return
     text = "".join(answer.text)
-    receipts = answer.state.receipts if answer.state else []
+    state = answer.state
     answer_judge.offer(
         answer_judge.QueuedAnswer(
             org=ticket.org,
             namespace=ticket.namespace,
             namespaces_read=event.namespaces_read,
+            carried=frozenset(state.carried) if state else frozenset(),
             run_id=answer.run_id,
             answered_at=answered_at,
             answer_sha256=event.answer_sha256,
             user_id=ticket.asker_labeler.user_id,
             question=answer.question,
             answer=text,
-            evidence=answer_judge.evidence_for(text, receipts),
+            evidence=answer_judge.evidence_for(text, state.receipts if state else []),
         )
     )
 

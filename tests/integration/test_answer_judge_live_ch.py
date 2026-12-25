@@ -115,6 +115,7 @@ async def _recorded(w: World, home: str = HOME) -> aj.QueuedAnswer:
         org=w.org,
         namespace=home,
         namespaces_read=answer.namespaces_read,
+        carried=frozenset({(w.org, READ)}),
         run_id=answer.run_id,
         answered_at=answered_at,
         answer_sha256=answer.answer_sha256,

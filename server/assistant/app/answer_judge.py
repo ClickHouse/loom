@@ -23,7 +23,7 @@ The judge runs in the web process, off by default: a sample of finished, recorde
 worker grades each through `grade`, the one grading path, which
 `bench/judge_calibration.py --mode online-judge` also calls, so a calibration measures
 the judge that runs. It grades nothing without capture consent `all` on every namespace
-the answer read, a passing calibration for the fingerprint in force
+whose text the answer read, a passing calibration for the fingerprint in force
 (`answer_judge_calibration`), a model of another family than the assistant's whose key is
 set, called alone, spend left under its share of the home namespace's daily cap, and the
 answer's row still stored. Its one write is a `judge` row of `loom.answer_feedback`
@@ -54,7 +54,7 @@ from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.core.ch import set_query_tag
 from server.core.llm_provider import provider_for_model
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.client import get_llm_client_without_fallback, provider_key_missing
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
@@ -272,7 +272,7 @@ def fingerprint_in_force() -> str:
 Complete = Callable[[str, str], Awaitable[str]]
 
 
-def user_prompt(question: str, answer: str, evidence: Sequence[str]) -> str:
+def user_prompt(question: str, answer: str, excerpts: Sequence[str]) -> str:
     """The blind user message, from user_template() alone: the question cut to
     `question_chars`, the answer, and the first `excerpts` excerpts, each cut to
     `excerpt_chars`, formatted by `excerpt` and joined by `separator`. It never names the
@@ -281,7 +281,7 @@ def user_prompt(question: str, answer: str, evidence: Sequence[str]) -> str:
     t = user_template()
     shown = [
         t["excerpt"].format(n=n, text=text[: t["excerpt_chars"]])
-        for n, text in enumerate(evidence[: t["excerpts"]], 1)
+        for n, text in enumerate(excerpts[: t["excerpts"]], 1)
     ]
     template: str = t["template"]
     return template.format(
@@ -317,7 +317,7 @@ async def grade(
     complete: Complete,
     question: str,
     answer: str,
-    evidence: Sequence[str],
+    excerpts: Sequence[str],
     *,
     max_input_tokens: int,
 ) -> dict[str, str] | None:
@@ -325,7 +325,7 @@ async def grade(
     criterion's system text; None, with no call, when any call's input is estimated
     above `max_input_tokens`."""
     files = judge_files()
-    user = user_prompt(question, answer, evidence)
+    user = user_prompt(question, answer, excerpts)
     largest = max(
         token_estimate.estimate_text(files.system_for(c) + user, "prose") for c in CRITERIA
     )
@@ -438,11 +438,15 @@ _dropped_shutdown = 0
 @dataclass(frozen=True, slots=True)
 class QueuedAnswer:
     """A finished, recorded answer waiting to be graded, held in process memory only: its
-    texts never reach a log, a span or a stored row."""
+    texts reach no log or stored row, and a model-call span records them only under
+    capture consent `all`, as for any content stage."""
 
     org: str
     namespace: str  # the home namespace
     namespaces_read: tuple[str, ...]  # home first, as on the answer row
+    # The (org, namespace) pairs beyond the home namespace whose text the answer's turns
+    # carried (`agent.State.carried`): the judge's calls carry it too.
+    carried: frozenset[tuple[str, str]]
     run_id: str
     answered_at: datetime  # the answer row's, so the judge row shares its partition
     answer_sha256: str
@@ -477,8 +481,8 @@ def _skipped(reason: SkipReason) -> None:
 def wants(run_id: str) -> bool:
     """Whether the answer hook builds a QueuedAnswer for this run: sampled and ready, both
     read from memory, so an answer the judge will not grade costs no text join and no
-    receipt walk. Counts the skip, but an unsampled run at rate 0: an off judge emits no
-    series. Synchronous; never raises."""
+    receipt walk. Counts each skip except an unsampled run at rate 0: an off judge emits
+    no series. Synchronous; never raises."""
     try:
         if not _sampled(run_id):
             if _rate() > 0.0:
@@ -529,20 +533,37 @@ async def _answer_ts(item: QueuedAnswer) -> datetime | None:
     return ts
 
 
+async def _consent(item: QueuedAnswer) -> str:
+    """The most restrictive capture level over every scope whose text the judge's calls
+    carry: each namespace the answer read and each pair its turns carried, a code
+    namespace's, a quoted record's or another org's. Text of no single namespace
+    (`endpoint_posture.UNNAMED`, such as a mirror's documents) has no consent to read,
+    so it reads `off`."""
+    scopes: dict[str, list[str]] = {item.org: list(item.namespaces_read or (item.namespace,))}
+    for org, ns in sorted(item.carried):
+        if ns == endpoint_posture.UNNAMED:
+            return "off"
+        names = scopes.setdefault(org or item.org, [])
+        if ns not in names:
+            names.append(ns)
+    levels = await asyncio.gather(
+        *(capture_consent.resolve_most_restrictive(org, names) for org, names in scopes.items())
+    )
+    return min(levels, key=capture_consent.LEVELS.index)
+
+
 async def _admit(item: QueuedAnswer) -> JudgeConfig | SkipReason:
     """The configuration to grade `item` with, else why it is not graded now. In this
-    order, and no text of `item` is used before consent passes: the rate,
-    read again; consent `all` on every namespace it read, an unreadable one reading
-    `off`; readiness; every live replica holding the answer table's migration, whose
-    erasure deletes the judge row; spend left under the judge's share of the home
+    order, and no text of `item` is used before consent passes: the rate, read again;
+    consent `all` on every scope whose text it carries (`_consent`), an unreadable one
+    reading `off`; readiness; every live replica holding the answer table's migration,
+    whose erasure deletes the judge row; spend left under the judge's share of the home
     namespace's cap, read after this process's own spend is flushed, a failed read
     reading as over; the answer row still stored."""
     if _rate() <= 0.0:
         return "rate"
     try:
-        level = await capture_consent.resolve_most_restrictive(
-            item.org, list(item.namespaces_read) or [item.namespace]
-        )
+        level = await _consent(item)
     except Exception:  # noqa: BLE001 — consent that cannot be read judges nothing
         level = "off"
     if level != "all":
@@ -579,7 +600,13 @@ async def _judge_one(item: QueuedAnswer) -> None:
         _skipped(config)
         return
     budgets = dict(config.budgets)
-    set_identity(org=item.org, namespace=item.namespace, operation=OPERATION, capture_level="all")
+    set_identity(
+        org=item.org,
+        namespace=item.namespace,
+        user_id=item.user_id,
+        operation=OPERATION,
+        capture_level="all",
+    )
     # The calibrated model alone: a fallback model's verdict would carry this fingerprint.
     client = get_llm_client_without_fallback(config.models[0])
 
@@ -595,10 +622,12 @@ async def _judge_one(item: QueuedAnswer) -> None:
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
-        # The call is for the org and its asker, not for the worker's principal.
+        # The call is for the org and its asker, not for the worker's principal, and is
+        # judged by every namespace whose text it carries, as the answer's turns were.
         with (
             llm_stage("answer_judge"),
             customer.for_org(item.org, namespace=item.namespace, user_id=item.user_id),
+            endpoint_posture.carrying(item.carried),
             pipeline_actor(JUDGE_ACTOR),
         ):
             verdicts = await grade(
@@ -609,6 +638,8 @@ async def _judge_one(item: QueuedAnswer) -> None:
                 max_input_tokens=budgets["max_input_tokens"],
             )
     except customer.HOLDS:
+        # The org's model calls off, a refusal for its identity, or an endpoint that may
+        # not carry this text (ModelEndpointInsecure, raised before anything is sent).
         _skipped("held")
         return
     finally:

@@ -1,11 +1,12 @@
 """The sampled online answer judge (server/assistant/app/answer_judge.py).
 
-A finished, recorded answer is graded only with consent `all` on every namespace it read,
-a passing calibration for the fingerprint in force, a model of another family whose key
-is set, called alone, spend left under the judge's share of the home namespace's cap and
-its answer row still stored. Each criterion is one blind call through `grade`, the path
-the calibration bench calls too, and the one write is a judge row that copies the stored
-answer row's `ts`. CH-free: every store is patched.
+A finished, recorded answer is graded only with consent `all` on every namespace whose
+text it read, a passing calibration for the fingerprint in force, a model of another family
+whose key is set, called alone, spend left under the judge's share of the home namespace's
+cap and its answer row still stored. Each criterion is one blind call through `grade`, the
+path the calibration bench calls too, judged by every namespace whose text it carries, and
+the one write is a judge row that copies the stored answer row's `ts`. CH-free: every store
+is patched.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime
@@ -32,7 +34,7 @@ from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.core.errors import ProviderUnavailableError
 from server.llm import client as llm_client
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.llm.fallback import FallbackLLMClient
 from server.memory.domain.provenance import PIPELINE_ACTORS
 from server.observability import budget, capture_consent, metrics
@@ -41,10 +43,12 @@ from server.observability.worker_queue import LoopBoundQueue
 from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 from server.settings.catalog import AssistantSettings
+from tests.unit.posture_world import WireLLM
+from tests.unit.posture_world import sent as sent  # the fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = ROOT / "bench" / "fixtures" / "judge_trust" / "snapshot.json"
-ORG, HOME, READ = "acme", "support", "policies"
+ORG, HOME, READ, CODE = "acme", "support", "policies", "code-acme"
 ASKER = "ada@example.com"
 ANSWERED = datetime(2026, 3, 1, 12, 0, 0, 125000)
 STORED_TS = datetime(2026, 3, 1, 12, 0, 1, 500000)
@@ -210,6 +214,7 @@ def _item(**kw: Any) -> aj.QueuedAnswer:
         "org": ORG,
         "namespace": HOME,
         "namespaces_read": (HOME, READ),
+        "carried": frozenset({(ORG, READ)}),
         "run_id": "run-1",
         "answered_at": ANSWERED,
         "answer_sha256": HASH,
@@ -362,7 +367,7 @@ def _ticket() -> runtime.Ticket:
 
 
 def _answer() -> runtime.Answer:
-    state = agent.State(receipts=[GET])
+    state = agent.State(receipts=[GET], carried={(ORG, READ), (ORG, CODE)})
     return runtime.Answer(run_id=state.run_id, question=QUESTION, text=[ANSWER], state=state)
 
 
@@ -397,6 +402,7 @@ async def test_the_hook_queues_a_recorded_answer_as_its_row_holds_it(
         org=ORG,
         namespace=HOME,
         namespaces_read=(HOME, READ),
+        carried=frozenset({(ORG, READ), (ORG, CODE)}),
         run_id=answer.run_id,
         answered_at=row["answered_at"],
         answer_sha256=row["answer_sha256"],
@@ -448,6 +454,38 @@ async def test_without_consent_all_on_every_namespace_read_no_text_is_used(
     await aj._judge_one(_item())
     assert world.consent_asked == [[HOME, READ]]
     assert (aj._skips, world.judge.calls, world.rows) == (Counter(no_consent=1), [], [])
+
+
+@pytest.mark.parametrize(
+    ("carried", "asked"),
+    [
+        ((ORG, CODE), [[HOME, READ, CODE]]),
+        (("beta", "shared"), [[HOME, READ], ["shared"]]),
+        ((ORG, endpoint_posture.UNNAMED), []),
+    ],
+    ids=["code", "another-org", "unnamed"],
+)
+async def test_a_scope_the_answers_turns_carried_needs_consent_all_too(
+    world: World, carried: tuple[str, str], asked: list[list[str]]
+) -> None:
+    # Text of no single namespace, such as a mirror's documents, has no consent to read.
+    world.consent.update({CODE: "query", "shared": "query"})
+    await aj._judge_one(_item(carried=frozenset({(ORG, READ), carried})))
+    assert world.consent_asked == asked
+    assert (aj._skips, world.judge.calls, world.rows) == (Counter(no_consent=1), [], [])
+
+
+async def test_a_carried_restricted_scope_sends_nothing_to_a_keyless_plain_http_judge(
+    world: World, monkeypatch: pytest.MonkeyPatch, sent: list[httpx.Request]
+) -> None:
+    """The home namespace is open, but the answer's turns carried a restricted one: each
+    judge call is judged by it too, as the answer's turns were, and none is sent."""
+    judge = WireLLM(sent, json.dumps({"verdict": "yes"}))
+    monkeypatch.setattr(aj, "get_llm_client_without_fallback", lambda model: judge)
+    await aj._judge_one(_item(carried=frozenset({(ORG, READ), (ORG, "secret")})))
+    assert (sent, aj._skips, world.rows) == ([], Counter(held=1), [])
+    await aj._judge_one(_item(run_id="run-2"))
+    assert len(sent) == len(aj.CRITERIA) and len(world.rows) == 1
 
 
 async def test_a_spent_share_skips_after_flushing_this_processs_spend(world: World) -> None:
@@ -546,10 +584,22 @@ async def test_shutdown_drops_the_backlog_and_counts_it(
 
 
 async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts(
-    world: World,
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    identities: list[dict[str, str]] = []
+    monkeypatch.setattr(aj, "set_identity", lambda **kw: identities.append(kw))
     fp = aj.fingerprint_in_force()
     await aj._judge_one(_item())
+    # The calls' spans name the asker, so the asker's erasure finds them.
+    assert identities == [
+        {
+            "org": ORG,
+            "namespace": HOME,
+            "user_id": ASKER,
+            "operation": "worker.answer_judge",
+            "capture_level": "all",
+        }
+    ]
     assert world.models == [JUDGE_MODEL]
     assert [system for system, _, _ in world.judge.calls] == _systems()
     for _, _, kw in world.judge.calls:

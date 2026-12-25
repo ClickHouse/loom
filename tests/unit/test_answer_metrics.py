@@ -1,7 +1,8 @@
 """The assistant answer counters: `loom.answer.support`, `loom.answer.feedback` and
-`loom.answer_judge.judgments` take closed attribute sets that name no namespace, org or person, count nothing for private
-work, and never fail their caller. `loom.config.changed_at_seconds` reads the later of
-the build's first start and the newest settings change."""
+`loom.answer_judge.judgments` take closed attribute sets that name no namespace, org or
+person, count nothing for private work, and never fail their caller.
+`loom.config.changed_at_seconds` reads the later of the build's first start and the
+newest settings change."""
 
 from __future__ import annotations
 

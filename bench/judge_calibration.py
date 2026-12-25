@@ -143,12 +143,7 @@ DEFAULT_MIN_KEPT = 30
 # The keys of one --answers line of --mode online-judge.
 ANSWER_KEYS = ("answer_id", "cohort", "question", "answer", "evidence")
 # The online judge's label -> its repeat's label, as people's labels vote (PERSON_VOTES).
-ONLINE_REPEAT_LABELS = {
-    "correct": "CORRECT",
-    "partly_correct": "WRONG",
-    "wrong": "WRONG",
-    "unknown": "UNDECIDED",
-}
+ONLINE_REPEAT_LABELS = {**PERSON_VOTES, "unknown": "UNDECIDED"}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

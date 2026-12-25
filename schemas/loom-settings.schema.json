@@ -95,7 +95,7 @@
           "maximum": 1,
           "minimum": 0,
           "type": "number",
-          "description": "Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1; a spend that cannot be read judges nothing."
+          "description": "Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1; a spend that cannot be read judges nothing, and a namespace with no daily cap leaves the judge bounded by answer_judge_sample_rate alone."
         },
         "answer_judge_max_input_tokens": {
           "default": 32000,
