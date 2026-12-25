@@ -2127,7 +2127,8 @@ def test_owed_originals_reads_the_shared_fragment_for_the_namespace(
     assert asyncio.run(pg_documents.owed_originals("o", "ns")) == {"a" * 64}
     [(sql, args)] = sent
     assert args == ("o", "ns") and NEEDS_ORIGINAL in sql and OWED_SHAS in sql
-    assert OPEN_JOB in sql  # an open ingestion job's original too
+    # An open ingestion job's file, transcript and artifact too, in one branch over the jobs.
+    assert OPEN_JOB in sql and JOB_SHAS in sql and sql.count("loom.knowledge_jobs") == 1
 
 
 def test_a_range_listing_reads_the_keys_from_its_first_prefix_to_its_last(

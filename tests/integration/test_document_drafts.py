@@ -1363,9 +1363,9 @@ async def test_a_batch_holds_its_agents_edits_within_the_limits(
             await _write(ns, uri, f"# {uri}\n")
     real, embedded = writes._embed_entries, []
 
-    async def recorded(org: str, namespace: str, entries: Any, *rest: Any) -> Any:
+    async def recorded(b: Any, entries: Any, *rest: Any) -> Any:
         embedded.extend(e.source_uri for e in entries)
-        return await real(org, namespace, entries, *rest)
+        return await real(b, entries, *rest)
 
     monkeypatch.setattr(writes, "_embed_entries", recorded)
     entries = [
@@ -1568,6 +1568,17 @@ async def test_a_user_erasure_leaves_another_writers_document_naming_no_one(
         await _write(ns, URI, got.content + "\nAgain.\n", revision=2)
 
 
+# An owed row built from a head: the head holds no text, so the row takes the text its
+# version's publication kept (`loom.knowledge_published`).
+_HEAD_AND_TEXT = (
+    "loom.knowledge_heads h JOIN LATERAL (SELECT c.row FROM loom.knowledge_published c"
+    " WHERE (c.org, c.namespace, c.source_uri, c.version)"
+    " = (h.org, h.namespace, h.source_uri, h.version)"
+    " ORDER BY c.published_at DESC LIMIT 1) c ON true"
+)
+_OWED_ROW = "c.row || h.row"
+
+
 @pytest.mark.parametrize(("subject", "user_id"), [(PERSON, PERSON), (END_USER, "ada")])
 async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
     ns: str, subject: str, user_id: str, monkeypatch: pytest.MonkeyPatch
@@ -1632,9 +1643,9 @@ async def test_a_publish_and_a_user_erasure_under_the_postgres_authority(
     owed = "runbooks/owed.md"
     await pg.execute(
         "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, user_id,"
-        " row, targets, lease_until, fenced_until) SELECT org, namespace, $4, version, user_id,"
-        " row, 1, 'infinity', now() FROM loom.knowledge_heads"
-        " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        " row, targets, lease_until, fenced_until) SELECT h.org, h.namespace, $4, h.version,"
+        f" h.user_id, {_OWED_ROW}, 1, 'infinity', now() FROM {_HEAD_AND_TEXT}"
+        " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3",
         ORG,
         ns,
         URI,
@@ -1724,9 +1735,9 @@ async def test_the_postgres_name_rewrite_runs_in_pages_and_a_rerun_waits_out_a_s
     owed = "runbooks/owed.md"
     await pg.execute(
         "INSERT INTO loom.knowledge_deliveries (org, namespace, source_uri, version, user_id,"
-        " row, targets, lease_token, lease_until) SELECT org, namespace, $4, version, user_id,"
-        " row, 1, 2, now() + interval '10 minutes' FROM loom.knowledge_heads"
-        " WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        " row, targets, lease_token, lease_until) SELECT h.org, h.namespace, $4, h.version,"
+        f" h.user_id, {_OWED_ROW}, 1, 2, now() + interval '10 minutes' FROM {_HEAD_AND_TEXT}"
+        " WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3",
         ORG,
         ns,
         URI,

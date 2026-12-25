@@ -8,6 +8,8 @@ from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.scoring import _score_explanation
+from server.memory.app.served_superseded import replaced_facts
+from server.memory.domain import probation
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.transcript_rows import is_hint_key
 
@@ -92,7 +94,11 @@ def _derived_evidence_hit(
     if agg.get("category_broadened"):
         excerpt += " [category filter broadened]"
     rank, ceiling = _pinned_rank(pool)
-    return _MemorySearchHit(
+    # Computed from derived facts: the copied class of the memories they were read from,
+    # `derived` for '' (each written in Loom), and `imported` when the aggregate has no
+    # `source_class` key at all.
+    source_class = str(agg.get("source_class", "imported")) or "derived"
+    hit = _MemorySearchHit(
         memory_key="derived_aggregate",
         memory_type="semantic",
         content_excerpt=excerpt[:1200],
@@ -100,6 +106,7 @@ def _derived_evidence_hit(
         similarity=1.0,
         rank_score=rank,
         source="derived",
+        source_class=source_class,
         namespace=namespace,
         score_components={
             "derived_aggregate": 1.0,
@@ -112,6 +119,10 @@ def _derived_evidence_hit(
             "records; mirrors the structured derived_aggregate output field"
         ),
     )
+    # A read for memory.ask's pool counts no external memory nobody attested
+    # (`probation.held_out`), so the pool keeps the figure; `verified` stays the wire's own.
+    hit._probation_read = probation.held_out()
+    return hit
 
 
 def _temporal_diff_evidence_hit(
@@ -292,7 +303,7 @@ def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
 
 
 def _apply_min_similarity_floor(
-    hits: list[Any], floor: float, *, top_k: int = 0, mode: str = "readmit"
+    hits: list[Any], floor: float, *, top_k: int = 0, mode: str = "readmit", chosen: bool = False
 ) -> list[Any]:
     """Order floor-clearing hits first; keep the caller's top_k ask filled.
 
@@ -300,8 +311,10 @@ def _apply_min_similarity_floor(
     bodies (tagged `below_floor`);
     "ids_only" appends them with an empty `content_excerpt`, so the caller
     learns a weak match exists without its text entering the agent's
-    context; "drop" appends nothing and skips the small-pool exemption, so
-    the floor is a bound rather than a label.
+    context; "drop" skips the small-pool exemption and appends only the replaced
+    facts whose successor cleared the floor (`replaced_facts`), and none under a
+    floor the request or its namespace set (`chosen`), so the floor is a bound
+    rather than a label.
 
     `hits` carry cosine *distance* (similarity = 1.0 - distance). Floor of
     0 disables filtering.
@@ -343,13 +356,16 @@ def _apply_min_similarity_floor(
             )
         return kept
     if mode == "drop":
+        replaced = [] if chosen else replaced_facts(hits, kept)
+        for h in replaced:
+            h.score_components["below_floor"] = 1.0
         log.info(
             "memory.search: dropped %d/%d hit(s) below similarity floor %.3f (floor_mode=drop)",
-            dropped,
+            dropped - len(replaced),
             len(hits),
             floor,
         )
-        return kept
+        return kept + replaced
     fill_budget = max(0, top_k - len(kept))
     if fill_budget == 0:
         return kept

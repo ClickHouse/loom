@@ -1703,7 +1703,9 @@ class CommitRef:
     parent: str = ""  # the first of %P; '' for a root commit
 
 
-# the time last: a field that may be empty at the end would go with the line's `strip`
+# The time last: a name may hold the separator. A reader takes only the newline off the
+# line, as `str.strip` takes the separator too, and the name of a line with no time would
+# then be read as its time.
 _COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
@@ -1712,9 +1714,8 @@ _LOG_PATHS = 500
 def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
-    author, _, when = rest.partition("\x1f")
-    # A line that is the rest of a file name holds any text where the time stands.
-    seconds = unix_time(when)
+    author, _, when = rest.rpartition("\x1f")
+    seconds = unix_time(when)  # a commit may hold a time that is no Unix time
     if not sha or seconds is None:
         return None
     return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
@@ -1734,7 +1735,7 @@ async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
         "--",
         path,
     )
-    return _commit_ref(out.strip())
+    return _commit_ref(out.removesuffix("\n"))
 
 
 async def path_commits(
@@ -1776,7 +1777,7 @@ async def ranked_commit(git_dir: str, sha: str, head: str) -> CommitRef | None:
     )
     rng = f"{_object_id(sha)}..{_object_id(head)}"
     rank = int(await run(git_dir, "rev-list", "--first-parent", "--count", rng))
-    ref = _commit_ref(line.strip())
+    ref = _commit_ref(line.removesuffix("\n"))
     return replace(ref, rank=rank) if ref else None
 
 
@@ -1807,13 +1808,15 @@ async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[s
 
 # The first-parent log of the commits that changed some named paths, each with the names
 # it changed: a merge counts on its first parent, a rename as its old and its new path.
+# A NUL opens each commit line, so two NULs in a row stand only between two commits: a
+# name is never empty and holds no NUL, whatever else it holds.
 _NAMED_LOG = (
     "--literal-pathspecs",
     "log",
     "--first-parent",
     "--diff-merges=first-parent",
     "--no-renames",
-    f"--format=%x1e{_COMMIT_FORMAT}",
+    f"--format=%x00{_COMMIT_FORMAT}",
     "--name-only",
     "-z",
 )
@@ -1822,9 +1825,9 @@ _NAMED_LOG = (
 def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
     """Each commit of a `_NAMED_LOG` output, newest first, with the names it changed:
     each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
-    for block in text.split("\x1e"):
+    for block in text.removeprefix("\0").split("\0\0"):
         head_line, _, names = block.partition("\0")
-        ref = _commit_ref(head_line.strip())
+        ref = _commit_ref(head_line)
         if ref is not None:
             yield ref, [name for name in names.removeprefix("\n").split("\0") if name]
 
@@ -1860,13 +1863,14 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
 
 def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
     """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
-    A subject that holds the field separator is left out, as a line that is no commit."""
+    The time is last, so a subject keeps a field separator it holds."""
     meta: dict[str, tuple[str, int]] = {}
     for line in git_lines(log):
-        parts = line.split("\x1f")
-        when = unix_time(parts[2]) if len(parts) == 3 else None
-        if when is not None:
-            meta[parts[0]] = (parts[1], when)
+        sha, _, rest = line.partition("\x1f")
+        subject, _, seconds = rest.rpartition("\x1f")
+        when = unix_time(seconds)
+        if sha and when is not None:
+            meta[sha] = (subject, when)
     return meta
 
 

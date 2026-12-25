@@ -250,6 +250,7 @@ def _job(
     uri: str = "",
     fmt: str = "",
     transcript: str = "",
+    artifact: str = "",
     state: str = "pending",
     code: str = "",
     created: str = "now64(3) - 60",
@@ -259,11 +260,11 @@ def _job(
 ) -> str:
     return (
         "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
-        " upload_id, sha256, state, error_code, format, transcript_sha256, created_at,"
-        f" updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
+        " upload_id, sha256, state, error_code, format, transcript_sha256, artifact_sha256,"
+        f" created_at, updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
         f" '00000000-0000-0000-0000-{n:012d}', '{uri or f'files/{n}'}',"
         f" '00000000-0000-0000-0001-{upload or n:012d}', '{SHA}', '{state}', '{code}', '{fmt}',"
-        f" '{transcript}', {created}, {updated}, {due}, 2)"
+        f" '{transcript}', '{artifact}', {created}, {updated}, {due}, 2)"
     )
 
 
@@ -421,3 +422,20 @@ def test_an_ended_media_upload_holds_nothing_and_an_open_job_holds_its_transcrip
     ]
     held = {r["sha"] for r in run(setup, ingestions.HELD_SQL, {"org": "o", "ns": "ns"})} - {""}
     assert held == {media_open, held_transcript, doc_ended, unused}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_open_job_holds_the_artifact_it_stored_and_an_ended_job_holds_none() -> None:
+    open_file, ended_file, elsewhere_file = "1" * 64, "2" * 64, "3" * 64
+    open_artifact, ended_artifact, elsewhere_artifact = "6" * 64, "7" * 64, "8" * 64
+    setup = [
+        ddl("knowledge_uploads"),
+        ddl("knowledge_ingestions"),
+        _job(1, fmt="markdown", state="processing", artifact=open_artifact).replace(SHA, open_file),
+        _job(2, fmt="markdown", state="ready", artifact=ended_artifact).replace(SHA, ended_file),
+        _job(
+            3, ns="other", fmt="markdown", state="processing", artifact=elsewhere_artifact
+        ).replace(SHA, elsewhere_file),
+    ]
+    held = {r["sha"] for r in run(setup, ingestions.HELD_SQL, {"org": "o", "ns": "ns"})} - {""}
+    assert held == {open_file, open_artifact}

@@ -34,6 +34,7 @@
  "assistant_provider": "",
  "assistant_provider_compaction": false,
  "assistant_reasoning_effort": "",
+ "assistant_thinking": "",
  "assistant_turn_key_window_s": 3600,
  "assistant_wrap_up_share": 0.8,
  "audit_checkpoint_grace_seconds": 600,
@@ -535,6 +536,8 @@
  "code_tier_failing_warn_hours": 3.0,
  "code_tier_failing_warn_passes": 3,
  "code_trace_log_enabled": true,
+ "code_twin_purge_interval_seconds": 21600,
+ "code_twin_purge_min_ratio": 1.5,
  "code_unit_risk_max_age_s": 864000,
  "code_vector_tables": "",
  "compliance_export_max_bytes": 2147483648,
@@ -1794,5 +1797,6 @@
  "working_memory_lease_wait_s": 1.0,
  "workload_exchanges_per_agent": 300,
  "workload_exchanges_per_trust": 50000,
- "write_label_max_namespaces": 16
+ "write_label_max_namespaces": 16,
+ "write_trace_enabled": true
 }

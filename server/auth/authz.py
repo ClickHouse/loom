@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from server.auth import namespace_labels, org_host, reach, sharing
+from server.auth import namespace_labels, org_host, reach, sharing, working
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -45,7 +45,7 @@ from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
-from server.core.principals import USER, principal_id
+from server.core.principals import SERVICE_ACCOUNT, USER, bot_of, principal_id
 from server.core.ttl_cache import TtlCache
 
 # Re-export from operations.base so there's one canonical Role definition.
@@ -133,14 +133,18 @@ def org_wide_admin(auth: AuthInfo, org: str) -> bool:
     its claim and grants at the gate, nor a scoped token, whose authority is its
     namespaces, nor a delegated or impersonated token or a third-party client's session.
     It admits to the org, not to what an org-wide read hides from the caller (a
-    restricted namespace without its grant, a repository an org admin's reach does not
-    cover): a request and a namespace-list saga's status decide each name they hold
+    restricted namespace without its grant, a namespace whose default label the caller
+    does not hold, a repository an org admin's reach does not cover): a request and a
+    namespace-list saga's status decide each name they hold
     (`context.org_wide_read_shows`), where an org admin's namespace, session or
     namespace-list erasure is refused as unknown (a platform admin's is not), and an
     export, `erasure.list` and the speaker view read the whole set
     (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
-    caller may not read (`context.every_namespace_scope`). A user or speaker erasure by it
-    stays complete."""
+    caller may not read (`context.every_namespace_scope`). A user erasure by it stays
+    complete. A speaker erasure's own check (`org_view.org_wide_view` with `erasing`)
+    admits the repositories it names, but neither a restricted namespace hidden from the
+    caller nor a namespace whose default label it does not hold: a caller that holds the
+    label erases there."""
     return is_platform_admin(auth) or org_reach(auth, org)
 
 
@@ -318,6 +322,10 @@ def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
 
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
 _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active bot or its agent"
+# What a call answers when the account state behind its token could not be read. That
+# read runs with SCIM configured or not, and for a bot's token too on a cell that requires
+# provisioning, so the text names no feature and no person.
+ACCOUNT_STATE_UNREAD = "the account state behind this token could not be read; retry shortly"
 
 
 class ActedForRefused(PermissionError):
@@ -349,7 +357,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None
-        raise BackendUnavailableError("SCIM provisioning cannot be checked yet") from e
+        raise BackendUnavailableError(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise ActedForRefused(_ACTED_FOR_REVOKED)
 
@@ -373,9 +381,8 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     if acting_org not in ("", "*"):
         spellings.update((await grant_cache.grant_map(acting_org, auth.subject)).held)
     folded = auth.subject.lower()  # bot names are lower-case; grants are read case-folded
-    service_account = folded.startswith("sa:")
-    bot = folded.removeprefix("sa:").partition(":")[0] if service_account else ""
-    if service_account and not bot:
+    bot = bot_of(folded)
+    if folded.startswith(SERVICE_ACCOUNT) and not bot:
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
     if bot:
         spellings.add(machines.subject(bot))  # a revoked bot refuses its agents, as their mint does
@@ -492,7 +499,7 @@ async def _scim_deactivated(email: str, org: str) -> bool:
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
-        raise BackendUnavailableError("cannot read whether SCIM deactivated the subject") from e
+        raise BackendUnavailableError(ACCOUNT_STATE_UNREAD) from e
 
 
 async def bot_ended(name: str) -> bool:
@@ -587,13 +594,15 @@ async def _check_authorized_claims(
     namespace: str | None = None,
     **kw: Any,
 ) -> None:
-    """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
-    caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
-    the namespace's label settings (`namespace_labels.filter_reach`), always last. Every
-    request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
-    the caller's alone."""
-    await _check_caller(auth, required_role, org, namespace, **kw)
-    await _audience_step(auth, required_role, org, namespace)
+    """The one decision on `auth`'s access to (org, namespace) at `required_role`: a
+    bot's working namespace in its delegated or strict run, at the bot's own role
+    (`working.working_admits`), or else the caller's own (`_check_caller`) and then the
+    request's audience (`_audience_step`); then, on both paths, the namespace's default
+    label (`namespace_labels.filter_reach`), always last. Every request form reaches it,
+    auth off too; an authority Loom keeps (`claims_reach`) takes the caller's alone."""
+    if not await working.working_admits(auth, required_role, org, namespace):
+        await _check_caller(auth, required_role, org, namespace, **kw)
+        await _audience_step(auth, required_role, org, namespace)
     await namespace_labels.filter_reach(auth, org, namespace, required_role)
 
 
@@ -604,15 +613,22 @@ async def _audience_step(
     does not read, and a personal collection, in the words of a namespace the caller
     cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
     check, so what it withholds is always something the caller reads."""
-    bound = reach.current()
-    if bound is None or not bound.narrowed or not org or not namespace:
+    if not org or not namespace or not await audience_withholds(org, namespace):
         return
-    if (
+    reach.note_withheld(namespace, reach.AudienceWithheld.reason)
+    raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+async def audience_withholds(org: str, namespace: str) -> bool:
+    """Whether the request's narrowed audience (`reach`) does not read `namespace`, or it
+    is a personal collection, which no narrowed audience reads; False under no audience."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed:
+        return False
+    return (
         sharing.is_personal(namespace)
         or await reach.audience_role(org, namespace, bound.audience) is None
-    ):
-        reach.note_withheld(namespace)
-        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+    )
 
 
 def _missing_words(
@@ -698,33 +714,9 @@ async def _check_branch_claims(
     in `org` and is decided there. `known_grant` (the grant the gate would read, the
     creator's for a delegated token) and `grants` (the subject's cached grant map, for
     the restricted check): what a caller that already read them hands in."""
-    from server.auth.jwt import AuthorizationClaims  # circular import sidestep
-
-    # A mirror, a code store or a derived shadow opens to no token, with auth off too: only
-    # Loom's own workers and writers reach one.
-    if namespace is not None and is_reserved_name(namespace):
-        raise PermissionError(RESERVED_REFUSED)
-    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
-    # check a route outside the op registry and a handler that authorizes a namespace
-    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
-    if org is not None and (reason := sent_name_refusal("org", org)):
-        raise PermissionError(reason)
-    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
-        raise PermissionError(reason)
+    await check_preamble(auth, required_role, org, namespace)
     if auth is None:
         return
-
-    if not isinstance(auth, AuthorizationClaims):  # defensive
-        raise PermissionError("invalid auth principal")
-
-    # A cell serves only the orgs it holds: the routes outside the op registry
-    # authorize here (the op gate checked before it got this far).
-    from server.auth import tenancy
-
-    await tenancy.acted_for_and_held(org, auth)
-
-    if auth.creator:
-        await _check_creator(auth, required_role, org, namespace)
 
     # A scoped token carries its authority in ns_roles keyed by
     # (org, namespace). A request that omits either leaves it unaddressable:
@@ -844,6 +836,44 @@ async def _check_branch_claims(
         covered=covered,
         member_write=member_write,
     )
+
+
+async def check_preamble(
+    auth: AuthorizationClaims | None,
+    required_role: Role,
+    org: str | None,
+    namespace: str | None,
+) -> None:
+    """The checks that precede every role decision, the working rule's included: a
+    reserved or over-long name refuses any caller, auth off too; then the token, the org
+    it may act in and the cell that holds it, and a delegated token's creator account."""
+    from server.auth.jwt import AuthorizationClaims  # circular import sidestep
+
+    # A mirror, a code store or a derived shadow opens to no token, with auth off too: only
+    # Loom's own workers and writers reach one.
+    if namespace is not None and is_reserved_name(namespace):
+        raise PermissionError(RESERVED_REFUSED)
+    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
+    # check a route outside the op registry and a handler that authorizes a namespace
+    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
+    if org is not None and (reason := sent_name_refusal("org", org)):
+        raise PermissionError(reason)
+    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
+        raise PermissionError(reason)
+    if auth is None:
+        return
+
+    if not isinstance(auth, AuthorizationClaims):  # defensive
+        raise PermissionError("invalid auth principal")
+
+    # A cell serves only the orgs it holds: the routes outside the op registry
+    # authorize here (the op gate checked before it got this far).
+    from server.auth import tenancy
+
+    await tenancy.acted_for_and_held(org, auth)
+
+    if auth.creator:
+        await _check_creator(auth, required_role, org, namespace)
 
 
 def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
@@ -2196,7 +2226,9 @@ __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
+    "audience_withholds",
     "check_authorized",
+    "check_preamble",
     "claim_cap",
     "claims_reach",
     "creator_grant",

@@ -542,7 +542,7 @@ class _Source:
         self.calls: list[tuple[str, Any]] = []
         self.on_loom = False
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def reads_loom(self) -> bool:
@@ -1059,7 +1059,7 @@ class _TrackerSrc:
         self.fixes, self.edges = fixes or [], edges or []
         self.change_calls: list[int] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def items_by_number(self, org, ns, nums):

@@ -5,6 +5,7 @@ and without the lexeme fallback, and the long tail of point readers."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -41,7 +42,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     scope = _scope(c["scope"])
     prefix = "src/" if c["path_prefix"] else ""
-    tokens = ["__"] if c["token_gate"] == "underscores" else ["quota", "key"]
+    # One lookup per token: the statement's text follows the token count.
+    tokens = ["quota_key", "parse"][: c["tokens"]]
     await repo.lexical_search_chunks(
         ORG,
         NS,
@@ -50,6 +52,10 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         [1.0] * len(tokens),
         path_prefix=prefix,
         scope=scope,
+    )
+    # The count of what an audience withheld reads the same lookups.
+    await repo.lexical_candidate_counts(
+        ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
     await repo.vector_shortlist_ids(
@@ -796,6 +802,14 @@ async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasing._written(ORG, [NS, f"{NS}-26-1"])
 
 
+_TWIN = "prefix:2:code-embed"
+
+
+async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # Three rows over one live key of a one-server twin reach the copy and the delete.
+    await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -813,7 +827,7 @@ def cases() -> list[Case]:
             {
                 "scope": ("none", "globs", "regex"),
                 "path_prefix": (False, True),
-                "token_gate": ("words", "underscores"),
+                "tokens": (2, 1),
             },
         ),
         Case(
@@ -835,4 +849,17 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case(
+            "code_repo.twin_purge",
+            MODULE,
+            _twin_purge,
+            {
+                "code_vector_tables": (
+                    f'{{"{_TWIN}": {{"table": "loom.code_chunks_prefix", "dim": 2}}}}',
+                )
+            },
+            rows=rows_by_substring(
+                {"AS live": [{"rows": 3, "live": 1, "engine": "ReplacingMergeTree", "stalled": 0}]}
+            ),
+        ),
     ]

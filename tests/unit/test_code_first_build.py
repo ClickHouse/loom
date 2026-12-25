@@ -13,8 +13,9 @@ import pytest
 import server.code.app.first_build as h
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeFirstBuildInput
-from server.code.app.index.gitrepo import GitError
+from server.code.app.index.gitrepo import GitError, GitTimedOut
 from server.code.domain.index import first_build as fb
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.domain.errors import TrackerUnavailable
@@ -401,6 +402,92 @@ async def test_all_bases_checked_and_stale_is_not_yet_built_but_a_cut_list_is_un
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mirror", ["lacks the commit", "none on the host"])
+async def test_a_commit_the_mirror_lacks_is_not_unbuilt_while_bases_stand_unchecked(
+    wired, monkeypatch, mirror
+) -> None:
+    """Fails when a commit the ledger holds and the mirror does not is answered
+    `not_yet_built` over a window that holds runs: no base was checked against it. A
+    window with no run leaves nothing unchecked. A sha the mirror lacks is no failed
+    read, so nothing is noted."""
+    _, git, src, _ = wired
+    gap: list[str] = []
+    if mirror == "none on the host":
+        gap = ["no_git_mirror: cloning o/code-r"]
+
+        async def _cloning(cfg, *, op="", head=""):
+            return "", gap[0]
+
+        monkeypatch.setattr(h, "history_dir", _cloning)
+    else:
+        del git.commits[MERGE]
+    src.after = [_agg(NEXT, 30, 5)]
+    with degradations.scoped():
+        out = await h.handle_code_first_build(
+            CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=118706)
+        )
+        assert degradations.current() == []
+    assert out.sha == MERGE and out.ledger_known and not out.mirror_known
+    assert (out.verdict, out.causes) == ("unknown", ["candidates_exhausted", *gap])
+    assert (out.candidates_checked, out.candidates_total) == (0, 1)
+    assert not any(c[0] == "is-ancestor" for c in git.calls)
+    src.after = []
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, pr_number=118706)
+    )
+    assert (out.verdict, out.causes, out.epistemic) == ("not_yet_built", gap, "exact")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "timed_out", [False, True], ids=["the mirror lacks it", "the call ran out"]
+)
+async def test_a_base_git_gives_no_answer_for_is_not_counted_as_stale(
+    wired, monkeypatch, timed_out
+) -> None:
+    """Fails when a base git gives no answer for is counted as checked and stale: the
+    answer would be `not_yet_built`, `exact`, over a base nothing was compared with. A
+    descendant found after it still answers, counted among the bases git answered for.
+    A call that ran past its limit is noted; a base the mirror lacks is not."""
+    _, git, src, _ = wired
+    unheld = "f" * 40
+
+    async def _is_ancestor(git_dir, anc, desc, *, timeout_s=20.0):
+        if desc == unheld:
+            raise GitTimedOut("git merge-base --is-ancestor timed out")
+        return await git.is_ancestor(git_dir, anc, desc)
+
+    if timed_out:
+        monkeypatch.setattr(h.gitrepo, "is_ancestor", _is_ancestor)
+    notes = ["git_mirror: ancestry_unread (GitTimedOut)"] if timed_out else []
+    src.after = [_agg(STALE, 5, 11), _agg(unheld, 20, 1)]
+    with degradations.scoped():
+        out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+        assert degradations.current() == notes
+    assert (out.verdict, out.causes) == ("unknown", ["candidates_exhausted"])
+    assert (out.candidates_checked, out.candidates_total) == (1, 2)
+    src.after = [_agg(unheld, 5, 1), _agg(NEXT, 30, 5)]
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+    assert (out.verdict, out.causes, out.epistemic) == ("built", [], "lower_bound")
+    assert (out.candidates_checked, out.candidates_total) == (1, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_commit_read_that_ran_out_is_noted(wired, monkeypatch) -> None:
+    """Fails when a `git log` that ran past its limit is taken for a sha the mirror
+    lacks with nothing said."""
+
+    async def _ran_out(git_dir, *args, timeout_s=None):
+        raise GitTimedOut("git log timed out")
+
+    monkeypatch.setattr(h.gitrepo, "run", _ran_out)
+    with degradations.scoped():
+        out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=MERGE))
+        assert degradations.current() == ["git_mirror: commit_unread (GitTimedOut)"]
+    assert out.ledger_known and not out.mirror_known
+
+
+@pytest.mark.asyncio
 async def test_an_unmerged_pr_answers_with_its_own_head_builds(wired) -> None:
     repo, git, src, _ = wired
     src.naming = [_row(HEAD, STALE, 119986, -60), _row("e" * 40, STALE, 119986, -30)]
@@ -481,6 +568,9 @@ async def test_a_commit_with_no_unix_time_and_no_ledger_row_is_a_sha_nobody_date
     out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=sha))
     assert (out.verdict, out.causes, out.candidates_checked) == ("unknown", ["sha_unknown"], 0)
     assert out.sha == MERGE and not out.ledger_known and not out.mirror_known
+    # The mirror placed the commit, so it names the branches that hold it.
+    assert out.containing_branches == ["master"]
+    assert out.containing_namespaces == [NS] and out.nearest_namespace == NS
     assert [c[0] for c in src.calls] == ["naming"], "no window without a time"
 
 
@@ -490,7 +580,8 @@ async def test_a_commit_of_the_indexed_head_is_merged_whatever_its_time(wired, w
     """Fails when a commit counts as merged only once the mirror dates it: one the
     indexed head holds, asked with a pull request the ledger lacks and answered by that
     pull request's own builds, would be called unmerged when its time is no Unix time."""
-    _, git, src, _ = wired
+    repo, git, src, _ = wired
+    repo.heads = {NS: NEXT}
     git.commits[MERGE] = (when, ["master"])
     src.naming = [_row(HEAD, STALE, 119986, -60)]
     out = await h.handle_code_first_build(
@@ -498,6 +589,141 @@ async def test_a_commit_of_the_indexed_head_is_merged_whatever_its_time(wired, w
     )
     assert (out.verdict, out.causes, out.epistemic) == ("built", [], "exact")
     assert out.first_build["kind"] == "own" and not out.ledger_known
+    assert ("is-ancestor", MERGE, NEXT) in git.calls, "placed by the head's ancestry"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("branches", "causes"),
+    [
+        pytest.param([], ["pr_not_merged"], id="no branch"),
+        pytest.param(["some-branch"], ["pr_not_merged"], id="a branch nothing indexes"),
+        pytest.param(["master"], [], id="a configured branch"),
+    ],
+)
+async def test_with_nothing_indexed_a_commit_is_merged_only_in_a_configured_branch(
+    wired, branches, causes
+) -> None:
+    """Fails when a namespace with nothing indexed, which places every commit the mirror
+    resolves, calls a commit of no configured branch merged: asked with a pull request
+    the ledger lacks and answered by that pull request's own builds, it would carry no
+    `pr_not_merged`."""
+    _, git, src, _ = wired
+    git.commits[HEAD] = (1789470419, branches)
+    src.naming = [_row("e" * 40, STALE, 119986, -60)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, sha=HEAD, pr_number=119986)
+    )
+    assert (out.verdict, out.causes, out.epistemic) == ("built", causes, "exact")
+    assert out.first_build["kind"] == "own" and out.mirror_known and not out.ledger_known
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("after", "epistemic", "checked"),
+    [
+        pytest.param([], "lower_bound", 0, id="no base in the window"),
+        pytest.param([_agg(STALE, 5, 1)], "exact", 1, id="a stale base"),
+    ],
+)
+async def test_with_nothing_indexed_an_unbuilt_commit_of_no_configured_branch_is_not_merged(
+    wired, after, epistemic, checked
+) -> None:
+    """Fails when a namespace with nothing indexed calls an unbuilt commit of no
+    configured branch merged: sent alone, it would be `not_yet_built` with no cause, as
+    a commit of the trunk is."""
+    _, git, src, _ = wired
+    git.commits[HEAD] = (1789470419, ["some-branch"])
+    src.after = after
+    out = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=HEAD))
+    assert (out.verdict, out.causes, out.epistemic) == (
+        "not_yet_built",
+        ["pr_not_merged"],
+        epistemic,
+    )
+    assert out.pr_number == 0 and out.candidates_checked == checked
+
+
+@pytest.mark.asyncio
+async def test_with_nothing_indexed_an_unread_branch_list_is_noted(wired, monkeypatch) -> None:
+    """Fails when a branch read that failed is taken for a commit no branch contains
+    with nothing said: the answer names `pr_not_merged` for a commit of the trunk, so it
+    carries the note that the branches were not read."""
+    _, git, src, _ = wired
+
+    async def _unread(git_dir, sha, *, timeout_s=20.0):
+        raise GitError("branch --contains timed out")
+
+    monkeypatch.setattr(h.gitrepo, "branches_containing", _unread)
+    git.commits[HEAD] = (1789470419, ["master"])
+    src.naming = [_row("e" * 40, STALE, 119986, -60)]
+    with degradations.scoped():
+        out = await h.handle_code_first_build(
+            CodeFirstBuildInput(org=ORG, namespace=NS, sha=HEAD, pr_number=119986)
+        )
+        assert degradations.current() == ["git_mirror: containing_branches_unread (GitError)"]
+    assert out.containing_branches == [] and not out.ledger_known
+    assert (out.verdict, out.causes) == ("built", ["pr_not_merged"])
+
+
+@pytest.mark.asyncio
+async def test_a_placed_commit_no_one_dates_is_asked_of_the_tracker_beside_an_outside_pr(
+    wired,
+) -> None:
+    """Fails when a commit the indexed head holds, whose time is no Unix time, is not
+    asked of the tracker because the pull request sent with it is held past the head:
+    the answer would be `sha_unknown`, where the commit sent alone is answered by the
+    run that names it."""
+    repo, git, src, _ = wired
+    repo.heads = {NS: MERGE}
+    repo.later[118800] = {"pr_number": 118800, "merge_sha": NEXT.encode(), "merged_at": T0}
+    git.commits[STALE] = ("9" * 12, ["master"])
+    src.naming = [_row(STALE, "d" * 40, 7, 30), _row(NEXT, MERGE, 118800, 40)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE, pr_number=118800)
+    )
+    assert ("naming", (STALE, 0)) in src.calls
+    assert (out.verdict, out.causes, out.epistemic) == ("built", [], "exact")
+    assert out.first_build["kind"] == "named" and out.own_builds == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ledger", ["past the head", "unread"])
+async def test_a_pull_request_the_ledger_does_not_place_lends_a_commit_no_builds(
+    wired, monkeypatch, ledger
+) -> None:
+    """Fails when a commit the indexed head holds, sent with a pull request the ledger
+    holds past that head or could not be read to place, is answered by that pull
+    request's own builds: the tracker is asked for the runs that name the commit alone,
+    and the answer still names the pull request it was asked with."""
+    repo, _git, src, _ = wired
+    repo.heads = {NS: MERGE}
+    repo.later[118800] = {"pr_number": 118800, "merge_sha": NEXT.encode(), "merged_at": T0}
+    if ledger == "unread":
+
+        async def _unread(org, ns, **kw):
+            raise RuntimeError("ledger read failed")
+
+        monkeypatch.setattr(repo, "pr_merge_facts", _unread)
+    src.naming = [_row(NEXT, MERGE, 118800, 30)]
+    out = await h.handle_code_first_build(
+        CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE, pr_number=118800)
+    )
+    assert ("naming", (STALE, 0)) in src.calls
+    assert (out.verdict, out.causes) == ("not_yet_built", [])
+    assert out.first_build == {} and out.own_builds == []
+    assert out.sha == STALE and out.pr_number == 118800 and out.mirror_known
+
+
+@pytest.mark.asyncio
+async def test_a_zero_padded_commit_time_dates_the_commit_by_its_value(wired) -> None:
+    """Fails when the op reads the mirror's commit time by its text: a time git wrote
+    with a leading zero would date the commit differently, or not at all."""
+    _, git, _src, _ = wired
+    plain = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE))
+    git.commits[STALE] = ("01789460000", ["master"])
+    padded = await h.handle_code_first_build(CodeFirstBuildInput(org=ORG, namespace=NS, sha=STALE))
+    assert padded.mirror_known and padded.commit_time == plain.commit_time != ""
 
 
 @pytest.mark.asyncio

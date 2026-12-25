@@ -81,7 +81,9 @@ import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
 import { movedWords } from "./structure/MovedNotice";
 import { type RowAction, type Settled, TermRow, isStale } from "./structure/TermRows";
 import { TryPrompt } from "./structure/TryPrompt";
+import { type Placed, treeOrder } from "./structure/treeOrder";
 import { VerbsOutsidePanel } from "./structure/VerbsOutsidePanel";
+import { ExportDialog } from "./structure/ExportDialog";
 import {
   AddTermButton,
   DraftFromCode,
@@ -679,15 +681,17 @@ const found = (e: OntologyEntry, query: string) =>
   [e.name, ...(e.aliases ?? [])].some((n) => findable(n).includes(query));
 
 /** The rows `filter` and `origin` list, the pending terms before the accepted ones by
- *  default, narrowed by Find's folded `query`. `kept`, the term confirmed last, stays under
- *  Possibly stale until the list is read again. */
+ *  default, each entity type under its parent type whatever its status, siblings by name
+ *  (`treeOrder`), narrowed by Find's folded `query`, each with the parent types above it
+ *  among the rows (none off the default filter). `kept`, the term confirmed last, stays
+ *  under Possibly stale until the list is read again. */
 function termsUnder(
   entries: OntologyEntry[],
   filter: Filter,
   origin: Origin,
   query: string,
   kept?: string,
-): OntologyEntry[] {
+): Placed<OntologyEntry>[] {
   const from = origin === "all" ? entries : entries.filter((e) => fromOrigin(e, origin));
   const all =
     filter === "retired"
@@ -695,7 +699,8 @@ function termsUnder(
       : filter === "stale"
         ? from.filter((e) => isStale(e) || termKey(e) === kept)
         : [...from.filter((e) => e.status === "pending"), ...from.filter((e) => e.status === "accepted")];
-  return query ? all.filter((e) => found(e, query)) : all;
+  const listed = query ? all.filter((e) => found(e, query)) : all;
+  return filter === "live" ? treeOrder(listed) : listed.map((entry) => ({ entry, depth: 0 }));
 }
 
 /** Why a worklist link's term has no row under `filter`. */
@@ -734,7 +739,7 @@ function useTermLink(
   useEffect(() => {
     if (!term || data === null || data === over.current) return;
     const filter = filterOf(urlParam("filter"));
-    const listed = termsUnder(data, filter, "all", "").some((e) => termKey(e) === term);
+    const listed = termsUnder(data, filter, "all", "").some((p) => termKey(p.entry) === term);
     arrive(filter, term, listed);
     if (listed) landing.current = term;
     else setViewParam("term", null);
@@ -819,6 +824,7 @@ function Vocabulary({
   // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
   const [settled, setSettled] = useState<Settled | null>(null);
+  const [exporting, setExporting] = useState(false);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const vocab = data ?? NO_LIST;
@@ -826,7 +832,7 @@ function Vocabulary({
   const namesakes = useMemo(() => namesakeRepos(entries), [entries]);
   const staleCount = useMemo(() => entries.filter(isStale).length, [entries]);
   const decisions = useMemo(() => decisionSpellings(entries), [entries]);
-  const rows = useMemo(
+  const placed = useMemo(
     // A derived rule is listed under Derived rules, and edited there.
     () =>
       termsUnder(
@@ -837,6 +843,13 @@ function Vocabulary({
         settled?.key,
       ),
     [entries, filter, origin, query, settled],
+  );
+  const rows = useMemo(() => placed.map((p) => p.entry), [placed]);
+  // How far each subtype row is indented: the parent types above it among the rows. A row
+  // not in it is top-level, as every row is off the default filter.
+  const depths = useMemo(
+    () => new Map(placed.filter((p) => p.depth > 0).map((p) => [termKey(p.entry), p.depth])),
+    [placed],
   );
   // The first-run block keys on what the namespace sets, as every namespace lists the seed
   // relations: it shows while each listed term is a seed relation the namespace stores no row of.
@@ -1254,7 +1267,9 @@ function Vocabulary({
         filterBox={filterBox}
         registerReason={registerReason}
         onAdd={add}
+        onExport={() => setExporting(true)}
       />
+      {exporting && <ExportDialog scope={identity} onExported={setNotice} onClose={() => setExporting(false)} />}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       {firstRun && (
         <EmptyState
@@ -1290,6 +1305,7 @@ function Vocabulary({
               key={termKey(e)}
               scope={identity}
               entry={e}
+              depth={depths.get(termKey(e)) ?? 0}
               namesakes={namesakes}
               decisions={decisions}
               registerReason={registerReason}

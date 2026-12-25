@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Literal, TypedDict
@@ -16,7 +17,7 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import label_scope, pg, usage_counters
+from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -54,12 +55,13 @@ from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
-from server.memory.domain import memory_stage, usage_score
+from server.memory.domain import memory_stage, provenance, usage_score
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
+from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -512,7 +514,7 @@ async def _handle_memory_list(
                 user_id=r.user_id or "",
                 session_id=r.session_id or "",
                 source_trace=trace_body(r.source_trace),
-                source_class=r.source_class,
+                source_class=fenced_class(r.source_class),
                 value=pv,
                 value_truncated=pcut,
                 # A short secret's hash can be guessed; a high row's comes with the value.
@@ -900,7 +902,7 @@ def _score_entry(r: dict[str, Any], refs: list[InstructionRef]) -> _MemoryListEn
         user_id=r.get("user_id") or "",
         session_id=r.get("session_id") or "",
         source_trace=trace_body(r.get("source_trace")),
-        source_class=str(r["source_class"]),
+        source_class=fenced_class(str(r["source_class"])),
         value=None if high else _decode_value(r.get("value")),
         value_truncated=high or bool(r.get("value_truncated")),
         verified_by=r.get("verified_by") or "",
@@ -992,6 +994,8 @@ async def handle_memory_aggregate(
         select_parts.append("count() AS metric")
     else:
         select_parts.append(f"{input.agg_func}({_json_float(input.agg_field)})::Float64 AS metric")
+    # The classes of a group's rows, for the class its values are served under.
+    select_parts.append("groupUniqArray(source_class) AS source_classes")
 
     select_clause = ", ".join(select_parts)
     group_clause = "GROUP BY " + ", ".join(group_aliases) if group_aliases else ""
@@ -1041,6 +1045,7 @@ async def handle_memory_aggregate(
             _AggregateRow(
                 group=group,
                 metric=float(metric_raw),
+                source_class=provenance.copied_of(*(r.get("source_classes") or ())),
             )
         )
 
@@ -1245,7 +1250,7 @@ async def handle_memory_bulk_get(
             continue
         answered[str(row.memory_id)] = row
     high = [
-        {"memory_key": r.memory_key, "memory_id": mid}
+        {"memory_key": r.memory_key, "memory_id": mid, **audit_label.subject_field(r)}
         for mid, r in answered.items()
         if r.sensitivity == "high"
     ]
@@ -1315,6 +1320,15 @@ async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> 
     import server.memory.store as memory_repo
 
     return await memory_repo.live_row_count(org, namespace, ch=ch)
+
+
+async def live_row_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """`live_row_count`, and how many of those rows no actor in `not_by` wrote."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_counts_by_writer(org, namespace, not_by=not_by)
 
 
 async def shared_memory_count(org: str, namespace: str) -> int:

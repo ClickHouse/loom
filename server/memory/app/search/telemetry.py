@@ -16,6 +16,7 @@ from server.memory.api.models_search import MemorySearchInput, MemorySearchOutpu
 from server.memory.app import after_write, private_notes
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
+from server.memory.domain.search_types import hit_row
 
 if TYPE_CHECKING:
     from server.memory.app.search.clock import StageClock
@@ -62,7 +63,8 @@ def _build_trace_row(
     consent is `off` the row is still written with the query blanked: recall,
     abstain rate and latency carry no user content, and dropping the row
     entirely would make a privacy choice also a quality-blindness choice, which
-    is what pushes operators into refusing the privacy setting.
+    is what pushes operators into refusing the privacy setting. A query Loom
+    composed is blanked the same way unless `_query_kept` admits it.
     """
     hits = private_notes.team_rows(getattr(output, "results", None) or (), input.namespace)
     try:
@@ -78,7 +80,7 @@ def _build_trace_row(
         # The reader, server-stamped (never the body's `agent`): memory.search_trace_log
         # shows a non-admin only the rows recorded for it.
         "actor": _reader_actor(),
-        "query": input.query if may_log_query else "",
+        "query": input.query if may_log_query and _query_kept(input) else "",
         # The query's class: the caller's own, or that of the records a query Loom
         # composed holds text of. memory.search_trace_log fences a copied one.
         "source_class": str(getattr(input, "_query_class", "") or "asserted"),
@@ -105,6 +107,16 @@ def _build_trace_row(
         # what a caller composed.
         "operation": _trace_operation(),
     }
+
+
+def _query_kept(input: MemorySearchInput) -> bool:
+    """Whether the trace row and the query node may keep the search's query text: the
+    caller's own query, or one Loom composed (`_query_class` set) that its composer marked
+    `_query_storable`, having read its records as no copy that may be rolling. Any other
+    composed query may hold a rolling copy's words, which both stores would keep past the
+    copy's window, so neither stores it, as an ask over a rolling passage writes no
+    response cache (`rolling.DERIVED_STORES`)."""
+    return not input._query_class or input._query_storable
 
 
 def _ledger_run_label() -> str:
@@ -161,9 +173,9 @@ def _build_query_node_row(
     """Pure builder for one loom.query_nodes row, or None.
 
     Gated on the same capture consent as the trace row's `query` column —
-    the node IS the query text — and empty when the search returned nothing
-    (a node with no answer set is no witness for a later query)."""
-    if not query_vec:
+    the node IS the query text — and on `_query_kept`, and empty when the search
+    returned nothing (a node with no answer set is no witness for a later query)."""
+    if not query_vec or not _query_kept(input):
         return None
     try:
         from server.observability.genai import current_capture_level
@@ -361,7 +373,8 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
 
             ns_keys: dict[str, list[str]] = {}
             for h in hits:
-                ns_keys.setdefault(h.namespace or input.namespace, []).append(h.memory_key)
+                # The row's own namespace: a labelled row's derived shadow.
+                ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(h.memory_key)
             # Through the same funnel memory.ask's cited-used credit takes, rather than one
             # per row (which would credit every session's copy of a key).
             await memory_repo_usage.record_usage_for_keys(

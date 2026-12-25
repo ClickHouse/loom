@@ -43,6 +43,7 @@ const base: NamespaceInfo = {
   coverage_sweep: null,
   user_corrections: null,
   review_policy: "off",
+  writer_proposals: "off",
   memory_protection: "off",
   clean_up_auto: "",
   archived_on: null,
@@ -50,6 +51,7 @@ const base: NamespaceInfo = {
   facet_person_grouping: "allow",
   attribution_opt_out: [],
   label_person_writes: false,
+  label_settings: null,
   created_at: "",
   updated_at: "",
 };

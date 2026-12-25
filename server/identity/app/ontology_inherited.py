@@ -324,6 +324,8 @@ def _row(
         # every seed relation was accepted before the namespace stored a row of it
         "ever_accepted": 1,
         "entity_spec": "",
+        "parent_type": "",
+        "source": str(held.get("source") or ""),
     }
 
 

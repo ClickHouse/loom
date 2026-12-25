@@ -170,21 +170,32 @@ async def _authorized_namespaces(
     *,
     recorded: Collection[str] | None = None,
 ) -> _Reach:
-    """The namespaces the caller may search. An org admin admitted by the org-wide view
-    alone is refused a named restricted namespace hidden from it, a repository its reach
-    does not cover, or a collection it may not read, with the text of a missing grant;
-    under `["*"]` such namespaces are left out, and are not counted: S0 reads the caller's
-    org-wide view, one row past `erasure_preview_org_max_namespaces`, and more rows refuse
-    the preview 422 `preview_org_too_large`, naming and counting none of them. A view a
-    failed read cut (`org_wide_view_read`) refuses as a view that cannot be told does, a
-    named namespace it leaves out and `["*"]` alike, and so does an org scope a failed read
-    cut under `["*"]` (`every_namespace_scope`); each refusal is marked the server's: what
-    a cut read leaves out may be a namespace the caller reads. `recorded`, for a call that
+    return await authorized_namespaces(input.org, input.namespaces, caller, recorded=recorded)
+
+
+async def authorized_namespaces(
+    org: str,
+    namespaces: Sequence[str],
+    caller: AuthInfo | None,
+    *,
+    recorded: Collection[str] | None = None,
+) -> _Reach:
+    """The namespaces the caller may search: who may preview them may also export what a
+    preview of them found. An org admin admitted by the org-wide view alone is refused a
+    named restricted namespace hidden from it, a repository its reach does not cover, or
+    a collection it may not read, with the text of a missing grant; under `["*"]` such
+    namespaces are left out, and are not counted: S0 reads the caller's org-wide view,
+    one row past `erasure_preview_org_max_namespaces`, and more rows refuse the preview
+    422 `preview_org_too_large`, naming and counting none of them. A view a failed read
+    cut (`org_wide_view_read`) refuses as a view that cannot be told does, a named
+    namespace it leaves out and `["*"]` alike, and so does an org scope a failed read cut
+    under `["*"]` (`every_namespace_scope`); each refusal is marked the server's: what a
+    cut read leaves out may be a namespace the caller reads. `recorded`, for a call that
     continues a preview: under `["*"]` those of the namespaces its record answered that
     the same scope and view admit, by name alone, in place of S0. The first call's reach
     also held repository histories and namespaces with no discussion document, which S0
     does not read."""
-    org, named = input.org, sorted(set(input.namespaces))
+    named = sorted(set(namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
         raise AuthInsufficientError(f"{RESERVED_REFUSED}: no speaker erasure names one")
@@ -752,10 +763,17 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
-    outside = await _left_outside(
-        org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
-    )
+    keyed = person.with_slack(m.id for m in ids.chat).with_uids(_matched_uids(answered))
+    outside = await _left_outside(org, caller, keyed, namespaces, ctx.may_admin)
     return _output(preview_id, answered, unchecked_ns, {**outside, **added})
+
+
+def _matched_uids(answered: Sequence[SpeakerPreviewNamespace]) -> set[str]:
+    """Each id other than a chat member id that an answered block matches, as
+    `<kind>:<id>`: the upstream ids a request built from the answer names, which the
+    confirmation of it judges the copies earlier erasures left by. A given id no block
+    matches is not among them, and a login is as the histories searched write it."""
+    return {_uid(m.kind, m.id) for b in answered for m in b.matched_ids if m.kind != sm.CHAT_KIND}
 
 
 def _output(

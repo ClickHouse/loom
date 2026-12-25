@@ -179,6 +179,24 @@ id, content hash, actor, source class, verdict; never the value, and no content 
 
 ### The review rule
 
+For a team that wants an admin to check new shared memories, choose **Require proposals
+from writers** in the namespace settings (`writer_proposals: "required"`). Writers and
+agents can use `memory.set` as usual. An answer of `status: "proposed"` means the
+suggestion is waiting in **Review queue → Proposals**. It enters team recall only after
+an admin reads and accepts that version. For a change to an accepted fact, open a
+correction with `knowledge.corrections.open`. A batch lists the new proposals in
+`proposed` and the protected keys it left alone in `skipped_review_required`.
+
+An admin using their own sign-in can save directly or choose `proposed: true`. An MCP
+client or a delegated agent acting for the admin submits proposals. This setting starts
+off and leaves user and session scopes and skill publishing alone. Turning it off leaves
+pending proposals in the queue.
+
+With this setting on, only an admin signed in directly can edit or restore the guide.
+`namespace.get` reports `writer_proposals_exempt` for that caller. When updating settings
+with `namespace.register`, send the owner you read as both `owner_email` and
+`expected_owner_email`. If another admin transferred the namespace, the server returns 409. Read the new owner before retrying.
+
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
 new shared memory only once a person wrote or accepted it. The rule is off by default,
@@ -279,14 +297,13 @@ is not a person where the rule is on:
 A background pass that the rule refuses counts the refusal as `review_required` in its
 result and goes on to its next row: the code-link pass that follows a rename.
 
-The rule is read at every write by a writer who is not a person and is never cached, so
-a write that begins after the rule was turned on is not served through any replica. When
-the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
-and stores nothing, whether the rule is on or off; a person's write is stored. A
-`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
-place of the 503: the pair with a reason that says to
-[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
-`code: "OVERLOADED"` and the 503's message in `detail`.
+Every shared write reads both review rules without a cache, including a write by a person.
+A write that begins after an admin changes a rule uses the new rule on every replica.
+If the read fails, the server stores nothing and returns 503 `OVERLOADED` with
+`retry_after_s: 1`, even when both rules are off. `conflicts.bulk_accept` marks the pair
+`failed` and asks the caller to [send it again](./conflicts-and-refusal.md#resolving-conflicts).
+`namespace.tune_apply` marks the guide draft `failed` with `code: "OVERLOADED"` and
+the message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 
@@ -496,7 +513,14 @@ recorded by then) from the version history, with what the answer covers
   keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit, and `memory.get` and `memory.bulk_get` return the list. Unset, files are
-  detected from the value. The coding plugins' file block
+  detected from the value. In a memory tagged `repo:<id>` for an indexed repository, or
+  written in its code namespace, write each function or class the fact is about in
+  backticks (`` `record` ``) or as `record()`: the memory is then linked to it and marked
+  when it changes. A one-word name in plain prose is read as a word, which leaves the link
+  to the file. A name under four letters, or one the files define more than once, needs its
+  class or module, as in `` `Worker.run` ``
+  ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)).
+  The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
   (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
   without that tag is not in the block. The plugins' own captures carry the tag, and a
@@ -727,6 +751,19 @@ for an import.
   entry's outcome. A live link already stored for the key answers no note, and an entry its
   own request superseded (`newest_wins`) is linked like any written one. What an erasure
   leaves of the links: [retention and erasure](./retention-and-erasure.md#erasure).
+- **What an entry came from:** each entry is labelled on its own, as a `memory.set` is
+  ([labels](../../architecture/labels.md#each-entry-of-a-bulk-write)), from the run's reads
+  and the entry's own `labels`, `derived_from`, `derived_from_run` and
+  `derived_from_complete`. A bot's entry that declares nothing after its runs read nothing
+  is refused (`derivation_required`): send `labels: []` for facts from outside Loom, or
+  `labels: ["<namespace>", ...]` for the namespaces they came from. An entry whose label
+  names a namespace is stored apart and served only to a reader of every namespace it
+  names; such an entry is written as `memory.set` writes it, under the same checks. Each
+  result carries `label_checked` and `input_namespaces`, and `labels_applied` counts the
+  entries that sent `labels` and had their label computed from them (the first entry of
+  each text), on a dry run too. A server that does not read the entries' label fields
+  answers no `labels_applied`, and the SDKs then raise `NotAppliedError` for an entry
+  that sent any of them.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the
@@ -737,14 +774,15 @@ for an import.
   may land without the flag or the retirement if its peers change first.
 
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
-not plainly written, a `reason`:
+not plainly written, a `reason`. A `refused` result also carries `message`, why the write
+refused it: a label refusal's text, or for `write_refused` the refusal's code and text.
 
-| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                                                                                                            |
-| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                                                                                                                      |
-| `refused` | `blacklist`, `memory_protected` (only a person changes the memory the key holds, `skipped_protected`), `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
+| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refused` | `blacklist`, `memory_protected` (only a person changes the memory the key holds, `skipped_protected`), `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text), `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is), or the label's refusal: `derivation_required`, `derivation_unknown`, `derived_from_mirror`, `label_too_wide`, `label_shadow`, `label_person`, `label_alias`, `declares_derivation_required` or `person_entry_user` ([labels](../../architecture/labels.md#computing-a-writes-label)), or `write_refused` (an entry written alone for its label whose write was refused with another code, such as the org's quota). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
@@ -755,11 +793,10 @@ the same entries. The import says `refused`, never `held`, for a suite's refusal
 means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
-keep only the newer: the later `valid_at`, then the later in the request. An entry with no
-`valid_at` whose `valid_to` has passed counts as said a second before that end, so the
-fact that replaced it stays; any other entry with no `valid_at` counts as said at the
-time of the import. The other still answers `written`, and its row is stored
-`superseded`.
+keep only the newer: the later `valid_at`, then the later in the request; an entry with no
+`valid_at` counts as said at the time of the import. The other still answers `written`,
+and its row is stored `superseded`. An entry whose `valid_to` has passed retires no other
+entry, and none retires it.
 
 An entry with the same text as an earlier one must be identical to it (otherwise the
 request is a 422 naming both indexes), and answers as that entry did, except after a
@@ -788,11 +825,14 @@ loom memory import --namespace team --agent bot --file notes.jsonl --resume
 ```
 
 The file holds one JSON object per line, blank lines skipped. A row takes the fields of an
-entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and
-`sensitivity`, under the same bounds. `valid_at` and `valid_to` are ISO 8601 times between
-1970 and 2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at`
-to the second; the command sends each in UTC to the second with its offset, as the server
-stores it. `--agent` is required; `--user-id` defaults to `-`.
+entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category`,
+`sensitivity` and the label fields `labels`, `derived_from`, `derived_from_run` and
+`derived_from_complete`, under the same bounds. memory.import refuses a bot's entry that
+declares nothing after its runs read nothing, so a bot gives each row `labels: []` for
+content from outside Loom. `valid_at` and `valid_to` are ISO 8601 times between 1970 and
+2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at` to the
+second; the command sends each in UTC to the second with its offset, as the server stores
+it. `--agent` is required; `--user-id` defaults to `-`.
 
 Before anything is sent, the command checks every line:
 
@@ -827,9 +867,9 @@ other failure ends after the SDK's own retries. Within the server's 24-hour idem
 window the server replays that answer, and after it the rows' text keys answer `skipped`
 (`unchanged`). Either way no row is stored twice.
 
-A server a release behind drops each entry's `valid_to` and stores the row with no end. So
-when a row carries `valid_to`, a new import first sends the first batch that does as a dry
-run: a server that answers without applying it stops the command with exit 1 before
+A server a release behind drops each entry's `valid_to` and label fields and stores the
+row without them. So when a row carries `valid_to` or a label field, a new import first
+sends the first batch that does as a dry run: a server that answers without applying it stops the command with exit 1 before
 anything is written. A batch that a replica a release behind writes later in the import,
 during a rolling upgrade, stops it the same way, and the checkpoint does not record that
 batch.
@@ -1950,6 +1990,10 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
+  `external` or `imported` the write declares. A read names the class of a copied record,
+  whose text the fence passes to a model as data
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 
 ### Findings as links

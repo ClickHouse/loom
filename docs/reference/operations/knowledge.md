@@ -113,6 +113,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
 | `sources_linked` | `int \| None` | The documents the `derived_from` lists of the entries written or rebuilt name. |
 | `replaces_linked` | `int \| None` | The documents the `replaces` lists of the entries written or rebuilt name. |
+| `labels_applied` | `int \| None` | How many entries sent `labels` and had their label computed from them. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -1517,7 +1518,7 @@ The namespace's report queue, newest change first: every report for an admin, th
 
 ## `knowledge.reports.request_removal`
 
-Ask this namespace's admins to remove a meeting or thread, or your words in it.
+Ask this namespace's admins to remove a meeting, a thread (a chat, issue, change request or email thread) or a page, or your words in it.
 
 `POST /v1/knowledge.reports.request_removal` · MCP `loom_knowledge_reports_request_removal` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -1526,7 +1527,7 @@ Ask this namespace's admins to remove a meeting or thread, or your words in it.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target` | `RemovalTarget` | required |  |
-| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting or thread out of Loom; my_words removes your words from it. |
+| `remove_what` | `Literal['item', 'my_words']` | required | item keeps the meeting, thread or page out of Loom; my_words removes your words from it. |
 | `note` | `str` | `''` | An optional note for the admins. |
 
 | Output field | Type | Meaning |
@@ -2081,6 +2082,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `secret_policy` | `str` | What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). |
 | `secret_allow_pattern_count` | `int` | How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. |
 | `exclude_authors` | `list[str] \| None` | Namespace admins only, for a chat source: the authors its copies leave out, member and bot ids and `answer_app` for posts marked `loom_answer`; null for others. |
+| `bot_threads` | `KnowledgeSourceBotThreads \| None` | Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null for others. |
 | `participants` | `Literal['', 'available', 'unavailable']` | Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and before the first sync pass. |
 | `missing_scope` | `str` | With participants `unavailable`: the scope the credential lacks; '' otherwise. |
 | `missing_scopes` | `list[KnowledgeSourceMissingScope]` | Recording source: each option it was given that its credential cannot serve, with the scope it lacks; [] otherwise. |
@@ -2482,9 +2484,10 @@ Add items to a registered document source or remove them, change a gdrive source
 | `terms` | `TermsInput \| None` | `None` | Namespace admins only: the terms Loom keeps copies under, at most the spec's; null keeps them. |
 | `deletion_lag_action` | `Literal['flag', 'withhold'] \| None` | `None` | Namespace admins only: what reads do once the source's deletion clock is past its bound. flag (the default) shows the clock behind. withhold leaves the source's documents out of every read, and searches of its namespace scan instead of… |
 | `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
-| `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch behind a placeholder, refuse stores… |
-| `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. [] clears them; null leaves them as… |
-| `exclude_authors` | `list[str] \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but the secret policy fields: the member and bot ids whose messages the source leaves out of its copies, and `answer_app` for posts marked `loom_answer` (the default). []… |
+| `secret_policy` | `Literal['', 'redact', 'hold', 'refuse'] \| None` | `None` | Namespace admins only, sent with no other change but `secret_allow_patterns`, `exclude_authors` and `bot_threads`: what the source's document writes do with a credential-shaped value. redact masks it, hold keeps it out of search and fetch… |
+| `secret_allow_patterns` | `list[str] \| None` | `None` | Namespace admins only, sent with no other change but `secret_policy`, `exclude_authors` and `bot_threads`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pattern matches whole is kept as written. []… |
+| `exclude_authors` | `list[str] \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `bot_threads`: the member and bot ids whose messages the source leaves out of its copies, and `answer_app` for posts… |
+| `bot_threads` | `KnowledgeSourceBotThreads \| None` | `None` | Namespace admins only, for a chat source, sent with no other change but `secret_policy`, `secret_allow_patterns` and `exclude_authors`: whether the source leaves out the threads no person wrote in, and the channels and authors whose such… |
 | `discover_org_wide` | `bool \| None` | `None` | Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search and listing to every reader their access list admits; null leaves it as stored. |
 | `profile` | `SourceProfile \| None` | `None` | Changes to the source's link profile: metadata fields that declare links, URL links from text, person edges (off by default), reference extractors and the container rule bare references resolve in, trusted origins, facet rules that read… |
 | `reads_as` | `dict[str, list[str]] \| None` | `None` | Namespace admins only, on a mirrored source shared or assigned to a worker subject: bot identity labels, each mapped to the principals its documents' lists name (user:&lt;email> or group:&lt;name>), so a bot that declares a label reads, on its… |
@@ -2581,6 +2584,7 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `observations` | `list[KnowledgeSourceWorkerObservation]` | *(computed)* | Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one the source holds no copy of is ignored. |
 | `absence_cut` | `bool` | `False` | With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held; any other commit is refused. |
 | `absence_checked` | `bool` | `False` | With `done`, where an `absent` observation is accepted: the turn's absence check ran to its end over a listing its reader read whole, so every copy the listing did not name was reported `absent`. |
+| `absence_retires` | `bool` | `True` | With `done`: false from a reader that retires no copy by absence, as a table whose upstream marks each row it removes, so a turn that reported no copy `absent` clears a retirement the share guard held. |
 | `fields_digest` | `str \| None` | `None` | The digest of the field profile the turn's reader reads through, '' for a reader without one; a digest other than the one the source's last commit named marks it `profile_changed`. |
 | `reader_options` | `dict[str, bool \| int \| str \| dict[str, bool \| int \| str] \| None] \| None` | `None` | With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent. |
 | `reader_stats` | `dict[str, int] \| None` | `None` | With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. |
@@ -2628,6 +2632,8 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
 | `access` | `AccessListIn \| None` | `None` | Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. |
+| `labels` | `list[str] \| None` | `None` | Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. |
+| `derived_from_run` | `str` | `''` | A run whose recorded reads the document derives from; they join its label. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
@@ -2637,6 +2643,24 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
 | `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`: the turn's renewed share. |
+
+## `knowledge.source.worker.put_batch`
+
+Upload 1-500 documents of a claimed source in one call, each decided as a put decides one.
+
+`POST /v1/knowledge.source.worker.put_batch` · MCP `loom_knowledge_source_worker_put_batch` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace of the claimed source. |
+| `name` | `str` | required | The claimed source's name. |
+| `claim` | `str` | required | The claim the turn was answered with. |
+| `entries` | `list[KnowledgeSourceWorkerBatchEntry]` | required | 1-500 documents, at most 4 of a document type, each document id once. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[KnowledgeSourceWorkerBatchResult]` | One result per entry, in the order sent. |
 
 ## `knowledge.source.worker.put_identities`
 

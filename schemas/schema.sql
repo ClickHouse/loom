@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 321 tables + 8 views + 29 materialized views.
+-- Counts: 322 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (321)
+-- Tables (322)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -938,7 +938,7 @@ CREATE TABLE IF NOT EXISTS loom.code_chunks
     INDEX idx_code_chunks_hash content_hash TYPE bloom_filter GRANULARITY 4,
     INDEX idx_code_chunks_symbols symbol_ids TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_code_chunks_content_ng lower(content) TYPE text(tokenizer = ngrams(3)) GRANULARITY 100000000,
-    INDEX idx_code_chunks_lexemes lexemes TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
+    INDEX idx_code_chunks_lexeme_tokens lexemes TYPE text(tokenizer = splitByString) GRANULARITY 100000000
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, embedding_model, path, chunk_id)
@@ -4336,7 +4336,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `secret_policy` LowCardinality(String) DEFAULT '',
     `secret_allow_patterns` Array(String) DEFAULT [],
-    `exclude_authors` Array(String) DEFAULT ['answer_app']
+    `exclude_authors` Array(String) DEFAULT ['answer_app'],
+    `bot_threads_exclude` UInt8 DEFAULT 0,
+    `bot_threads_keep_channels` Array(String) DEFAULT [],
+    `bot_threads_keep_authors` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -5024,6 +5027,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `pinned_by` LowCardinality(String) DEFAULT '',
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
+    `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -5462,6 +5466,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_evidence
     `metadata` String DEFAULT '{}',
     `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
     `writer` LowCardinality(String) DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX content_lc_text content_lc TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
     INDEX session_id_bloom session_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -5610,7 +5615,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_record_conflicts
     `detected_at` DateTime DEFAULT now(),
     `resolved_at` Nullable(DateTime) DEFAULT NULL,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
-    `tombstoned_at` Nullable(DateTime) DEFAULT NULL
+    `tombstoned_at` Nullable(DateTime) DEFAULT NULL,
+    `source_class` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, schema_name, memory_key, field_name, incoming_record_id)
@@ -5666,6 +5672,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_record_versions
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX record_id_skip record_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
@@ -5698,6 +5705,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_records
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
     `derived_from_run` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX record_memory_bloom memory_key TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
@@ -6155,6 +6163,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `pinned_by` LowCardinality(String) DEFAULT '',
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
+    `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -6406,7 +6415,9 @@ CREATE TABLE IF NOT EXISTS loom.namespace_ontology
     `transitive` UInt8 DEFAULT 0,
     `ever_accepted` UInt8 DEFAULT 1,
     `entity_spec` String DEFAULT '',
-    `derived_json` String DEFAULT ''
+    `derived_json` String DEFAULT '',
+    `parent_type` String DEFAULT '',
+    `source` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
@@ -6568,7 +6579,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `attribution_opt_out` String DEFAULT '[]',
     `memory_protection` LowCardinality(String) DEFAULT '',
     `clean_up_auto` LowCardinality(String) DEFAULT '',
-    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow'
+    `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
+    `writer_proposals` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -8315,6 +8327,29 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY (org, namespace)
 ORDER BY (org, namespace, agent, user_id, session_id, run_id, block_key)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.write_trace
+CREATE TABLE IF NOT EXISTS loom.write_trace
+(
+    `ts` DateTime64(3) DEFAULT now64(3),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `operation` LowCardinality(String),
+    `request_id` String,
+    `step` LowCardinality(String) DEFAULT '',
+    `latency_ms` UInt32 DEFAULT 0,
+    `accepted_ms` UInt32 DEFAULT 0,
+    `lag_ms` UInt32 DEFAULT 0,
+    `span_ms` Map(String, UInt32) DEFAULT map(),
+    `ch_statements` UInt32 DEFAULT 0,
+    `provider_ms` UInt32 DEFAULT 0,
+    `failed` Bool DEFAULT false
+)
+ENGINE = MergeTree
+PARTITION BY toDate(ts)
+ORDER BY (org, namespace, operation, ts)
+TTL toDateTime(ts) + toIntervalDay(30)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom_telemetry.sli_minute
 CREATE TABLE IF NOT EXISTS loom_telemetry.sli_minute
@@ -10349,7 +10384,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_record_versions_mv TO loom.me
     `input_namespaces` Array(String),
     `label_set_id` UInt64,
     `reach_removed` Array(String),
-    `derived_from_run` String
+    `derived_from_run` String,
+    `source_class` LowCardinality(String)
 )
 AS SELECT
     record_id,
@@ -10373,7 +10409,8 @@ AS SELECT
     input_namespaces,
     label_set_id,
     reach_removed,
-    derived_from_run
+    derived_from_run,
+    source_class
 FROM loom.memory_records;
 
 -- loom.memory_spelling_freq_refresh
@@ -10583,7 +10620,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `derived_from_run` String,
     `pinned_by` LowCardinality(String),
     `verified_via` LowCardinality(String),
-    `confirmed_at` Nullable(DateTime)
+    `confirmed_at` Nullable(DateTime),
+    `capture_demote_days` Nullable(UInt32)
 )
 AS SELECT
     org,
@@ -10661,7 +10699,8 @@ AS SELECT
     derived_from_run,
     pinned_by,
     verified_via,
-    confirmed_at
+    confirmed_at,
+    capture_demote_days
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

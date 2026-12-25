@@ -1,7 +1,6 @@
 """What `memory.import` decides with no I/O: what the stored versions of a key say
-before the write, when an entry was said for the batch order (`said_at`), how an entry
-repeating an earlier one of the request answers, and why an entry's category is not
-linked (`category_note`).
+before the write, how an entry repeating an earlier one of the request answers, and why an
+entry's category is not linked (`category_note`).
 The key itself is `import_keys.import_key`.
 """
 
@@ -9,14 +8,28 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
 from server.core.datetimes import to_naive_utc_second
 from server.core.hashing import hash_text
-from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS, SUPERSEDED_STATUS
 
 Outcome = Literal["written", "held", "skipped", "refused"]
+# The reasons of an entry refused for its label, as a write of the entry alone would be:
+# its bulk result's verdict. An import takes no more entries than a bulk call writes alone
+# (`labels.ALONE_MAX`), so none is refused for that bound.
+LabelRefusal = Literal[
+    "derivation_required",
+    "derivation_unknown",
+    "derived_from_mirror",
+    "label_too_wide",
+    "label_shadow",
+    "label_person",
+    "label_alias",
+    "declares_derivation_required",
+    "person_entry_user",
+]
+LABEL_REFUSALS: Final[frozenset[str]] = frozenset(get_args(LabelRefusal))
 # Why an entry was not plainly written; the values are listed in
 # docs/features/memory/writing.md#importing-from-another-memory-system.
 Reason = Literal[
@@ -44,6 +57,9 @@ Reason = Literal[
     "duplicate",
     "conflicted",
     "refines",
+    LabelRefusal,
+    # An entry written alone for its label whose write refused it with another code.
+    "write_refused",
 ]
 
 # Why an entry's category is not linked to its key ('' when it is): the same docs section.
@@ -105,16 +121,6 @@ def _other_end(named: datetime | None, stored: datetime | None) -> bool:
     if named is None:
         return False
     return stored is None or named != to_naive_utc_second(stored)
-
-
-def said_at(valid_at: datetime | None, valid_to: datetime | None, now: datetime) -> datetime:
-    """When an entry was said, for the order of the batch, in which under `newest_wins` the
-    later of two statements of one attribute retires the earlier: its `valid_at`; for an
-    item that names no start and has ended, the date the conflict check gives it, a
-    second before its end (`conflict_date`), so the fact that replaced it is later; any
-    other item as said `now`. All naive UTC."""
-    ended = valid_to is not None and valid_to <= now
-    return conflict_date(valid_at, valid_to if ended else None) or now
 
 
 def repeat_outcome(outcome: Outcome, reason: Reason) -> tuple[Outcome, Reason]:

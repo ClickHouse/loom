@@ -536,15 +536,20 @@ def test_the_wide_statement_keeps_as_many_rows_of_a_key_as_the_window(
     assert wide["per_key"] == per_key
 
 
-async def test_a_key_match_row_carries_its_version(monkeypatch) -> None:
-    # the folds pick a writer's newest row of a key by version
+async def test_a_key_match_row_carries_its_version_and_class(monkeypatch) -> None:
+    # the folds pick a writer's newest row of a key by version; a row that stores no class
+    # is fenced as copied text
     import server.core.ch as ch_mod
 
     row = {"memory_key": "task_worktree", "agent": "a", "user_id": "u", "session_id": "s1"}
+    rows = [
+        {**row, "version": 9},
+        {**row, "session_id": "s2", "version": 3, "source_class": "observed", "verified": 1},
+    ]
 
     class _CH:
         async def query_all(self, sql, params=None):
-            return [{"any_key": 1}] if "any_key" in sql else [{**row, "version": 9}]
+            return [{"any_key": 1}] if "any_key" in sql else rows
 
     monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
     inp = MemorySearchInput(
@@ -561,7 +566,10 @@ async def test_a_key_match_row_carries_its_version(monkeypatch) -> None:
         query_shape="",
     )
     await _run_key_match_pool(ctx)
-    assert [h.version for h in ctx.all_hits] == [9]
+    assert [(h.version, h.source_class, h.verified) for h in ctx.all_hits] == [
+        (9, "imported", False),
+        (3, "observed", True),
+    ]
 
 
 async def test_a_key_match_row_without_dates_is_served_undated(monkeypatch) -> None:

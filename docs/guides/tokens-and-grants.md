@@ -1566,8 +1566,9 @@ ClickHouse outage keeps the last good copy.
 1. `loom signing-key rotate [--algorithm HS256|RS256]` writes a new key to ClickHouse. It
    starts signing `--activate-in` seconds later (300 by default). It refuses a value under
    twice the slowest `LOOM_JWT_KEYRING_REFRESH_SECONDS` a process recorded in the last two
-   hours (this host's own when none did), so every process verifies the key before any
-   token carries it. Old tokens still verify by their header `kid`. No restart.
+   hours, a run of `loom knowledge sync` among them (this host's own when none did), so
+   every process verifies the key before any token carries it. Old tokens still verify by
+   their header `kid`. No restart.
 2. Re-mint the tokens you want to keep.
 3. `loom signing-key retire <kid>` stops the old key verifying, within one refresh
    interval. `default` can be retired too, for example in an RS256-only deployment; a
@@ -1697,12 +1698,16 @@ never past the consent. Its subject is the person, with the bot in `act` and the
 `delegation_id` (`/v1/whoami` shows both). It reaches the namespaces the person approved,
 at the lower of the role approved there and the bot's role then (viewer for a read-only
 bot), and only where the person still holds a grant, except an org-readable code repository inside the bot's roles, which it reads with
-no grant as anyone in the org does. It reads mirrored documents as the person. Its writes
-record `process:<person>` as their actor: the person's, made by an agent, so the bot is
-judged as an agent wherever Loom tells a person from one (document protection, hidden
-text, Agent drafts, draft and proposal decisions, verifying as a person). The request
-ledger records the person as `subject` and the bot as `impersonated_by`, and the bot's rate
-limit counts its calls for every person together.
+no grant as anyone in the org does. The bot's working namespace, one whose `working_for`
+names the bot, is the other exception: the token reaches it at the bot's role up to writer
+without the person's approval or grant, and serves its rows only when the person and the
+audience read each namespace of its default label
+([a bot's runs for people](../architecture/labels.md#a-bots-runs-for-people)). It reads
+mirrored documents as the person. Its writes record `process:<person>` as their actor: the
+person's, made by an agent, so the bot is judged as an agent wherever Loom tells a person
+from one (document protection, hidden text, Agent drafts, draft and proposal decisions,
+verifying as a person). The request ledger records the person as `subject` and the bot as
+`impersonated_by`, and the bot's rate limit counts its calls for every person together.
 
 The token is served by the op endpoint over HTTP and MCP, downloads, uploads, the
 assistant's chat route, the task-watch stream and `/v1/whoami`. Every other route,

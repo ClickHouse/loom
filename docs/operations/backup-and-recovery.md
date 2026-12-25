@@ -976,11 +976,11 @@ says; then:
    `conflict` for a write or a delete with `expected_revision`) and a privacy removal that
    names it (409, with no removal record written); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
-   removal record reads `purged`, with the deliveries of its address and its source's
-   content key, and takes a live one from the org's document count; the dry run counts them
-   ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
-   which that restore left as it was. The reconcile of a ClickHouse restore does not
-   publish such a head.
+   removal record reads `purged`, with the deliveries and published copies of its address
+   and its source's content key, and takes a live one from the org's document count; the
+   dry run counts them ("heads of documents whose privacy removal is purged"). The record
+   is in ClickHouse, which that restore left as it was. The reconcile of a ClickHouse
+   restore does not publish such a head.
    The delivery worker and that reconcile's publication send no delivery of such a
    document: it is parked with the `last_error`
    `not published: a purged privacy removal at its address`
@@ -1291,17 +1291,18 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   kept. The dry run prints the count;
 - after a Postgres restore, after those requests (step `purged_heads`): deletes the head,
   live or deleted, of each document whose privacy removal record in ClickHouse reads
-  `purged`, with the deliveries of its address and its source's content key, keeps the
-  document's id as deletion evidence and takes a live head from the org's document
-  count. A head is such a document's when it carries the document id the record names,
-  or when it was committed before the record entered `purged` and ClickHouse holds no
-  row of the address at or above its version, as the head of a text written before the
-  one the record names is. A document written at the address between the removal and
-  the purge, whose row ClickHouse holds, or since the purge, is kept; under a head
-  committed before the purge that is kept, the deliveries of older versions are
-  deleted. One written between the removal and the purge whose delivery ClickHouse has
-  not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  `purged`, with the deliveries and published copies of its address and its source's
+  content key, keeps the document's id as deletion evidence and takes a live head from
+  the org's document count. A head is such a document's when it carries the document id
+  the record names, or when it was committed before the record entered `purged` and
+  ClickHouse holds no row of the address at or above its version, as the head of a text
+  written before the one the record names is. A document written at the address between
+  the removal and the purge, whose row ClickHouse holds, or since the purge, is kept;
+  under a head committed before the purge that is kept, the deliveries and published
+  copies of older versions are deleted. One written between the removal and the purge whose
+  delivery ClickHouse has not taken carries another id, was committed before the record
+  entered `purged` and has no row in ClickHouse, so its head, that delivery and its key are
+  deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
   restore's reconcile) sends no delivery at such an address whose row carries the
   document id the record names, or a version older than the moment the record entered
@@ -1656,7 +1657,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
   deployment and export again. On a deployment that ever ran a build before migration
-  `409_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
+  `416_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`, when
   the last `loom` command of such a build stopped, or its last server when no such command
   ran after it (the file's `receipts_from`, below), and refuses a time later than now. The
   file holds every refusal fingerprint, the tombstone of each delete, clear and blacklist
@@ -1674,7 +1675,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   session's that the store completed and whose request is older than the ledger it
   reads, with its scope and its latest completion, by its
   `erasure.completed` receipt, which a saga writes before its completed row (a build
-  before migration 409 wrote it best effort after), or by its ledger row in the day before
+  before migration 416 wrote it best effort after), or by its ledger row in the day before
   the ledger's TTL drops it. A delete is told by the hash of the value its refusal holds,
   and a refusal names no key: an expiry or a supersession of a key keeps a value its
   identity deleted under another key, and no time tells them apart (a `memory.clear`
@@ -1814,13 +1815,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 408 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 415 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
-  the saga, and every build to 408 wrote any other saga's receipt the same way, so an
+  the saga, and every build to 415 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have no
   receipt once the ledger drops its row. The file holds erasures from the last beat of a
-  process of any build to 408 in `loom.instances`, which keeps it for good, plus the time
-  it may have run on after it, or from when migration `409_erasure_receipts.sql` was
+  process of any build to 415 in `loom.instances`, which keeps it for good, plus the time
+  it may have run on after it, or from when migration `416_erasure_receipts.sql` was
   applied when that is later (`receipts_from`): this build's recovery worker writes the
   start row of a session saga it requested before running it again, and the receipt of
   each saga it completes before its completed row. A `loom` command of such a build beats
@@ -2625,6 +2626,24 @@ and not in the restored `memory_versions`, and `loom reconcile` publishes them a
 the journal. The journal's partition worker stops with the deployment at step 1 of
 [restoring one store](#restoring-one-store), so choose a backup that started less than the
 horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
+
+Knowledge documents follow the same horizon. A document head holds no text, so Postgres
+keeps a published version's text, sealed, in `loom.knowledge_published` for the horizon
+after its publication
+([published copies](../architecture/storage-authority.md#published-copies)), dropped by the
+knowledge retention worker's partition pass. After a ClickHouse restore `loom reconcile`
+publishes again each head committed since the point, or that the restored ClickHouse holds
+at an older version, from the delivery still held for its version or from its version's
+copy. A head with neither was published before the horizon. One the restored ClickHouse
+holds at its version or a newer one keeps that row; for the others neither store holds the
+text, and the dry run counts them, deleted and live. Once the erasures ran, a deleted one is
+published again without text, so the document stays deleted and `knowledge.restore` answers
+`not_restorable` for it; a live one moves onto the row the restored ClickHouse holds of its
+source, or is dropped where it holds none, the run counting the two apart, and prints it
+with its writer (`to write again: ...`): ingest the file again, or sync its source in full.
+After a Postgres restore, `loom reconcile --restored postgres` moves each head ClickHouse
+holds a newer row of onto that row, whether or not a delivery is still owed for it, read in
+one scan of the rows written since the point (`documents_ahead`).
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
 starts. The journal keeps a revision for the horizon after its commit, or after its

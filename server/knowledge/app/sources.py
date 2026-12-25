@@ -100,6 +100,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceAssignment,
+    KnowledgeSourceBotThreads,
     KnowledgeSourceChannel,
     KnowledgeSourceCheck,
     KnowledgeSourceCheckInput,
@@ -983,9 +984,9 @@ def _require_team_options(items: Sequence[Mapping[str, Any]], options: Mapping[s
 
 def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[str, Any]) -> None:
     """A tracker add's private-team options (`options`, parsed), before any tracker
-    request: member access runs with sign-in and mirrored sources on, since its copies
-    live in the namespace's mirror; namespace access carries a person's attestation, and
-    an attestation goes with namespace access alone."""
+    request: member access is added only with sign-in and mirrored sources on, since its
+    copies live in the namespace's mirror; namespace access carries a person's
+    attestation, and an attestation goes with namespace access alone."""
     _require_team_options(items, options)
     access = domain.private_access("linear", options)
     if access == "members" and (refused := _team_members_refusal()) is not None:
@@ -1001,9 +1002,10 @@ def _require_private_teams(items: Sequence[Mapping[str, Any]], options: Mapping[
 
 
 def _team_members_refusal() -> BadConfigError | None:
-    """Why this deployment refuses a tracker source whose private teams are kept for their
-    members, or None where it offers one: its copies live in the namespace's mirror, which
-    needs sign-in and mirrored sources on. The add check and the list's
+    """Why this deployment refuses to add a tracker source whose private teams are kept
+    for their members, or None where it takes one: the add needs sign-in and mirrored
+    sources on, since its copies live in the namespace's mirror. A kept source's copies
+    are read while sign-in is on, whatever the setting says. The add check and the list's
     `linear_private_team_members` both read it."""
     if not settings.auth_actually_required():
         return BadConfigError(
@@ -1501,11 +1503,12 @@ async def _fill_access_counts(
 ) -> None:
     """Set the access counts of every assigned source in `found` on its answer entry, for
     a namespace administrator only: the documents the last turn could not store for want
-    of an access list and those its worker kept back, from the turn's counts in its sync
-    state (`states`, by name), and for a mirrored source the copies whose list is past
-    its bound now. The stale copies are counted in the namespace's mirror, one statement
-    for the request, on a request that can be marked; None when they cannot be read. Any
-    other caller costs no statement and is answered none of the three."""
+    of a usable access list, those whose list the worker found past the source's lag
+    (`acl_stale`) among them, and those its worker kept back, from the turn's counts in
+    its sync state (`states`, by name), and for a mirrored source the copies whose list
+    is past its bound now. The stale copies are counted in the namespace's mirror, one
+    statement for the request, on a request that can be marked; None when they cannot be
+    read. Any other caller costs no statement and is answered none of the three."""
     assigned = [(s, e) for s, e in zip(found, entries, strict=True) if domain.is_assigned(s)]
     if not assigned or not await viewer.admin(assigned[0][0]):
         return
@@ -1513,7 +1516,12 @@ async def _fill_access_counts(
     mirrored = []
     for s, entry in assigned:
         counts = schedule.turn_state(_state_detail(states.get(s.name))).counts
-        entry.access_missing = int(counts.get("access_missing", 0))
+        # A row the worker found past the lag stores nothing, so it is a document not
+        # stored. A copy it already holds keeps a list at least as old, which is past the
+        # same bound: `access_stale` counts that copy too.
+        entry.access_missing = int(counts.get("access_missing", 0)) + int(
+            counts.get("acl_stale", 0)
+        )
         entry.withheld_n1 = int(counts.get("withheld_n1", 0))
         entry.access_stale = 0
         if s.access != domain.MIRRORED_ACCESS:
@@ -2975,7 +2983,7 @@ async def _mirror_for_add(src: KnowledgeSource) -> str:
 def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
     """Whether a recording add keeps each meeting's copy for its attendees (`audience:
     participants`), in the namespace's mirror: refused (`mirrored_sources_off`) before
-    any store request on a deployment that serves no mirrored source."""
+    any store request while mirrored sources are off or sign-in is not required."""
     if kind != "recording" or input.config is None:
         return False
     if recording_scope.parse(input.config)[0].audience != "participants":
@@ -2985,8 +2993,9 @@ def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
 
 
 def _require_mirrors_on() -> None:
-    """A participants audience's copies are read only from the namespace's mirror, which
-    a deployment serves with mirrored sources on and sign-in required."""
+    """A participants audience is added only with mirrored sources on and sign-in
+    required, since its copies are read only from the namespace's mirror. A kept
+    source's copies are read while sign-in is on, whatever the setting says."""
     if not (settings.knowledge_mirrored_sources_enabled and settings.auth_actually_required()):
         raise BadConfigError(
             "config.audience: participants needs mirrored sources, which this deployment has "
@@ -3968,36 +3977,45 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     return _ConfigChange(config, probe, notice)
 
 
-_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
+_SCREENING_FIELDS = frozenset(
+    {"secret_policy", "secret_allow_patterns", "exclude_authors", "bot_threads"}
+)
+# The screening fields only a chat source takes (`controls_domain.AUTHORED_KINDS`).
+_AUTHORED_FIELDS = ("exclude_authors", "bot_threads")
 
 
 async def _set_screening(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Set the source's secret policy, allow patterns and excluded authors (a chat source's
-    alone: 422 for another kind), for a namespace administrator, sent with no other change,
-    once every live replica screens with them and, for the authors, stores author kinds
-    (503 `rollout_incomplete` before: an older build's controls write would drop them).
-    Each pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
+    """Set the source's secret policy, allow patterns, excluded authors and bot thread rule
+    (the last two a chat source's alone: 422 for another kind), for a namespace
+    administrator, sent with no other change, once every live replica screens with them
+    and, for the authors, stores author kinds, and for the bot thread rule, stores it (503
+    `rollout_incomplete` before: an older build's controls write would drop them). Each
+    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
     source's controls under the sources lease, its other controls carried; a value the
     source already holds writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    if other := sorted(catalog_admin.sent_fields(input) - _SCREENING_FIELDS):
+    sent = catalog_admin.sent_fields(input)
+    if other := sorted(sent - _SCREENING_FIELDS):
         raise ValidationError(
-            "secret_policy, secret_allow_patterns and exclude_authors are set in their own "
-            f"call: send them without {', '.join(other)}",
+            "secret_policy, secret_allow_patterns, exclude_authors and bot_threads are set in "
+            f"their own call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
     await require_source_admin(input.org, input.namespace)
     # After the role check: the refusal names the source's kind.
-    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
-    if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
-        raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
+    authored = [f for f in _AUTHORED_FIELDS if f in sent]
+    if authored and src.kind not in controls_domain.AUTHORED_KINDS:
+        raise BadConfigError(f"{authored[0]} applies to a chat source", reason=authored[0])
     await source_controls.require_controls_fleet()
     await screening.require_open()
-    if authors is not None:
+    if input.exclude_authors is not None:
         await machines.require_fleet(ch.get_client(), ifc.PROVENANCE_MIGRATION)
+    if input.bot_threads is not None:
+        await machines.require_fleet(ch.get_client(), controls_domain.BOT_THREADS_MIGRATION)
+    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
     patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
@@ -4010,12 +4028,25 @@ async def _set_screening(
             secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
             secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
             exclude_authors=now.exclude_authors if authors is None else authors,
+            bot_threads=(
+                now.bot_threads if input.bot_threads is None else _bot_threads(input.bot_threads)
+            ),
         )
         if after != now:
             await source_controls.write_controls(
                 fresh, after, actor=writer_actor(), raw_scope=stored.raw_scope
             )
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _bot_threads(sent: KnowledgeSourceBotThreads) -> controls_domain.BotThreads:
+    """The bot thread rule an update sent, as stored: each list without repeats, in the
+    order sent."""
+    return controls_domain.BotThreads(
+        sent.exclude,
+        tuple(dict.fromkeys(sent.keep_channels)),
+        tuple(dict.fromkeys(sent.keep_authors)),
+    )
 
 
 async def _set_rate_budget(
@@ -6233,8 +6264,9 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
-    """The secret policy a call set and how many allow patterns and excluded authors,
-    never the patterns or the ids: an identifier a pattern names may be one the source's
+    """The secret policy a call set and how many allow patterns and excluded authors, and
+    its bot thread switch with how many channels and authors the stored rule keeps, never
+    the patterns or the ids: an identifier a pattern names may be one the source's
     documents hold, and an author id names a person."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
@@ -6243,6 +6275,11 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
         out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
     if input.exclude_authors is not None:
         out["exclude_author_count"] = len(input.exclude_authors)
+    if input.bot_threads is not None:
+        rule = _bot_threads(input.bot_threads)  # the stored rule, repeats dropped
+        out["bot_threads_exclude"] = rule.exclude
+        out["bot_threads_keep_channel_count"] = len(rule.keep_channels)
+        out["bot_threads_keep_author_count"] = len(rule.keep_authors)
     return out
 
 

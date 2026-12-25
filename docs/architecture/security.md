@@ -597,7 +597,8 @@ lists the roles as minted in `roles` and the flat roles the checks count in `wie
 that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
 says whether the gate admits the token in its own org past its claim and grants
 (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
-tenant org); the dashboard then opens a link to a namespace its list does not hold.
+tenant org); the dashboard then opens a link to a namespace its list does not hold, and
+reads an admin claim of a token that is not delegated as admin on every namespace.
 `wielded_roles` and `reads_org` describe the identity a call sent with the request's
 `X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
 `platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role
@@ -806,12 +807,13 @@ under `-`, which the reach admits, so `audit.list` across the org or of `-`, and
 rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
-`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the names the export read, as a saga's
-`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
-stored value that is no list is read as one name); a speaker saga's, request's or
-preview's row also needs every collection it names to be one the caller reads, as
-`erasure.list` decides a speaker saga.
+`erasure.speaker_preview`, or a person or namespace-list `erasure.exported` row only when
+its own subject names none (an export's record keeps the names the export read, as a
+saga's `erasure.started` row does, and a person export's the namespaces of its request; a
+build N-1 replica's record of a list keeps the list as sent, and a stored value that is no
+list is read as one name); a speaker saga's, request's, preview's or person export's row
+also needs every collection it names to be one the caller reads, as `erasure.list` decides
+a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,
@@ -848,36 +850,40 @@ user's rows, repositories included, and a speaker erasure's own check admits a r
 names (`speaker_authz.org_wide_view` with `erasing`), since deleting a person's rows reads
 none of them and an erasure must be complete. The request's answer says what it found, and a
 speaker saga that names such a repository then stays hidden from the org admin in
-`erasure.status` and `erasure.list`, as every read of the repository does.
+`erasure.status` and `erasure.list`, as every read of the repository does. Neither these
+reads nor a speaker erasure's own check admit a namespace whose default label the caller
+does not hold: the gate reads it as missing to that caller
+([labels](labels.md#default-label)).
 
-A namespace, session or namespace-list erasure by an org admin's org-wide view needs every
-namespace it names to be one an org-wide read shows the caller
+A namespace, session or namespace-list erasure by an org admin's org-wide view needs
+every namespace it names to be one an org-wide read shows the caller
 (`handlers._refuse_hidden_namespace`). One that names a restricted namespace the caller
-holds no grant and claim for, or a repository its reach does not cover, is refused whole at
-the request, before any saga, with the 404 `NAMESPACE_NOT_FOUND` that
-`/v1/admin/namespace.adopt` gives an unknown name. A `*` claim covers every repository
-except one it names where its subject's grant row is not live (`authz.claim_cap`): such a
-repository is refused, unless it is readable org-wide or the token is a service account
-whose inheriting creator holds a grant there (`authz._grant_role`), and `erasure.list` and
-`erasure.status` leave out the sagas naming one it refuses. The 404 names no reason, but an
-unknown name's erasure is admitted, so it does tell a hidden name from a missing one. Only
-the names sent are read, and a name refused for sure is refused whatever else could not be
-read. Otherwise a restricted namespace's direct grant that could not be read
-(`authz.grant_role_for` answers no grant and notes the failure) or an unread restricted set
-answers a retryable 403 `AUTH_INSUFFICIENT` that names no classification, as the gate's own
-refusal does. An unread repository registry answers a 503, which a namespace or session
-erasure outside the caller's claim already meets in its admin check, and so does a
-repository's cached grant map that could not be read (`grant_cache` raises once no copy
-within the stale bound is left). Where both apply, the 403 comes first. No namespace saga is
-left that its requester cannot read; a session saga's status still asks admin of the
-namespace of anyone but the session's owner. A platform admin and the namespace's own admins
-erase it. A collection the org admin's grants do not open is erased, and its saga's status
-is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
-the restricted gate does not admit to a restricted namespace other than a repository does
-not see a namespace-list saga naming it, its own included, as for a namespace saga. One
+holds no grant and claim for, a namespace whose default label it does not hold, or a
+repository its reach does not cover, is refused whole at the request, before any saga,
+with the 404 `NAMESPACE_NOT_FOUND` that `/v1/admin/namespace.adopt` gives an unknown
+name. A `*` claim covers every repository except one it names where its subject's grant
+row is not live (`authz.claim_cap`): such a repository is refused, unless it is readable
+org-wide or the token is a service account whose inheriting creator holds a grant there
+(`authz._grant_role`), and `erasure.list` and `erasure.status` leave out the sagas naming
+one it refuses. The 404 names no reason, but an unknown name's erasure is admitted, so it
+does tell a hidden name from a missing one. Only the names sent are read, and a name
+refused for sure is refused whatever else could not be read. Otherwise a restricted
+namespace's direct grant that could not be read (`authz.grant_role_for` answers no grant
+and notes the failure) or an unread restricted set answers a retryable 403
+`AUTH_INSUFFICIENT` that names no classification, as the gate's own refusal does. An
+unread repository registry answers a 503, which a namespace or session erasure outside
+the caller's claim already meets in its admin check, and so does a repository's cached
+grant map that could not be read (`grant_cache` raises once no copy within the stale
+bound is left). Where both apply, the 403 comes first. No namespace saga is left that its
+requester cannot read; a session saga's status still asks admin of the namespace of
+anyone but the session's owner. A platform admin and the namespace's own admins erase it.
+A collection the org admin's grants do not open is erased, and its saga's status is the
+org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that the
+restricted gate does not admit to a restricted namespace other than a repository does not
+see a namespace-list saga naming it, its own included, as for a namespace saga. One
 namespace saga differs: where such a namespace is longer than 128 characters, which no
-call can name, `erasure.status` answers that platform admin its namespace or session saga,
-though `erasure.list` leaves it out
+call can name, `erasure.status` answers that platform admin its namespace or session
+saga, though `erasure.list` leaves it out
 ([a namespace longer than 128 characters](../features/memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)).
 
 **Who may change who administers an org** (`org_admin.own_authority` in
@@ -1265,6 +1271,14 @@ read that names none. A namespace-scoped token reads the namespaces its claim na
 gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace it
 cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
 namespace a claim names, so such a token reads no row filed under it.
+
+An audit row that names a row stored in a derived shadow, or one carrying a removal, holds
+that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail,
+`erasure.export` and the audit chain of `memory.lineage` list it only to a caller whose
+label scope admits the label, as a read of the row would, and no answer carries the label.
+A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
+fails the call
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
 
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare
@@ -1856,6 +1870,17 @@ trace can be switched off.
 
 ### The review rule
 
+The namespace's `writer_proposals` column defaults to the empty string. Any nonempty
+value requires proposals from writers and agents. This extends review to a signed-in
+person with a writer grant and to an agent using a person's token. Only a direct admin
+call (`reviewers.own_admin_call`) can add or revise a shared fact without review. The
+server checks the caller's role in each destination namespace. Neither the author of
+a row nor a job's recorded actor conveys this permission. A review permit still names
+the exact version and content that the reviewer accepted. A signed-in admin can change
+this setting on their own call, which records `namespace.writer_proposals`. A turn-on
+requires every live server to enforce it. It leaves the separate rule for who can
+review their own work unchanged.
+
 A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
 is on, and any other stored value reads as on) refuses new shared memory from a writer
 who is not a person. It is enforced in the admission every memory commit passes
@@ -1894,19 +1919,19 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   `review_policy.judging()`: it is judged as the write of the person who will accept
   the plan, whoever submits it. Only a dry run honours the permit, and nothing else
   enters it.
-- **A write that replaces a row.** `memory.move` retires its old key for the row it
-  writes under the new one, so that write runs inside `review_policy.replacing()` and
-  is never stored as a proposal: the check refuses a covered move with 403 and the old
-  key stays served.
+- **Writes that must publish.** A move and an accepted correction run inside
+  `review_policy.require_publication()`. Where the rule would create a proposal,
+  the check refuses the write. A refused move returns 403 and keeps the old key.
+  A correction that could not publish stays open for review.
 - **Fail closed.** The commit function reads the rule before its commit section
   (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
   read that fails, and a row whose namespace the read did not answer, refuse the write
   with 503 `OVERLOADED`, in a namespace with the rule on or off.
 - **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
-  every namespace-wide write by a writer who is not a person, in every namespace. A
-  person's write sends the statements it sent before. An op refused before its write adds
-  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
-  one for each pair that names a shared row.
+  every shared write, including a person's. A single read covers both rules and memory
+  protection. A pass can reuse that read at commit. Operations that check the rules
+  before writing also read them once, or once per pair of shared rows in
+  `conflicts.bulk_accept`.
 - **The restore permit.** `loom instance import` restores rows that were served in the
   instance they came from, and writes them inside `review_policy.restoring()`; nothing
   else enters it.
@@ -3751,7 +3776,7 @@ the part of the org's worker budget that another's draws.
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put`, `knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
@@ -3925,11 +3950,14 @@ own row never reads as a group.
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:
 
-- **Fencing.** Recalled memory in a synthesis or extraction prompt is always wrapped in `<<memory LABEL NONCE>>` and
+- **Fencing.** Recalled memory in a synthesis or extraction prompt, in the prompts of
+  `memory.ask`'s consistency and premise judges and in `memory.consolidate`'s merge prompt
+  is always wrapped in `<<memory LABEL NONCE>>` and
   `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is an
   HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
-  a memory author cannot predict the closing marker; a forged one is neutralised.
+  a memory author cannot predict the closing marker; a forged one is neutralised. The
+  consolidation prompts, which nothing caches, draw a random nonce.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.
@@ -3991,6 +4019,13 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
+- **No undo of its own.** An applied draft answers the write that takes it back: the
+  guide's `undo`, and for a category `undo_category`, which names
+  `namespace.remove_category` and the digest of the description the draft registered.
+  The apply makes neither write. Each is the caller's own call, under its own role
+  check and guard: the removal is a writer's, removes a category only at the description
+  the caller names and only while no live link points at it, and removes no memory and
+  no link.
 - **No deployment setting.** Extraction instructions, the chunking settings, the
   extractor routes and ontology entries (`namespace.ontology`) keep their own route and
   are answered `not_applicable` without a read.
@@ -4478,12 +4513,11 @@ caller-labelled `high` value that shares a chunk with a plain row (a chunk is he
 its own text, not by the rows it holds), a shared row's clip (the excerpt of its value
 that `memory.promote` wrote, served in every `bodies` mode but `none` and cut further under
 `excerpt` unless it is typed `decision`, and kept by a copy that reads as high),
-a shared row's copy that `bodies: "unit"`, and `"source"` where no linked passage is
-served, serve whole when its source row is labelled `high` or deleted with `memory.delete`
-after the promotion and the copy's text holds no high shape (a copy holds no label of its
-own and stays promoted until an admin demotes it or an erasure of its source's user or
-namespace tombstones it; only a definition is withheld on its source's label or
-deletion), the digest lines of the runs manifest, what the
+a shared row's copy that `bodies: "unit"` and `"source"` serve whole when its source row
+is labelled `high` or deleted with `memory.delete` after the promotion and the copy's text
+holds no high shape (a copy holds no label of its own and stays promoted until an admin
+demotes it or an erasure of its source's user or namespace tombstones it; only a definition
+is withheld on its source's label or deletion), the digest lines of the runs manifest, what the
 session-summary draft (the conversation turns), the period-digest draft and the outcome
 judge (session digest text) send their model,
 `memory.recall`'s raw turns, a title a caller set with `conversation.create` or
@@ -4506,10 +4540,10 @@ numbers) reads as the stored JSON always did. Text that has no level of its own,
 one a later sweep may not have set yet, is checked whatever the setting (`reads_high`, which
 also reads text holding JSON, such as a chunk of an object value, with its string escapes
 undone): `memory.export_evidence` (chunks, and digests with their key facts decoded),
-`bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"`, and `"source"`
-where no linked passage is served, serve whole (also read decoded, as a stored value is,
-since each reading sees a shape the other misses; a copy that reads as high keeps its clip,
-which no check reads), the observations `observe_extract` sends its model, the entity
+`bodies: "source"`, the shared copy in `loom.shared` that `bodies: "unit"` and `"source"`
+serve whole (also read decoded, as a stored value is, since each reading sees a shape the
+other misses; a copy that reads as high keeps its clip, which no check reads), the
+observations `observe_extract` sends its model, the entity
 extractor's input, the existing memories an extraction prompt shows, the rows
 `memory.consolidate`, the profile fold and the structured profile send their models, and a
 session digest's key facts when written, listed by `memory.digests` or read by the outcome

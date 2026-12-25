@@ -31,6 +31,10 @@ class EvidenceChunk(BaseModel):
     line_end: int = 0
     created_at: str = ""
     source_url: str = ""
+    # `imported` when an export finds the chunk's text copied from outside Loom, '' for
+    # Loom's own, from the rows the chunk is linked to and its source. An import ignores
+    # it: it stores every chunk under a source that starts with `okf:` (`source_trace`).
+    source_class: str = ""
 
 
 class EvidenceDigest(BaseModel):
@@ -42,6 +46,9 @@ class EvidenceDigest(BaseModel):
     derived_from: list[str] = Field(default_factory=list, fail_fast=True)
     valid_at: str = ""
     created_at: str = ""
+    # As `EvidenceChunk.source_class`, from the rows the digest is derived from. An import
+    # ignores it: a digest is written only when it repeats those rows' current text.
+    source_class: str = ""
 
 
 class EvidenceEdge(BaseModel):
@@ -55,6 +62,9 @@ class EvidenceEdge(BaseModel):
     confidence: float = 1.0
     explanation: Annotated[str, CONTENT] = ""
     created_at: str = ""
+    # `imported`: the table keeps no class of the explanation the link's writer gave, so
+    # it reads as copied from outside Loom.
+    source_class: str = ""
 
 
 class MemoryExportEvidenceInput(ReplyResume, PerItemInput, AudienceInput):
@@ -115,8 +125,9 @@ class MemoryImportEvidenceInput(BaseModel):
     digests: Annotated[list[EvidenceDigest], LEDGER_WITHHELD] = Field(
         default_factory=list, max_length=IMPORT_MAX_ITEMS
     )
-    # Stamped into memory_chunks.source_url when the chunk carries none.
-    source_trace: str = Field(default="okf-import", max_length=512)
+    # Stamped into memory_chunks.source_url when the chunk carries none. A source that
+    # does not start with `okf:`, as `okf:<file>` does, is stored behind `okf:`.
+    source_trace: str = Field(default="okf:import", max_length=512)
 
 
 class MemoryImportEvidenceOutput(BaseModel):

@@ -346,6 +346,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
         ),
+        "knowledge.source.worker.put_batch": (
+            f"{WORKER_PROTOCOL}: no person uploads a source's documents; the Documents page "
+            "shows the copies as documents of the namespace"
+        ),
         "knowledge.source.worker.put_identities": (
             f"{WORKER_PROTOCOL}: no person sends a source's users and groups; "
             "knowledge.source.list and knowledge.source.inspect answer the identity clock in "
@@ -358,18 +362,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
-        ),
-        "knowledge.source.worker_enroll": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, Worker accounts, Enroll connection "
-            "on a profile an operator provisions"
-        ),
-        "knowledge.source.worker_link": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, a team source's row menu, Read with "
-            "my account"
-        ),
-        "knowledge.source.worker_unlink": (
-            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, a team source's row menu, Stop "
-            "reading with my account and End a reader's link"
         ),
     },
     {"live.query": AGENT_READ},

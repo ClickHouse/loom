@@ -119,7 +119,8 @@ read reaches a mirror.
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
-   else's names none.
+   else's names none, and neither does the refusal of a request
+   [narrowed to an audience](sharing.md#reading-for-an-audience).
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
    namespace it tombstones in and refuses a held address with the same 423. A derived
@@ -224,6 +225,16 @@ artifact of the versions it purged only when no live document, open upload or op
 needs it and no stored version of a document under an active hold of the namespace names
 it: the head, an older version whose row is stored, or the head of a deleted document
 (`legal_holds.held_originals`).
+An open job needs the file it was uploaded with, the transcript it reads and the artifact it
+stored.
+Ahead of this step a purge of every version of an address deletes the address's jobs created
+before its removal under the ClickHouse authority, unless the address was written since the
+purge's first read, and only the finished ones under the Postgres authority, where an open one
+stays until a later pass; a purge below a revision or of named revisions deletes no job.
+An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
+until it ends or its row is dropped after its retention (at a merge under the ClickHouse
+authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
+original-blob GC then deletes what nothing names, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.
@@ -288,15 +299,15 @@ records that no active hold covers any more:
    cause, which answers remove, cancel or keep. A cause with no evaluator is kept, never
    deleted. The registered evaluators:
 
-   | Kind, cause                   | Verdict                                                                                                                                                                                                                                                                                                                                                          |
-   | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `slack`, `store_deleted`      | remove: Slack answered twice that the message, thread or day is gone.                                                                                                                                                                                                                                                                                            |
-   | `slack`, `channel_change`     | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read.                                                      |
-   | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                         |
-   | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read. |
-   | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read.                                      |
-   | `linear`, `channel_change`    | remove: the record was written when the document's team, or the team its issue moved into, is private or no longer seen by the key, or when its customer requests left a namespace that is no longer restricted; a later full listing writes the document again if the source may read it by then.                                                               |
-   | `*`, `credential_revoked`     | remove, unless the registration that wrote it read its upstream again after the record (a worker's turn ended without an error), which cancels; a newer row (a pause, a discovery switch) or a later registration of the same name removes it. A rolling source's revocation purge wrote it. The Slack evaluator answers for a Slack source.                     |
+   | Kind, cause                   | Verdict                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+   | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `slack`, `store_deleted`      | remove: Slack answered twice that the message, thread or day is gone.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+   | `slack`, `channel_change`     | cancel when the channel was read again after it stopped (its `read_from` is later than the channel's `stopped_at`) and the head is still live; remove when the channel is still stopped, was removed from the source, or the source is gone; keep when the source's sync state or the heads cannot be read.                                                                                                                                                                                                                                         |
+   | `slack`, `optout`             | remove while the source's opt-out reaction is set, or when the source is gone or no longer active; cancel once the reaction was cleared; keep when the source's controls cannot be read.                                                                                                                                                                                                                                                                                                                                                            |
+   | `slack`, `credential_revoked` | remove while the revoked-token clock that wrote the record still runs (it began no later than the record's `changed_at`), or when the source is gone or no longer active; cancel once that clock stopped, whether a newer one runs or none, since a newer one's purge hands the document again once it is due; keep when the source's sync state cannot be read.                                                                                                                                                                                    |
+   | `slack`, `excluded_author`    | remove while the source's `exclude_authors` still names every entry that left the copy's messages out (the entries the record's `rule_id` holds, a member or bot id as its sha256), the entry `bot_thread` counting as named while the source's bot thread rule is on and does not keep the copy's channel, or when the source is gone or no longer active; cancel once the list drops one of them; keep when the source's controls cannot be read, and for a `bot_thread` record until every live process runs the migration that stores the rule. |
+   | `linear`, `channel_change`    | remove: the record was written when the document's team, or the team its issue moved into, is private or no longer seen by the key, or when its customer requests left a namespace that is no longer restricted; a later full listing writes the document again if the source may read it by then.                                                                                                                                                                                                                                                  |
+   | `*`, `credential_revoked`     | remove, unless the registration that wrote it read its upstream again after the record (a worker's turn ended without an error), which cancels; a newer row (a pause, a discovery switch) or a later registration of the same name removes it. A rolling source's revocation purge wrote it. The Slack evaluator answers for a Slack source.                                                                                                                                                                                                        |
 
 2. A restorable remove retires only what the sync worker wrote: a head that carries the
    source's tag, was written by the sync and is older than the deferral. A head a person
@@ -391,7 +402,8 @@ and the audience are, as the hold ops answer no such request. In any other answe
 admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
 `fields` the call names; a `knowledge.get` that names `fields` answers them only when it
 names them. A writer whose delete is refused learns that a namespace admin preserves the
-document, and nothing about the matter.
+document, and nothing about the matter. A caller whose request is narrowed to an audience
+learns the same and no more, an admin included.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself, reads the
@@ -615,7 +627,12 @@ erasure at the waiting address alone, so a copy moved away would keep what the l
 rewrites there, and a document moved in would be deleted with what the leg deletes. The
 move reads the waiting rows where it reads the erasure ledger
 ([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the
-leg has written the row `done`.
+leg has written the row `done`. An instance export refuses while a `waiting` row, or a
+removal the hold deferred (a `deferred` row of `loom.document_removals`), names a
+document of a namespace it exports: the target would keep what the erasure or the removal
+deletes or rewrites once it runs, the document where the bundle carries it and the
+decisions the extractor took from it in any case
+([moving orgs](../operations/consolidation.md#procedure)).
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by

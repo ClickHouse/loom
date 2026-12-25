@@ -12,9 +12,11 @@ role a sign-in of theirs carries. Each copy is judged with the rule a read admit
 source's freshness bound and its group evidence; an admitted copy that search and listing
 leave out for the person (`access_list.discoverable`) is named so. A copy every read leaves
 out (`copy_freshness.withheld`) admits nobody and is named so: its source went unverified
-past the bound, or a switch to mirrored access left it in the namespace to be retired. The
-answer never holds a title, a text, a name or a count, and nothing is written. A read that
-fails refuses 503, never a code it did not establish."""
+past the bound, or a switch to mirrored access left it in the namespace to be retired; so
+does any mirrored copy while sign-in is off, and a connected or crawl source's while
+mirrored sources are off (`_stopped`). The answer never holds a title, a text, a name or a
+count, and nothing is written. A read that fails refuses 503, never a code it did not
+establish."""
 
 from __future__ import annotations
 
@@ -154,7 +156,8 @@ async def _explain(
     docs = await _live(org, [(namespace, item), *(c.pair for c in copies)])
     if not docs:
         return KnowledgeAccessExplainOutput(reads=False, codes=["item_not_found"])
-    withheld = await _withheld(org, docs)
+    stopped = {c.pair for c in copies if c.pair in docs and _stopped(c.source)}
+    withheld = await _withheld(org, docs) | stopped
     served = docs.keys() - withheld
     held = [c for c in copies if c.pair in served]
     own = (namespace, item) in served
@@ -175,6 +178,20 @@ async def _explain(
     return KnowledgeAccessExplainOutput(
         reads=admitted is not None and (own or listed),
         codes=sorted(codes, key=ACCESS_CODES.index),
+    )
+
+
+def _stopped(row: dict[str, Any]) -> bool:
+    """Whether every read leaves out the copies of the source `row` names whatever their
+    lists say: any mirrored source's while sign-in is off, since no read then serves a
+    mirrored copy (`source_access._reads_mirrors`), and a connected or crawl source's
+    while mirrored sources are off, since the owner's standing and the crawl's shape that
+    a read checks (`source_access._eligible_sources`) need the setting on."""
+    if not settings.auth_actually_required():
+        return True
+    return (
+        row["credential_mode"] in ("connected", "crawl")
+        and not settings.knowledge_mirrored_sources_enabled
     )
 
 

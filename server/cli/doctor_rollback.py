@@ -116,13 +116,17 @@ ORDER BY age_ms
 LIMIT {_READ_MAX}"""
 
 # Writers under the bot rule, from the audit rows of the writes that compute a label,
-# which the ledger's private-namespace rule never drops. Grouped by the `actor` column,
-# the writer's subject with its kind's prefix (`trust.actor_for`): the alias is `writer`.
+# which the ledger's private-namespace rule never drops: a point write's, a bulk write's
+# (its own, and one per entry written alone), and a source upload's or batch's. Grouped
+# by the `actor` column, the writer's subject with its kind's prefix (`trust.actor_for`):
+# the alias is `writer`.
 _AUDIT_WRITERS = f"""
 SELECT org, actor AS writer,
        toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(max(ts)) AS age_ms
 FROM loom.audit_log
-WHERE event_type IN ('memory.set', 'knowledge.upsert')
+WHERE event_type IN ('memory.set', 'memory.bulk_set', 'memory.import', 'knowledge.upsert',
+                     'knowledge.bulk_add', 'knowledge.source.worker.put',
+                     'knowledge.source.worker.put_batch')
   AND ts >= now64(3) - toIntervalSecond({{window:UInt32}})
   AND JSONExtractString(subject, 'writer_rule') = 'bot'
 GROUP BY org, actor

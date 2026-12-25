@@ -267,6 +267,31 @@ python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
 Each build reads the partition's three excerpt columns once and writes only the index
 files.
 
+## Code search's text index
+
+Migration 413 replaces the text index on `loom.code_chunks.lexemes`: the `splitByNonAlpha`
+index `idx_code_chunks_lexemes` is dropped and `idx_code_chunks_lexeme_tokens`, which splits
+on spaces, takes its place, since a column takes one text index. `code.search`'s lexical leg
+looks each query token up whole in it
+([architecture](../architecture/code-index-architecture.md#query-patterns)). The drop
+removes the old index's files from each part, and the add changes metadata only: inserts and
+merges build the index into every new part. Parts written before it stay without it until it
+is built, out of band; until then the leg reads those parts' `lexemes` and answers the same,
+more slowly than before the upgrade (about three times on ClickHouse 26.8), so run the build
+once the migration has applied, and the `code_text_indexes` check of `ops.health` warns with
+the count of those parts and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table code_chunks \
+  --index idx_code_chunks_lexeme_tokens --yes
+```
+
+`code_chunks` has no partition key, so the build is one mutation over the table, and an
+erasure delete on `code_chunks` issued meanwhile waits for it to end. It reads the `lexemes`
+column once and writes only the index files. A build issued while the previous release
+serves changes nothing it reads: its lexical statement gives the same rows with or without
+the index.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
@@ -582,6 +607,33 @@ uploads no document that carries a list and counts it `withheld_n1`, so no copy 
 reader of the namespace reads is made of it. A worker release that sends no list stops
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
+
+## Source worker settings
+
+A source worker sends a turn's uploads in batches of up to 500
+(`knowledge.source.worker.put_batch`) to a server whose claim answer lists `put_batch`,
+and its `documents_per_turn` default is 500. While an upgrade rolls, a replica of the
+build before answers the op 404, and the worker sends the rest of that turn by
+`knowledge.source.worker.put`, one document a call and a token of the namespace's
+`source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
+documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
+the worker binary before a settings file names `batch_entries`: a worker release without
+the key stops at start on a key it does not know.
+
+## Table walks and turns at once in source workers
+
+A source worker's table reader lists a full walk newest first and writes a checkpoint
+the worker release before does not read. The first turn of each table source after the
+upgrade walks its table once from the newest row; the rows whose copies have their
+revision upload nothing. A release that meets a checkpoint it does not read starts its
+listing over, so a source whose turns alternate between workers of two releases starts
+over at each change of release: upgrade every worker that syncs a source together.
+
+`turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
+at once, each for a source of its own. It needs nothing of the server, whose turn lease
+already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
+before a settings file names `turn_concurrency`. The memory a process needs grows with
+its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
 
 ## The permission bound's cap
 
@@ -927,6 +979,44 @@ Before a rollback below this release, remove each binding on Loom's store with
 registry snapshot, so its tracker namespaces read as unconfigured there, and that build
 cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
+## Tracker store switching
+
+`tracker.source.set_mapping` switches the store a tracker binding reads, with `store`,
+`store_spec` and `allow_address_ids`, and each replica of this release serves a switch from
+its next request ([switching stores](../features/tracker/loom-store.md#switching-stores)).
+A switch writes the store columns that bindings on Loom's store use, so a switch to Loom's
+store waits until every replica reads them, as an add on Loom's store does. What a switch
+sent during the rollout does depends on the release it upgrades from:
+
+- **From a release that serves bindings on Loom's store.** Its replicas declare `store` and
+  `store_spec` without serving them: they answer a switch with 422 `VALIDATION_FAILED`,
+  reason `store_switch_unsupported`, and change nothing, so send it again until a replica
+  of this release serves it. They serve a switch made on a replica of this release from
+  their next registry refresh, within `tracker_sources_refresh_seconds`, and still serve a
+  switched binding after a rollback to that release: a switch to Loom's store stores the
+  repositories and audience containers as Loom's addresses spell them, which those
+  replicas read, and keeps the external database's spelling beside them for switching
+  back. An audience one of those replicas sets on a switched binding drops the kept
+  spelling. Where the kind lower-cases its addresses, the binding keeps serving from
+  Loom's store, but a switch back, or a spec whose kinds keep containers as given, then
+  refuses 422 `DATABASE_SPELLING_LOST`, and reading the external database again takes
+  removing the binding, which deletes its tracker namespaces and their grants, and adding
+  it again. Set the audience of a switched binding on a replica of this release.
+- **From a release before bindings on Loom's store.** Send no switch until every replica
+  runs this release: a switch that reaches a replica of the previous release can reset a
+  mapped binding to Loom's views. A replica of this release answers a switch to Loom's
+  store, a dry run included, with 503 `rollout_incomplete` and changes nothing. A replica
+  of the previous release does not know `store`, `store_spec` or `allow_address_ids`. It
+  names them in `ignored_args` and serves the call as a mapping change with no `mapping`,
+  which it stores unless the call is a dry run. A mapped binding whose database also
+  holds Loom's views is reset to those views, and the call answers 200; a mapped binding
+  whose database lacks them is refused with the contract's failure, and a binding on the
+  views stays as it is. The SDKs raise their not-applied error for such an answer and the
+  dashboard's Store… shows it as not applied, but the reset is stored: send the binding's
+  `mapping` again with `tracker.source.set_mapping`.
+
+Once every replica runs this release, a switch is served from the next request.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
@@ -1188,15 +1278,20 @@ names; a replica at migration 394 and below 408 stores a working-memory block un
 `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until every live
 replica runs migration 408, the first that labels each of these writes, and `enforced`
 after. A bot whose labelled writes must wait builds its client with
-`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
-working-memory writes until it reads `enforced`; every other write of content, such as
-`knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
+`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes and the bulk writes (`memory.bulk_set`, `memory.import`,
+`knowledge.bulk_add`) until it reads `enforced`; every other write of content, such as
+`knowledge.add`, is stored unlabelled whatever the option
 ([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
 migration 394 and below 408 answers `enforced` once every live replica runs 394, and the
 client keeps that answer: during an upgrade from such a release, finish the upgrade
 before relying on the option for working-memory writes, or send a label field, which
 such a replica names in `ignored_args`, so the client raises its not-applied error with
-the block stored. Do not roll back below migration 408 once a working-memory block is
+the block stored. A replica of a release that computes no label for a bulk write's
+entries also answers `enforced`: during an upgrade from such a release, finish the
+upgrade before relying on the option for bulk writes, or send a label field on each
+entry, which such a replica answers no `labels_applied` for, so the client raises its
+not-applied error with the entries stored. Do not roll back below migration 408 once a working-memory block is
 stored in a shadow: a build below it keeps only its own text when it appends to that
 block, so the block's earlier text is lost
 ([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
@@ -2593,6 +2688,25 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ClickHouse partition, so they are not left there. The SCIM users are copied whole,
    deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
    on the same stores.
+
+   Under the Postgres authority the step `texts_copied:knowledge_published` ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 816) reads every document
+   head in key order, keeps the text of each committed within the restore horizon as a
+   published copy and stores every head without its text. It rewrites every head and writes
+   a copy for each one within the horizon, so its time and write volume grow with all the
+   heads, not only the horizon's. This query on Postgres sizes it before the stop
+   (`49 hours` is the horizon at the default daily backup interval: twice
+   `LOOM_CH_BACKUP_INTERVAL_MINUTES` plus an hour):
+
+   ```sql
+   SELECT count(*) AS heads,
+          count(*) FILTER (WHERE committed_at > now() - interval '49 hours') AS copied,
+          pg_size_pretty(sum(pg_column_size(row))) AS stored
+   FROM loom.knowledge_heads
+   ```
+
+   The boot's seal walk and its `VACUUM FULL` run after the step, rewrite the table once
+   more and return the space the heads' text held.
 
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed

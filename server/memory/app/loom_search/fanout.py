@@ -44,6 +44,7 @@ from server.core.read_envelope import (
     LegState,
     NextCall,
     RerankLeg,
+    WithheldReason,
     audience_marked,
     coverage_add_leg,
     coverage_notes,
@@ -116,6 +117,7 @@ from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.serve_line import drop_off_line_search_hits
+from server.memory.app.served_superseded import replaced_facts
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
@@ -295,18 +297,23 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     when at least one row is not flagged. The floor (`floor_mode`) and the abstain
     calibration are two thresholds: `drop` removes rows under the similarity floor,
     while the calibration flags rows under its own, higher bar — the reader is told to
-    ignore those, so the agent surface does not serve them. The reader block loses their
+    ignore those, so the agent surface does not serve them. A flagged replaced fact whose
+    successor stays is served last (`replaced_facts`) without the flag: it is what the
+    question asks for, not a weak hit to ignore. The reader block loses the dropped rows'
     paragraphs when `search_sections` renders the block from the final rows. When
     every row is flagged the section is left as is: an abstain-shaped answer keeps its
     evidence."""
     hits = memory.get("results")
     if not isinstance(hits, list) or not hits:
         return memory
-    flagged = [h for h in hits if isinstance(h, dict) and h.get("below_threshold")]
-    if not flagged or len(flagged) == len(hits):
-        return memory
     kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
-    return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
+    if not kept or len(kept) == len(hits):
+        return memory
+    replaced = replaced_facts(hits, kept)
+    for h in replaced:
+        del h["below_threshold"]  # in place: `_served_models` finds a row's model by its id
+    kept += replaced
+    return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
 
 def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
@@ -647,6 +654,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=plan.input.reviewed_only,
+        include_superseded=plan.input.include_superseded,
         since=plan.input.since,
         until=plan.input.until,
         exclude_keys=list(plan.exclude.keys),
@@ -716,6 +724,7 @@ async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
                 tags_every=plan.input.tags_every,
                 exclude_tags=list(plan.input.exclude_tags),
                 exclude_keys=list(plan.exclude.keys),
+                include_superseded=plan.input.include_superseded,
                 **_memory_mode(plan.input),
                 **memory_shaping(plan.input),
             ),
@@ -1352,7 +1361,13 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             knowledge.notes = permission_recheck.served_notes(
                 knowledge.notes, [hit["ref"] for hit in payload["knowledge"].get("results", ())]
             )
-        return payload, _coverage(results.values(), payload, held, cut=reach.audience_cut())
+        return payload, _coverage(
+            results.values(),
+            payload,
+            held,
+            cut=reach.audience_cut(),
+            withheld=reach.withheld_counts(),
+        )
 
 
 def _render_reader(
@@ -1498,6 +1513,7 @@ def _coverage(
     held: dict[str, dict[str, int]],
     *,
     cut: bool = False,
+    withheld: Mapping[WithheldReason, int] | None = None,
 ) -> Coverage:
     """One leg per section result, in order, as its section set it: a served leg with the
     hits its section serves and what its literal passes did for the first of them
@@ -1507,8 +1523,11 @@ def _coverage(
     some section would have read, so every leg searched whole reads partly searched for
     the audience (`audience_marked`), once every section finished, but a section's that
     counted what the audience cost it, which reads so when part of that went uncounted
-    (`SectionResult.audience_lost`)."""
+    (`SectionResult.audience_lost`). `withheld`: what the request withheld beyond its
+    sections (`reach.withheld_counts`)."""
     cov = Coverage(complete=True, summary="")
+    for reason, n in (withheld or {}).items():
+        coverage_withhold(cov, reason, n)
     for result in results:
         leg = result.leg
         if leg.state in SERVED_STATES:
@@ -1521,8 +1540,8 @@ def _coverage(
         coverage_add_leg(cov, audience_marked(leg, lost))
         for extra in result.legs:
             coverage_add_leg(cov, audience_marked(extra, cut))
-        for withheld, n in result.withheld.items():
-            coverage_withhold(cov, withheld, n)
+        for reason, n in result.withheld.items():
+            coverage_withhold(cov, reason, n)
         for trimmed, n in result.trimmed.items():
             coverage_trim(cov, trimmed, n)
         cov.sources.extend(result.sources)

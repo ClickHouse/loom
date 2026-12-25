@@ -305,6 +305,9 @@ def _label_settings_export(monkeypatch: pytest.MonkeyPatch, rows: list[str]) -> 
         ddl("memory"),
         ddl("documents"),
         ddl("memory_refusals"),
+        # What the refusal of a deletion a legal hold kept back, or of a copy a person
+        # erasure left unjudged, reads.
+        *(ddl(t) for t in ("document_removals", "erasure_hold_waits", "speaker_outside_rows")),
         *rows,
     ]
 
@@ -371,43 +374,105 @@ async def test_an_instance_export_refuses_a_namespace_with_label_settings_and_wr
     assert not out.exists()
 
 
+# Account `alice`, with label settings, owns `team` and holds a grant on `notes`; `bob`,
+# no account, owns `notes` and `wiki`.
+_ALICE_WITH_SETTINGS = [
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) VALUES "
+    "('acme', 'alice', 'alice', 'h'), ('acme', 'notes', 'bob', ''), "
+    "('acme', 'team', 'alice', ''), ('acme', 'wiki', 'bob', '')",
+    "INSERT INTO loom.namespace_grants (org, namespace, subject, role) VALUES "
+    "('acme', 'notes', 'alice', 'reader')",
+    "INSERT INTO loom.namespace_label_settings (org, namespace, working_for, version) "
+    "VALUES ('acme', 'alice', ['bot:triage'], 1)",
+]
+_HELD = "acme/alice holds label settings, which a bundle of this release does not carry"
+_OTHERS = "Export any others by name (--namespace, or namespaces in instance.export) and leave"
+
+
 @_LOCAL
 @pytest.mark.label_state
+@pytest.mark.parametrize(
+    ("named", "leave"),
+    [
+        (["notes", "team", "wiki"], "these 2 namespaces on the source: acme/notes, acme/team"),
+        (["notes", "wiki"], "this namespace on the source: acme/notes"),
+    ],
+)
 async def test_an_account_brought_for_its_grant_names_the_namespaces_that_bring_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    named: list[str], leave: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An account that a named namespace brings, as its owner or for a grant on it, lands
     with no label setting either, and every export that names such a namespace brings it:
-    the refusal names those namespaces to leave on the source. A named namespace that
-    brings no such account exports."""
+    the refusal counts and names those namespaces to leave on the source. A named
+    namespace that brings no such account exports."""
     from server.cli import instance_export as exp
     from server.cli.instance_bundle import TransferRefused
 
-    client = _label_settings_export(
-        monkeypatch,
-        [
-            "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) VALUES "
-            "('acme', 'alice', 'alice', 'h'), ('acme', 'notes', 'bob', ''), "
-            "('acme', 'team', 'alice', ''), ('acme', 'wiki', 'bob', '')",
-            "INSERT INTO loom.namespace_grants (org, namespace, subject, role) VALUES "
-            "('acme', 'notes', 'alice', 'reader')",
-            "INSERT INTO loom.namespace_label_settings (org, namespace, working_for, version) "
-            "VALUES ('acme', 'alice', ['bot:triage'], 1)",
-        ],
-    )
+    client = _label_settings_export(monkeypatch, _ALICE_WITH_SETTINGS)
     out = tmp_path / "bundle"
     match = (
         "^"
         + re.escape(
-            "acme/alice holds label settings, which a bundle of this release does not carry, "
-            "and the export brings that account because it owns or holds a grant on a "
-            "namespace to export. Export any others by name (--namespace, or namespaces in "
-            "instance.export) and leave these on the source: acme/notes, acme/team."
+            f"{_HELD}, and the export brings that account because it owns or holds a grant "
+            f"on a namespace to export. {_OTHERS} {leave}."
         )
         + "$"
     )
     with pytest.raises(TransferRefused, match=match):
-        await exp.export(client, orgs=["acme"], namespaces=["notes", "team", "wiki"], out=out)
+        await exp.export(client, orgs=["acme"], namespaces=named, out=out)
+    assert not out.exists()
+    with pytest.raises(_Written):
+        await exp.export(client, orgs=["acme"], namespaces=["wiki"], out=out)
+
+
+@_LOCAL
+@pytest.mark.label_state
+@pytest.mark.parametrize(
+    ("rows", "named", "refused"),
+    [
+        (
+            _ALICE_WITH_SETTINGS,
+            None,
+            f"{_HELD}, and an export brings that account with any namespace it owns or holds "
+            f"a grant on. {_OTHERS} these 3 namespaces on the source: acme/alice, acme/notes, "
+            "acme/team.",
+        ),
+        (
+            _ALICE_WITH_SETTINGS,
+            ["alice", "team", "wiki"],
+            f"{_HELD}, and an export brings that account with any namespace it owns or holds "
+            f"a grant on. {_OTHERS} these 2 namespaces on the source: acme/alice, acme/team.",
+        ),
+        (
+            [
+                "INSERT INTO loom.namespaces (org, namespace, owner_email, password_hash) "
+                "VALUES ('acme', 'alice', 'alice', 'h'), ('acme', 'wiki', 'bob', '')",
+                _ALICE_WITH_SETTINGS[2],
+            ],
+            None,
+            f"{_HELD}. {_OTHERS} this namespace on the source.",
+        ),
+    ],
+)
+async def test_an_account_whose_content_moves_names_itself_and_the_namespaces_that_bring_it(
+    rows: list[str],
+    named: list[str] | None,
+    refused: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An export that carries the account's own content, of the whole org or naming the
+    account, refuses for its label settings. Leaving the account alone on the source would
+    not do while an export of the others still brings it for a namespace it owns or holds a
+    grant on: the refusal names the account with those namespaces, and an account that no
+    other namespace brings alone. An export of the rest exports."""
+    from server.cli import instance_export as exp
+    from server.cli.instance_bundle import TransferRefused
+
+    client = _label_settings_export(monkeypatch, rows)
+    out = tmp_path / "bundle"
+    with pytest.raises(TransferRefused, match="^" + re.escape(refused) + "$"):
+        await exp.export(client, orgs=["acme"], namespaces=named, out=out)
     assert not out.exists()
     with pytest.raises(_Written):
         await exp.export(client, orgs=["acme"], namespaces=["wiki"], out=out)
@@ -631,7 +696,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     tmp_path: Path,
 ) -> None:
     """Both copy the stored row column by column: run on the production table, every
-    column lands in its own place, the label columns included."""
+    column lands in its own place, the label columns and the class it stores included."""
     kept = KeptCH(tmp_path, ddl("memory_records"))
     key = ("o", "n", "decision", "k")
     stored = {
@@ -645,6 +710,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
         "version": 2,
         "created_at": NOW,
         "updated_at": NOW,
+        "source_class": "derived",
         **LABEL,
     }
     await kept.insert("loom.memory_records", [stored])
@@ -653,6 +719,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     closed = await _record(kept)
     assert (closed["status"], int(closed["version"]), closed["valid_to"]) == ("superseded", 3, NOW)
     assert (closed["identity_agent"], closed["record_json"]) == ("a", stored["record_json"])
+    assert closed["source_class"] == "derived"
     assert _labels(closed) == LABEL
 
     again = record_rewrites.Restamp('{"outcome": "Canary"}', "active", None, None)
@@ -663,6 +730,7 @@ async def test_a_record_close_and_restamp_carry_the_label_of_the_record_they_rew
     restamped = await _record(kept)
     assert (restamped["status"], int(restamped["version"])) == ("active", 4)
     assert (restamped["record_json"], restamped["valid_to"]) == (again.record_json, None)
+    assert restamped["source_class"] == "derived"
     assert _labels(restamped) == LABEL
 
 

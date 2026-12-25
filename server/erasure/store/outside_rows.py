@@ -26,6 +26,9 @@ from server.erasure.store.predicates import NS_EQ, OUTSIDE_ROW_USER
 TABLE: Final = "loom.speaker_outside_rows"
 _INSERT_SETTINGS: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _MARK_BATCH: Final = 500  # not a setting: rows one read and one insert of a mark carry
+# A row no confirmation has judged: a later preview lists it, and an instance export
+# refuses its namespace.
+UNJUDGED: Final = "removed_by = ''"
 _READ: Final = (
     "namespace, row_key, erasure_id, kind, basis, label_set_id, person_sha256, runs_sha256,"
     " recorded_at, removed_by"
@@ -40,7 +43,7 @@ def _found(namespace_condition: str) -> str:
     return (
         "org = {org:String}"
         + namespace_condition
-        + " AND hasAny(person_sha256, {person:Array(String)}) AND removed_by = ''"
+        + f" AND hasAny(person_sha256, {{person:Array(String)}}) AND {UNJUDGED}"
     )
 
 
@@ -300,7 +303,7 @@ async def mark_removed(
                 f"SELECT {_READ} FROM {TABLE} FINAL WHERE org = {{org:String}}"
                 " AND namespace IN {nss:Array(String)}"
                 " AND (namespace, row_key, erasure_id) IN {keys:Array(Tuple(String, String, UUID))}"
-                " AND removed_by = ''",
+                f" AND {UNJUDGED}",
                 {"org": org, "nss": sorted({k[0] for k in part}), "keys": part},
                 settings=decision_settings(),
             )
@@ -318,6 +321,22 @@ async def mark_removed(
         )
         marked += len(rows)
     return marked
+
+
+async def left_in(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The ids of the erasures, at most `limit`, that left a row of `namespace` no
+    confirmation has judged. A decision read: a short read would let an instance export
+    carry a copy it must refuse."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT toString(erasure_id) AS id FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        f"AND namespace = {{ns:String}} AND {UNJUDGED} GROUP BY erasure_id ORDER BY id "
+        "LIMIT {lim:UInt32}",
+        {"org": org, "ns": namespace, "lim": int(limit)},
+        settings=decision_settings(),
+    )
+    return [str(r["id"]) for r in rows]
 
 
 async def delete_namespace(
@@ -348,6 +367,7 @@ def parse_judged_item_key(text: str) -> tuple[str, str]:
 
 __all__ = [
     "TABLE",
+    "UNJUDGED",
     "Left",
     "Listed",
     "OutsideRow",
@@ -356,6 +376,7 @@ __all__ = [
     "delete_user",
     "for_person",
     "judged_item_key",
+    "left_in",
     "listed",
     "mark_removed",
     "parse_judged_item_key",

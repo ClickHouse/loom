@@ -13,6 +13,7 @@ import { EMPTY_WHY, RUNS_FIELDS, Runs, hasNoMemoryActivity } from "./Runs";
 const listRuns = vi.fn<typeof import("../api").listRuns>();
 const getRun = vi.fn();
 const getRunReliance = vi.fn<(...args: unknown[]) => Promise<RunRelianceResponse>>();
+const gradeRun = vi.fn<typeof import("../api").gradeRun>();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -24,6 +25,17 @@ vi.mock("../api", async (importOriginal) => {
     },
     getRun: (...args: unknown[]) => getRun(...args),
     getRunReliance: (...args: unknown[]) => getRunReliance(...args),
+    gradeRun: (...args: Parameters<typeof actual.gradeRun>) => gradeRun(...args),
+    // The Active tab's board, for a case that leaves History: it has no run to show.
+    activeRuns: vi.fn(async () => ({
+      runs: [],
+      truncated: false,
+      namespaces_read: [],
+      repos_read: [],
+      presence_scope: "maintainers",
+      generated_at: "",
+      ignored_args: [],
+    })),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
   };
@@ -42,6 +54,23 @@ async function helpOf(dialog: HTMLElement, label: string): Promise<string> {
   await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   return text;
 }
+// The toolbar's grade filter, picked by the value run.list takes.
+async function pickGrade(value: string): Promise<void> {
+  await userEvent.click(await screen.findByRole("button", { name: "Grade" }));
+  await userEvent.click(
+    must(document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`), `${value} item`),
+  );
+}
+
+// A flat admin claim the server admits past what the token names: admin on every namespace.
+const ADMIN = {
+  authenticated: true,
+  subject: "alice",
+  org: "dev",
+  roles: ["admin"],
+  namespaces: ["*"],
+  reads_org: true,
+};
 
 const row = (over: Partial<RunRow> = {}): RunRow => ({
   run_id: "r-hollow",
@@ -419,7 +448,7 @@ describe("Runs page", () => {
   });
 
   it("shows the verdict run.get carries, which the list row does not", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     // run.list answers with RUNS_FIELDS alone, so the row has no grade fields.
     const listed = Object.fromEntries(RUNS_FIELDS.map((f) => [f, full[f as keyof RunRow]])) as unknown as RunRow;
     listRuns.mockResolvedValue([listed]);
@@ -429,6 +458,302 @@ describe("Runs page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Graded as did not hold by ci: red")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Regrade: held up" })).toBeInTheDocument();
+  });
+
+  // Fails when a grade made in the open run's panel leaves the panel's status, or the row
+  // behind it, as each was read before the grade.
+  it("after a grade in the open run's panel, draws it in the panel's status and reads the list again", async () => {
+    useStore.setState({ whoami: ADMIN });
+    const passed = { ...full, grade: "pass", grade_source: "ci" };
+    listRuns.mockResolvedValueOnce([passed]).mockResolvedValue([{ ...full, grade: "fail" }]);
+    getRun.mockResolvedValue(detail({ run: passed }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(<Runs />);
+    const listed = () =>
+      within(must(screen.getByRole("button", { name: "fix the thing" }).closest<HTMLElement>("tr"), "the run's row"));
+    await screen.findByText("fix the thing");
+    expect(listed().getByText("Pass")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Regrade: did not hold" }));
+    await waitFor(() =>
+      expect(gradeRun).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "r-full", "fail", "", "alice"),
+    );
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    // The read the grade causes asks for the page on screen again.
+    expect(listRuns.mock.calls[1][1]).toEqual(listRuns.mock.calls[0][1]);
+    // A run graded fail is no green Completed.
+    expect(await within(dialog).findByText("Ended")).toBeInTheDocument();
+    expect(within(dialog).queryByText("Completed")).toBeNull();
+    expect(within(dialog).getByText("Graded as did not hold by alice")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await listed().findByText("Fail")).toBeInTheDocument();
+    expect(listed().queryByText("Pass")).toBeNull();
+  });
+
+  // Fails when a grade that answers after another run was opened is written into that
+  // run's run.get answer, or when it reads no list.
+  it("leaves the run open now as read when an earlier run's grade answers, and reads the list again", async () => {
+    useStore.setState({ whoami: ADMIN });
+    const other = { ...full, run_id: "r-other", goal: "the other run", grade: "pass", grade_source: "ci" };
+    listRuns.mockResolvedValue([full, other]);
+    getRun.mockImplementation(async (_scope: unknown, id: string) => detail({ run: id === "r-other" ? other : full }));
+    let answer: (v: Awaited<ReturnType<typeof gradeRun>>) => void = () => {};
+    gradeRun.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    let dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(gradeRun).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "the other run" }));
+    dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("Graded as held up by ci")).toBeInTheDocument();
+    expect(listRuns).toHaveBeenCalledTimes(1);
+    answer({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    expect(within(dialog).getByText("Graded as held up by ci")).toBeInTheDocument();
+    expect(within(dialog).getByText("Completed")).toBeInTheDocument();
+  });
+
+  // Fails when the read a grade causes drops the grade filter picked: the list would draw
+  // runs the filter leaves out.
+  it("reads the list again under the grade filter picked", async () => {
+    useStore.setState({ whoami: ADMIN });
+    listRuns.mockResolvedValue([full]);
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(<Runs />);
+    await screen.findByText("fix the thing");
+    await pickGrade("ungraded");
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(3));
+    expect(listRuns.mock.calls[2][1]?.grade).toBe("ungraded");
+    expect(listRuns.mock.calls[2][1]).toEqual(listRuns.mock.calls[1][1]);
+  });
+
+  // Fails when closing the panel over a list the grade emptied leaves the focus on the
+  // list's box, which then holds nothing and has no name to say.
+  it("hands the focus to the page's heading when the grade took the list's only row", async () => {
+    useStore.setState({ whoami: ADMIN });
+    listRuns.mockResolvedValueOnce([full]).mockResolvedValueOnce([full]).mockResolvedValue([]);
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    // The page's heading is found under `main`, as the app lays it out.
+    render(
+      <main id="main">
+        <Runs />
+      </main>,
+    );
+    await screen.findByText("fix the thing");
+    await pickGrade("ungraded");
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    // A press focuses the row's button, which the panel then remembers as its opener.
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    // The open dialog hides the page behind it from the accessibility tree.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "fix the thing", hidden: true })).toBeNull());
+    expect(listRuns).toHaveBeenCalledTimes(3);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Runs" })).toHaveFocus());
+  });
+
+  // Fails when the panel is closed before the read the grade caused has answered, the row
+  // then leaves the list with the focus on it, and the focus is left on the page.
+  it("hands the focus on when the graded row leaves the list after the panel closed", async () => {
+    useStore.setState({ whoami: ADMIN });
+    let land: (rows: RunRow[]) => void = () => {};
+    listRuns
+      .mockResolvedValueOnce([full])
+      .mockResolvedValueOnce([full])
+      .mockImplementationOnce(() => new Promise((r) => (land = r)));
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(
+      <main id="main">
+        <Runs />
+      </main>,
+    );
+    await screen.findByText("fix the thing");
+    await pickGrade("ungraded");
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(3));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // The row is still listed, and takes the focus back as the panel's opener.
+    await waitFor(() => expect(screen.getByRole("button", { name: "fix the thing" })).toHaveFocus());
+    await act(async () => land([]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Runs" })).toHaveFocus();
+  });
+
+  // Fails when the read a grade caused moves the focus off a row that stays in the list.
+  it("leaves the focus on the graded row when the read after the panel closed still lists it", async () => {
+    useStore.setState({ whoami: ADMIN });
+    let land: (rows: RunRow[]) => void = () => {};
+    listRuns
+      .mockResolvedValueOnce([full])
+      .mockResolvedValueOnce([full])
+      .mockImplementationOnce(() => new Promise((r) => (land = r)));
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(
+      <main id="main">
+        <Runs />
+      </main>,
+    );
+    await screen.findByText("fix the thing");
+    await pickGrade("ungraded");
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(3));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "fix the thing" })).toHaveFocus());
+    // The list is marked busy until the read lands.
+    expect(screen.getByRole("table", { name: "Runs" })).toHaveAttribute("aria-busy", "true");
+    await act(async () => land([full]));
+    await waitFor(() => expect(screen.getByRole("table", { name: "Runs" })).not.toHaveAttribute("aria-busy"));
+    expect(screen.getByRole("button", { name: "fix the thing" })).toHaveFocus();
+  });
+
+  // Fails when the read a grade caused fails after the panel closed, the error takes the
+  // place of the row with the focus on it, and the focus is left on the page.
+  it("hands the focus to the page's heading when the read a grade caused fails after the panel closed", async () => {
+    useStore.setState({ whoami: ADMIN });
+    let fail: (e: unknown) => void = () => {};
+    listRuns
+      .mockResolvedValueOnce([full])
+      .mockResolvedValueOnce([full])
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)));
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(
+      <main id="main">
+        <Runs />
+      </main>,
+    );
+    await screen.findByText("fix the thing");
+    await pickGrade("ungraded");
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(3));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "fix the thing" })).toHaveFocus());
+    await act(async () => fail(new ApiError({ status: 503, message: "the run store did not answer" })));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull());
+    expect(screen.getByRole("heading", { level: 1, name: "Runs" })).toHaveFocus();
+  });
+
+  // Fails when History, drawn again after a grade, takes that grade for a new one: its
+  // first read moves the focus from the page to the list, though no grade caused the read.
+  it("moves no focus when History is opened again after a grade and reads its list", async () => {
+    useStore.setState({ whoami: ADMIN });
+    let land: (rows: RunRow[]) => void = () => {};
+    listRuns
+      .mockResolvedValueOnce([full])
+      .mockResolvedValueOnce([full])
+      .mockImplementationOnce(() => new Promise((r) => (land = r)));
+    getRun.mockResolvedValue(detail({ run: full }));
+    gradeRun.mockResolvedValue({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    render(
+      <main id="main">
+        <Runs />
+      </main>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Another tab takes History off the page; coming back draws it again, and it reads.
+    await userEvent.click(await screen.findByRole("tab", { name: "Active" }));
+    await userEvent.click(screen.getByRole("tab", { name: "History" }));
+    await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(3));
+    // The focus is on the page's body when that read answers.
+    act(() => (document.activeElement as HTMLElement).blur());
+    expect(document.body).toHaveFocus();
+    await act(async () => land([full]));
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(must(document.getElementById("runs-list"), "the list")).not.toHaveFocus();
+    expect(screen.getByRole("heading", { level: 1, name: "Runs" })).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+  });
+
+  // Fails when a run closed and opened again before its grade answered keeps the run.get
+  // answer it asked for before the grade, which the grade is not in.
+  it("reads the run again when its grade answers while the run, opened again, is still being read", async () => {
+    useStore.setState({ whoami: ADMIN });
+    listRuns.mockResolvedValue([full]);
+    let early: (d: RunGetResponse) => void = () => {};
+    getRun
+      .mockResolvedValueOnce(detail({ run: full }))
+      .mockImplementationOnce(() => new Promise((r) => (early = r)))
+      .mockResolvedValue(detail({ run: { ...full, grade: "fail", grade_source: "alice" } }));
+    let answer: (v: Awaited<ReturnType<typeof gradeRun>>) => void = () => {};
+    gradeRun.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    let dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(gradeRun).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "fix the thing" }));
+    dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+    answer({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(3));
+    // The read asked before the grade answers last: it is not the one drawn.
+    await act(async () => early(detail({ run: full })));
+    expect(await within(dialog).findByText("Graded as did not hold by alice")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Did not hold" })).toBeNull();
+  });
+
+  // Fails when a grade that answers in the same turn as the run's read, before the page has
+  // drawn that read, takes the run for one still being read and reads it again.
+  it("writes a grade into a read that answers in the same turn, and reads the run no more", async () => {
+    useStore.setState({ whoami: ADMIN });
+    listRuns.mockResolvedValue([full]);
+    let late: (d: RunGetResponse) => void = () => {};
+    getRun
+      .mockResolvedValueOnce(detail({ run: full }))
+      .mockImplementationOnce(() => new Promise((r) => (late = r)))
+      .mockResolvedValue(detail({ run: { ...full, grade: "fail", grade_source: "alice" } }));
+    let answer: (v: Awaited<ReturnType<typeof gradeRun>>) => void = () => {};
+    gradeRun.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    let dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(gradeRun).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "fix the thing" }));
+    dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      late(detail({ run: full }));
+      answer({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    });
+    expect(await within(dialog).findByText("Graded as did not hold by alice")).toBeInTheDocument();
+    expect(getRun).toHaveBeenCalledTimes(2);
   });
 
   // Fails when a run its client closed twice reads as closed once, with no word that its
@@ -788,7 +1113,7 @@ describe("Runs page", () => {
   // Fails when what the run did on the way comes before what it was asked, how it ended,
   // its grade, its memories and its cost.
   it("tells the run's story before what it did on the way", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    useStore.setState({ whoami: ADMIN });
     const told = { ...full, user_request: "fix the invoice total", final_response: "Fixed it." };
     listRuns.mockResolvedValue([told]);
     getRun.mockResolvedValue(detail({ run: told, summary: { done: "fixed the thing", dropped: [] }, checks: [] }));
@@ -815,10 +1140,7 @@ describe("Runs page", () => {
     listRuns.mockResolvedValue([row(), full]);
     render(<Runs />);
     await screen.findByText("fix the thing");
-    await userEvent.click(await screen.findByRole("button", { name: "Grade" }));
-    await userEvent.click(
-      must(document.querySelector<HTMLElement>('[cui-select-item][data-value="fail"]'), "Fail item"),
-    );
+    await pickGrade("fail");
     await waitFor(() => expect(listRuns).toHaveBeenCalledTimes(2));
     expect(listRuns.mock.calls[1][1]?.grade).toBe("fail");
   });

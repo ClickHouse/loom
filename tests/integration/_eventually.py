@@ -58,6 +58,17 @@ def registry_change_adopted(changed_at: float) -> None:
     time.sleep(max(0.0, changed_at + max(1.0, refresh) + 2.0 - time.monotonic()))
 
 
+def classification_adopted(changed_at: float) -> None:
+    """A namespace's classification binds the server process that stored it at once and
+    every other one when the org's classification snapshot it holds expires,
+    `namespace_classification._TTL_S` after that process's read of it ended; wait until
+    that bound has passed since `changed_at` (a `time.monotonic()` taken right after the
+    change), with 5 s more for a read that began before the change and ended after it."""
+    from server.identity.app import namespace_classification
+
+    time.sleep(max(0.0, changed_at + namespace_classification._TTL_S + 5.0 - time.monotonic()))
+
+
 # The ops that change who may read what: a grant, a SCIM group or the collection tree.
 ACL_OPS = frozenset(
     {
@@ -72,13 +83,13 @@ ACL_OPS = frozenset(
 
 
 def _acl_bound_s() -> float:
-    """A grant, group or collection-tree change binds the server process that
-    made it at once and every other one at its next watermark poll."""
+    """A grant, group, collection-tree or label-set change binds the server
+    process that made it at once and every other one at its next watermark poll."""
     return float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 0.5
 
 
 def acl_change_adopted() -> None:
-    """Wait out the bound on a grant, group or tree change (`_acl_bound_s`)."""
+    """Wait out the bound on a grant, group, tree or label-set change (`_acl_bound_s`)."""
     time.sleep(_acl_bound_s())
 
 

@@ -3255,7 +3255,7 @@ _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 
 
-@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across"])
+@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across", "put_batch_across"])
 @pytest.mark.parametrize(
     ("claimed", "failures", "skipped", "turn"),
     [
@@ -3264,9 +3264,13 @@ _ASSIGN = "knowledge.source.worker_assign"
         # A claim it refuses another way is a failure, not a build without the op.
         pytest.param(403, 1, "", [], id="claim-refused"),
         pytest.param(
-            {"server_features": ["contract_v2", "put_dates"]}, 0, "N-1 lists", [], id="base-knows"
+            {"server_features": ["contract_v2", "put_dates", "put_batch"]},
+            0,
+            "N-1 lists",
+            [],
+            id="base-knows",
         ),
-        # One that serves the claim and lists neither word is checked: the turn starts
+        # One that serves the claim and lists none of the words is checked: the turn starts
         # with N's assignment, which this stub refuses.
         pytest.param({"server_features": []}, 1, "", [("N", _ASSIGN)], id="base-lists-neither"),
     ],
@@ -4638,6 +4642,46 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     assert {op for _, op, _ in asked} == {"entity.decide"}
     assert [b["dry_run"] for build, _, b in asked if build == "N"] == [True, False][:asked_n]
     assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]
+
+
+_SWITCH_UNSUPPORTED = (422, {"reason": "store_switch_unsupported", "field": "store"})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "failures"),
+    [
+        pytest.param(_SWITCH_UNSUPPORTED, (404, {}), 0, id="base-refuses"),
+        pytest.param((200, {}), (404, {}), 0, id="base-switches-printed"),
+        pytest.param(
+            (422, {"reason": "store_switch_unsupported", "retry_after_s": 30}),
+            (404, {}),
+            1,
+            id="base-asks-a-retry",
+        ),
+        pytest.param(_SWITCH_UNSUPPORTED, _SWITCH_UNSUPPORTED, 1, id="n-refuses-too"),
+    ],
+)
+def test_a_base_without_tracker_store_switching_refuses_the_switch_without_a_retry(
+    old: tuple[int, dict[str, object]], new: tuple[int, dict[str, object]], failures: int
+) -> None:
+    """Fails when an N-1 that refuses the switch asks for a retry, or when N refuses it as
+    such an N-1 does."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    asked: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        asked.append((build, op, body))
+        return old if build == "N-1" else new
+
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.tracker_store_switch_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _ in asked] == [
+        ("N-1", "tracker.source.set_mapping"),
+        ("N", "tracker.source.set_mapping"),
+    ]
+    assert all(body["store"] == "loom" for _, _, body in asked)
 
 
 _REPOSITORY_FIELDS = (

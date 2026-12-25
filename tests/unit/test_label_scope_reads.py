@@ -125,6 +125,11 @@ _PAIR = (
     "pair read for supersession: a row outside the request's scope is never served, "
     "compared or counted"
 )
+_LABEL_HEADS = (
+    "the label columns of a key's heads under the target and its shadow, each judged with "
+    "`admits` and none served: a write's pair read for supersession, and stewardship's "
+    "test of a target `live_revisions` served no row for (`stewardship._unserved`)"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -199,7 +204,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:handle_observe_crystallize",
-            "server.memory.app.ops:handle_memory_outcome_run",
+            "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
             "server.memory.app.pipeline:_existing_keys_named",
@@ -368,7 +373,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:chunks_at",
             "server.knowledge.store.source_candidates:recent_statement",
             "server.knowledge.store.source_candidates:statement",
-            "server.memory.app.deep_evidence:_links_of",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_own_sql",
@@ -383,7 +387,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.profile_search:profile_locate_sql",
             "server.memory.app.profile_search:profile_vectors_sql",
             "server.memory.app.retrieval.chunks:_chunk_candidates_sql",
-            "server.memory.app.retrieval.chunks:_chunk_date_sql",
             "server.memory.app.retrieval.chunks:_chunk_stage2_one_trip_sql",
             "server.memory.app.retrieval.chunks:_named_chunks",
             "server.memory.app.retrieval.chunks:_neighbour_parent_keys",
@@ -395,6 +398,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.named_memories:links_of",
+            "server.memory.app.search.named_memories:memories_sql",
+            "server.memory.app.search.payload:_source_links_sql",
             "server.memory.app.search.payload:_usage_rows_sql",
             "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search.sql:anchor_pool_sql",
@@ -453,7 +459,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.reads:namespace_version",
-            "server.memory.store.record_query:active_record_tally",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
         ),
@@ -464,6 +469,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
             "server.knowledge.app.restore_reconcile:_newest_versions",
+            "server.knowledge.app.restore_reconcile:documents_ahead",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -631,6 +637,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:count_documents",
             "server.knowledge.store.sources:count_items",
             "server.knowledge.store.sources:document_at",
+            "server.knowledge.store.sources:documents_at",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
             "server.knowledge.store.sources:source_documents",
@@ -787,6 +794,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_text:_published",
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
             "server.memory.store.reads:fetch_holds",
@@ -853,6 +861,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.redaction:set_chunk_count",
         ),
         _REDACTION,
+    ),
+    **dict.fromkeys(
+        (
+            "server.memory.store.pg_memory:label_heads_by_identity_keys",
+            "server.memory.store.reads:label_heads_by_identity_keys",
+        ),
+        _LABEL_HEADS,
     ),
     **dict.fromkeys(
         (

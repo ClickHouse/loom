@@ -1102,9 +1102,10 @@ settings:
   # jwt_revocation_full_read_seconds: 3600.0
 
   # Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep
-  # failing) every bearer is refused with a retryable 503. A subject's cached grants,
-  # and an org's namespace classifications, are trusted as long when a re-read fails.
-  # [restart]
+  # failing) every bearer is refused with a retryable 503 and, with auth required,
+  # /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly
+  # reminder pass holds. A subject's cached grants, and an org's namespace
+  # classifications, are trusted as long when a re-read fails. [restart]
   # jwt_revocation_max_stale_seconds: 600.0
 
   # Seconds a subject's grant rows are cached for the namespace gate, which caps a
@@ -1512,6 +1513,11 @@ settings:
   # and not a limit; refused as effort_unsupported on any provider but anthropic or
   # openai. [restart]
   # assistant_reasoning_effort: ""
+
+  # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: ""
+  # sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes
+  # ignore it. [live]
+  # assistant_thinking: ""
 
   # Let the anthropic provider clear old tool results once a request's input tokens pass
   # an eighth of assistant_max_context_bytes; citations still verify against Loom's
@@ -2056,6 +2062,15 @@ settings:
   # Copies per key (active rows / distinct keys) at which a code vector table is
   # OPTIMIZE ... FINAL'd. [restart]
   # code_compact_min_ratio: 1.5
+
+  # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+  # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
+  # [restart]
+  # code_twin_purge_interval_seconds: 21600
+
+  # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+  # [restart]
+  # code_twin_purge_min_ratio: 1.5
 
   # --- an index another Loom instance ships ---
 
@@ -2625,10 +2640,8 @@ settings:
 
   # --- dependents, closure repair and call guards ---
 
-  # After a commit, re-extract edges only on untouched files whose call sites or edges
-  # reference symbols it added, removed or tombstoned (or, opt-in, that include a
-  # touched header). Capped per commit; overflow drains through reconcile. A replay
-  # closed every gap at 20% of the ingest wall. [restart]
+  # Recompute edges for files that depend on changed symbols or import changed Python,
+  # JavaScript or TypeScript modules. Reconciliation drains the overflow. [restart]
   # code_ingest_dependents_enabled: true
 
   # Dependent files re-extracted per commit; the overflow queues for reconcile.
@@ -3439,9 +3452,9 @@ settings:
   # timeout leaves the saga retryable. Must be positive and finite. [restart]
   # erasure_event_drain_timeout_s: 5.0
 
-  # Bytes of conversation text after which `erasure.export` stops its `conversations`
-  # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
-  # [live]
+  # Bytes of text after which an `erasure.export` page ends its `conversations`,
+  # `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the
+  # row that crosses it. [live]
   # erasure_export_conversation_max_bytes: 67108864
 
   # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres
@@ -3893,7 +3906,7 @@ settings:
   # on a table without a codec). No search reads it. [live]
   # vector_method_default_tracker: "codes_first"
 
-  # The default vector search method of categories, query nodes and events: `exact` or
+  # The default vector search method of categories and query nodes: `exact` or
   # `codes_first` (exact on a table without a codec). No search reads it. [live]
   # vector_method_default_other: "codes_first"
 
@@ -3935,8 +3948,8 @@ settings:
   # it yet. [live]
   # vector_method_threshold_tracker: 1070000
 
-  # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
-  # Reserved: nothing reads it yet. [live]
+  # The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved:
+  # nothing reads it yet. [live]
   # vector_method_threshold_other: 1070000
 
   # Seconds a replaced chunk version of a document of class `imported` is kept before
@@ -6337,8 +6350,10 @@ settings:
   # Passages the knowledge.search leg appends to the synthesis window. [live]
   # memory_ask_knowledge_top_k: 5
 
-  # memory.ask keeps declared-external, unattested rows out of the synthesis pool (they
-  # still surface as hits). Off = they are synthesized like any other row. [live]
+  # memory.ask keeps declared-external, unattested rows out of the synthesis pool and
+  # the derived aggregate its searches compute (they still surface as hits), and the
+  # chunks, session digests, observations and shared-scope lifted facts that repeat one
+  # out of the pool. Off = they are synthesized and counted like any other row. [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
@@ -7277,6 +7292,11 @@ settings:
   # worker.<name>.pass, kind='worker'); loom.worker_status records every pass. [restart]
   # worker_ledger_rows: true
 
+  # loom.write_trace rows: a memory, record, working memory or conversation write's
+  # stages and acceptance, and each step it ran after its answer. false writes none.
+  # [live]
+  # write_trace_enabled: true
+
   # Self-hosted adoption reports, including public aggregate activity for contact
   # domains. Set false to stop adoption reporting. [restart]
   # adoption_telemetry_enabled: true
@@ -8138,9 +8158,9 @@ settings:
   # never under it plus 60. [live]
   # ch_backup_interval_minutes: 1440
 
-  # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
-  # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
-  # [live]
+  # Minutes the memory journal keeps a revision and a published document's text is kept:
+  # 0 is twice the backup interval plus 60; under the interval plus 60 or the insert
+  # bound plus 60, it is raised to the larger. [live]
   # pg_payload_restore_horizon_minutes: 0
 
   # Memories one Postgres commit of a `namespace.restore` writes; each batch commits

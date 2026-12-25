@@ -349,6 +349,25 @@ async def test_canonical_owner_reads_through_a_checked_native_checkout(world) ->
     assert _ACCESS not in repr(authority) and _ROTATED not in repr(authority)
 
 
+async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch is part of the owner's standing, which every read of the copies checks
+    (`validate_indexed`) and every turn: turned off once the source exists, its copies
+    answer no read, and turned on again they do, with nothing refreshed."""
+    state, _http = world
+    assert state.source is not None
+    auth = _auth()
+    with acting_as(auth):
+        await accounts.validate_indexed(state.source, auth)
+        monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", False)
+        with pytest.raises(ValidationError, match="^the connected account is unavailable$"):
+            await accounts.validate_indexed(state.source, auth)
+        monkeypatch.setattr(accounts.settings, "knowledge_mirrored_sources_enabled", True)
+        await accounts.validate_indexed(state.source, auth)
+    assert state.refresh_requests == [] and state.writes == []
+
+
 @pytest.mark.parametrize("refusal", ("source-id", "owner", "org"))
 async def test_resolution_refuses_a_different_source_owner_or_tenant_before_refresh(
     world, refusal: str

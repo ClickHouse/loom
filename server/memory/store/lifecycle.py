@@ -497,15 +497,13 @@ async def _insert_clickhouse_copies(
 
     try:
         if rows:
-            expected = (
-                {identity_key(r): h for r, h in zip(rows, read, strict=True)}
-                if exact or guard_heads
-                else None
-            )
+            heads = {identity_key(r): h for r, h in zip(rows, read, strict=True)}
+            check_all = exact or bool(guard_heads)
             await insert_memory_versions(
                 rows,
                 ch=ch,
-                expected_heads=expected,
+                expected_heads=heads if check_all else None,
+                timer_sources=None if check_all else heads,
                 guard_heads=guard_heads,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
@@ -550,7 +548,8 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    it, a copy still checks the source if it had or now has a capture timer. Other copies
+    fence the insert but the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a

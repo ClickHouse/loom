@@ -2895,7 +2895,9 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     )
 
     def _folded(session: str, *, pooled: bool) -> Any:
-        rows = {ChunkId("a", "u", "long", 2, "sha"): SetChunkRow(("a", "u", session), 7, ())}
+        rows = {
+            ChunkId("a", "u", "long", 2, "sha"): SetChunkRow(("a", "u", session), 7, (), "", False)
+        }
         row = replace(chunk, memory_key="long", source="fact", parent_memory_key="")
         row = replace(row, identity=("a", "u", session), version=7, memory_type="semantic")
         (made,) = fold_set_chunks(
@@ -6336,7 +6338,7 @@ async def test_a_clickhouse_restore_whose_document_fails_is_announced_once_and_l
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(restore, "_restore_landed", _reread)
-    row = {"version": 7, "memory_key": "k", "memory_type": "semantic", "sensitivity": ""}
+    row = _row("k", version=7, sensitivity="")
     await restore._insert_restore(
         None,
         row,
@@ -6376,7 +6378,7 @@ async def test_a_clickhouse_restore_that_lost_its_answer_still_announces_and_mir
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(restore, "_restore_landed", _landed)
-    row = {"version": 7, "memory_key": "k", "memory_type": "semantic", "sensitivity": ""}
+    row = _row("k", version=7, sensitivity="")
     await restore._insert_restore(
         None, row, None, ch=None, what="the restore", mirror=_mirror, landed=_announce
     )
@@ -6456,12 +6458,13 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_profile, "start", _start)
+    from server.core import hourly_partitions
     from server.memory.store import pg_journal, restore_backlog
 
-    async def _no_partitions() -> None:
+    async def _no_partitions(*table: str) -> None:
         return None
 
-    monkeypatch.setattr(pg_journal, "prepare", _no_partitions)
+    monkeypatch.setattr(hourly_partitions, "prepare", _no_partitions)
     monkeypatch.setattr(pg_journal, "require_commit_times", _no_partitions)
 
     async def _no_leftover(ch: object) -> None:
@@ -9196,6 +9199,32 @@ async def test_a_commits_audit_row_names_the_caller_not_the_rows_earlier_writer(
     assert audit["actor"] == actor
 
 
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_commit_is_accepted_once_it_returns_and_a_refused_one_is_not(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """loom.write_trace's acceptance: stamped when the Postgres commit returned."""
+    from server.core import request_work
+    from server.memory.store import pg_publish
+
+    async def _commit_versions(*_a: Any, **_k: Any) -> Any:
+        if refused:
+            raise pg.PostgresUnavailableError("the commit was refused")
+
+    monkeypatch.setattr(pg_memory, "policy_generations", AsyncMock(return_value={}))
+    monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
+    row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}
+    row |= {"tombstoned_at": datetime(2026, 1, 1)}
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        if refused:
+            with pytest.raises(pg.PostgresUnavailableError):
+                await pg_publish.commit([row])
+        else:
+            await pg_publish.commit([row])
+    assert (bag.accepted_at is None) is refused
+
+
 async def test_a_commit_in_a_process_never_wired_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -9813,7 +9842,7 @@ async def test_a_postgres_bulk_batch_of_high_rows_is_fenced_once_its_commit_may_
         "unavailable": pg.PostgresUnavailableError("down"),
     }
 
-    async def _commit(state: Any, retire: Any) -> Any:
+    async def _commit(state: Any, retire: Any, entries: Any) -> Any:
         if outcome in errors:
             raise errors[outcome]
         return SimpleNamespace()
@@ -9998,11 +10027,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
         seen.append(targets)
         return SimpleNamespace()
 
-    async def _no_reach(_state: Any) -> list[Any]:
-        return []
-
     monkeypatch.setattr(pg_publish, "commit", _commit)
-    monkeypatch.setattr(bulk_set, "_reach_of", _no_reach)
     key = {
         "org": "o",
         "namespace": "n",
@@ -10025,7 +10050,7 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
         generations={},
         retry=SimpleNamespace(start=lambda: None),
     )
-    await bulk_set._commit_batch(state, {})
+    await bulk_set._commit_batch(state, {}, [])
     row = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     doc = row | pg_memory.SEARCH_DOC
     assert seen == [[doc if both_embedded else row, doc]]
@@ -10082,12 +10107,10 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
         asked.append((kw["peer_ids"], kw["user_id"], kw["deadline"]))
         return {("o", "n"): 12}
 
-    async def _reach(_state: Any) -> list[Any]:
-        return [pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)]
+    entries = [pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)]
 
     monkeypatch.setattr(pg_publish, "commit", _commit)
     monkeypatch.setattr(pg_admission, "gap_is_clear", _gap_is_clear)
-    monkeypatch.setattr(bulk_set, "_reach_of", _reach)
     state = SimpleNamespace(
         strict_append=False,
         memory_rows=[_row("mine", user_id="bob", content_sha256="a")],
@@ -10099,7 +10122,7 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
         peer_ids={str(peer["memory_id"])},
         retry=SimpleNamespace(start=lambda: 1234.5, passed=lambda: False),
     )
-    await bulk_set._commit_batch(state, {})
+    await bulk_set._commit_batch(state, {}, entries)
     assert judged == [False, True, True] * 2
     assert asked == [({str(peer["memory_id"])}, "bob", 1234.5)]
 

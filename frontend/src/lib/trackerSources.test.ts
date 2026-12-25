@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
+import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState } from "./joinActions";
 import {
+  advancedSpecFields,
+  advancedText,
   audienceOf,
   canAdminister,
+  healthLines,
+  keptLine,
+  keptSpecFields,
+  loomAddBody,
+  readNamespaceChoices,
+  sourceFormProblems,
+  storeLine,
+  storeSpecBody,
+  switchedLine,
+  trackerStatus,
   contractRows,
   danglingLine,
   FEED_ERROR_TEXT,
@@ -410,5 +423,203 @@ describe("readiness", () => {
   it("says what each table's sample held", () => {
     expect(samplesLine({ github_issues: "zero", github_prs: "empty" })).toBe("github_issues zero, github_prs empty");
     expect(samplesLine(undefined)).toBe("");
+  });
+});
+
+describe("a tracker on Loom's store", () => {
+  const loom = (over: Partial<TrackerSource> = {}) =>
+    source({
+      store: "loom",
+      mode: "loom",
+      host: "",
+      port: 0,
+      database: "",
+      origin: "registry",
+      store_spec: { read_namespaces: ["a", "b"] },
+      ...over,
+    });
+
+  it("says the store it reads, and the external database it keeps for switching back", () => {
+    expect(storeLine(loom())).toBe("Loom's store · reads a, b");
+    expect(storeLine(loom({ store_spec: undefined }))).toBe("Loom's store");
+    expect(storeLine(source({ mode: "mapping" }))).toBe("your tables, mapped");
+    expect(storeLine(source({ mode: "views" }))).toBe("Loom's views");
+    expect(keptLine(loom())).toBe("");
+    expect(keptLine(loom({ host: "db.example.com", database: "team_db" }))).toBe(
+      "keeps team_db on db.example.com for switching back",
+    );
+    expect(keptLine(source())).toBe("");
+    expect(switchedLine("acme", "loom")).toBe(
+      "Every tracker op of acme answers from Loom's store on the next request.",
+    );
+  });
+
+  it("is failing only by its spec, and never reads as without a credential or paused", () => {
+    const failing = {
+      ok: false,
+      summary: "store_spec does not parse",
+      checked_at: "",
+      optional_present: [],
+      features: {},
+    };
+    for (const s of [loom({ contract: failing }), loom({ configured: false, contract: failing })]) {
+      const st = trackerStatus(s);
+      expect([st.tone, st.label]).toEqual(["danger", "store spec failing"]);
+      expect(st.detail).toContain("store_spec does not parse");
+    }
+    const open = trackerStatus(loom({ breaker: { state: "OPEN", consecutive_failures: 9 } }));
+    expect([open.tone, open.label, open.detail]).toEqual([
+      "ok",
+      "ready",
+      "Read from Loom's store, within each reader's own access.",
+    ]);
+    const unconfigured = trackerStatus(loom({ breaker: { state: "unconfigured", consecutive_failures: 0 } }));
+    expect(unconfigured.label).toBe("ready");
+    const registering = trackerStatus(loom({ namespaces: [ns({ registered: false })] }));
+    expect(registering.label).toBe("setting up");
+  });
+
+  it("counts what it holds, the address-following ids only when some are, and no unread namespace's name", () => {
+    const health = {
+      items: { issue: 6, change: 4 },
+      ids_follow_addresses: 0,
+      columns: { state: 0.984 },
+      links: { fixes: 3, references: 1 },
+      unreadable_namespaces: 0,
+    };
+    expect(healthLines(health)).toEqual([
+      "Items: 6 issues, 4 change requests",
+      "state: 98% of items",
+      "fixes: 3 links",
+      "references: 1 link",
+    ]);
+    const more = healthLines({ ...health, ids_follow_addresses: 2, unreadable_namespaces: 1 });
+    expect(more).toContain("2 items have no stable id yet; their ids follow their addresses until the next sync");
+    expect(more.at(-1)).toBe("1 read namespace is outside your access");
+  });
+
+  it("sends the read namespaces and only the Advanced fields edited, each parsed", () => {
+    const { value, problems } = advancedSpecFields({ columns: '{"state": "status"}', relations: "  ", kinds: "{" });
+    expect(value).toEqual({ columns: { state: "status" } });
+    expect(problems).toEqual(["Advanced: kinds is not JSON."]);
+    expect(storeSpecBody(["a"], value)).toEqual({ read_namespaces: ["a"], columns: { state: "status" } });
+    expect(advancedText(null, "kinds")).toBe("");
+    expect(advancedText({ read_namespaces: ["a"], relations: { fixes: "fixes" } }, "relations")).toBe(
+      '{\n  "fixes": "fixes"\n}',
+    );
+  });
+
+  it("keeps each field of the spec a tracker keeps that the person did not edit or empty", () => {
+    const kept = {
+      read_namespaces: ["a"],
+      kinds: { issue: { kind: "github", address: "github://{container}/issues/{number}" } },
+      columns: { state: "status" },
+      relations: null,
+      tables: {},
+    };
+    expect(keptSpecFields(kept, {})).toEqual({ kinds: kept.kinds, columns: kept.columns, tables: {} });
+    expect(keptSpecFields(kept, { kinds: "", columns: '{"state": "state"}' })).toEqual({ tables: {} });
+    expect(keptSpecFields(null, {})).toEqual({});
+  });
+
+  it("adds with no endpoint or credential, and offers the namespaces the caller administers", () => {
+    const form = {
+      name: "acme",
+      host: "",
+      port: 8443,
+      secure: true,
+      database: "",
+      user: "",
+      password: "",
+      namespace: "tracker-acme",
+      repos: ["Acme/widgets"],
+      restricted: false,
+      join_policy: "open" as const,
+      audience_containers: "",
+      audience_values: "",
+    };
+    expect(sourceFormProblems(form, "loom", ["a"])).toEqual([]);
+    expect(sourceFormProblems(form, "loom", [])).toEqual(["Choose at least one namespace to read."]);
+    expect(sourceFormProblems(form)).toContain("Host is required.");
+    expect(loomAddBody("dev", form, { read_namespaces: ["a"] }, true)).toEqual({
+      org: "dev",
+      name: "acme",
+      store: "loom",
+      store_spec: { read_namespaces: ["a"] },
+      namespaces: [{ namespace: "tracker-acme", repos: ["Acme/widgets"], restricted: false, join_policy: "open" }],
+      dry_run: true,
+    });
+    const row = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+      namespace,
+      role: "admin",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      ...over,
+    });
+    const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
+    const mine = [
+      row("team"),
+      row("docs", { kind: "memory" }),
+      row("tracker-acme", { kind: "tracker" }),
+      row("ops", { role: "viewer" }),
+      row("later", { status: "pending" }),
+    ];
+    expect(readNamespaceChoices(person, mine, ["kept"])).toEqual(["docs", "kept", "team"]);
+    expect(readNamespaceChoices(null, mine, ["kept"])).toEqual(["kept"]);
+  });
+
+  it("offers a read namespace by the role the server's gate gives the token there", () => {
+    const row = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+      namespace,
+      role: "admin",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+      ...over,
+    });
+    // a token scoped per namespace acts as its own role, which can be below the grant's
+    const scoped: WhoAmI = {
+      authenticated: true,
+      subject: "ann",
+      org: "dev",
+      ns_roles: { team: "writer", docs: "admin" },
+    };
+    const granted = [row("team", { token_role: "writer" }), row("docs", { token_role: "admin" })];
+    expect(readNamespaceChoices(scoped, granted, [])).toEqual(["docs"]);
+    // each row is offered by its own role, not by another row of the same namespace
+    const person: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] };
+    expect(readNamespaceChoices(person, [row("team", { role: "viewer" }), row("team")], [])).toEqual(["team"]);
+    // an org admin's own token, which the server admits past its claim and grants, administers
+    // every namespace the list shows, a claim-only row too
+    const orgAdmin: WhoAmI = { authenticated: true, subject: "ann", org: "dev", roles: ["org_admin"], reads_org: true };
+    const claimed = [row("team", { role: "jwt" }), row("ops", { role: "viewer" }), row("t", { kind: "qa" })];
+    expect(readNamespaceChoices(orgAdmin, claimed, [])).toEqual(["ops", "team"]);
+    // a flat admin claim over named namespaces is read per row: its claim-only row, not a
+    // namespace where its subject holds a lower grant
+    const flat: WhoAmI = { ...orgAdmin, roles: ["admin"], namespaces: ["team"], reads_org: false };
+    expect(readNamespaceChoices(flat, claimed, [])).toEqual(["team"]);
+    // a delegated token's admin claim is capped at its creator's grants, read per row
+    const delegated: WhoAmI = { ...orgAdmin, delegated: true, reads_org: false };
+    expect(
+      readNamespaceChoices(
+        delegated,
+        [row("team", { token_role: "viewer" }), row("docs", { token_role: "admin" })],
+        [],
+      ),
+    ).toEqual(["docs"]);
+    // a scoped token's roles list_mine could not read are unknown, not none: the server decides
+    const unread = Object.assign(
+      [
+        row("team", { token_role: null }),
+        row("ops", { role: "viewer", token_role: null }),
+        row("t", { kind: "tracker" }),
+      ],
+      { token_roles_read: false },
+    );
+    expect(readNamespaceChoices(scoped, unread, [])).toEqual(["ops", "team"]);
+    expect(readNamespaceChoices(scoped, Object.assign([...unread], { token_roles_read: true }), [])).toEqual([]);
   });
 });

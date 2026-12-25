@@ -135,6 +135,7 @@ that answered, and their matches stay.
 | `live`               | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms`   | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`      | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
+| `include_superseded` | Default false. Also serve the facts a later write replaced, each labelled as replaced ([below](#replaced-facts)). Over MCP it is served but not listed.                                                                                                                                                                  |
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
@@ -228,8 +229,9 @@ and the text summary names them; a held-back memory row leaves the reader block 
    chunk stays as evidence. The comparison uses similarity, not rank, because rank includes recency and reinforcement
    boosts. A fact the search ranks down because its code changed (moved, or left in place with nothing below it to
    pass) never leads, even from the top, where another home fact within 0.03 of it may lead instead; it withholds
-   nothing, transcript chunks included. A session's hint note (`hint:<session>`) holds several claims: it never leads,
-   and it is not dropped as a quoted recall or as Loom's output.
+   nothing, transcript chunks included. Nor does a [replaced fact](#replaced-facts) lead or withhold anything. A
+   session's hint note (`hint:<session>`) holds several claims: it never leads, and it is not dropped as a quoted
+   recall or as Loom's output.
 3. **Tracker verdict first.** When the tracker leg returns a duplicate-check verdict, that verdict leads and Loom's own output quoted back in
    memory is dropped.
 
@@ -379,9 +381,9 @@ it, after the last of them it prints, and names `memory.definitions.disputes` be
 yet. Another definition that is itself a hit is printed once, in its own place, and its text starts with the lead. A
 definition whose other definition is already printed under an earlier hit starts with the lead that names it. In the
 block each line of an item's text is indented under the item, so a line of it starts neither an item nor a paragraph;
-on the plain hit lines of a later page the text is on one line, cut at 200 characters. A token narrowed to one user or
-session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
-has none. The structured result keeps the object on the hit.
+on the plain hit lines of a later page the text is on one line of at most 200 characters, and a text that was cut ends
+with `…`. A token narrowed to one user or session is served no dispute object and so no item, and a definition whose
+dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
 sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a
@@ -1066,6 +1068,22 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
 ```
 
+### Replaced facts
+
+`include_superseded: true` makes the memory section, the scoped repository's decisions included, also serve the facts a
+later write replaced: what was used before, or why it changed. Each has `status: superseded` and, in a search with no
+time field, `superseded_by`, the key that replaced it, and `superseded_at`; its text opens with
+`[superseded <day>; replaced by <key>]`, or with `[superseded]` in a search at another time. A replaced fact counts
+toward `top_k`, but it is never taken as the answer that withholds other hits. In a search with no time field, a
+similarity floor or margin above that keeps the fact that replaced it keeps the replaced one too, after the hits that
+clear it, unless the namespace's `retrieval_defaults` set a `min_similarity` it is under: "what did we use before
+switching to chDB?" names only the new value, so the old one's similarity is low.
+
+A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
+`include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
+([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, a later page
+keeps the replaced facts its first page found, and no MCP listing names it.
+
 ## `loom_search` or `memory.search`
 
 | You need                                      | Call                                                                             |
@@ -1179,13 +1197,14 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
-- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`) is
-  fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
-  ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
-  and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
-  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
-  what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
-  true for a fenced section.
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`), or
+  another claim of a disputed definition whose row stores no class or one Loom does not know, is fenced in
+  `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>` ([copied
+  text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret and the
+  section's text, so the same section is the same bytes in every pack and the stable prefix holds. The section's
+  budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says what the
+  markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is true for a
+  fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
@@ -1238,8 +1257,20 @@ working memory, profile, pins or a guide change.
   entry for it. Under a memory search that keeps reviewed rows only, a definition whose current text no person other
   than its writer attested is listed without its text and the object reads `incomplete`
   ([reviewed rows only](./memory/search-and-ask.md#reviewed-rows-only)). The startup pack with no `query` runs no
-  search and prints no such line; the `memory_stack`, `procedures`, `decisions` and `knowledge` sections print none
-  either.
+  search: its `memories` section, and the `memory_stack` section of every pack, list rows. Each prints the other
+  definitions of a `suspected` or `confirmed` definition as items of their own after that definition's item,
+  `- [<other key> by=<writer>] <lead> <text>`, with the later lines of the text indented under the item; the
+  `memories` section labels the item `memory:<namespace>/<other key>`, as it does with a query, and with no `by=` on
+  the caller's own write. Such an item is no row of the listing: the section's citations name it as
+  `memory:<namespace>/<other key>`, its served rows and `use_guidance` entries stay one for each listed row, and the
+  pack's receipts name the other definition through the definition's guidance, printed or not. The rows are chosen
+  first: these items are printed in the room the rows left of the section's budget, and one that does not fit is left
+  out with the same closing note. The lead and the note are part of a line the section prints anyway; when the rows
+  left less room than they need, the section holds the rest past its budget, and the pack's budget grows by as much
+  ([what a listing prints](./memory/history-and-provenance.md#using-retrieved-guidance)). In every section, a pack cut
+  to its budget keeps no definition without the other definitions printed after it, unless the definition's own line
+  starts with a lead: the cut falls before the definition. The `procedures`, `decisions` and `knowledge` sections
+  print no such line.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,

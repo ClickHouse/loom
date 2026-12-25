@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -101,12 +101,38 @@ def test_undecided_set_batch_retires_nothing() -> None:
 
     def batch(**kw: object) -> list[dict]:
         write = MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v", **kw)
-        return _same_key_batch(write, "n1")
+        return _same_key_batch(write, "n1", expires_at=None)
 
     live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
     assert same_key_victims(batch(**_IDEA), live) == []
     assert [v["memory_id"] for v in same_key_victims(batch(**_RULE), live)] == ["o1"]
     assert [v["memory_id"] for v in same_key_victims(batch(**_IDEA, pinned=True), live)] == ["o1"]
+
+
+@pytest.mark.parametrize("end", ["expires_at", "valid_to"])
+def test_a_row_past_its_end_neither_retires_a_row_nor_is_retired(end: str) -> None:
+    """No search serves it: retired behind it, the live row of the key would leave every read,
+    and it says what held until its end whatever a later row says."""
+    over, later = {end: datetime(2020, 1, 1)}, {end: datetime(2100, 1, 1)}
+    new = {"memory_id": "n1", "memory_key": "k"}
+    old = _live("o1", "k", "s1")
+    assert same_key_victims([new | over], [old]) == []
+    assert same_key_victims([new], [old | over]) == []
+    # The newest new row of a key decides.
+    assert same_key_victims([new, {**new, "memory_id": "n2"} | over], [old]) == []
+    assert [v["memory_id"] for v in same_key_victims([new | later], [old | later])] == ["o1"]
+
+
+def test_a_set_batch_carries_the_ends_of_its_row() -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app.set_commit import _same_key_batch
+
+    expiry, end = datetime(2100, 1, 1), datetime(2020, 1, 1, tzinfo=UTC)
+    write = MemorySetInput(
+        org="o", namespace="n", agent="a", memory_key="k", value="v", valid_to=end
+    )
+    (row,) = _same_key_batch(write, "n1", expires_at=expiry)
+    assert (row["expires_at"], row["valid_to"]) == (expiry, end)
 
 
 async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,8 +161,10 @@ async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.Monk
     live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
     # The revision's own tags decide, not the row's: an idea revised still reads undecided,
     # and one whose revision a user said reads decided.
-    await _revision_supersession("o", existing, '"v"', _IDEA["tags"], None, "newest_wins", [])
-    await _revision_supersession("o", existing, '"v"', _RULE["tags"], None, "newest_wins", [])
+    for tags in (_IDEA["tags"], _RULE["tags"]):
+        await _revision_supersession(
+            "o", existing, '"v"', tags, None, "newest_wins", [], expires_at=None, valid_to=None
+        )
     assert same_key_victims(batches[0], live) == []
     assert [v["memory_id"] for v in same_key_victims(batches[1], live)] == ["o1"]
 
@@ -1287,6 +1315,7 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
         _head("s2"),  # the writer's own
         _head("s3", status="superseded"),
         _head("s4", sensitivity="high"),
+        _head("s5", valid_to=datetime(2020, 1, 1)),
     ]
 
     async def _live(org: str, namespace: str, keys: list[str], *, scope: object) -> list:
@@ -1304,8 +1333,8 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
         org="o", namespace="n", memory_rows=[writer], ch=ch
     )
     assert held == {"user/pref/editor"}
-    # Held only by the writer's own session, a superseded row, a 'high' row and another
-    # user's: no one else holds it.
+    # Held only by the writer's own session, a superseded row, a 'high' row, a row past its
+    # end and another user's: no one else holds it.
     heads[0]["user_id"] = "someone-else"
     held = await key_supersession.keys_held_elsewhere(
         org="o", namespace="n", memory_rows=[writer], ch=ch
@@ -1313,7 +1342,8 @@ async def test_under_postgres_a_same_key_read_sees_another_sessions_unpublished_
     assert held == set()
     heads[0]["user_id"] = "u"
     live = await key_supersession._live_same_key_rows("o", "n", ["user/pref/editor"], ch=ch)
-    assert [r["session_id"] for r in live] == ["s1", "s2", "s4"]
+    assert [r["session_id"] for r in live] == ["s1", "s2", "s4", "s5"]
+    assert [r["valid_to"] for r in live] == [None, None, None, datetime(2020, 1, 1)]
     assert live[0]["memory_id"] == str(uuid.uuid5(uuid.NAMESPACE_OID, "s1"))
     assert live[0]["value"] == "vim"
 
@@ -1392,14 +1422,24 @@ async def test_an_idea_another_session_holds_owes_no_same_key_judgement(
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize(("row", "held"), [(_IDEA, set()), (_RULE, {"user/pref/editor"})])
-async def test_the_same_key_read_leaves_out_an_idea(row: dict, held: set[str]) -> None:
+@pytest.mark.parametrize(
+    ("row", "valid_to", "held"),
+    [
+        (_IDEA, "NULL", set()),
+        (_RULE, "NULL", {"user/pref/editor"}),
+        (_RULE, "'2020-01-01 00:00:00'", set()),
+    ],
+    ids=["idea", "rule", "ended"],
+)
+async def test_the_same_key_read_leaves_out_an_idea_and_a_row_past_its_end(
+    row: dict, valid_to: str, held: set[str]
+) -> None:
     from server.memory.app import key_supersession
 
     insert = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_type, value, tags) VALUES ('o', 'n', 'a', 'u', 's1', 'user/pref/editor',"
-        f" '{row['memory_type']}', 'vim', {row['tags']})"
+        f" memory_type, value, tags, valid_to) VALUES ('o', 'n', 'a', 'u', 's1',"
+        f" 'user/pref/editor', '{row['memory_type']}', 'vim', {row['tags']}, {valid_to})"
     )
 
     async def _clickhouse(sql: str, params: dict) -> list:

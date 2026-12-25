@@ -209,7 +209,9 @@ class DefinitionClaim(BaseModel):
     applies_to_invalid: bool = False
     # Who wrote the current version: `human:<subject>` or `process:<subject>`.
     actor: str = ""
-    # How the current version's content entered memory, as the row stores it.
+    # How the current version's content entered memory: the row's class, or `imported`
+    # for a row that stores none or one Loom does not know, so that a reader fences
+    # its text as copied (`provenance.fenced_class`).
     source_class: str = ""
     # The resource the current version was lifted from; '' when none.
     source_resource_id: str = ""
@@ -550,7 +552,9 @@ class MemoryProvenanceOutput(AudienceEcho):
     # Stored at write time: who wrote the live version and
     # asserted | extracted | observed | derived | imported | external.
     actor: str = ""
-    # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
+    # The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a
+    # row that stores none or one this build does not know (`provenance.fenced_class`), so
+    # over MCP its trace and the words for it are fenced as copied; see `actor` above.
     source_class: str = ""
     # The origin in words: Loom's for a trace convention it knows, else the trace as
     # its writer wrote it (`_source_label`).

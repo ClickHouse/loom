@@ -14,10 +14,13 @@ from typing import Any
 from server.core import label_scope, tenant_slots
 from server.core.tag_sql import TagFilter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
+from server.memory.domain import provenance
 from server.memory.domain.pack_rule import PackRule
+from server.memory.domain.probation import read_row_is_probationary
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
-from server.memory.domain.search_types import SearchHit
+from server.memory.domain.search_types import SearchHit, row_identity, row_label, row_namespace
 from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
+from server.memory.store.sql import probationary_sql
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -95,6 +98,7 @@ async def fetch_derived_aggregate(
     session_id: str | None = None,
     session_ids: list[str] | None = None,
     rule: PackRule | None = None,
+    probation: bool = False,
 ) -> dict[str, Any] | None:
     """Compute cross-session numeric/temporal aggregates over loom.derived_facts.
 
@@ -102,8 +106,13 @@ async def fetch_derived_aggregate(
     rows, so the answer is an exact scalar rather than something the reader
     guesses from a recalled passage. Returns::
 
-        {count, sum, avg, first_at, last_at, span_days,
+        {source_class, count, sum, avg, first_at, last_at, span_days,
          items: [{object, numeric_value, unit, occurred_at}, ...]}
+
+    `source_class` is the copied class of the counted operands' memories
+    (`provenance.copied_of`), which the items' objects and units are served under.
+    With `probation` (a read for memory.ask, which holds an external row nobody attested
+    out of its pool) the operands of such a memory are not counted.
 
     `predicate` matches `verbs` (the caller's synonym set, which includes the
     canonical verb), else its canonical verb alone; the canonical verb's
@@ -196,7 +205,9 @@ async def fetch_derived_aggregate(
         where.append("occurred_at IS NOT NULL AND occurred_at <= {until:DateTime}")
         params["until"] = until
     matched_sql = " AND ".join(where)
-    live_sql = await _live_operands(org, namespace, params, matched_sql, rule)
+    live_sql, classes_sql = await _live_operands(
+        org, namespace, params, matched_sql, rule, probation=probation
+    )
     where_sql = f"{matched_sql} AND {live_sql}"
     # Skip indexes off: this is a primary-key read, and the n-gram index on
     # loom.memory's `memory_key` would test every matched key against each of its
@@ -208,7 +219,8 @@ async def fetch_derived_aggregate(
         "sum(numeric_value) AS s, "
         "avg(numeric_value) AS a, "
         "min(occurred_at) AS first_at, "
-        "max(occurred_at) AS last_at "
+        "max(occurred_at) AS last_at, "
+        f"{classes_sql} AS source_classes "
         "FROM loom.derived_facts WHERE " + where_sql + settings_sql
     )
     items_sql = (
@@ -237,6 +249,7 @@ async def fetch_derived_aggregate(
         except (TypeError, AttributeError):
             span_days = None
     return {
+        "source_class": provenance.copied_of(*(agg.get("source_classes") or ())),
         "count": int(agg.get("cnt") or 0),
         "sum": (None if agg.get("s") is None else float(agg["s"])),
         "avg": (None if agg.get("a") is None else float(agg["a"])),
@@ -270,21 +283,29 @@ async def _live_operands(
     params: dict[str, Any],
     matched: str,
     rule: PackRule | None,
-) -> str:
+    *,
+    probation: bool = False,
+) -> tuple[str, str]:
     """The liveness test of the operands `matched` selects: the memory at the operand's
     key, judged at its newest version (FINAL) under the namespace condition the request
-    reads (`label_scope.where`), and with a pack's `rule` one the pack would serve. It
+    reads (`label_scope.where`), with a pack's `rule` one the pack would serve, and with
+    `probation` not one that is `external` and unattested; and the classes of those
+    memories, a scalar the aggregate selects, which its items' text is served under. Each
     reads loom.memory at the matched operands' keys alone, which is a range of its sort
     key, never the namespace."""
     names = await label_scope.where(params, org=org, targets=[namespace])
     served = f" AND {rule.sql(params)}" if rule is not None else ""
-    return (
-        "(agent, user_id, session_id, memory_key) IN ("
-        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
-        f"WHERE org = {{org:String}} AND {names} "
+    held = f" AND NOT {probationary_sql()}" if probation else ""
+    live = (
+        f"FROM loom.memory FINAL WHERE org = {{org:String}} AND {names} "
         "AND (agent, user_id, session_id, memory_key) IN ("
         f"SELECT agent, user_id, session_id, memory_key FROM loom.derived_facts WHERE {matched}) "
-        f"AND {GRAPH_HOLDER_SQL}{served})"
+        f"AND {GRAPH_HOLDER_SQL}{served}{held}"
+    )
+    return (
+        "(agent, user_id, session_id, memory_key) IN ("
+        f"SELECT agent, user_id, session_id, memory_key {live})",
+        f"(SELECT groupUniqArray(source_class) {live})",
     )
 
 
@@ -327,7 +348,7 @@ async def _resolve_operand_event_date(
         SELECT toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                substring(content_excerpt, 1, 200) AS excerpt,
-               memory_key,
+               namespace, memory_key, version, label_set_id, reach_removed,
                temporal_anchor IS NOT NULL AS anchored
         FROM loom.memory_embeddings FINAL
         WHERE org = {{org:String}}
@@ -379,6 +400,10 @@ async def _resolve_operand_event_date(
     event_date = row.get("event_date")
     if event_date is None or sim < min_similarity:
         return None
+    from server.memory.app.read_receipts import note_selected
+
+    # The interval quotes this row: its namespace and label go to the run's record.
+    note_selected(namespace, [row])
     return {
         "event_date": event_date,
         "similarity": sim,
@@ -407,7 +432,9 @@ async def fetch_current_state_observation(
     latest-dated row per ``memory_key`` via a window function — read-time and
     non-mutating, so it can't over-delete. Returns at most one
     ``source="observation"`` hit rendered ``current {attr} = {value} (as of
-    {date})``.
+    {date})``, which repeats the row's text and so names the copied class of the row's
+    (`provenance.copied_of`) and whether the row is `external` with no attestation live
+    (`verified`), which probation reads.
 
     Fail-open ``[]`` on any error or when no dated, entity-matching row exists.
     The caller gates this on ``parsed_intent.stated_value_update``; an empty
@@ -447,9 +474,11 @@ async def fetch_current_state_observation(
         where.append(tag_where(tag_filter, params))
     where_sql = " AND ".join(where)
     sql = f"""
-        SELECT memory_key, content_excerpt, event_date, distance FROM (
-          SELECT memory_key,
-                 content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, version, label_set_id,
+               reach_removed, content_excerpt, source_class, verified, event_date,
+               distance FROM (
+          SELECT namespace, agent, user_id, session_id, memory_key, version, label_set_id,
+                 reach_removed, content_excerpt, source_class, verified,
                  toDate(coalesce(temporal_anchor, valid_at)) AS event_date,
                  cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
                  row_number() OVER (
@@ -482,10 +511,17 @@ async def fetch_current_state_observation(
     value = str(row.get("content_excerpt") or "").strip()
     if not value:
         return []
+    from server.memory.app.read_receipts import note_selected
+
+    # The hit quotes this row under no key of its own: the row's namespace and label go to
+    # the run's record here, a derived shadow's included, and the hit keeps the row's
+    # identity, namespace and label columns, which a parked page tests its reader against.
+    note_selected(namespace, [row])
     attr = str(row.get("memory_key") or "").strip() or "value"
     sim = 1.0 - float(row.get("distance") or 1.0)
     as_of = f" (as of {event_date})" if event_date else ""
     excerpt = f"current {attr} = {value}{as_of}"
+    stored = str(row.get("source_class") or "")
     return [
         SearchHit(
             memory_key=f"observation:{attr}",
@@ -496,7 +532,12 @@ async def fetch_current_state_observation(
             temporal_anchor="",
             valid_at=event_date,
             source="observation",
+            source_class=provenance.copied_of(stored),
+            repeats_unattested_external=read_row_is_probationary(row),
             score_components={"observation_cosine": sim, "rank_score": sim},
+            identity=row_identity(row),
+            row_namespace=row_namespace(row),
+            label=row_label(row),
         )
     ]
 

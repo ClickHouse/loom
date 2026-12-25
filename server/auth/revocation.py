@@ -52,7 +52,13 @@ from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from server.core import governance_journal, mode_steps, org_names, pg, readiness
-from server.core.principals import ID_PATTERN, SERVICE_ACCOUNT, USER, org_of_end_user_revocation
+from server.core.principals import (
+    ID_PATTERN,
+    SERVICE_ACCOUNT,
+    USER,
+    bot_of,
+    org_of_end_user_revocation,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1145,16 +1151,9 @@ def _key_org(key: str) -> str | None:
     return org_of_end_user_revocation(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
 
 
-def _bot_of(folded: str) -> str:
-    """The bot of a lower-case `sa:` subject, as the acted-for gate reads it, else ''."""
-    if not folded.startswith(SERVICE_ACCOUNT):
-        return ""
-    return folded.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
-
-
 def _key_bot(key: str) -> str:
     """`_NAMED_BOT` of a stored key."""
-    return _bot_of(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX).lower())
+    return bot_of(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX).lower())
 
 
 def _revoker_bot(revoked_by: str) -> str:
@@ -1162,8 +1161,8 @@ def _revoker_bot(revoked_by: str) -> str:
     folded = revoked_by.lower()
     for prefix in _REVOKER_PREFIXES:
         if folded.startswith(prefix):
-            return _bot_of(folded.removeprefix(prefix))
-    return _bot_of(folded)
+            return bot_of(folded.removeprefix(prefix))
+    return bot_of(folded)
 
 
 def _active_where(subject: str | None, since: datetime | None) -> tuple[str, dict[str, Any]]:
@@ -1262,8 +1261,8 @@ async def list_active(
     limit: int | None = None,
     orgs: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The unexpired revocations, newest first; under ClickHouse-only the same rows the
-    refresh worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is already
+    """The unexpired revocations, newest first; under ClickHouse-only the same rows each
+    process's refresh reads every `jwt_revocation_cache_ttl_seconds`, so this read is already
     paid for at that cadence. It grows with the revoked tokens not yet expired and with
     every subject an operator or SCIM cut off, whose row never expires. An operator cutoff's
     row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`

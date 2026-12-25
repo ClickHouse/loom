@@ -220,6 +220,11 @@ module ClickHouse
       CODE = "BATCH_NOT_STARTED"
     end
 
+    # `BATCH_SPLIT`: Server code
+    class BatchSplit < Error
+      CODE = "BATCH_SPLIT"
+    end
+
     # `BLACKLISTED`: Server code
     class Blacklisted < Error
       CODE = "BLACKLISTED"
@@ -405,6 +410,11 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
+    # `DATABASE_SPELLING_LOST`: Server code
+    class DatabaseSpellingLost < Error
+      CODE = "DATABASE_SPELLING_LOST"
+    end
+
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
@@ -530,6 +540,11 @@ module ClickHouse
       CODE = "EXTRACTION_QUEUE_UNAVAILABLE"
     end
 
+    # `EXTRACTOR_UNAVAILABLE`: Server code
+    class ExtractorUnavailable < Error
+      CODE = "EXTRACTOR_UNAVAILABLE"
+    end
+
     # `FORBIDDEN`: Server code
     class Forbidden < Error
       CODE = "FORBIDDEN"
@@ -603,6 +618,11 @@ module ClickHouse
     # `IDENTITY_INDEX_OFF`: Server code
     class IdentityIndexOff < Error
       CODE = "IDENTITY_INDEX_OFF"
+    end
+
+    # `IDS_FOLLOW_ADDRESSES`: Server code
+    class IdsFollowAddresses < Error
+      CODE = "IDS_FOLLOW_ADDRESSES"
     end
 
     # `IMPORT_IN_PROGRESS`: HTTP 409. 409 — the document source already has an archive import job previewing, queued, running, cancelling, waiting to undo or undoing (`job_id`, `state`).
@@ -695,7 +715,7 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
-    # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`): one written from reads of…
+    # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`): one written…
     class LabelledCopyRefused < Error
       CODE = "LABELLED_COPY_REFUSED"
     end
@@ -898,6 +918,11 @@ module ClickHouse
     # `NO_CELL`: Server code
     class NoCell < Error
       CODE = "NO_CELL"
+    end
+
+    # `NO_EXTERNAL`: Server code
+    class NoExternal < Error
+      CODE = "NO_EXTERNAL"
     end
 
     # `NO_FIELDS_PROVIDED`: Server code
@@ -1680,6 +1705,7 @@ module ClickHouse
       "BAD_TIME" => BadTime,
       "BATCH_CONFLICT" => BatchConflict,
       "BATCH_NOT_STARTED" => BatchNotStarted,
+      "BATCH_SPLIT" => BatchSplit,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
@@ -1717,6 +1743,7 @@ module ClickHouse
       "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
       "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
+      "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
@@ -1742,6 +1769,7 @@ module ClickHouse
       "EXPIRED" => Expired,
       "EXTRACTION_FAILED" => ExtractionFailed,
       "EXTRACTION_QUEUE_UNAVAILABLE" => ExtractionQueueUnavailable,
+      "EXTRACTOR_UNAVAILABLE" => ExtractorUnavailable,
       "FORBIDDEN" => Forbidden,
       "GATEWAY_REQUIRED" => GatewayRequired,
       "GLOSSARY_NEEDS_LEXICAL" => GlossaryNeedsLexical,
@@ -1757,6 +1785,7 @@ module ClickHouse
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
+      "IDS_FOLLOW_ADDRESSES" => IdsFollowAddresses,
       "IMPORT_IN_PROGRESS" => ImportInProgress,
       "INBOX_OWNED_ELSEWHERE" => InboxOwnedElsewhere,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
@@ -1816,6 +1845,7 @@ module ClickHouse
       "NOT_IN_LEDGER" => NotInLedger,
       "NOT_PROTECTED" => NotProtected,
       "NO_CELL" => NoCell,
+      "NO_EXTERNAL" => NoExternal,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,
       "NO_ROOT_SECRET" => NoRootSecret,

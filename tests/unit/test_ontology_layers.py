@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain import ontology_layers as layers
+from server.identity.domain import ontology_notes, relations
 from server.identity.domain.ontology_layers import Moved, Refused, Term
 from server.identity.domain.relations import RelationDef
 from server.memory.app.extract import prompts
@@ -356,6 +357,96 @@ def test_warnings_name_each_term_that_shares_a_stored_verb_or_a_type_spelling() 
     assert ("relation_verb", "blocks") not in warned
 
 
+def test_parent_types_reach_the_type_tree_and_the_links_endpoint_check() -> None:
+    snap = layers.derive(
+        layers.build_base(),
+        [
+            _row("service", "accepted", kind="entity_type"),
+            _row("microservice", "accepted", kind="entity_type", parent_type="service"),
+            _row("draft", "pending", kind="entity_type", parent_type="service"),
+        ],
+    )
+    assert snap.types.expand("service") == {"service", "microservice"}
+    assert dict(snap.relations.subtypes) == {"service": {"microservice"}}
+    flat = layers.derive(layers.build_base(), [_row("service", "accepted", kind="entity_type")])
+    assert not flat.relations.subtypes
+
+
+def test_an_endpoint_token_names_a_parent_type_of_any_spelling_on_both_paths() -> None:
+    # A type name need not be an identifier, and an endpoint token is one: the link check
+    # and a write's endpoint note both read `entity:sales_order` as Sales Order, and the
+    # link check takes a subtype's end under any spelling that folds as its name.
+    snap = layers.derive(
+        layers.build_base(),
+        [
+            _row("Sales Order", "accepted", kind="entity_type"),
+            _row("Rush Order", "accepted", kind="entity_type", parent_type="Sales Order"),
+            _row("Refund", "accepted", kind="entity_type", aliases=["Chargeback"]),
+            _row(
+                "fulfils",
+                "accepted",
+                from_types=["entity:sales_order", "entity:refund"],
+                to_types=["entity:warehouse"],
+            ),
+        ],
+    )
+    for end in ("entity:rush_order", "entity:rush_orders", "entity:sales_order"):
+        stated = relations.normalise(snap.relations, "fulfils", end, "entity:warehouse", "a", "b")
+        assert isinstance(stated, relations.Normalised), end
+    # The listed type itself passes only as listed, with a subtype (Sales Order) or without
+    # one (Refund), and another type not at all.
+    for end in ("entity:sales_orders", "entity:chargeback"):
+        assert relations.normalise(
+            snap.relations, "fulfils", end, "entity:warehouse", "a", "b"
+        ) == relations.Refusal("endpoint_type", "from", end)
+    typed = {"rush 1": "Rush Order", "acme": "Refund", "main": "warehouse"}
+    notes = ontology_notes.for_write(
+        snap,
+        relations=[("rush 1", "fulfils", "main"), ("acme", "fulfils", "main")],
+        given=typed,
+        entities=[],
+    ).notes
+    assert [n.reason for n in notes if n.reason == "endpoint_type"] == []
+
+
+def test_a_cut_chain_of_parent_types_warns_its_type() -> None:
+    rows = [
+        _row("svc", "pending", kind="entity_type"),
+        _row("microservice", "accepted", kind="entity_type", parent_type="svc"),
+        _row("a", "accepted", kind="entity_type", parent_type="b"),
+        _row("b", "accepted", kind="entity_type", parent_type="a"),
+        *(
+            _row(f"l{i}", "accepted", kind="entity_type", parent_type=f"l{i - 1}" if i else "")
+            for i in range(5)
+        ),
+    ]
+    warned = layers.term_warnings(layers.derive(layers.build_base(), rows))
+    assert warned[("entity_type", "microservice")] == [
+        (
+            "parent_type_chain_broken",
+            "microservice's parent type svc is not an accepted entity type, so microservice "
+            "reads as a top-level type, and relations whose endpoint types name svc leave it "
+            "out. Accept or restore svc, or choose another parent type.",
+        )
+    ]
+    assert warned[("entity_type", "a")] == [
+        (
+            "parent_type_chain_broken",
+            "a's parent types lead back to a through b, so a reads as a top-level type. "
+            "Choose another parent type for one of the types on that loop.",
+        )
+    ]
+    assert warned[("entity_type", "l4")] == [
+        (
+            "parent_type_chain_broken",
+            "l0 > l1 > l2 > l3 > l4 puts more than 3 parent types above l4, so relations "
+            "whose endpoint types name a type above l1 leave it out. Choose another parent "
+            "type.",
+        )
+    ]
+    assert ("entity_type", "l3") not in warned and ("entity_type", "svc") not in warned
+
+
 def test_more_accepted_types_than_extraction_offers_warn_the_section() -> None:
     rows = [_row(f"type{i:02}", "accepted", kind="entity_type") for i in range(21)]
     snap = layers.derive(layers.build_base(), rows)
@@ -369,3 +460,24 @@ def test_the_offer_the_warning_and_the_list_name_is_the_extraction_prompts() -> 
     `types_over_offer` and the list's `offered_per_input` name, which the identity domain
     cannot import from the memory plane."""
     assert layers.OFFERED_TYPES == prompts.OFFERED_ONTOLOGY_NAMES
+
+
+def test_the_inherited_fields_are_a_seed_relations_shared_fields_with_defaults_left_out() -> None:
+    seed = layers.SEED_BY_NAME["decided_in"]
+    assert layers.inherited_fields("relation_verb", "decided_in") == {
+        "description": seed.description,
+        "inverse": "decided_from",
+        "direction": "item->item:decision",
+        "authority_class": "strong",
+        "from_types": ["item"],
+        "to_types": ["item:decision"],
+    }
+    assert layers.inherited_fields("relation_verb", "references") == {
+        "aliases": ["related_to"],
+        "description": layers.SEED_BY_NAME["references"].description,
+        "inverse": "referenced_by",
+        "from_types": ["item"],
+    }
+    # A namespace inherits no entity type and no relation outside the seed.
+    assert layers.inherited_fields("entity_type", "caused_by") is None
+    assert layers.inherited_fields("relation_verb", "depends_on") is None

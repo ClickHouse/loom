@@ -134,6 +134,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
+    # A removal names the description read by its SHA-256, 64 lower-case hex characters.
+    "namespace.remove_category": {"if_match_sha256": "a" * 64},
     # The reviewed files' `content_sha256`, 64 lower-case hex characters, as `skill.get`
     # answers it.
     "skill.review": {"approved_sha256": "a" * 64},
@@ -221,6 +223,19 @@ _BODIES: dict[str, dict[str, Any]] = {
     },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A batch's one entry, as an upload's.
+    "knowledge.source.worker.put_batch": {
+        "entries": [
+            {
+                "document_id": "probe",
+                "revision": "r1",
+                "title": "probe",
+                "payload": "probe",
+                "text_sha256": "a" * 64,
+                "mime_type": "text/plain",
+            }
+        ]
+    },
     # A document draft's id is a UUID.
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.

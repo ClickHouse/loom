@@ -587,8 +587,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "it outside the chat."
     ),
     "erasure.export": (
-        "Export the rows about a user, a namespace or a list of namespaces, each section "
-        "capped at `section_limit`."
+        "Export the rows about a user, a namespace, a list of namespaces or a person from a "
+        "preview, at most `section_limit` rows a section a page; a section's `next` reads "
+        "its next page. MCP refuses the `speaker` scope: a person exports it on the "
+        "dashboard's Erasures tab or with `loom erasure speaker export`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
@@ -734,6 +736,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Send `if_match_sha256`: 'absent' to create only, or the SHA-256 of "
         "the description read to replace only that; without it a "
         "registered name is replaced."
+    ),
+    "namespace.remove_category": (
+        "Remove a registered category that no memory is filed under. **Call "
+        "this only after a person asked for the category to be removed.** "
+        "Send the name and, as `if_match_sha256`, the SHA-256 of the "
+        "description read. It removes no memory and no link, and is refused "
+        "(409) while a memory is filed under the category or when its "
+        "description changed since it was read. Registering the name again "
+        "brings the category back."
     ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "
@@ -1103,8 +1114,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'examples with memory.set and tags ["example", "label:<value>"].'
     ),
     "facts.traverse": (
-        "Walk the entity co-occurrence graph N hops out from a seed "
-        "entity. Returns connected entities ranked by cumulative "
+        "Walk the fact graph N hops out from a seed entity; relations take "
+        "a name, an alias or an inverse, and node_types include subtypes. "
+        "Returns connected entities ranked by cumulative "
         "co-occurrence weight, frontier by frontier (hop=0 is the "
         "seed, hop=1 is direct neighbors, hop=2 is neighbors-of-"
         "neighbors, etc.). Each node keeps only its top_k_per_hop "
@@ -1116,7 +1128,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: `seed_entity` is required. `max_hops` (default 2, max 4) "
         "controls walk depth. `top_k_per_hop` (default 20) caps the "
         "frontier per step so a hub entity doesn't blow up the walk. "
-        "`as_of` walks only edges valid at that instant. A hub — an entity "
+        "`as_of` walks only edges valid at that instant. `node_types` (at "
+        "most 8 type names or aliases) keeps only nodes of those types and "
+        "their subtypes, each node with its `entity_type`; the seed is "
+        "always kept. A hub — an entity "
         "the walk reports (`hub: true`, listed in `hubs`) but does not walk "
         "on from — is one the reaching edge barely explains: `hub_share` "
         "(default from the server) holds a node when via_co_occur / degree "
@@ -2045,10 +2060,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read indexed lines. Ranges take path:start-end or path + [[start,end]]. "
-        "`prefix` reads a directory as one bundle within `token_budget`: whole files when "
-        "they fit, else every file's outline plus the most-called bodies; `count_only` "
-        "sizes it first."
+        "Read path:start-end or path + [[start,end]]. Pin ranges with `expected_commit`. "
+        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
+        "`count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2868,6 +2882,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
         "counts."
     ),
+    "namespace.export_ontology": (
+        "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
+        "you cannot read are counted, never named."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."
@@ -2876,8 +2894,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "The agents active in a window: last seen, operations and cost per agent."
     ),
     "facts.list": (
-        "Subject-relation-object triples from the entity graph, filtered by "
-        "subject / object / relation / entity; optional source keys."
+        "Facts from the entity graph; relation takes a registered name, alias or "
+        "inverse, and a type filter includes subtypes. Filter by subject, object, "
+        "relation, entity, subject_type or object_type; optional source keys."
     ),
     "profile.activity": "Which AI clients read the profile, and when.",
     "observe.record": (
@@ -2916,8 +2935,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the namespace's default for it, outrank them."
     ),
     "facts.related": (
-        "The entities that share a relation with `entity` in the namespace's fact graph, "
-        "ranked by how often the two occur together."
+        "The entities that share a relation with entity, ranked by co-occurrence; "
+        "neighbor_type takes a type name or alias and includes subtypes."
     ),
     "memory.import_curated": (
         "Save each section of a curated markdown document as a memory, with a verdict per "

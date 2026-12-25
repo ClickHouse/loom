@@ -226,18 +226,20 @@ async def test_a_stored_write_is_counted_by_what_its_label_rests_on(
     assert counted == ["working_memory.set"]
 
 
+class _TombstoneLost(_CH):
+    """Fails each insert that holds a tombstone: the other name's retirement."""
+
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if any(r["tombstoned_at"] is not None for r in rows):
+            raise ConnectionError("connection reset")
+        await super().insert(table, rows)
+
+
 async def test_a_write_whose_tombstone_is_lost_leaves_its_row_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the other name's tombstone can land without the row: the block would
     read as missing, and an append resent after that read would store its addition alone."""
-
-    class _TombstoneLost(_CH):
-        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
-            if any(r["tombstoned_at"] is not None for r in rows):
-                raise ConnectionError("connection reset")
-            await super().insert(table, rows)
-
     ch = _TombstoneLost([_row("c", 10, "plain")])
     _env(monkeypatch, ch, admitted=True)
 
@@ -251,6 +253,22 @@ async def test_a_write_whose_tombstone_is_lost_leaves_its_row_served(
     ch.rows = [*ch.rows, row]  # what a read finds: the row landed, the tombstone did not
     got = await wm.handle_working_memory_get(WorkingMemoryGetInput(**IDENTITY))
     assert got.found and got.content == "plain\nmore"
+
+
+async def test_a_write_is_accepted_once_its_row_lands_though_its_tombstone_is_lost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """loom.write_trace's acceptance: stamped when the block's own row returns, so a write
+    whose retirement of the other name then fails is accepted."""
+    ch = _TombstoneLost([_row("c", 10, "plain")])
+    _env(monkeypatch, ch, admitted=True)
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        with pytest.raises(BackendUnavailableError):
+            await wm.handle_working_memory_append(
+                WorkingMemoryAppendInput(**IDENTITY, addition="more"), label=_label(*R1)
+            )
+    assert len(ch.inserted) == 1 and bag.accepted_at is not None
 
 
 async def test_a_set_over_its_own_limit_is_refused_before_its_label_is_stored(

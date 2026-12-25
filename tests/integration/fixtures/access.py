@@ -7,9 +7,8 @@ word in its text and title, beside a control org whose mirror holds nothing.
 `assert_invisible` then reads the namespace as each other principal through every read
 that could show the copy, and checks that no answer names the word, the title, either
 address of the copy or its mirror mark outside an echo of what the call sent, and that
-every count equals the same call against an identical org that holds no copy, but the
-assistant's model input, which may differ from that call's by `_MODEL_INPUT_NOISE` bytes,
-under half the probe word's length."""
+every count, the assistant's model input among them, equals the same call against an
+identical org that holds no copy."""
 
 from __future__ import annotations
 
@@ -153,9 +152,8 @@ class Probe:
 
     def bearer(self, principal: Principal, org: str | None = None) -> str:
         """A signed-in session of `principal` in `org` (the probe's by default), or in
-        the probe's other org when `principal.foreign`. Its verified email is seeded where
-        the reader's directory finds it, and its role as a grant, which the assistant
-        reads before it answers for the person."""
+        the probe's other org when `principal.foreign` (`session`); a bot's own token
+        when `principal.bot`."""
         org = self.foreign if principal.foreign else org or self.org
         if principal.bot:
             return self.mint(
@@ -165,34 +163,13 @@ class Probe:
                 subject=f"sa:{principal.name}",
                 ttl_seconds=1800,
             )
-        if (org, principal.name) not in self._seeded:
-            seed_namespaces(
-                self.ch_client,
-                [
-                    {
-                        "org": org,
-                        "namespace": f"person-{principal.name}",
-                        "owner_email": principal.name,
-                        "contact_email": principal.email,
-                        "password_hash": "",
-                    }
-                ],
-            )
-            self.ch_client.insert(
-                "loom.namespace_grants",
-                [[org, self.namespace, principal.name, principal.roles[0], WORKER, 1]],
-                column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-            )
-            self._seeded.add((org, principal.name))
-        return self.mint(
+        return session(
+            self.mint,
+            self.ch_client,
+            principal,
             org=org,
-            namespaces=["*"] if principal.foreign else [self.namespace],
-            roles=list(principal.roles),
-            subject=principal.name,
-            is_service_account=False,
-            session_id=uuid.uuid4().hex,
-            # The assistant refuses a token that ends before an answer may.
-            ttl_seconds=1800,
+            namespace=self.namespace,
+            seeded=self._seeded,
         )
 
     def read(self, principal: Principal, op: str, body: dict[str, Any], *, org: str = "") -> Any:
@@ -207,6 +184,52 @@ class Probe:
             },
             timeout=60,
         )
+
+
+def session(
+    mint: Callable[..., str],
+    ch_client: Any,
+    principal: Principal,
+    *,
+    org: str,
+    namespace: str,
+    seeded: set[tuple[str, str]] | None = None,
+) -> str:
+    """A signed-in session of `principal` in `org`, holding its roles on `namespace`, or
+    on every namespace when `principal.foreign`. Its verified email is seeded where the
+    reader's directory finds it, and its role as a grant, which the assistant reads
+    before it answers for the person: once for each org and name `seeded` does not hold,
+    which it then holds."""
+    if seeded is None or (org, principal.name) not in seeded:
+        seed_namespaces(
+            ch_client,
+            [
+                {
+                    "org": org,
+                    "namespace": f"person-{principal.name}",
+                    "owner_email": principal.name,
+                    "contact_email": principal.email,
+                    "password_hash": "",
+                }
+            ],
+        )
+        ch_client.insert(
+            "loom.namespace_grants",
+            [[org, namespace, principal.name, principal.roles[0], WORKER, 1]],
+            column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+        )
+        if seeded is not None:
+            seeded.add((org, principal.name))
+    return mint(
+        org=org,
+        namespaces=["*"] if principal.foreign else [namespace],
+        roles=list(principal.roles),
+        subject=principal.name,
+        is_service_account=False,
+        session_id=uuid.uuid4().hex,
+        # The assistant refuses a token that ends before an answer may.
+        ttl_seconds=1800,
+    )
 
 
 def leak_probe(
@@ -337,11 +360,6 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
-_MODEL_INPUT = ".completion.usage.input"
-# The bytes two asks' model inputs may differ by: the offline provider counts the bytes of
-# its prompt, whose planned reads carry their timing values (`ms`, `*_ms`), which can gain
-# digits between two asks.
-_MODEL_INPUT_NOISE = 6
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
@@ -369,15 +387,13 @@ def assert_invisible(
     """Fails when a read of any of `principals` names the probe's word, title, either of
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
-    read of the control org (the model input may differ by `_MODEL_INPUT_NOISE` bytes).
-    The source id alone is no leak: the source list shows every reader its address
-    prefix. Without `by_address` the reads of the copy's own address are left out: a copy
-    shared org-wide or by link is served there to every reader its list admits, and
-    hidden only from search and listing."""
+    read of the control org, the assistant's model input among them: the offline provider
+    counts the bytes of its prompt, which hold no read's time. The source id alone is no
+    leak: the source list shows every reader its address prefix. Without `by_address` the
+    reads of the copy's own address are left out: a copy shared org-wide or by link is
+    served there to every reader its list admits, and hidden only from search and listing."""
     from server.knowledge.domain.sources import mirror_uri_suffix
 
-    # A leak of the word alone, under the noise either way, still exceeds the noise.
-    assert len(probe.word) > 2 * _MODEL_INPUT_NOISE, probe.word
     mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])
     hidden = (probe.word, probe.title, probe.address, probe.copy_uri, mark)
     for principal in principals:
@@ -392,10 +408,7 @@ def assert_invisible(
             if seen.status_code != 200:
                 continue
             ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
-            model_input = ours.pop(_MODEL_INPUT, 0), theirs.pop(_MODEL_INPUT, 0)
             assert ours == theirs, (principal.name, op, _differ(ours, theirs))
-            gap = abs(model_input[0] - model_input[1])
-            assert gap <= _MODEL_INPUT_NOISE, (principal.name, op, model_input)
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
@@ -432,4 +445,5 @@ __all__ = [
     "fake_worker",
     "leak_probe",
     "probe_reads",
+    "session",
 ]

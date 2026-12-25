@@ -212,7 +212,7 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     The text of an item copied from outside Loom or read live is fenced with a nonce drawn
     for the call (`prompt_fence.fence_untrusted`), and the sentence that says what the
     fence means comes before the JSON, as it does when the answer holds a line its op
-    fenced already (`prompt_fence.DATA_FENCE_MARK`); `structuredContent` is fenced only
+    fenced already (`prompt_fence.has_fence`); `structuredContent` is fenced only
     for a client whose model reads it (`fence_structured`). Non-ASCII text is written as
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
@@ -224,7 +224,7 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     looked = leaned.get("searched") if isinstance(leaned, dict) else None
     # The list an assistant's answer has under the same name is no sentence.
     lines = [looked] if isinstance(looked, str) else []
-    if count or prompt_fence.DATA_FENCE_MARK.search(text):
+    if count or prompt_fence.has_fence(text):
         lines.append(prompt_fence.UNTRUSTED_NOTE)
     if summary:
         lines.append(summary)
@@ -601,6 +601,12 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
+# The values of those a hit keeps: the class `fence_structured` fences a copied hit by, and
+# the status of a replaced fact, which stands when its successor could not be read.
+SEARCH_HIT_SAID: Mapping[str, frozenset[str]] = {
+    "source_class": UNTRUSTED_CLASSES,
+    "status": frozenset({"superseded"}),
+}
 # What a memory hit of a search at another time keeps beside the rest: the version
 # served, when it was recorded, what happened to the key since, how its similarity was
 # measured and why a hit has no text. An absent value is kept: it is part of the answer.
@@ -961,8 +967,8 @@ def lean_search_result(
     reads_by_address: bool = True,
 ) -> Any:
     """`lean_result` for `loom_search`: the structured memory hits drop
-    `similarity` (rank_score carries the order), `status` (always active on a
-    served row), `source_class` (kept on a hit copied from outside Loom, whose text
+    `similarity` (rank_score carries the order), `status` (kept on a
+    replaced fact), `source_class` (kept on a hit copied from outside Loom, whose text
     `fence_structured` fences by it), `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
     `code_state` (the day a memory that names code was written), `user_id` when
@@ -1018,8 +1024,7 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            # A hit copied from outside Loom keeps the class `fence_structured` reads.
-            if k != "source_class" or h.get(k) not in UNTRUSTED_CLASSES:
+            if h.get(k) not in SEARCH_HIT_SAID.get(k, ()):
                 h.pop(k, None)
         if not explain:
             lean_decision(h)

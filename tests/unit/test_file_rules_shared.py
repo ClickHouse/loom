@@ -282,6 +282,8 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
         "actor": "human:alice",
         "memory_id": f"id-{key}",
         "conflict_with": [],
+        # written in Loom: a row that stores no class prints fenced as copied text
+        "source_class": "asserted",
     }
     base.update(over)
     return base

@@ -131,7 +131,8 @@ _MEMORY_FINAL_PROJECTION = f"""
             sensitivity, actor, source_class, evidence_class,
             grounding, evidence,
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
-            on_expire, expire_reason, capture_origin, capture_sha256, client_op_id,
+            on_expire, expire_reason, capture_demote_days,
+            capture_origin, capture_sha256, client_op_id,
             input_namespaces, label_set_id, reach_removed, derived_from_run
         FROM loom.memory FINAL"""
 
@@ -179,6 +180,12 @@ def attested_sql(alias: str = "") -> str:
         f"({a}verified_by != '' AND {a}verified_sha256 NOT IN ('', '0')"
         f" AND {a}verified_sha256 = {a}content_sha256)"
     )
+
+
+def probationary_sql(alias: str = "") -> str:
+    """ClickHouse form of `memory.domain.probation.row_is_probationary`: an `external`
+    row whose attestation binds no content of it (`attested_sql`)."""
+    return f"({alias}source_class = 'external' AND NOT {attested_sql(alias)})"
 
 
 # On ClickHouse Cloud (Shared*MergeTree, several replicas) a SELECT that lands

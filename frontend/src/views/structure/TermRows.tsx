@@ -47,6 +47,7 @@ export type RowAction = "accept" | "reject" | "retire" | "restore" | "restore_pe
 export const TermRow = memo(function TermRow({
   scope,
   entry: e,
+  depth = 0,
   namesakes,
   decisions,
   registerReason,
@@ -66,6 +67,8 @@ export const TermRow = memo(function TermRow({
 }: {
   scope: { org: string; namespace: string };
   entry: OntologyEntry;
+  /** The parent types above the term among the listed rows: its indent. */
+  depth?: number;
   namesakes: ReadonlySet<string>;
   /** The decision relations' names and inverses (`decisionSpellings`). */
   decisions: ReadonlySet<string>;
@@ -89,6 +92,9 @@ export const TermRow = memo(function TermRow({
 }) {
   const name = e.name;
   const key = termKey(e);
+  // A subtype is named with its parent type: the indent says it only to the eye.
+  const parent = e.kind === "entity_type" ? e.parent_type : "";
+  const openName = parent ? docsText("ui.structure.parent_option", { name, parent }) : name;
   const panelId = useId();
   const openButton = useRef<HTMLButtonElement>(null);
   // "What changed", or the sentence in its place, is in the row.
@@ -177,7 +183,7 @@ export const TermRow = memo(function TermRow({
       })),
   ];
   return (
-    <li>
+    <li style={depth ? { paddingInlineStart: `${depth * 1.5}rem` } : undefined}>
       <ListRow
         trailing={
           <div className="list-row-control flex shrink-0 items-center gap-2">
@@ -221,7 +227,7 @@ export const TermRow = memo(function TermRow({
                 data-key={key}
                 // A worklist link's arrival focuses it, and Back returns to it.
                 data-focus-key={`term:${key}`}
-                aria-label={docsText("ui.structure.edit", { name })}
+                aria-label={docsText("ui.structure.edit", { name: openName })}
                 className="list-row-open min-w-0 break-all font-mono text-sm text-text"
                 onClick={() => onEdit(e)}
               >
@@ -243,6 +249,7 @@ export const TermRow = memo(function TermRow({
           {e.kind === "entity_type" && e.entity && (
             <Badge text={docsText("ui.structure.entity_kind")} state="info" size="sm" />
           )}
+          {parent && <span className="text-xs text-text-muted">{docsText("ui.structure.row_parent", { parent })}</span>}
           {relation && e.inverse && (
             <span className="font-mono text-xs text-text-muted">
               {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}

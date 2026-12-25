@@ -1,11 +1,15 @@
 """`loom ontology`: list, read and edit a namespace's team vocabulary, its terms: an entity
 type, a relation or an attribute, each with its description, usage notes, aliases, code
-refs and, for a relation, whether it is transitive.
+refs and, for an entity type, its parent type, and for a relation, whether it is
+transitive.
 
   loom ontology list --namespace billing
+  loom ontology list --kind entity_type --tree --namespace billing
+  loom ontology list --kind entity_type --counts --namespace billing
   loom ontology show customer --namespace billing
   loom ontology set customer --usage-notes "Excludes test accounts (is_test)." \\
       --add-code-ref acme/billing:models/customer.py#Customer --namespace billing
+  loom ontology set microservice --parent service --namespace billing --apply
   loom ontology retire customer --namespace billing --apply
   loom ontology restore customer --namespace billing --apply
   loom ontology hide blocks --namespace billing --apply
@@ -16,19 +20,31 @@ refs and, for a relation, whether it is transitive.
   loom ontology confirm customer --seen 3f2a9c1e0b7d --note "still the paying account" \\
       --namespace billing
   loom ontology try "Why is the invoice total off?" --file models/invoice.py
+  loom ontology export --namespace billing -o ontology.yaml
 
 `list` prints one line per term: KIND (the value --kind takes), NAME, STATUS (accepted,
 pending, retired, rejected for a retired term that was never accepted, or hidden for a
 seed relation hidden in the namespace), ORIGIN (namespace for the namespace's own term,
 seed for a relation Loom ships, seed copy where the namespace sets its relation fields),
-MEMORY_FACTS (for a seed relation, whether memory facts use its aliases and inverse here),
-DELIVERED (whether agents are told the term when its name or code comes up: accepted, with
-usage notes or code refs), REFS, the code refs you can read with the others counted as
-hidden, STATE: possibly stale when code a ref points at was renamed, changed or removed
-since the term was accepted or last confirmed, waiting while a new ref waits for its first
-check, else current (not resolved is added, for an admin, while a ref's code could not be
-found), and WARN, the number of the term's warnings, which `show` prints. Without --status
-it lists every status; --stale lists the possibly stale terms only.
+PARENT (an entity type's parent type), MEMORY_FACTS (for a seed relation, whether memory
+facts use its aliases and inverse here), DELIVERED (whether agents are told the term when
+its name or code comes up: accepted, with usage notes or code refs), REFS, the code refs
+you can read with the others counted as hidden, STATE: possibly stale when code a ref
+points at was renamed, changed or removed since the term was accepted or last confirmed,
+waiting while a new ref waits for its first check, else current (not resolved is added,
+for an admin, while a ref's code could not be found), and WARN, the number of the term's
+warnings, which `show` prints. Without --status it lists every status; --stale lists the
+possibly stale terms only; --tree lists each entity type under its parent type, its NAME
+indented. --counts adds ENTITIES after STATE: about how many entities each accepted entity
+type holds, each entity counted under the type most of its memories give it; when the
+server could not count them, ENTITIES shows - and standard error says so.
+
+An entity type may name a parent type, an entity type of the namespace it is a kind of
+(`set --parent`; `--no-parent` makes it top-level): a relation whose endpoint types name
+the parent type takes it too, and agents read "a kind of" the parent type in its line. At
+most 3 parent types stand above a type, an accepted type takes an accepted parent type,
+and a type that is the parent type of another is retired only once that one has another
+parent type or is retired.
 
 Every namespace inherits Loom's seed relations. `hide` turns one off in the namespace and
 `unhide` turns it back on; `follow` drops the namespace's copy of its relation fields, so
@@ -63,6 +79,13 @@ that file: the exact text, the terms in it and the terms the prompt names but do
 deliver, with why. It reads no memory, so a governed definition that wins over a term
 without code refs is not shown.
 
+`export` writes the namespace's vocabulary as a loom-ontology/1 file (YAML, or JSON with
+--format json) to -o FILE or standard output, and on standard error how many terms it
+holds and what it leaves out: code refs in repositories you cannot read, counted and
+never named, and terms this server cannot read. --with-meta adds each term's meta (sha256,
+updated_at, changed_by, source), which changes with every write to the term in Loom: leave
+it off for a file a repository keeps.
+
 `set`, `retire`, `restore`, `hide`, `unhide` and `follow` print what they would change
 and send nothing without --apply; `set` also prints the line agents would read for the
 term as edited, whether saving a seed relation copies it, and fails as --apply would on a
@@ -84,9 +107,12 @@ closure serves its fact, the verb's name for an alias, and a fact stored under t
 inverse is written as the closure reads it, its arrow naming the inverse:
 `cart -depends_on (read from needed_by)-> pricing` for `pricing needed_by cart`.
 
-`--json` prints the operation's answer: the term as listed for `show`, for a run without
+`--json` prints the operation's answer: the term as listed for `show`, the document in
+`document` for `export`, for a run without
 --apply `{"register_ontology": <the body --apply sends>}`, with `preview` (the try answer
-for the term, null from a server that cannot try one) and `new` for `set`, and for
+for the term, null from a server that cannot try one), `preview_without` (the fields a
+server a release behind could not try, which the preview leaves out; absent when none)
+and `new` for `set`, and for
 `stale` `{"namespace": ..., "terms": [...]}`, each term as listed with its
 `confirm_command`, or null and the `confirm_refusal` that says why the server would refuse
 it.
@@ -107,6 +133,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from loom import _checkout, cli_output
@@ -124,6 +151,7 @@ VERBS_OP = "namespace.ontology_verbs"
 CONFIRM_OP = "namespace.confirm_ontology"
 TRAVERSE_OP = "facts.traverse"
 TRY_OP = "namespace.try_ontology"
+EXPORT_OP = "namespace.export_ontology"
 KINDS = ("entity_type", "relation_verb", "attribute")
 # A kind as a person reads it, with its article.
 KIND_WORD = {"entity_type": "entity type", "relation_verb": "relation", "attribute": "attribute"}
@@ -137,6 +165,7 @@ _HEADER = (
     "NAME",
     "STATUS",
     "ORIGIN",
+    "PARENT",
     "MEMORY_FACTS",
     "DELIVERED",
     "REFS",
@@ -235,7 +264,11 @@ _TRY_FIELDS = (
     "code_refs",
     "transitive",
     "aliases",
+    "parent_type",
 )
+# The fields of a try a server a release behind refuses, which `set` asks again without.
+_TRY_NEWER = ("parent_type",)
+_TRY_OLDER = "this server cannot try a parent type yet: the line leaves it out"
 # Why agents would not be told a term, as the try answer's `why` says it.
 _NOT_DELIVERED = {
     "pending": "it is pending; accept it",
@@ -258,6 +291,7 @@ _OLDER_SERVER_ALIASES = (
 )
 _OLDER_SERVER_CLOSURE = "this server cannot follow one relation yet"
 _OLDER_SERVER_CONFIRM = "this server cannot confirm a term yet; try again after the upgrade"
+_OLDER_SERVER_FILES = "this server does not support ontology files yet; try again after the upgrade"
 # facts.traverse's bound on max_nodes.
 _NODES_MAX = 5000
 _CLOSURE_HELP = (
@@ -305,6 +339,16 @@ def add_parser(sub: Any) -> None:
         help="only the seed relations hidden in the namespace",
     )
     listing.add_argument("--stale", action="store_true", help="only the possibly stale terms")
+    listing.add_argument(
+        "--tree",
+        action="store_true",
+        help="each entity type under its parent type, its NAME indented (not with --json)",
+    )
+    listing.add_argument(
+        "--counts",
+        action="store_true",
+        help="an ENTITIES column: about how many entities each accepted entity type holds",
+    )
     show = _action(actions, "show", "every field of one term")
     _name_arguments(show, "the term, or KIND/NAME")
     setting = _action(actions, "set", "add a term or change its fields; a dry run without --apply")
@@ -362,6 +406,26 @@ def add_parser(sub: Any) -> None:
         metavar="R",
         type=_checkout.without_user_info,
         help="the repository of --file (default: the namespace's one repository you can read)",
+    )
+    exporting = _action(actions, "export", "the vocabulary as a loom-ontology/1 file")
+    exporting.add_argument(
+        "--format",
+        choices=("yaml", "json"),
+        default="yaml",
+        help="the file's format (default: yaml)",
+    )
+    exporting.add_argument(
+        "--with-meta",
+        action="store_true",
+        help="add each term's meta, Loom's version of it; it changes with every write to the "
+        "term in Loom, so leave it off for a file a repository keeps",
+    )
+    exporting.add_argument(
+        "-o",
+        "--output",
+        default="",
+        metavar="FILE",
+        help="write the file to FILE (default: standard output)",
     )
 
 
@@ -425,6 +489,19 @@ def _set_arguments(p: argparse.ArgumentParser) -> None:
         "--remove-alias", action="append", metavar="ALIAS", help="remove a stored alias"
     )
     aliases.add_argument("--no-aliases", action="store_true", help="clear the aliases")
+    parent = p.add_mutually_exclusive_group()
+    parent.add_argument(
+        "--parent",
+        metavar="TYPE",
+        help="an entity type only: the entity type it is a kind of",
+    )
+    parent.add_argument(
+        "--no-parent",
+        dest="parent",
+        action="store_const",
+        const="",
+        help="an entity type only: make it a top-level type",
+    )
     flag = p.add_mutually_exclusive_group()
     flag.add_argument(
         "--transitive",
@@ -520,6 +597,10 @@ def _memory_facts_cell(entry: Mapping[str, Any]) -> str:
     return "-" if used is None else "yes" if used else "no"
 
 
+def _parent_cell(entry: Mapping[str, Any]) -> str:
+    return _line(entry.get("parent_type")) if entry.get("parent_type") else "-"
+
+
 def _warn_cell(entry: Mapping[str, Any]) -> str:
     return str(len(entry.get("warnings") or ())) if entry.get("warnings") else "-"
 
@@ -559,30 +640,107 @@ def _delivered_cell(entry: Mapping[str, Any]) -> str:
     return "yes" if entry["delivered"] else "no"
 
 
-def render_list(answer: Mapping[str, Any], *, stale: bool = False) -> str:
+def tree_order(
+    entries: Sequence[Mapping[str, Any]],
+) -> list[tuple[int, Mapping[str, Any]]]:
+    """`entries` with each entity type right after its parent type, the types under one
+    parent type by name, and how many parent types stand above each among them; the other
+    kinds, and the top-level types, keep their place. A type whose parent type is not
+    listed is top-level here, and so is the first listed type of a loop of parent types, in
+    its place among the entity types. The dashboard's Structure list nests its types the
+    same way (`treeOrder`, frontend/src/views/structure/treeOrder.ts), over its own order of
+    the rows, pending first, where the list here keeps the server's kind and name order."""
+    types = {str(e.get("name")): e for e in entries if e.get("kind") == "entity_type"}
+
+    def parent_of(name: str) -> str:
+        parent = str(types[name].get("parent_type") or "")
+        return parent if parent != name and parent in types else ""
+
+    children: dict[str, list[str]] = {}
+    for name in sorted(types):
+        if parent := parent_of(name):
+            children.setdefault(parent, []).append(name)
+    # The types on a loop of parent types: a walk up from one comes back to it. Each type
+    # has one parent type, so every type is walked once.
+    looped: set[str] = set()
+    walked: set[str] = set()
+    for start in types:
+        path: list[str] = []
+        at = start
+        while at and at not in walked:
+            walked.add(at)
+            path.append(at)
+            at = parent_of(at)
+        if at in path:
+            looped.update(path[path.index(at) :])
+    placed: set[str] = set()
+    ordered: list[tuple[int, Mapping[str, Any]]] = []
+
+    def under(name: str, depth: int) -> None:
+        placed.add(name)
+        ordered.append((depth, types[name]))
+        for child in children.get(name, ()):
+            if child not in placed:
+                under(child, depth + 1)
+
+    for e in entries:
+        name = str(e.get("name"))
+        if e.get("kind") != "entity_type":
+            ordered.append((0, e))
+        elif name not in placed and (not parent_of(name) or name in looped):
+            under(name, 0)
+    return ordered
+
+
+# The line a list with --counts prints on standard error when the server could not count,
+# and where its ENTITIES column goes: after STATE.
+COUNTS_UNREAD = "Could not count entities per type."
+_ENTITIES_AT = _HEADER.index("STATE") + 1
+
+
+def _entities_cell(entry: Mapping[str, Any], counts: object) -> str:
+    """About how many entities an accepted entity type holds, by `counts`, the answer's
+    `type_counts`; - for another term, or when the server could not count."""
+    if not isinstance(counts, Mapping) or entry.get("kind") != "entity_type":
+        return "-"
+    n = counts.get(str(entry.get("name")))
+    return f"about {n}" if isinstance(n, int) else "-"
+
+
+def render_list(
+    answer: Mapping[str, Any], *, stale: bool = False, tree: bool = False, counts: bool = False
+) -> str:
     """The table, then what keeps the namespace's terms from agents, when the answer's
-    `delivery` says so."""
+    `delivery` says so; with `tree`, the entity types in `tree_order`, each NAME indented
+    two spaces a parent type above it; with `counts`, an ENTITIES column after STATE."""
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     if stale:
         entries = [e for e in entries if e.get("possibly_stale")]
     if not entries:
         what = "possibly stale term" if stale else "term"
         return f"No {what} in {_line(answer.get('namespace'))}."
-    cells = [_HEADER] + [
-        (
+    rows = tree_order(entries) if tree else [(0, e) for e in entries]
+    header = list(_HEADER)
+    if counts:
+        header.insert(_ENTITIES_AT, "ENTITIES")
+    cells = [header]
+    for depth, e in rows:
+        row = [
             _line(e.get("kind")),
-            _line(e.get("name")),
+            "  " * depth + _line(e.get("name")),
             status_word(e),
             _origin_cell(e),
+            _parent_cell(e),
             _memory_facts_cell(e),
             _delivered_cell(e),
             _refs_cell(e),
             _state_cell(e),
             _warn_cell(e),
-        )
-        for e in entries
-    ]
-    widths = [max(len(row[i]) for row in cells) for i in range(len(_HEADER))]
+        ]
+        if counts:
+            row.insert(_ENTITIES_AT, _entities_cell(e, answer.get("type_counts")))
+        cells.append(row)
+    widths = [max(len(row[i]) for row in cells) for i in range(len(header))]
     lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in cells
@@ -611,6 +769,7 @@ def render_show(entry: Mapping[str, Any], confirm: str = "") -> str:
             lines.append(f"  {label}: {_line(value)}")
 
     field("description", entry.get("description"))
+    field("parent type", entry.get("parent_type"))
     field("usage notes", entry.get("usage_notes"))
     field("aliases", ", ".join(entry.get("aliases") or ()))
     hidden = int(entry.get("code_refs_hidden") or 0)
@@ -816,6 +975,8 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
     body: dict[str, Any] = {"status": status}
     if args.kind:
         body["kind"] = args.kind
+    if args.counts:
+        body["counts"] = True
     answer = await agent.call(LIST_OP, body)
     if hidden:
         answer = {**answer, "entries": [e for e in answer.get("entries") or () if e.get("hidden")]}
@@ -825,8 +986,12 @@ async def _list(args: argparse.Namespace, agent: Any) -> int:
             answer = {**answer, "entries": [e for e in entries if e.get("possibly_stale")]}
         print(_dump(answer))
     else:
-        print(render_list(answer, stale=args.stale))
+        print(render_list(answer, stale=args.stale, tree=args.tree, counts=args.counts))
     cli_output.print_notes(answer)
+    # A server that ignores `counts` raises NotAppliedError in the transport, so a null
+    # here is a count that failed.
+    if args.counts and answer.get("type_counts") is None:
+        print(COUNTS_UNREAD, file=sys.stderr)
     return 0
 
 
@@ -1005,6 +1170,8 @@ def _set_body(
         body["aliases"] = aliases
     if args.transitive is not None:
         body["transitive"] = args.transitive
+    if args.parent is not None:
+        body["parent_type"] = args.parent
     # Saved only over the term as read: one changed or added since is refused. A term a
     # server a release behind listed has no digest, so none is sent; a new term always
     # sends `absent`, which that server ignores and names in `ignored_args`: it stores the
@@ -1037,6 +1204,9 @@ def _changes(term: Mapping[str, Any] | None, body: Mapping[str, Any]) -> list[st
         lines += _list_changes("code refs", shown, after)
     if "transitive" in body and body["transitive"] != bool(stored.get("transitive")):
         lines.append("transitive: no -> yes" if body["transitive"] else "transitive: yes -> no")
+    if "parent_type" in body and body["parent_type"] != (stored.get("parent_type") or ""):
+        was, now = stored.get("parent_type") or "none", body["parent_type"] or "none"
+        lines.append(f"parent type: {_line(was)} -> {_line(now)}")
     if term and "status" in body and body["status"] != term.get("status"):
         lines.append(f"status: {status_word(term)} -> {status_word(body)}")
     return lines
@@ -1125,18 +1295,40 @@ def _unchanged(name: str) -> str:
     return f"{_line(name)} is already stored this way; nothing changed."
 
 
-async def _tried(agent: Any, body: Mapping[str, Any]) -> dict[str, Any] | None:
+async def _tried(
+    agent: Any, body: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, tuple[str, ...]]:
     """The try answer for the term as `body` would leave it, with its refs checked as a
     register checks them (a refusal raises, as --apply would); None from a server without
-    the op (`cli_output.op_not_served`)."""
+    the op (`cli_output.op_not_served`). Beside it, the fields of `_TRY_NEWER` the answer
+    leaves out, when the server, a release behind, refused one of them."""
     entry = {key: body[key] for key in _TRY_FIELDS if key in body}
     try:
         answer: dict[str, Any] = await agent.call(TRY_OP, {"entry": entry})
     except NotFound as e:
         if not cli_output.op_not_served(e):
             raise
-        return None
-    return answer
+        return None, ()
+    except ValidationError as e:
+        newer = tuple(key for key in _TRY_NEWER if key in entry)
+        if not any(_unknown_entry_field(e, key) for key in newer):
+            raise
+        older = {key: value for key, value in entry.items() if key not in _TRY_NEWER}
+        return await agent.call(TRY_OP, {"entry": older}), newer
+    return answer, ()
+
+
+def _unknown_entry_field(e: ValidationError, key: str) -> bool:
+    """Whether a refused try refuses `entry.<key>` as a field it does not know, as the
+    closed entry of a server a release behind does. Any other refusal there is of the
+    value, which this server checks, so the dry run reports it."""
+    errors = (e.detail or {}).get("errors") or []
+    return any(
+        isinstance(err, Mapping)
+        and err.get("type") == "extra_forbidden"
+        and [part for part in err.get("loc") or () if part != "body"] == ["entry", key]
+        for err in errors
+    )
 
 
 def _code_forms(word: str) -> str:
@@ -1181,6 +1373,7 @@ _REGISTER_FLAGS = (
     "remove_alias",
     "transitive",
     "status",
+    "parent",
 )
 
 
@@ -1212,24 +1405,7 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
         raise _Stop(1, _REFS_UNREAD)
     body = _set_body(args, kind, term)
     if args.dry_run:
-        tried = await _tried(agent, body)
-        if args.json:
-            print(_dump({"register_ontology": body, "preview": tried, "new": term is None}))
-            cli_output.print_notes(listing)
-            return 0
-        lines = await _new_term_lines(args, agent, kind) if term is None else []
-        lines += _changes(term, body) or ["no change"]
-        description = body.get("description") or ""
-        stored = (term or {}).get("description") or ""
-        if len(description) > _DESCRIPTION_SHOWN and description != stored:
-            lines.append(
-                f"agents read its first {_DESCRIPTION_SHOWN} characters; "
-                "put operational detail in --usage-notes"
-            )
-        lines += _layer_lines(term, tried, agent.namespace)
-        if tried is not None:
-            lines += _preview_lines(str(body["name"]), kind, tried)
-        print("\n".join([*lines, APPLY_HINT]))
+        await _set_dry_run(args, agent, kind, term, body)
         cli_output.print_notes(listing)
         return 0
     answer = await _registered(agent, args, body)
@@ -1253,6 +1429,39 @@ async def _set(args: argparse.Namespace, agent: Any) -> int:
             print(_still_stale(args, agent, entry, await _role(agent)))
     cli_output.print_notes(listing, answer)
     return 0
+
+
+async def _set_dry_run(
+    args: argparse.Namespace,
+    agent: Any,
+    kind: str,
+    term: Mapping[str, Any] | None,
+    body: Mapping[str, Any],
+) -> None:
+    """`set` without --apply: what the register would change and the line agents would
+    read, or with --json the body and the try answer, naming the fields it leaves out."""
+    tried, untried = await _tried(agent, body)
+    if args.json:
+        out: dict[str, object] = {"register_ontology": body, "preview": tried, "new": term is None}
+        if untried:
+            out["preview_without"] = list(untried)
+        print(_dump(out))
+        return
+    lines = await _new_term_lines(args, agent, kind) if term is None else []
+    lines += _changes(term, body) or ["no change"]
+    description = body.get("description") or ""
+    stored = (term or {}).get("description") or ""
+    if len(description) > _DESCRIPTION_SHOWN and description != stored:
+        lines.append(
+            f"agents read its first {_DESCRIPTION_SHOWN} characters; "
+            "put operational detail in --usage-notes"
+        )
+    lines += _layer_lines(term, tried, agent.namespace)
+    if tried is not None:
+        lines += _preview_lines(str(body["name"]), kind, tried)
+    if untried:
+        lines.append(_TRY_OLDER)
+    print("\n".join([*lines, APPLY_HINT]))
 
 
 def _layer_lines(
@@ -1700,6 +1909,50 @@ async def _try(args: argparse.Namespace, agent: Any) -> int:
     return 0
 
 
+def export_summary(answer: Mapping[str, Any]) -> list[str]:
+    """What an export wrote, for standard error: how many terms and what it left out."""
+    terms = int(answer.get("terms") or 0)
+    said = f"Exported {terms} {'term' if terms == 1 else 'terms'}."
+    partial = answer.get("partial") or {}
+    hidden = int(partial.get("code_refs_hidden") or 0)
+    if hidden == 1:
+        said += " 1 code ref in a repository you cannot read was left out."
+    elif hidden:
+        said += f" {hidden} code refs in repositories you cannot read were left out."
+    lines = [said]
+    if unreadable := partial.get("unreadable"):
+        names = ", ".join(map(str, unreadable))
+        if len(unreadable) == 1:
+            lines.append(f"1 term this server cannot read was left out ({names}).")
+        else:
+            lines.append(
+                f"{len(unreadable)} terms this server cannot read were left out ({names})."
+            )
+    return lines
+
+
+async def _export(args: argparse.Namespace, agent: Any) -> int:
+    try:
+        answer = await agent.call(EXPORT_OP, {"format": args.format, "with_meta": args.with_meta})
+    except NotFound as e:
+        if cli_output.op_not_served(e):
+            raise _Stop(1, _OLDER_SERVER_FILES) from e
+        raise
+    document = str(answer["document"])
+    if args.output:
+        out = Path(args.output)
+        await asyncio.to_thread(out.write_text, document, encoding="utf-8", newline="")
+    if args.json:
+        print(_dump(answer))
+    elif not args.output:
+        sys.stdout.write(document)
+    sys.stdout.flush()
+    for line in export_summary(answer):
+        print(line, file=sys.stderr)
+    cli_output.print_notes(answer)
+    return 0
+
+
 _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]]] = {
     "list": _list,
     "show": _show,
@@ -1714,6 +1967,7 @@ _RUNNERS: dict[str, Callable[[argparse.Namespace, Any], Coroutine[Any, Any, int]
     "verbs": _verbs,
     "closure": _closure,
     "try": _try,
+    "export": _export,
 }
 
 

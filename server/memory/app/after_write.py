@@ -7,14 +7,16 @@ fail-open, repaired by a worker or a reindex when it is lost, and read by
 nothing on the write's own path, so it runs after the response: each is a few
 more inserts, seconds of them when the service's inserts are slow.
 
-`schedule` runs such a coroutine as a task of the request (it keeps the
-request's context, so its statements carry the request's `log_comment`, unless
-it is `detached`: a task that outlives the request starts with an empty one);
-the set holds the live tasks of the running loop, and `drain()` at shutdown lets
-them land before the ClickHouse client goes away. A task scheduled with a
-`scope` (org, namespace) can be waited on by a read of that namespace in the
-same process (`settle`); the other processes see a graph projection in flight
-through `server/memory/app/graph_write_marks.py`.
+`schedule` runs such a coroutine as a task of the request (it keeps the request's context,
+so its statements carry the request's `log_comment`, unless it is `detached`: a task that
+outlives the request starts with an empty one); the set holds the live tasks of the running
+loop, and `drain()` at shutdown lets them land before the ClickHouse client goes away. A
+task scheduled with a `scope` (org, namespace) can be waited on by a read of that namespace
+in the same process (`settle`); the other processes see a graph projection in flight through
+`server/memory/app/graph_write_marks.py`. A task that keeps the request's context runs as a
+step of its own (`write_trace.timed_step`): its spans stay out of the request's trace row,
+and when the request reached its durable write, loom.write_trace records the step's run and
+lag.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from typing import Any
 
 from server.core import lease_writes, pg
 from server.core.background import register_deferred_task
+from server.observability import write_trace
 
 log = logging.getLogger("server.memory.app.after_write")
 
@@ -60,10 +63,14 @@ def schedule(
         _TASKS.discard(stale)
         _SCOPES.pop(stale, None)
     if detached:
-        context = contextvars.Context()
+        task = loop.create_task(coro, name=name, context=contextvars.Context())
     else:
         context = lease_writes.leave_refusal_block(pg.leave_request(contextvars.copy_context()))
-    task = register_deferred_task(loop.create_task(coro, name=name, context=context))
+        task = loop.create_task(write_trace.timed_step(coro, step=name), name=name, context=context)
+        # A step cancelled before it started never awaits `coro`; closing it then keeps it
+        # from being collected unawaited, and does nothing to one that ran.
+        task.add_done_callback(lambda _t: coro.close())
+    register_deferred_task(task)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     if scope is not None:

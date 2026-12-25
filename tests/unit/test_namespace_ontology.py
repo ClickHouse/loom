@@ -167,6 +167,7 @@ class Ontology:
                 for r in self._scoped(params)
                 if r["status"] == "accepted"
                 or r["kind"] == "relation_verb"
+                or (r["kind"], r["status"]) == ("entity_type", "pending")
                 or (r["kind"], r["name"]) in keys
             ],
         )
@@ -346,6 +347,8 @@ async def test_a_registration_stores_every_relation_field(
         "ever_accepted": 1,
         "entity_spec": "",
         "derived_json": "",
+        "parent_type": "",
+        "source": "",
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
@@ -3350,6 +3353,29 @@ async def test_a_filtered_list_counts_the_accepted_entity_types(table: Ontology)
     }
 
 
+async def test_a_list_with_counts_counts_every_accepted_entity_type(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the counts miss an accepted type the filter leaves out of the entries,
+    or are read for a list that did not ask for them."""
+    from server.memory.app import type_filter
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def counts(org: str, namespace: str, accepted: Any) -> dict[str, int]:
+        asked.append((org, namespace, sorted(accepted)))
+        return {"account": 0, "customer": 7}
+
+    monkeypatch.setattr(type_filter, "type_counts", counts)
+    await _held(table, "customer")
+    await _held(table, "account")
+    await _held(table, "lead", status="pending")
+    out = await _listed(kind="entity_type", status="pending", counts=True)
+    assert out.type_counts == {"account": 0, "customer": 7}
+    assert asked == [("acme", "eng", ["account", "customer"])]
+    assert (await _listed()).type_counts is None and len(asked) == 1
+
+
 async def test_the_list_says_which_entries_agents_are_told(
     table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3691,7 +3717,8 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
     with pytest.raises(ValidationError) as refused:
         await _register(name="is_a", status="pending")
     assert refused.value.message == (
-        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of."
+        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of, or set a "
+        "parent type on the entity type."
     )
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
         "relation_name_unstorable",
@@ -3719,7 +3746,11 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"name": "is"}, "is would be stored as ''. Use instance_of or kind_of."),
+        (
+            {"name": "is"},
+            "is would be stored as ''. Use instance_of or kind_of, or set a parent type on the "
+            "entity type.",
+        ),
         (
             {"name": "has"},
             "has would be stored as '', and a stored verb needs two characters or more.",

@@ -41,7 +41,7 @@ server. Its listing is the wiki's feed of changes, so a page changed twice is tw
 with one id: the worker fetches the page once more for each older change, and a fetched
 page carries the modified time of the item listed last for it. The worker reads the
 stored copies once a turn, so in a turn that uploads the page, each older change that is
-not at the stored copy's revision also sends one more `put` of the newest revision,
+not at the stored copy's revision also sends one more upload of the newest revision,
 counted in the 40 a turn. A deployment proves its own channel with the same
 [recorder](../architecture/source-mapping.md#recording-fixtures): its operators run it
 through the host's channel when the server or the host is upgraded, and replay the
@@ -73,10 +73,34 @@ loom knowledge source assign --namespace fleet-scout --name handbook \
 The job calls `run_once` on its schedule. One call runs the turns that are due, eight at
 most (`HostLimits.turns`), and returns.
 
+- A turn moves its source on once it finishes a page, or once Loom stores one of its
+  uploads or answers `unchanged` for a copy it held. An upload Loom keeps out is
+  answered `unchanged` too, and moves nothing on.
+- When a mapping's `pacing` ends a turn, the call claims no source of that mapping, on
+  any connection, until the pace lets its next request start, in two cases: the turn
+  moved nothing on, or the wait would leave a turn claimed then less than a call's
+  timeout. The call returns when every mapping waits so.
+- After any other turn the pace ended, the mapping's next turn waits for the pace.
+- A turn that moved nothing on ends `timeout` when the `pacing` alone would have cut it:
+  one interval for each call since its listing's first already reaches the turn's end
+  at the call it cut. The mapping's `pacing` then leaves a turn too few calls to read
+  on. A wait for a qualification or the share, or a slow answer, does not count.
+
+The job keeps one `HostState` for as long as it runs and gives it to every call, one
+call at a time.
+
+- The state holds each mapping's pace on each connection, so the pace holds from one
+  call to the next however often the job runs. A call drops the pace of a connection
+  it no longer allows and of a mapping its directory no longer holds.
+- A job that starts a new process for each call starts with a new state. Such a job
+  must call no more often than its slowest mapping's `pacing` allows one request.
+
 ```python
 from pathlib import Path
 
-from loom_source_worker.host import HostLimits, run_once
+from loom_source_worker.host import HostLimits, HostState, run_once
+
+state = HostState()  # once, when the job starts
 
 summary = await run_once(
     call_tool=call_tool,  # (ref, tool, arguments) -> ToolResult
@@ -86,6 +110,7 @@ summary = await run_once(
     org="acme",
     home_namespace="fleet-scout",
     limits=HostLimits(request_bytes=1_000_000),
+    state=state,
 )
 ```
 
@@ -94,10 +119,14 @@ summary = await run_once(
 - `HostLimits.request_bytes` is the channel's request cap. A document whose upload is
   longer than the cap less 4,096 bytes is counted `too_large` and not sent. Leave it
   unset for a channel with no cap.
+- `HostLimits.call_timeout_s` is how long one tool call lasts at most, 30 seconds by
+  default; the turn's first call lists the connection's tools within it too. A call cut
+  by it ends the turn `timeout`.
 - `summary.turns` holds one report a turn: its `outcome`, `listing`, `error`, `counts`
   and `retired`. `summary.attention` names the sources that wait for a person, each with
-  its `status` and `reason`. `summary.served` is false when the server does not serve
-  the turn ops; the worker then sends nothing else and logs one line a day in a process.
+  its `status` and `reason`, except those of a mapping whose pace the call waits for.
+  `summary.served` is false when the server does not serve the turn ops; the worker
+  then sends nothing else and logs one line a day in a process.
 
 What a turn asks of the host's channel, inside the caps the agent's own calls share for
 the agent and for the tenant:
@@ -109,8 +138,11 @@ the agent and for the tenant:
 | `selected`                          | One fetch for every selected id, up to 1,000                                                                                                                   |
 | A stored copy the upstream withdrew | One more fetch, and one call that shows the scope still reads                                                                                                  |
 
-Each turn also sends Loom one `claim`, the `stored` pages, one `put` a changed document,
-40 a turn at most, one `commit` a listing page and a last one.
+Each turn also sends Loom one `claim`, the `stored` pages, its changed documents in
+`put_batch` calls, 40 uploads a turn at most, one `commit` a listing page and a last
+one. A batch is sent with the turn's first new document and before each page's commit.
+Against a server without `put_batch` the turn sends one `put` a changed document
+instead.
 
 ## How old a copy can be
 

@@ -502,3 +502,75 @@ async def test_a_cli_heal_killed_before_its_dependents_leaves_them_to_the_next_r
     )
     assert await _declined(repo, cfg, "src/caller0.cpp") == [], "the declined site is retired"
     assert await dependents.read_owed(repo, cfg.org, cfg.namespace) == {}
+
+
+def _reexport_files(lang: str, target: str) -> dict[str, bytes]:
+    if lang == "py":
+        return {
+            "src/lib/a.py": b"def save():\n    return 1\n",
+            "src/lib/b.py": b"def save():\n    return 2\n",
+            "src/lib/__init__.py": f"from .{target} import save as save\n".encode(),
+            "src/app.py": b"from lib import save\n\ndef run():\n    return save()\n",
+        }
+    return {
+        "src/lib/a.ts": b"export function save() { return 1 }\n",
+        "src/lib/b.ts": b"export function save() { return 2 }\n",
+        "src/lib/index.ts": f'export {{ save }} from "./{target}";\n'.encode(),
+        "src/app.ts": b'import { save } from "./lib";\nexport function run() { return save() }\n',
+    }
+
+
+async def _importer_edges(repo: Any, cfg: Any, path: str, target: str) -> set[tuple[Any, ...]]:
+    """The live graph, excluding write times and the revision of each unchanged edge."""
+    rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert [r["to_qualified_name"] for r in rows if r["edge_kind"] == "calls"] == [
+        f"src.lib.{target}::save"
+    ]
+    assert await _declined(repo, cfg, path) == []
+    fields = (*_EDGE_FIELDS[:-1], "from_symbol_id")
+    return {tuple(row[key] for key in fields) for row in rows}
+
+
+@pytest.mark.parametrize("lang", ["ts", "py"])
+async def test_repointing_a_reexport_matches_a_clean_index_and_survives_a_revert(
+    env,
+    monkeypatch: pytest.MonkeyPatch,
+    lang: str,
+) -> None:
+    from dataclasses import replace
+
+    from server.code.app.index import dependents
+    from server.code.app.index.pass_budget import git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    first_files = _reexport_files(lang, "a")
+    caller = f"src/app.{lang}"
+    first = _commit(work, first_files)
+    with git_text_source(cfg.git_dir, first):
+        await _index(repo, cfg, embedder, first, list(first_files))
+    original = await _importer_edges(repo, cfg, caller, "a")
+
+    # The only changed file forwards a name. Both declarations and the caller stay put.
+    final_files = _reexport_files(lang, "b")
+    head = _commit(work, final_files)
+    clean = replace(cfg, namespace=f"{cfg.namespace}-clean")
+    with git_text_source(cfg.git_dir, head):
+        await _index(repo, clean, embedder, head, list(final_files))
+    expected = await _importer_edges(repo, clean, caller, "b")
+    result = await _reconcile(repo, cfg, head)
+    assert await _importer_edges(repo, cfg, caller, "b") == expected
+    assert (result.healed, result.dependents_reingested) == (1, 1)
+
+    revert = _commit(work, first_files)
+    monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
+    queued = await _reconcile(repo, cfg, revert)
+    assert (queued.dependents_reingested, queued.dependents_queued) == (0, 1)
+    assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == [caller]
+    assert await _importer_edges(repo, cfg, caller, "b") == expected
+    drained = await _reconcile(repo, cfg, revert)
+    assert drained.dependents_drained == 1
+    assert (await dependents.read_pending(repo, cfg.org, cfg.namespace))[0] == []
+    assert await _importer_edges(repo, cfg, caller, "a") == original
+    assert await _importer_edges(repo, clean, caller, "b") == expected

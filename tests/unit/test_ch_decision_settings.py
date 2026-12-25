@@ -7,9 +7,10 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`, and the repository registry's reads
-have their cases below: those of whether a namespace is a repository's, which the unit
-fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sent at.
+case in `tests/unit/test_cell_scim_precondition.py`, and the registry reads have their
+cases below: those of whether a namespace is a repository's, which the unit fixtures stand
+in for, and `REGISTRY_READS`, the repository registry's and the tracker registry's read of
+a binding's store, each with the consistency it is sent at.
 One function sends every ClickHouse statement of the erasure's held steps
 (`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
 The legal hold store's reads that a deleting path asks have one funnel, which calls the
@@ -232,10 +233,12 @@ from server.memory.store import (
     history,
     label_heads_by_keys,
     label_sets,
+    review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
 from server.tracker.app import loom_gate
+from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
@@ -1245,6 +1248,56 @@ async def _catalog_walk(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
 
 
+async def _byte_step(client: _SettingsRecorder) -> None:
+    """The byte step of a user's erasure with no bucket and one original of the user's
+    own: the read of the user's originals, the batch's re-read, the bucket count and the
+    count before each of its three mutations, which decide the originals and the rows
+    deleted. Each count reads 0, so no mutation is sent."""
+    own = {"namespace": "docs", "sha": "a" * 64}
+
+    async def own_original(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [own] if "FROM loom.blob_uploads" in sql else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        patch.setattr(steps_memory.settings, "document_s3_bucket", "")
+        patch.setattr(client, "query_all", own_original)
+        await steps_memory.erase_blobs_by_user(
+            "acme",
+            "ana",
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 6
+
+
+async def _own_uploaded_originals(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the read of which originals of the user's upload
+    records are still the user's alone, which decides the catalog rows deleted again: one
+    batch, with nothing owed to another writer in Postgres."""
+    own = ("docs", "a" * 64)
+
+    async def uploaded_by(org: str, user_id: str) -> list[tuple[str, str]]:
+        return [own]
+
+    async def none_owed(org: str, user_id: str, pairs: list[Any]) -> set[tuple[str, str]]:
+        return set()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: True)
+        patch.setattr(steps_pg, "uploaded_by", uploaded_by)
+        patch.setattr(steps_memory, "_others_owed_originals", none_owed)
+        await steps_memory.own_uploaded_originals(
+            "acme",
+            "ana",
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 1
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
     """A name of a token of `acme` decided in `globex` on a cell that requires
     provisioning, as far as the link-time read, whose row refuses the token."""
@@ -1763,9 +1816,15 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
+    # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
+    # a copy a person erasure left unjudged.
+    "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
+        c, {"acme": ["team"]}
+    ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
@@ -1905,6 +1964,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The read by address beside a batch a source's pass rewrites or purges.
     "held documents by address": _held_documents_by_address,
     "erasure catalog walk": _catalog_walk,
+    # The byte step of a user's erasure: its reads and counts decide the originals and the
+    # rows deleted.
+    "erasure byte step": _byte_step,
+    "erasure own uploaded originals under postgres": _own_uploaded_originals,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",
@@ -2335,6 +2398,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         stale_before=datetime(2026, 1, 1),
         after="",
         limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Which uploads of a worker's batch are written, and which answer unchanged.
+    "documents at a batch's addresses": lambda c: source_store.documents_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
     "source revalidation page": lambda c: source_store.revalidation_page(
@@ -2859,6 +2929,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
         ch=c,  # type: ignore[arg-type]
     ),
+    # The erasures that left a namespace's copies unjudged, which refuse its export.
+    "outside rows an export refuses on": lambda c: outside_rows.left_in(
+        "acme",
+        "ops",
+        limit=5,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "rollback check": _rollback_check,
 }
 # The decisions of a session saga that read rows another replica may have written.
@@ -2896,6 +2973,15 @@ async def _registry_snapshot(client: _SettingsRecorder) -> None:
         # Set to itself, so the context restores the stamp the read writes.
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
         assert await repo_registry.read_registry(client)
+
+
+async def _tracker_active_store(client: _SettingsRecorder) -> None:
+    """The keyed read of the store a tracker binding reads, past this process's copy."""
+    tracker_registry.forget_active("acme", "issues")
+    try:
+        await tracker_registry.active_store("acme", "issues")
+    finally:
+        tracker_registry.forget_active("acme", "issues")
 
 
 async def _page_entry_retirement(client: _SettingsRecorder) -> None:
@@ -2974,6 +3060,9 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     "retirement of a page entry": (_page_entry_retirement, False),
     # A host's sweeps remove the mirror, checkouts and caches of an entry it leaves out.
     "active rows a sweep keeps": (lambda c: mirrors._active_entries("mirror sweep"), False),
+    # Every tracker request serves from the store this read names, and a retired binding's
+    # namespaces serve nothing; it reads in order itself.
+    "store a tracker binding reads": (_tracker_active_store, True),
 }
 
 
@@ -2997,6 +3086,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
+@pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
 @pytest.mark.parametrize("funnel", sorted(FUNNELS))
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch

@@ -20,7 +20,14 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import fail_closed, identity_index, machines, namespace_labels, namespace_rows
+from server.auth import (
+    fail_closed,
+    identity_index,
+    machines,
+    namespace_labels,
+    namespace_rows,
+    working,
+)
 from server.auth.aliases import lowered, subject_aliases, verified_owner
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -45,6 +52,7 @@ from server.core.errors import (
     RetentionAppliesError,
     ValidationError,
 )
+from server.core.governance_fields import WRITER_PROPOSALS_MIGRATION
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     RESERVED_REFUSED,
@@ -76,6 +84,7 @@ from server.identity.app import (
     attribution_settings,
     capture_switches,
     facet_grouping,
+    label_settings,
     namespace_classification,
     namespace_kinds,
     namespace_lifecycle,
@@ -87,6 +96,7 @@ from server.identity.app.grants import listed_subject, public_reserved
 from server.identity.app.namespace_autoregister import classify_kind, refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy as _jp
+from server.identity.domain import settings_preview
 from server.identity.domain.account_ties import owner_moved
 from server.identity.domain.clean_up import clean_up_auto_of
 from server.identity.store import grants as grants_repo
@@ -111,6 +121,7 @@ from server.operations.base import Role, grant_rank
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+    from server.identity.api.models_labels import LabelSettingsOut
 
 log = logging.getLogger(__name__)
 
@@ -663,6 +674,14 @@ PERSON_RULES: Final = (
         "not every replica enforces the review policy; retry after the rollout",
         lambda: reviewers.person() is not None,
     ),
+    PersonRule(
+        "writer_proposals",
+        "whether writers must submit proposals",
+        "writer proposals cannot be required",
+        WRITER_PROPOSALS_MIGRATION,
+        machines.ROLLOUT_INCOMPLETE,
+        reviewers.own_call,
+    ),
     # A person's own call, as for the memories it protects: an agent holding a token its
     # person made would turn it off and then change them.
     PersonRule(
@@ -1043,29 +1062,6 @@ async def _bench_name_holds_rows(
     return await directory().in_use(input.org, input.namespace, ch=ch, skip_request_traces=True)
 
 
-async def _put_label_settings(
-    input: NamespaceRegisterInput,
-    row: dict[str, Any],
-    types: list[dict[str, Any]],
-    caller: str,
-) -> None:
-    """Store the `label_person_writes` the call sends, set by `caller`; nothing when it
-    sends none."""
-    if input.label_person_writes is None:
-        return
-    if pg.enabled():
-        # The row's refusals, before the label settings change for a call that stores
-        # nothing.
-        pg_namespace_types.refuse(types)
-        pg_registry.refuse([row])
-    await namespace_labels.put_settings(
-        input.org,
-        input.namespace,
-        set_by=writer_actor(caller) or "",
-        label_person_writes=input.label_person_writes,
-    )
-
-
 async def _write_registered(
     ch: CHClient,
     org: str,
@@ -1113,8 +1109,14 @@ async def _with_owner(
     from server.settings import settings
 
     owner = input.owner_email
-    _refuse_public_owner(owner, existing)
     stored = str((existing or {}).get("owner_email") or "")
+    if input.expected_owner_email is not None and (
+        existing is None or input.expected_owner_email != stored
+    ):
+        raise PreconditionFailedError(
+            "The namespace or its owner changed. Check the current owner before saving."
+        )
+    _refuse_public_owner(owner, existing)
     if owner in ("", caller, stored) or not settings.auth_actually_required():
         return input
     # The account first: an old row owned under its email would list the person twice.
@@ -1189,6 +1191,39 @@ async def _record_rule_changes(
         )
 
 
+async def _admit_registration_update(
+    input: NamespaceRegisterInput, existing: dict[str, Any], caller: str
+) -> None:
+    """Check access and ownership before planning a change to an existing namespace."""
+    # Only an admin reads the attribution opt-out list (`namespace.get`), so only
+    # an admin changes it, label settings or the rule for writer proposals.
+    # An owner completing registration may have no grant.
+    await require_admin_of_existing(
+        existing,
+        input.org,
+        input.namespace,
+        caller,
+        visibility=input.visibility,
+        owner_may_complete=not attribution_settings.changes(input)
+        and not label_settings.sent(input)
+        and input.writer_proposals is None,
+    )
+    # The check admitted the caller on this namespace: its history rules judge the
+    # update before a row is written, and the call's ledger row is filed there. A
+    # first registration admits the caller on no namespace and asks none.
+    request_work.note_row_namespace(input.org, input.namespace)
+    await gate_row("namespace.register")
+    if owner_moved(existing, input.owner_email):
+        # The account's login signs in as its owner, and the claim cap ties the
+        # owner to the email: neither may move to someone else here.
+        raise PreconditionFailedError(
+            f"{input.namespace!r} is an account with a login, owned by "
+            f"{existing.get('owner_email')!r}: send that owner_email to update its "
+            "settings. To hand it to someone else, release it (loom claim-release), "
+            "which ends its grants and its login."
+        )
+
+
 @pg_registry.landing()
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
@@ -1202,46 +1237,33 @@ async def handle_namespace_register(
     # every setting the call omits (and the login fields the form never carries) is
     # written forward.
     # Held from the read to the write: a release or a password set rewrites the row too.
-    async with account_change(input.org, input.namespace):
+    # `released` runs what the call starts once the lock is released, even when a later
+    # write fails: a task started under the lock would keep its statement bound and
+    # sequential reads.
+    async with AsyncExitStack() as released, account_change(input.org, input.namespace):
         existing = await namespaces_repo.fetch_row(input.org, input.namespace, ch=ch)
 
         if existing is not None:
-            # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-            # an admin changes it, or whether people's writes here are labelled: the owner
-            # completing the registration may not.
-            await require_admin_of_existing(
-                existing,
-                input.org,
-                input.namespace,
-                caller,
-                visibility=input.visibility,
-                owner_may_complete=not attribution_settings.changes(input)
-                and input.label_person_writes is None,
-            )
-            # The check admitted the caller on this namespace: its history rules judge the
-            # update before a row is written, and the call's ledger row is filed there. A
-            # first registration admits the caller on no namespace and asks none.
-            request_work.note_row_namespace(input.org, input.namespace)
-            await gate_row("namespace.register")
-            if owner_moved(existing, input.owner_email):
-                # The account's login signs in as its owner, and the claim cap ties the
-                # owner to the email: neither may move to someone else here.
-                raise PreconditionFailedError(
-                    f"{input.namespace!r} is an account with a login, owned by "
-                    f"{existing.get('owner_email')!r}: send that owner_email to update its "
-                    "settings. To hand it to someone else, release it (loom claim-release), "
-                    "which ends its grants and its login."
-                )
+            await _admit_registration_update(input, existing, caller)
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
         input = await _with_owner(input, existing, caller)
 
-        # A previewed change (the attribution opt-out list) is planned before anything is
-        # judged or written: its dry run, or a call sent without the dry run's value,
-        # answers the preview and writes nothing at all.
+        # A previewed change (the attribution opt-out list, the default label or the bots
+        # it works for) is planned before anything is judged or written: its dry run, or
+        # a call sent without the dry run's value, answers the previews and writes nothing
+        # at all, and a stale value refuses the call whole.
         opt_out = await attribution_settings.plan(input, existing, ch, actor=writer_actor(caller))
-        if input.dry_run or (opt_out is not None and not opt_out.confirmed):
-            return _dry_run(input, existing, opt_out)
+        labels = await label_settings.plan(
+            input, ch, caller=caller, collection=False, fresh=existing is None
+        )
+        verdict = settings_preview.judge(
+            input,
+            attribution=opt_out.hash if opt_out is not None else "",
+            labels=labels.labels_hash if labels is not None else "",
+        )
+        if verdict.dry_run:
+            return await _dry_run(input, existing, opt_out, labels, verdict)
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
         await _refuse_table_ttl_under_holds(input, existing)
@@ -1278,20 +1300,7 @@ async def handle_namespace_register(
             and str((existing or {}).get("classification") or "standard") != "restricted"
             else ""
         )
-        # resolved and judged first: a repository the caller cannot read, or a change
-        # the review refuses, refuses the whole call
-        change = await document_rules.rules_change(
-            input.org,
-            document_repo=input.document_repo,
-            document_auto_anchors=input.document_auto_anchors,
-            protected_prefixes=input.protected_prefixes,
-            document_review=input.document_review,
-        )
-        setter = document_rules.review_setter()
-        if change is not None:
-            await document_rules.admit_rules_change(
-                input.org, input.namespace, change, actor=setter
-            )
+        change, setter = await _admit_document_rules(input)
         # An account this call reactivates gets its row of the router's email-to-org index
         # first, and one it deactivates loses it after (`identity_index.account_gone`).
         revived = _reactivated(existing, row)
@@ -1299,10 +1308,6 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            # Before the registry row: a failure here leaves a confirmed opt-out list
-            # unstored for the same `preview_sha256`; a retry after a later failure
-            # writes nothing.
-            await _put_label_settings(input, row, types, caller)
             # A changed rule, clean-up, opt-out list or person grouping is in the table
             # before the call answers.
             await _write_registered(
@@ -1324,11 +1329,24 @@ async def handle_namespace_register(
             regrouped=regrouped,
             actor=writer_actor(caller),
         )
-    if opt_out is not None:
-        await attribution_settings.after_write(
-            input.org, input.namespace, opt_out, actor=writer_actor(caller)
-        )
-    await _after_registered(ch, input, existing, row, types, caller)
+        if opt_out is not None:
+            released.callback(attribution_settings.start_rewrite, input.org, input.namespace)
+            await attribution_settings.audit_change(
+                input.org, input.namespace, opt_out, actor=writer_actor(caller)
+            )
+        await _after_registered(ch, input, existing, row, types, caller)
+        if labels is not None and labels.changed:
+            # Last under the account lock, so two setting changes never drop each other's:
+            # a label write that fails leaves the stored row whole, its creator's admin
+            # grant included, and a retry sends the label settings again. The document
+            # rules the call names are stored once it succeeds, outside the lock.
+            await label_settings.apply(
+                input.org,
+                input.namespace,
+                labels,
+                verdict.value if labels.labels_hash else "",
+                actor=writer_actor(caller),
+            )
 
     # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
     # truth; the supervisor's retention_reconcile worker recomposes the table TTLs on its
@@ -1344,10 +1362,17 @@ async def handle_namespace_register(
         classification=row["classification"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
+        writer_proposals=review_policy.served(row["writer_proposals"]),
         memory_protection=review_policy.served(row["memory_protection"]),
         clean_up_auto=clean_up_auto_of(row["clean_up_auto"]),
         document_rules=await _document_rules_set(input, change, setter),
-        attribution_preview=opt_out.preview() if opt_out is not None else None,
+        attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
+        label_preview=labels.preview(verdict.shown) if labels is not None else None,
+        label_settings=(
+            await label_settings.settings_out(input.org, input.namespace, labels.new)
+            if labels is not None
+            else None
+        ),
         label_person_writes=input.label_person_writes,
     )
 
@@ -1394,12 +1419,15 @@ async def _after_registered(
     _forget_cached_settings(input.org, input.namespace)
 
 
-def _dry_run(
+async def _dry_run(
     input: NamespaceRegisterInput,
     existing: dict[str, Any] | None,
     opt_out: attribution_settings.Change | None,
+    labels: label_settings.Plan | None,
+    verdict: settings_preview.Verdict,
 ) -> NamespaceRegisterOutput:
-    """A dry run's answer: the preview of the call's previewed change, nothing written."""
+    """A dry run's answer: the preview of each previewed change of the call, with its one
+    value, and the label settings as stored; nothing written."""
     stored = existing or {}
     return NamespaceRegisterOutput(
         registered=False,
@@ -1410,11 +1438,37 @@ def _dry_run(
             "restricted" if str(stored.get("classification") or "") == "restricted" else "standard"
         ),
         review_policy=review_policy.served(stored.get("review_policy")),
+        writer_proposals=review_policy.served(stored.get("writer_proposals")),
         memory_protection=review_policy.served(stored.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(stored.get("clean_up_auto")),
-        attribution_preview=opt_out.preview() if opt_out is not None else None,
+        attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
+        label_preview=labels.preview(verdict.shown) if labels is not None else None,
+        label_settings=(
+            await label_settings.settings_out(input.org, input.namespace, labels.old)
+            if labels is not None
+            else None
+        ),
         label_person_writes=input.label_person_writes,
     )
+
+
+async def _admit_document_rules(
+    input: NamespaceRegisterInput,
+) -> tuple[document_rules.RulesChange | None, str]:
+    """The document rules change the call names and the setter it is stored as, resolved
+    and judged before the call writes anything: a repository the caller cannot read, or a
+    change the review refuses, refuses the whole call."""
+    change = await document_rules.rules_change(
+        input.org,
+        document_repo=input.document_repo,
+        document_auto_anchors=input.document_auto_anchors,
+        protected_prefixes=input.protected_prefixes,
+        document_review=input.document_review,
+    )
+    setter = document_rules.review_setter()
+    if change is not None:
+        await document_rules.admit_rules_change(input.org, input.namespace, change, actor=setter)
+    return change, setter
 
 
 async def _document_rules_set(
@@ -1456,6 +1510,7 @@ _LISTED = (
     "visibility",
     "curator_mode",
     "review_policy",
+    "writer_proposals",
     "memory_protection",
     "clean_up_auto",
     "user_corrections",
@@ -1532,9 +1587,10 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     from server.code.domain.index.repos import derived_once
 
     # A restricted namespace shows only to whom its gate admits at viewer, org and
-    # platform admins included, and one with a default label to nobody. Asked first, so
-    # with the restricted set unread nothing else is read.
-    with derived_once():  # the gate is asked of each restricted namespace
+    # platform admins included, and one with a default label only to a request that holds
+    # it, as the gate answers it to any other as missing. Asked first, so with the
+    # restricted set unread nothing else is read.
+    with derived_once():  # the gate is asked of each restricted or labelled namespace
         hidden = await listing_hidden_from(input.org)
     if hidden == ["*"]:
         # The answer lists no namespace; the note tells it from a filter nothing matches.
@@ -1580,6 +1636,7 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
                 visibility=r.get("visibility") or "private",
                 curator_mode=curator.stored_mode(r.get("curator_mode")),
                 review_policy=review_policy.served(r.get("review_policy")),
+                writer_proposals=review_policy.served(r.get("writer_proposals")),
                 memory_protection=review_policy.served(r.get("memory_protection")),
                 clean_up_auto=clean_up_auto_of(r.get("clean_up_auto")),
                 user_corrections=_switch(r.get("user_corrections")),
@@ -1631,6 +1688,7 @@ _GET_COLUMNS = (
     "code_change_policy",
     "curator_mode",
     "review_policy",
+    "writer_proposals",
     "memory_protection",
     "clean_up_auto",
     "user_corrections",
@@ -1676,6 +1734,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                code_change_policy,
                curator_mode,
                review_policy,
+               writer_proposals,
                memory_protection,
                clean_up_auto,
                user_corrections,
@@ -1779,8 +1838,11 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         code_change_policy=code_change.policy_of(str(row.get("code_change_policy") or "")),
         curator_mode=curator.stored_mode(row.get("curator_mode")),
         review_policy=review_policy.served(row.get("review_policy")),
+        writer_proposals=review_policy.served(row.get("writer_proposals")),
         memory_protection=review_policy.served(row.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
+        writer_proposals_exempt=admin and reviewers.own_call(),
+        writer_proposals_ready=await machines.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
         memory_protection_ready=await machines.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
         ),
@@ -1804,6 +1866,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         # A policy, not data: every viewer reads it.
         facet_person_grouping=facet_grouping.policy_of(row),
         label_person_writes=await _labels_people_writes(input.org, input.namespace),
+        label_settings=await _label_settings_read(input.org, input.namespace),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
@@ -1819,10 +1882,20 @@ async def _labels_people_writes(org: str, namespace: str) -> bool | None:
         return None
 
 
+async def _label_settings_read(org: str, namespace: str) -> LabelSettingsOut | None:
+    """The namespace's label settings as the caller reads them back; none when they cannot
+    be read, noted, as `collection.list` answers them. With auth on the gate read the same
+    label state before the handler ran, so this is an auth-off read or a later failure."""
+    try:
+        return await label_settings.settings_out(org, namespace)
+    except Exception as e:  # noqa: BLE001 — the settings answer without the label settings
+        degradations.partial("namespace.get", "label_settings_unread", e)
+        return None
+
+
 async def _caller_administers(org: str, namespace: str) -> bool:
-    """Whether the caller administers the namespace, which shows them its attribution
-    opt-out list; False when that cannot be read. A refusal decides only that field, so
-    it never marks the answer unverified."""
+    """Admin-only settings and the exemption from writer proposals require a verified
+    grant. Return False if it cannot be read."""
     from server.auth.context import current_auth
 
     try:
@@ -2187,6 +2260,13 @@ def _delegated_role(
     return "" if role is None else role.name.lower()
 
 
+async def _working_role(auth: Any, org: str, namespace: str) -> str:
+    """The role the working rule admits a bot's run for a person at on `namespace`, its
+    working namespace (`working.listing_role`); "" for none."""
+    role = await working.listing_role(auth, org, namespace)
+    return "" if role is None else role.name.lower()
+
+
 async def _restricted_names(org: str) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
     config; None when the directory cannot be read."""
@@ -2238,6 +2318,8 @@ class _BrowseFilter:
     # The restricted names, whose guide summaries a query does not match; None: unread, and
     # no summary matches.
     hidden: list[str] | None
+    # The namespaces with a default label the request does not hold, none of them listed.
+    labelled: list[str]
     kinds: list[str]
 
 
@@ -2264,6 +2346,11 @@ async def _clickhouse_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
         "col_prefix": COLLECTION_PREFIX,
         "config_restricted": f.config_restricted,
     }
+    if f.labelled:
+        # The gate answers each as missing: left out before the LIMIT, as a restricted row is.
+        not_labelled, bound = none_of("n.namespace", f.labelled, "labelled")
+        where.append(not_labelled)
+        params.update(bound)
     if f.closed_shown is not None:
         where.append(
             "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
@@ -2336,6 +2423,8 @@ async def _pg_browse(f: _BrowseFilter) -> list[dict[str, Any]]:
         f" OR (n.kind = 'code' AND {_PG_APPROVAL_SQL}))",
         f"NOT starts_with(n.namespace, {arg(COLLECTION_PREFIX)})",
     ]
+    if f.labelled:
+        where.append(f"n.namespace <> ALL({arg(f.labelled)})")
     if f.closed_shown is not None:
         shown = arg(f.closed_shown)
         where.append(f"(n.join_policy <> 'closed' OR n.namespace = ANY({shown}))")
@@ -2393,14 +2482,17 @@ async def handle_namespace_browse(
     caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
-    rule resolves to approval, which a person may find and ask for. Each row carries the
-    resolved join policy and the caller's standing on it, so a client can render Join /
-    Request / Pending without a second call: for a delegated token, its own grant or request,
-    which its leave or withdraw ends, and the role its gate admits (`authz.delegated_role`),
-    as `code.repos` reports them; for a delegation token, only on the namespaces its role
-    map names, so no closed namespace outside the consent is listed to it. Member counts
-    come from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
-    rather than omitting the row.
+    rule resolves to approval, which a person may find and ask for. A namespace with a
+    default label the request does not hold is not listed either, as the gate answers it as
+    missing (`namespace_labels.hidden_names`). Each row carries the resolved join policy and
+    the caller's standing on it, so a client can render Join / Request / Pending without a
+    second call: for a delegated token, its own grant or request, which its leave or
+    withdraw ends, and the role its gate admits (`authz.delegated_role`, or on its bot's
+    working namespace the working rule's, `working.listing_role`), as `code.repos`
+    reports them; for a delegation token, only on the namespaces its role map names, so no
+    closed namespace outside the consent is listed to it. Member counts come from a LEFT
+    JOIN against `namespace_grants FINAL`, so an empty namespace shows `0` rather than
+    omitting the row.
     """
     from server.auth.authz import lists_as_flat_admin
     from server.auth.context import current_auth
@@ -2437,9 +2529,10 @@ async def handle_namespace_browse(
         closed_shown = (
             sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
         )
-    # the restricted names, then each code row is asked for its entry
+    # the restricted and labelled names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
+        labelled = await namespace_labels.hidden_names(auth, input.org)
         browse = _BrowseFilter(
             org=input.org,
             limit=input.limit,
@@ -2447,6 +2540,7 @@ async def handle_namespace_browse(
             closed_shown=closed_shown,
             query=input.query or "",
             hidden=None if hidden is None else sorted(hidden),
+            labelled=labelled,
             kinds=list(input.kinds or []),
         )
         rows = await (_pg_browse(browse) if pg.enabled() else _clickhouse_browse(browse))
@@ -2460,17 +2554,22 @@ async def handle_namespace_browse(
             role = standing[1]
             # With the restrictions unread, the gate refuses every namespace but a repository
             # its config restricts: none is listed with a role, understated, never overstated.
+            # A bot's working namespace takes the higher of the two roles the gate admits at.
             if creator:
                 role = (
                     ""
                     if hidden is None
-                    else _delegated_role(
-                        auth,
-                        input.org,
-                        r["namespace"],
-                        creator_role=standing[1],
-                        own_role=own_role,
-                        restricted=r["namespace"] in hidden,
+                    else max(
+                        _delegated_role(
+                            auth,
+                            input.org,
+                            r["namespace"],
+                            creator_role=standing[1],
+                            own_role=own_role,
+                            restricted=r["namespace"] in hidden,
+                        ),
+                        await _working_role(auth, input.org, r["namespace"]),
+                        key=grant_rank,
                     )
                 )
             is_code = str(r.get("kind") or "memory") == "code"
