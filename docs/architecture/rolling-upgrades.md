@@ -20512,6 +20512,42 @@ in ClickHouse as before.
      `tests/unit/test_label_reached_erase.py` and `tests/unit/test_doctor_rollback.py` check
      N's side; the mixed-version gate does not check this rule.
 
+848. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
+     `_idempotency_key`; no migration, no stored form, no wire field): a stored answer
+     belongs to the caller that caused it, and a party a call runs through is part of
+     that caller. N keeps each stored idempotent answer for the caller, and the caller
+     holds each party its call runs through: the caller acting for the subject (a trusted
+     caller, or an end user's issuer), the bot of a delegation token and the agent an end
+     user's token names. A call through no party has the same stored-answer key on both
+     builds, pinned or not. A retry of a call through a trusted caller, an end user's
+     issuer, a delegation's bot or an end user's agent is answered from a stored answer
+     by a process of the build that stored it, and runs its handler again on a process of
+     the other, as a retry after the answer expired does, until the answers the other
+     build stored have expired (24 hours); this includes the writes that record their key
+     with what they write (`memory.update` and `memory.update_by_id`, and `memory.set`,
+     `memory.bulk_set` and `memory.append_batch` under the Postgres memory authority). A
+     rollback leaves N's stored answers, which expire.
+     `tests/unit/test_stored_answer_by_acting_party.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+849. **A worker turn that met another upstream API version** (`api_version_hold` in the
+     `server_features` of every `knowledge.source.worker.claim` answer;
+     `observed_api_version` and the error `api_version_changed` on
+     `knowledge.source.worker.commit`; the hold in the sync detail; no migration). A
+     worker sends `api_version_changed` with the reported version only to a build whose
+     claim answer lists `api_version_hold`, and to any other `mapping_changed`, which
+     N-1 serves and which blocks the source too. The last commit of a turn N claimed
+     that an N-1 replica serves is refused there, since `api_version_changed` is no
+     error N-1 knows: the turn stops, and the source is claimed again once its claim
+     lapses. N-1 neither stores nor shows a hold: one N stored stays in the sync detail,
+     where N-1 does not read it and keeps it when it ends a turn, and N drops it at the
+     source's next turn that ends otherwise. Until then N shows it only beside the reason
+     `api_version_changed`, so a turn N-1 ended with another outcome shows no hold.
+     `tests/unit/test_api_version_hold.py` checks N's side,
+     `source_worker/tests/test_api_version.py` the worker's choice of error, and the
+     mixed-version gate N-1's answer to the commit a worker sends it.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -20768,6 +20804,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   by put, none past the turn's deadline, and stores the batch's document by put; this
   build then stores the document's next revision in a batch (`put_batch_across`;
   skipped where the base build lists `put_batch` or serves no worker turn);
+- a worker turn the base build claimed, whose claim answer does not list
+  `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
+  build answers that last commit ok, and this build shows the source blocked as
+  `mapping_changed` with no hold (`api_version_hold_across`, rule 849; skipped where the
+  base build lists `api_version_hold` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector

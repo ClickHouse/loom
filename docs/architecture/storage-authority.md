@@ -2329,7 +2329,9 @@ outside its own org. One key such a caller sends in two orgs is a row in each, s
 call runs in each, where the ClickHouse authority finds the row by its hash alone and
 answers 409 `IDEMPOTENT_CONFLICT` for the body that names the other org. For a token
 pinned to an end user the hash holds that user as a sixth part, so the row and its claim
-are that end user's.
+are that end user's. For a call through a party (a trusted caller or an end user's
+issuer, a delegation's bot, an end user's agent) the hash holds the parties as its last
+part, so the row and its claim are those of a call through the same parties.
 
 | The key's row                               | A request with the key gets                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

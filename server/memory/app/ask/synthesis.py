@@ -423,11 +423,11 @@ def _reconciled_option(
     # read right, the option list was not. Deterministic; see the module.
     from server.memory.domain.ask_option_guard import reconcile_unoffered_claim
 
-    # Each line below names letters and counts, never the words the answer drew from the pool.
+    # No line below prints a word the answer drew from the pool.
     rec = reconcile_unoffered_claim(text, question)
     if rec.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (the answer named an offered option unoffered)",
+            "memory.ask: option letter %s → %s (the answer called an offered option unoffered)",
             rec.from_letter,
             rec.to_letter,
         )
@@ -711,7 +711,7 @@ def _reconcile_option_letters(text: str, question: str) -> str:
         verify_relative_date_option,
     )
 
-    # Each line below names letters, never the words the answer drew from the pool.
+    # No line below prints a word the answer drew from the pool.
     vr = verify_relative_date_option(text, question)
     if vr.corrected:
         logger.info(

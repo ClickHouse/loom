@@ -1215,11 +1215,11 @@ claim a handler reads from the token itself (the membership ops, the new name of
 a token with no role map), the join rule of `namespace.join`, the right of the owner a
 first write named to complete a registration, a collection a handler reads through the
 sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
-nothing. A stored answer whose handler admitted the caller by one of
-these is served to any token of the same org, subject and pinned end user that passes
-the role gate and the checks the answer records: a token whose role map does not reach
-the namespace reads the answer the first call was given, and so does a repeat of a join
-once its grant is revoked or the namespace closed; nothing is written for either.
+nothing. A stored answer whose handler admitted the caller by one of these is served to
+any token of the same org, subject and pinned end user through the same parties that
+passes the role gate and the checks the answer records: a token whose role map does not
+reach the namespace reads the answer the first call was given, and so does a repeat of a
+join once its grant is revoked or the namespace closed; nothing is written for either.
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either

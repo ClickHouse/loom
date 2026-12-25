@@ -118,13 +118,19 @@ def _receipt(task: Row, step: Row) -> Row:
     if step.get("ranking", {}) != assigned:
         raise ValueError("recorded ranking assignment differs from task")
     raw = step["reply"].get("retrieval_work", {})
+    result = ranking_work(
+        assigned.get("connectivity", "off"), len(set(assigned.get("focus_paths", []))), raw
+    )
+    return result if assigned else {}
+
+
+def ranking_work(method: str, focus_count: int, raw: Row) -> Row:
+    """Check actual server counters for one search with the recorded settings."""
     if not isinstance(raw, dict):
         raise ValueError("invalid ranking counters")
     work = {k: v for k, v in raw.items() if k in _WORK}
     if any(type(v) is not int or v < 0 for v in work.values()):
         raise ValueError("invalid ranking counter")
-    method = assigned.get("connectivity", "off")
-    focus_count = len(set(assigned.get("focus_paths", [])))
     flags = [f"connectivity_{m}" for m in (*_METHODS, "partial", "sampled")]
     if any(work.get(k, 0) > 1 for k in flags):
         raise ValueError("invalid ranking flag")
@@ -137,8 +143,6 @@ def _receipt(task: Row, step: Row) -> Row:
         or (observed and work.get("connectivity_candidates") and "focus_swaps" in work)
     ):
         raise ValueError("ranking counters differ from assignment")
-    if not assigned:
-        return {}
     graph = "off" if method == "off" else "unobserved"
     if observed:
         graph = "ran" if work.get("connectivity_candidates") else "no_candidates"

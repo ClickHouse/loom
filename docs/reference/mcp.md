@@ -1586,19 +1586,19 @@ cause and fix, is in the [errors reference](./errors.md).
   `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
   `idempotency_key`) in its arguments. It is removed before validation and replays
   exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
-  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
-  answer cannot be read, or that has none and cannot take its in-progress claim, fails
-  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
-  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
-  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
-  again with the same key. A stored answer needs no claim, so it is still served while
-  only the claim store is down, once the caller holds each role the first call's
-  handler was admitted at on a namespace, and that of a call addressed by a row's id
-  once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
-  duplicate sent while the first call with the key still runs is a tool result with
-  `isError: true` whose `structuredContent` holds `code: "IDEMPOTENT_IN_PROGRESS"`,
-  `in_progress: true` and `retry_after_s: 1`.
+  caller that stored it (its org, subject, pinned end user and the parties it runs
+  through). A keyed call whose stored answer cannot be read, or that has none and cannot
+  take its in-progress claim, fails closed (under the Postgres memory authority, so does
+  one Postgres cannot answer): a JSON-RPC error whose `data` holds
+  `code: "BACKEND_UNAVAILABLE"`, `status: 503`, `retryable: true` and
+  `reason: "idempotency_unavailable"`. Nothing ran, so send it again with the same key. A
+  stored answer needs no claim, so it is still served while only the claim store is down,
+  once the caller holds each role the first call's handler was admitted at on a
+  namespace, and that of a call addressed by a row's id once the caller also holds the
+  op's role on the namespace that held the row; otherwise the call runs and its result
+  carries no `_meta.idempotentReplay`. A duplicate sent while the first call with the key
+  still runs is a tool result with `isError: true` whose `structuredContent` holds
+  `code: "IDEMPOTENT_IN_PROGRESS"`, `in_progress: true` and `retry_after_s: 1`.
 
 ## Exporting the action schema
 

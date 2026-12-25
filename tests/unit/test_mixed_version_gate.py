@@ -3255,7 +3255,10 @@ _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 
 
-@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across", "put_batch_across"])
+@pytest.mark.parametrize(
+    "case",
+    ["qualification_across", "put_dates_across", "put_batch_across", "api_version_hold_across"],
+)
 @pytest.mark.parametrize(
     ("claimed", "failures", "skipped", "turn"),
     [
@@ -3264,7 +3267,7 @@ _ASSIGN = "knowledge.source.worker_assign"
         # A claim it refuses another way is a failure, not a build without the op.
         pytest.param(403, 1, "", [], id="claim-refused"),
         pytest.param(
-            {"server_features": ["contract_v2", "put_dates", "put_batch"]},
+            {"server_features": ["contract_v2", "put_dates", "put_batch", "api_version_hold"]},
             0,
             "N-1 lists",
             [],

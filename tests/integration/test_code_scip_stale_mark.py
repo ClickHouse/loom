@@ -441,6 +441,34 @@ async def test_a_seed_in_a_skipped_file_with_no_edges_is_not_exact(
 
 
 @pytest.mark.asyncio
+async def test_dependency_repairs_lower_an_empty_graph_until_the_queue_drains(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
+    from server.code.app.index import dependents
+    from server.code.app.symbol import handle_code_callers, handle_code_impact
+    from server.settings import settings
+
+    org, ns = unique_org("graph-repair"), "code-repair"
+    monkeypatch.setattr(settings, "code_org", org)
+    monkeypatch.setattr(settings, "code_namespace", ns)
+    repo = await _repo(ch_client, org, ns, [OTHER, BAD])
+    file = ScipFile(path=OTHER, symbols=[ScipSymbol(qualified_name="callee", line_start=1)])
+    await apply_delta(repo, org, ns, ScipDelta(commit="a" * 40, files=[file]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "a" * 40)
+    await dependents.write_pending(repo, org, "other", [BAD], head="a" * 40)
+    for queue, expected in (([BAD], ("lower_bound", ["repair_pending"])), ([], ("exact", []))):
+        await dependents.write_pending(repo, org, ns, queue, head="a" * 40)
+        callers = await handle_code_callers(
+            CodeCallersInput(org=org, namespace=ns, name="callee", include_ambiguous=False)
+        )
+        impact = await handle_code_impact(CodeImpactInput(org=org, namespace=ns, name="callee"))
+        assert not callers.edges and not impact.impacted_symbols
+        assert (callers.epistemic, callers.causes) == expected
+        assert (impact.epistemic, impact.causes) == expected
+
+
+@pytest.mark.asyncio
 async def test_a_first_caller_in_another_skipped_file_is_not_exact(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

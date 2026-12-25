@@ -159,6 +159,13 @@ prompt already carries Loom's answer; it does not change the block.
 `LOOM_VOCABULARY=off`, or `"vocabulary": false` in `~/.loom/config.json`,
 stops the team vocabulary alone.
 
+With `LOOM_PROMPT_PLAN=compact`, `LOOM_PROMPT_FOCUS=on` lets up to eight
+recently read or edited paths break search ties in the checkout's own index.
+A shell read never suppresses another lookup. `LOOM_PROMPT_CONNECTIVITY=support`
+requests graph ranking for structural searches.
+[What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
+covers both options and the local state they use.
+
 ## What differs from the Claude Code build
 
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |

@@ -569,6 +569,10 @@ failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverif
 class is written until every live replica masks ([rolling upgrades](rolling-upgrades.md),
 rule 777). `loom.read.masked_values` counts what was masked, by class and surface.
 
+The stored answer of a keyed write is replayed only to the caller it was built for, whose
+key holds the subject, the pinned end user and each party the call runs through
+([idempotency](../reference/http-api.md#idempotency)).
+
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, a value shorter than three
