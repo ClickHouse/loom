@@ -256,10 +256,12 @@ Who waits:
 - A `memory.set` a model calls over MCP waits, as the `loom_memory_set` tool and through
   `loom_op`: a model acts on the reply in the same turn and does not read the row again.
   `wait_for_verdict=false` gets the answer above; no tool listing names the argument.
-- The save tools a model calls over HTTP send `wait_for_verdict` for the same reason:
-  `loom_remember` of the SDKs and the Hermes provider, and Remember of the Dify plugin and
-  the n8n node. So does `loom: save "<sentence>"` of the coding plugins, whose line tells
-  the person whether Loom kept the text.
+- The save tools a model or a flow calls over HTTP send `wait_for_verdict` for the same
+  reason: `loom_remember` of the SDKs and the Hermes provider, Remember of the Dify plugin
+  and the n8n node, and the save action of the Langflow component.
+- The saves that tell a person what Loom did with the text send it too: **Add memory** in
+  the dashboard, and in the coding plugins `loom: save "<sentence>"` and a memory rewritten
+  in "review Loom memories", which stays waiting when its new text is refused.
 - A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
   write (one a namespace's review rule makes a proposal included), a precondition, a dry
   run, `memory.bulk_set` and every write under the Postgres authority always answer the

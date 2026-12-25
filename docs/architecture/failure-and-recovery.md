@@ -299,9 +299,11 @@ idempotency answer fails open too, since its call has already applied
 | Document bucket       | Uploads and downloads of originals kept in the bucket answer 503 `BACKEND_UNAVAILABLE`, and a download of one that is gone 410. An erasure step that reaches the bucket fails closed and `erasure_recovery` retries it. The originals sweep records the pass's failure and its bucket walk resumes from its cursor on the next pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Langfuse, ClickStack  | Tracing and export drop; requests are unaffected. A configured erasure backend that is down fails its saga step, and recovery retries it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-**Why `memory.set` fails instead of storing a stub:** a stub is invisible to every search
-leg until embedded, so a caller told "stored" would not find its own write. Failing lets it
-retry with its idempotency key.
+**Why a `memory.set` that waits for its verdict fails instead of storing a stub:** a stub is
+invisible to every search leg until embedded, so a caller told "stored" would not find its
+own write. Failing lets it retry with its idempotency key. A new key answered `pending` says
+by that value that search may not find it yet
+([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 ### Document ingest and source sync while a dependency is down
 
@@ -611,7 +613,10 @@ transition until it resumes and drains, or an operator retires it.
 
 ## Data-loss boundaries
 
-- **Acknowledged writes.** A successful `memory.set` has committed both its rows.
+- **Acknowledged writes.** A successful `memory.set` has committed both its rows, except one
+  answered `pending`, which has committed its `memory` row: a process that stops before its
+  search document is stored leaves the row to `embedding_worker`, which embeds it with no
+  conflict verdict.
 - **Telemetry and audit rows.** A crash loses the unflushed `agent_events` queue (flushed
   every 100 ms), events-stream queue (every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S`, 1 s) and
   read batch (sent every half second), which holds the exposure and read-receipt rows a read
