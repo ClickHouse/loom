@@ -23,6 +23,7 @@ from contextlib import (
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC
+from itertools import batched
 from typing import Any
 
 from server.core import (
@@ -1535,21 +1536,32 @@ async def _found_many_postgres(
     return found
 
 
-async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
-    """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
-    one statement reads the sizes of every probe's scopes, then, for the probes whose
-    scopes hold a row, their candidates, the anchors of those still unmatched and the
-    passages the anchors found, `_matched_in_scopes` on Postgres. Each lookup goes only
-    to the scopes the sizes statement found holding a row."""
+async def _sizes_postgres(
+    conn: Any, probes: Sequence[ReadProbe]
+) -> tuple[set[tuple[str, str]], list[list[int]]]:
+    """The scopes of `probes`, all of one namespace, that hold a row, each
+    (held_kind, holder), and the sizes each probe finds in its own (`sizes_of`): one
+    statement for any number of probes."""
     params = _scopes_params(probes, sorted({probe.key[2] for probe in probes}))
     org_ns = (params["org"], params["ns"])
     rows = await conn.fetch(_PG_SIZES, *org_ns, params["uids"], params["max"], refusals.ANCHOR)
     held = {(str(r["held_kind"]), str(r["holder"])) for r in rows}
     sizes = sizes_of(probes, [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows])
-    scans = [
-        _scans(list(probe.inspected), own) if own else []
-        for probe, own in zip(probes, sizes, strict=True)
-    ]
+    return held, sizes
+
+
+async def _matched_sized_postgres(
+    conn: Any, reads: Sequence[tuple[ReadProbe, Sequence[int]]], held: set[tuple[str, str]]
+) -> list[bool]:
+    """`refused_sized` on Postgres, for probes of one namespace whose sizes
+    `_sizes_postgres` read with the scopes `held`: the candidates of the probes whose
+    scopes hold a row, the anchors of those still unmatched and the passages the anchors
+    found, `_matched_in_scopes` on Postgres. Each lookup goes only to the scopes `held`
+    names, and no statement is sent when no probe has a size."""
+    probes = [probe for probe, _ in reads]
+    params = _scopes_params(probes, ())
+    org_ns = (params["org"], params["ns"])
+    scans = [_scans(list(probe.inspected), list(own)) if own else [] for probe, own in reads]
     candidates = [_candidates(own) for own in scans]
     found = await _found_many_postgres(conn, probes, org_ns, held, candidates)
     unmatched = [[] if at in found else own for at, own in enumerate(scans)]
@@ -1565,6 +1577,14 @@ async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list
     return [at in found for at in range(len(probes))]
 
 
+async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list[bool]:
+    """For each of `probes`, what `_matches_postgres` answers for its key without waiting:
+    one statement reads the sizes of every probe's scopes (`_sizes_postgres`), then the
+    digest match runs for the probes whose scopes hold a row (`_matched_sized_postgres`)."""
+    held, sizes = await _sizes_postgres(conn, probes)
+    return await _matched_sized_postgres(conn, list(zip(probes, sizes, strict=True)), held)
+
+
 async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
     """For each of `probes`, all of one namespace, whether the Postgres refusal policy of
     its key matches any of its values: `refused_values` for many keys on one connection,
@@ -1574,6 +1594,31 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
         return [False] * len(probes)
     async with pg.connection() as conn:
         return await _matched_many_postgres(conn, probes)
+
+
+async def refused_probes(
+    ch: _CHClient, probes: Sequence[ReadProbe], batch: int
+) -> AsyncIterator[list[bool]]:
+    """For each `batch` of `probes` in turn, all of one namespace, whether the refusal
+    policy of each probe's key matches any of its values, as `refused_values` answers it
+    alone. The sizes of every probe's scopes are read first, in one statement (under
+    ClickHouse one more for each further 64 KB of user ids). A batch then takes the
+    statements of its own digest match (`refused_sized`, `_matched_sized_postgres`),
+    which grow with its fingerprints, and none when its scopes hold no row. Under
+    Postgres the batches share one connection. It takes no lease, lock or transaction
+    and does not wait on an unfinished erasure."""
+    if not probes:
+        return
+    if pg.enabled():
+        async with pg.connection() as conn:
+            held, sizes = await _sizes_postgres(conn, probes)
+            for part in batched(zip(probes, sizes, strict=True), batch):
+                yield await _matched_sized_postgres(conn, part, held)
+        return
+    with sequential_reads():
+        sizes = await _read_sizes(ch, probes)
+    for part in batched(zip(probes, sizes, strict=True), batch):
+        yield await refused_sized(ch, part)
 
 
 async def without_forgotten[T](

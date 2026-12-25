@@ -153,6 +153,30 @@ describe("a deleted decision's footer", () => {
     expect(api.restoreMemory).not.toHaveBeenCalled();
   });
 
+  // Fails when a row the list says a restore would refuse promises the days left, offers a
+  // Restore that sends a call, or says so only after a refused click.
+  it("shows Restore unavailable, with why, before any click for a row the list marks as refused", async () => {
+    footer(memory({ memory_key: "notes/a", source_trace: "", restore_refused: true }), null);
+    expect(screen.getByText(REFUSED_LINE)).toBeInTheDocument();
+    expect(screen.queryByText(/left to restore/)).toBeNull();
+    const restore = screen.getByRole("button", { name: "Restore" });
+    expect(restore).toHaveAttribute("aria-disabled", "true");
+    expect(restore).toHaveAccessibleDescription(REFUSED_REASON);
+    await userEvent.click(restore);
+    expect(api.restoreMemory).not.toHaveBeenCalled();
+    expect(toasts.toastErrorLine).not.toHaveBeenCalled();
+  });
+
+  // Fails when a retired decision the list marks as refused still offers its document's
+  // restore, which leaves a decision whose text is refused deleted.
+  it("offers no restore of its document for a retired decision the list marks as refused", () => {
+    footer(memory({ restore_refused: true }), new Map([["m1", DOC]]));
+    expect(screen.getByText(REFUSED_LINE)).toBeInTheDocument();
+    expect(screen.queryByText(/^Retired because/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore its document…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Restore…" })).toHaveAccessibleDescription(REFUSED_REASON);
+  });
+
   // Fails when a restore the server refused for a refused text ends in "Restore failed",
   // names a cause the answer does not give (an erasure answers the same), drops the
   // request id, or unmounts the Restore that holds the focus.

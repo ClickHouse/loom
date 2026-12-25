@@ -53,6 +53,7 @@ from server.memory.app.expiry import awaits_delete
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
+from server.memory.app.restore_marks import mark_restore_refused
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage, provenance, usage_score
@@ -65,7 +66,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 
 log = logging.getLogger(__name__)
 
@@ -534,6 +535,8 @@ async def _handle_memory_list(
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
+    if input.deleted_only:  # after the link read, whose shape this one's budget covers
+        await mark_restore_refused(input.org, input.namespace, pairs, narrowed=scope.narrowed)
     return _project_entries(out, keep)
 
 
@@ -560,8 +563,9 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
         reading.cancel()
     if notes is None:
         return out
-    # For a person who has none too: the team's ledger shows the budget of each call.
-    note_budget_shape("private")
+    # For a person who has none too: the team's ledger shows the budget of each call. A
+    # page that read the refusal policy for its marks keeps that shape's larger budget.
+    note_costlier_budget_shape("memory.list", "private")
     home, page = notes
     if page.total:
         out._team_part = out.model_copy()

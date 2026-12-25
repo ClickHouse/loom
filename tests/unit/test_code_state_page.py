@@ -22,7 +22,15 @@ from server.memory.api.models_bulk import MemoryBulkGetInput
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetInput, MemoryListInput
 from server.memory.api.models_procedure import ProcedureListInput
 from server.memory.api.ops_crud import memory_get_by_id
-from server.memory.app import code_link_reads, code_state, handlers, private_notes, procedure, query
+from server.memory.app import (
+    code_link_reads,
+    code_state,
+    handlers,
+    private_notes,
+    procedure,
+    query,
+    restore_marks,
+)
 from server.memory.domain import code_change
 from server.memory.store import pg_memory
 from server.memory.store.rows import MemoryRow, _hydrate
@@ -436,14 +444,19 @@ async def test_a_stalled_link_read_is_cut_and_the_answer_goes_out_without_it(
 
 @pytest.mark.parametrize("op", ["memory.list", "memory.bulk_get", "memory.get_by_id"])
 def test_the_shape_prices_the_wait_on_top_of_what_it_follows(op: str) -> None:
-    """The links are read last: after the op's other reads, at their largest shape. The
-    caller's own private notes are read beside the page and noted after its links, so the
-    "private" shape prices the links' wait on top of the base budget."""
+    """The links are read after the op's other reads, at their largest shape. The caller's
+    own private notes are read beside the page and noted after its links, so the "private"
+    shape prices the links' wait on top of the base budget. A list of deleted rows reads
+    the refusal policy for its marks after its links, so that shape prices its own wait
+    on top of the links'."""
     # a page at another time ("past_time") reads no link
-    not_followed = {code_state.SHAPE, "past_time", "private"}
+    not_followed = {code_state.SHAPE, "past_time", "private", restore_marks.SHAPE}
     shapes = OP_SHAPE_BUDGETS_P99_MS[op]
     followed = [OP_BUDGETS_P99_MS[op], *(shapes[s] for s in shapes.keys() - not_followed)]
     assert shapes[code_state.SHAPE] >= max(followed) + code_state.WITHIN_S * 1000
+    if restore_marks.SHAPE in shapes:
+        marks_ms = restore_marks.PROBE_WITHIN_S * 1000
+        assert shapes[restore_marks.SHAPE] >= shapes[code_state.SHAPE] + marks_ms
     if "private" in shapes:
         assert shapes["private"] >= OP_BUDGETS_P99_MS[op] + code_state.WITHIN_S * 1000
         assert shapes["private"] >= private_notes.READ_S * 1000

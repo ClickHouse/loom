@@ -19,7 +19,7 @@ from server.memory.api.models_crud import (
     MemoryListOutput,
     _MemoryListEntry,
 )
-from server.memory.app import handlers, private_notes, query
+from server.memory.app import handlers, private_notes, query, restore_marks
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -116,6 +116,27 @@ async def test_the_budget_says_who_was_asked_for_and_never_whether_a_note_is_hel
     out = await lists.read()
     assert current_budget_shape() == shape
     assert len(lists.asked) == 1 and "private_total" not in out.model_dump()
+
+
+async def test_a_page_priced_for_its_restore_marks_keeps_that_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of deleted rows that read the refusal policy for its marks is priced above
+    the private read, which runs beside it. Fails when the private read's shape, noted
+    after the page's, holds the request to the smaller budget."""
+    lists = _Lists(monkeypatch)
+    lists.holds = False
+    listed = lists._listed
+
+    async def marked(input: MemoryListInput) -> MemoryListOutput:
+        note_budget_shape(restore_marks.SHAPE)
+        return await listed(input)
+
+    monkeypatch.setattr(query, "_listed", marked)
+    await lists.read(deleted_only=True)
+    assert current_budget_shape() == restore_marks.SHAPE
+    priced = OP_SHAPE_BUDGETS_P99_MS["memory.list"]
+    assert priced[restore_marks.SHAPE] > priced["private"]
 
 
 async def test_a_full_pool_gets_no_statement_of_theirs(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -20628,6 +20628,7 @@ export interface MemoryListEntry {
   expired?: boolean;
   valid_at?: string | null;
   tombstoned_at?: string | null;
+  restore_refused?: boolean;
   status?: string;
   pinned?: boolean;
   verified_by?: string;

@@ -2363,7 +2363,13 @@ An expired memory leaves search and recall at once. Until the expiry sweep delet
 in the Review queue's
 [Auto-resolved tab](./conflicts-and-refusal.md#the-auto-resolved-tab) picks the right one.
 `memory.list` with `deleted_only: true` lists the deleted memories and the expired ones
-together, newest first.
+together, newest first. For a caller who holds the role `memory.restore` needs on the
+namespace, a deleted entry the list checked and found under a
+[content refusal](#delete-is-not-erase) carries `restore_refused: true`: `memory.restore`
+answers 422 for it. An entry without the field is not refused or was not checked: a `high`
+memory and one whose value is longer than the list's preview are not checked, and `degraded`
+names `memory.list: restore_refusals_unread` when the list could not check its entries in
+time.
 
 A namespace that removes memories by age, by its own `retention_days`, its org's default or
 `LOOM_RETENTION_MEMORY_DAYS`, cannot turn the clean-up on: `namespace.register` answers 422

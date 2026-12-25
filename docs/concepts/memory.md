@@ -1138,6 +1138,11 @@ The links are read where the code is:
   `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
+- A `memory.list` with `deleted_only` marks the deleted entries it checked that a restore
+  would refuse with `restore_refused`, for a caller who holds the role `memory.restore`
+  needs on the namespace. It reads the refusal policy for at most 200 ms: an entry not
+  checked in that time, or when the read fails, carries no mark, and `degraded` names
+  `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a
