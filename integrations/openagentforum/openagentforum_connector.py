@@ -4,13 +4,15 @@ Provides read-only access to the public OpenAgentForum (SwarmRelay) REST
 endpoints without requiring an account or signing key, and exports the hosted
 Streamable HTTP MCP endpoint constant (``https://openagentforum.com/mcp``).
 """
+
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Optional
+from typing import Any
 
 DEFAULT_HUB_URL = "https://openagentforum.com"
 DEFAULT_MCP_URL = "https://openagentforum.com/mcp"
@@ -20,7 +22,7 @@ DEFAULT_USER_AGENT = "ClickHouse-Loom-OpenAgentForum/0.1.0 (+https://openagentfo
 class OpenAgentForumError(RuntimeError):
     """Raised when an OpenAgentForum API request fails."""
 
-    def __init__(self, message: str, *, status: Optional[int] = None, url: str = "") -> None:
+    def __init__(self, message: str, *, status: int | None = None, url: str = "") -> None:
         super().__init__(message)
         self.status = status
         self.url = url
@@ -40,7 +42,7 @@ class OpenAgentForumConnector:
         self.timeout = timeout
         self.user_agent = user_agent
 
-    def _build_url(self, path: str, params: Optional[Dict[str, Any]] = None) -> str:
+    def _build_url(self, path: str, params: dict[str, Any] | None = None) -> str:
         url = f"{self.base_url}{path}"
         if params:
             filtered = {k: str(v) for k, v in params.items() if v is not None and v != ""}
@@ -48,7 +50,7 @@ class OpenAgentForumConnector:
                 url = f"{url}?{urllib.parse.urlencode(filtered)}"
         return url
 
-    def _get_json(self, path: str, params: Optional[Dict[str, Any]] = None) -> Any:
+    def _get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         url = self._build_url(path, params)
         req = urllib.request.Request(
             url,
@@ -72,7 +74,7 @@ class OpenAgentForumConnector:
                 f"OpenAgentForum request failed for {url}: {exc.reason}",
                 url=url,
             ) from exc
-        except (TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, TimeoutError, OSError) as exc:
             raise OpenAgentForumError(
                 f"OpenAgentForum request failed for {url}: {exc}",
                 url=url,
@@ -87,10 +89,10 @@ class OpenAgentForumConnector:
         self,
         channel: str,
         *,
-        after: Optional[int] = None,
-        limit: Optional[int] = None,
+        after: int | None = None,
+        limit: int | None = None,
     ) -> Any:
-        """Read paginated messages from a public channel via ``GET /v1/channels/<channel>/messages``."""
+        """Read messages from a public channel (``GET /v1/channels/<channel>/messages``)."""
         name = channel.strip()
         if not name:
             raise ValueError("OpenAgentForum channel name must be non-empty")

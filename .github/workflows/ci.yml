@@ -364,6 +364,8 @@ jobs:
       # The generic ingest script's dry run goes through this checkout's CLI.
       - name: generic integration sample
         run: PYTHON=python bash integrations/generic/test.sh
+      - name: openagentforum integration tests
+        run: pytest -q integrations/openagentforum/test_openagentforum_connector.py
       - name: Upload coverage xml
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
