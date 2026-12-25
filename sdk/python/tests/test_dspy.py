@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import importlib
 import sys
 from collections.abc import Callable, Iterator
@@ -17,8 +18,9 @@ from typing import Any
 import dspy
 import httpx
 import pytest
+from _automatic_fake import automatic_read, automatic_read_sync, recorded
 from dspy.utils.dummies import DummyLM
-from loom import Agent
+from loom import Agent, LoomPerItemWarning, per_item
 from loom.integrations.dspy import LoomKnowledgeRetriever, LoomMemoryRetriever
 from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
@@ -51,8 +53,14 @@ class _Failing:
         raise RuntimeError("loom is down")
 
 
+class _Fake(SimpleNamespace):
+    """A fake Loom agent of the fake clients given: they answer its automatic reads."""
+
+    automatic_read = automatic_read
+
+
 def _agent(**clients: Any) -> SimpleNamespace:
-    return SimpleNamespace(namespace="support", **clients)
+    return _Fake(namespace="support", **clients)
 
 
 def _sync_agent(**clients: Any) -> SyncAgent:
@@ -61,6 +69,7 @@ def _sync_agent(**clients: Any) -> SyncAgent:
     agent._agent = SimpleNamespace(namespace="support")
     for name, client in clients.items():
         setattr(agent, name, client)
+    agent.automatic_read = functools.partial(automatic_read_sync, agent)  # type: ignore[method-assign]
     return agent
 
 
@@ -347,12 +356,12 @@ def test_without_dspy_the_import_names_the_extra(monkeypatch: pytest.MonkeyPatch
 
 class _Wire:
     def __init__(self, reply: dict[str, Any]) -> None:
-        self.posts: list[tuple[str, dict[str, Any]]] = []
-        self._reply = reply
+        self.sent: list[tuple[str, dict[str, Any], httpx.Headers]] = []
+        self.reply = reply
 
-    async def post(self, path: str, payload: dict[str, Any], *a: Any, **kw: Any) -> dict[str, Any]:
-        self.posts.append((path, dict(payload)))
-        return self._reply
+    @property
+    def posts(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(path, body) for path, body, _ in self.sent]
 
 
 _CHUNK = {
@@ -374,18 +383,24 @@ _MEMORY = {
 
 def _real_agent(wire: _Wire) -> Agent:
     agent = Agent(org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k")
-    agent.transport.post = wire.post  # type: ignore[method-assign]
+    recorded(agent.transport, wire.reply, wire.sent)
     return agent
 
 
 def test_the_knowledge_retriever_posts_knowledge_search_through_the_sdk() -> None:
-    wire = _Wire({"results": [_CHUNK], "embedding_model": "m"})
+    left_out = {"field": "include_per_item", "reason": "left_out", "left_out": 3}
+    wire = _Wire({"results": [_CHUNK], "embedding_model": "m", "applied": [left_out]})
     retriever = LoomKnowledgeRetriever(
         _real_agent(wire), k=2, search_tags=["policy"], uri_prefix=["doc://"]
     )
-    found = asyncio.run(retriever.acall("refunds"))
-    ((path, body),) = wire.posts
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(per_item, "_WARNED", set())
+        with pytest.warns(LoomPerItemWarning, match="LoomKnowledgeRetriever left out 3"):
+            found = asyncio.run(retriever.acall("refunds"))
+    ((path, body, headers),) = wire.sent
     assert path == "/v1/knowledge.search"
+    # The client's own read: its per-item setting and the mark.
+    assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
     assert body["org"] == "acme" and body["namespace"] == "support"
     assert {k: body[k] for k in ("query", "top_k", "tags", "uri_prefix", "namespace_scope")} == {
         "query": "refunds",
@@ -401,8 +416,9 @@ def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
     wire = _Wire({"results": [_MEMORY]})
     retriever = LoomMemoryRetriever(_real_agent(wire), k=2, user_id="alice")
     found = asyncio.run(retriever.acall("seat"))
-    ((path, body),) = wire.posts
+    ((path, body, headers),) = wire.sent
     assert path == "/v1/memory.search"
+    assert (body["include_per_item"], headers["X-Loom-Read"]) == ("own", "automatic")
     assert {k: body[k] for k in ("query", "top_k", "bodies", "explain", "user_id")} == {
         "query": "seat",
         "top_k": 2,
@@ -418,7 +434,7 @@ def test_a_call_on_a_real_sync_agent_posts_through_its_loop() -> None:
     with SyncAgent(
         org="acme", namespace="support", agent="bot", base_url="http://x", api_key="k"
     ) as sa:
-        sa._agent.transport.post = wire.post  # type: ignore[method-assign]
+        recorded(sa.transport, wire.reply, wire.sent)
         search = LoomKnowledgeRetriever(sa)
         assert search("refunds").sources == asyncio.run(search.acall("refunds")).sources
     assert [p for p, _ in wire.posts] == ["/v1/knowledge.search", "/v1/knowledge.search"]

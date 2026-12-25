@@ -155,6 +155,12 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   ([the version a report names](../features/runs.md#the-version-a-report-names)).
   A fifth argument, `{ membershipCacheS }`, is how long `agent.audience.checkMembers`
   keeps an answer (0 to 600 seconds, default 600).
+  `agent.automaticRead(name, body, scope)` is `call` for a read no model or person chose,
+  such as a recall before each turn: the body carries `include_per_item` set to the
+  client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
+  retrievers and the Google ADK memory service read through it
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
   ([choosing an audience](../guides/audience-scoped-retrieval.md#choosing-an-audience)):
   `agent.withAudience(audience, (scoped) => ...)` runs the callback with an Agent whose
@@ -187,10 +193,20 @@ argument; a content answer that does not echo it rejects with
 `fetch`, `sleep` and `now` for tests. A function given as `fetch` must honour the
 `redirect: "manual"` every request asks it for. Per call (`CallOptions`): `timeoutMs`,
 `idempotencyKey`, `requestId`, `signal`, `retry`, `audience` (this call's
-`X-Loom-Audience`, over the client's) and `runId`, which labels the
+`X-Loom-Audience`, over the client's), `automaticRead` (sends `X-Loom-Read: automatic`,
+the mark of a read the client makes on its own) and `runId`, which labels the
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`automaticPerItem` is what a read the client makes on its own asks of per-item content
+(`agent.automaticRead`): `"own"`, the default, serves no document read through its own
+access list and only the per-item rows the caller wrote; `false` serves none; `true`
+serves every one the caller's per-item check admits, within each collection's
+`recall_per_item` limit. Any other value throws a `LoomError` of category `input` when
+the client is built. A knowledge reader whose answer left out per-item documents the
+caller may read emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`)
+per reader class, or logs a warning where there is no `process`.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked

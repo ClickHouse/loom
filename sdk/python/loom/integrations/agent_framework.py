@@ -39,6 +39,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import _search_result
 from loom.session_protection import require_automatic_allowed
 from loom.sync import SyncAgent
 
@@ -52,8 +53,10 @@ _MAX_MESSAGES = 400
 class LoomContextProvider(ContextProvider):
     """Agent Framework ``ContextProvider`` over a Loom ``Agent``.
 
-    ``before_run`` runs ``memory.search`` with the run's latest user message and
-    adds the matches as instructions; ``after_run`` sends the user text of the
+    ``before_run`` runs ``memory.search`` with the run's latest user message, as a
+    read the client makes on its own (``Agent.automatic_read``: per-item rows come
+    back as the client's ``automatic_per_item`` says, ``loom.per_item``), and adds
+    the matches as instructions; ``after_run`` sends the user text of the
     run's new turn and the assistant text of its response to
     ``memory.set_from_messages``.
     The mapping is in ``docs/features/integrations/frameworks.md``
@@ -111,17 +114,22 @@ class LoomContextProvider(ContextProvider):
             query = next((text for text in reversed(asked) if text.strip()), "")
             if not query:
                 return
-            result = await self._agent.memory.search(
-                query,
-                top_k=self._top_k,
+            answer = await self._agent.automatic_read(
+                "memory.search",
+                {
+                    "query": query,
+                    "top_k": self._top_k,
+                    # Read the namespace this provider writes to, whatever the deployment's
+                    # default.
+                    "namespace_scope": "this",
+                    # Pinned: the stored clip with no ranking terms, whatever the namespace's
+                    # search defaults, and from a server a release behind too.
+                    "bodies": "full",
+                    "explain": False,
+                },
                 user_id=self._user_id,
-                # Read the namespace this provider writes to, whatever the deployment's default.
-                namespace_scope="this",
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
             )
+            result = _search_result(answer)
             hits = list(result)
             if self._honour_abstain:
                 if result.abstain:

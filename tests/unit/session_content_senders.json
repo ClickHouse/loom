@@ -421,6 +421,14 @@
       "category": "explicit",
       "reason": "Implements the explicitly selected memory-file tool command and its caller-provided path or content."
     },
+    "sdk/python/loom/integrations/dspy.py:<dynamic>:214c7185baa35ddd981a:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/dspy.py:<dynamic>:4e64b03d1ebef516fadd:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
     "sdk/python/loom/integrations/google_adk.py:memory.delete_version:efc537b00995de01ad26:1": {
       "category": "reference",
       "reason": "Deletes the caller-selected exact stored key and version, without a transcript payload."
@@ -448,6 +456,18 @@
     "sdk/python/loom/integrations/haystack.py:knowledge.upsert:b9cdc7dcb6de95a64056:1": {
       "category": "explicit",
       "reason": "Implements an explicit document-store or retriever request with caller-selected documents, identifiers or query."
+    },
+    "sdk/python/loom/integrations/haystack.py:<dynamic>:9f867d7c1946b0c48a75:1": {
+      "category": "delivery",
+      "reason": "Forwards the reads LoomRetriever.run names: the knowledge.search query and the knowledge.get source URI of a hit, with no other session text."
+    },
+    "sdk/python/loom/integrations/langchain.py:<dynamic>:03d0dcf671f84c99a2a1:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
+    },
+    "sdk/python/loom/integrations/langchain.py:<dynamic>:4ceef6b86feac19d4813:1": {
+      "category": "delivery",
+      "reason": "Reads with the retriever class's op constant, knowledge.search or memory.search, both marked session_content; the body holds the query and the retriever's own fields."
     },
     "sdk/python/loom/integrations/langgraph.py:memory.bulk_get:81c52c6a3951e38b2e84:1": {
       "category": "reference",
@@ -705,17 +725,19 @@
     "integrations/generic/ingest.sh": "6c54fa77b873cdb0e7d7f6ab60093d50cbda4a2fcd1291d9182a8e4945e22b41",
     "sdk/python/loom/integrations/agno.py": "ea7b8aacfe45bef704793d7d401e15d10ff54be0adf48b909252a91bdb274fa4",
     "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
-    "sdk/python/loom/integrations/google_adk.py": "cee24ba7320f4781c8851a2b1aca44a5d51ea75ac065d3d746b19504e8eca068",
-    "sdk/python/loom/integrations/haystack.py": "8ab24c9dfb4220b35c8194605a77368a9b7b8a29d27a0b6b30569668947a31e0",
+    "sdk/python/loom/integrations/dspy.py": "74da5ca994aae5b3f33d04f4627c53f5c32faa2bf3ec8a48677aafc2a0bcdeeb",
+    "sdk/python/loom/integrations/google_adk.py": "70240aaca505472d7a4e8c20b38c9a3413907d376266ff428166bb085b17ffd5",
+    "sdk/python/loom/integrations/haystack.py": "1e14bce0e3de77cd6d5ec05e85c696c98eeb44f0092a142e8af118ba541e2250",
+    "sdk/python/loom/integrations/langchain.py": "636e18b3233a535b840507b8283e67797d07da0b9e06a74774c414d2193ed24d",
     "sdk/python/loom/integrations/langgraph.py": "8fa29d6dcd9b8b590a406e575728d72e192e9cd4990414517b29cd9578e7c53b",
-    "sdk/python/loom/integrations/llamaindex.py": "d06590460615b3a0a97b397dfd0eb73430f70f10c0761dd37499ca04a94dcdf2",
+    "sdk/python/loom/integrations/llamaindex.py": "14aea09256ce7af483a8e8e30ce7dfbff259264fda1934a03e638c592752a28e",
     "sdk/python/loom/integrations/openai_agents.py": "860917aa822fd5a395568be4c3387fca1a1ac230e84cc54f66bf1b83011002d5",
     "sdk/python/loom/memory.py": "d6f1e2409f4b6cc526598708b60abd4fe964f55bc9350ea436e59a2fa1090063",
     "sdk/python/loom/run.py": "b9617d254b95d3edd9a6129ae891015474adb64c6e81a43eb5977d05236295a7",
     "sdk/python/loom/session.py": "57c50bd166731b2e3858b5ec0c747ca4d7dd51a809426e402dd314a8b9ee37b2",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
-    "sdk/typescript/src/integrations/google-adk.ts": "4a55368ae9d3259f24f684528d6fecbb0c97c3770121758631faa75a24af8f0c",
-    "sdk/typescript/src/integrations/langchain.ts": "8c37e338f288657726e9eba7663fed302ee17ce5f43f9c1962333ae13d83fbae",
+    "sdk/typescript/src/integrations/google-adk.ts": "80f21f1fe3bc8e7230e26387f4d9c6c10c02602eab615b95ce3b0516c0e2196f",
+    "sdk/typescript/src/integrations/langchain.ts": "5fd19bcf471036599ae7bef597008423499697a29bd59c68f884bf07ca58a1db",
     "sdk/typescript/src/integrations/langgraph.ts": "4b72d044e5a5063d458206cff79e61f1083c50885ce6d5af53a1c2aba7bcf386",
     "sdk/typescript/src/integrations/mastra-memory.ts": "d0b9bf9a6a5903e8eadbb49695549bc9412d963bdf1d1a33aa90e95d72873d95",
     "sdk/typescript/src/integrations/openai-agents.ts": "a63a2020932f2626df5b57ca32edf4701fe8784888958c7a4505161cb16bb166",
