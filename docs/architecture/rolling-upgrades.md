@@ -19338,29 +19338,71 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-807. **A chunk or summary hit names the class of the text it repeats** (no migration).
+807. **A person erasure erases the rows its requester adds from the identifier search
+     once every process runs the step that does** (`406_person_added_rows_gate.sql`, no
+     statement; `scopes.PERSON_ADDED_MIGRATION`). N's `erasure.speaker_preview` takes
+     `added_rows`, `preview_id` and `from_erasure` and writes `preview_person` and
+     `preview_added` rows to the preview record; N's scope carries `added_left_out`,
+     `added_namespaces` and `added_sha256` (only with a kept added row), its saga runs
+     `speaker.added` after `speaker.derived`, and its keep-out entries hold added
+     addresses, form hashes and unit addresses. N-1's saga has no such step and its scope
+     parser refuses the added keys: a run on N-1 of a saga N started would skip the step
+     and pass its census with the rows left, or fail on the stored scope. So N answers a
+     confirmation whose preview record keeps an added row the erasure changes, or whose
+     request leaves one out, with 503 `OVERLOADED`, reason `rollout_incomplete`, the text
+     `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, erasing nothing, until
+     `machines.fleet_at` says every live process runs migration 406 (checked in
+     `prepare`, `speaker_added.require_rollout`); the preview is served meanwhile, and on
+     N a preview with no kept added row is confirmed at once. A confirmation routed to an
+     N-1 replica is refused there instead: N-1 hashes the record without its `+added`
+     part, so for any preview whose record holds an added row, even one whose rows are
+     all `covered_by_selection` or `not_erased_outside`, it answers 422
+     `preview_mismatch` and erases nothing; the same request succeeds on N once the
+     rollout ends, and a preview with no added row is confirmed on either. N-1 ignores
+     `added_rows`, `preview_id` and `from_erasure` and names them in `ignored_args`: N's
+     dashboard and CLI read a call whose `added_rows` came back in `ignored_args`, or a
+     continuation that came back as a fresh preview, as refused, erasing nothing, and the
+     dashboard shows that the server cannot carry an erasure's added rows when
+     `from_erasure` is named, with no Confirm. N-1 reads the new record rows as nothing
+     of its own. After a rollback, N-1's release leg has no runner for the held added
+     documents' wait rows (scope types `speaker_added` and `speaker_added_below`) and
+     leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
+
+808. **A chunk or summary hit names the class of the text it repeats** (no migration).
      N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
      `memory.ask` injects name the copied class of the memory each chunk was cut from, the
      strictest of that key's live rows, and of the chunk's own trace (an OKF import's
-     `okf:<file>` reads as `imported`), and `imported` for a chunk no live row of its memory
-     stands behind (`provenance.chunk_class`); N's `memory.get` of a `chunk:` key names the
-     strictest class of the chunks it stitches. N's session digest hits name the strictest
-     class of the memories they repeat, and its entity summary hits name `imported`. N-1
-     names `""` on all of them. So over MCP, in the text block and in `structuredContent`
-     for a client whose model reads it, N fences a copied chunk's excerpt, a copied
-     passage and those summary hits' excerpts, which N-1 serves unfenced, and while both
-     builds serve the same call reads them fenced from N and unfenced from N-1; over HTTP
-     both serve the text as stored. N's reply budget counts the markers, so a reply near
-     its budget can be cut sooner on N than on N-1. N reads the classes in the statements
-     that already read each chunk (`source_url` of `loom.memory_chunks`, and
-     `source_class` of `loom.memory_embeddings` or, under the Postgres authority, of the
-     rows `pg_memory.parent_heads` reads), columns both builds' schema holds, and stores
-     nothing, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
-     `tests/unit/test_chunk_leg_pg_heads.py`,
+     `okf:<file>` and the `okf-import` source `memory.import_evidence` stores on a chunk
+     sent with none read as `imported`), and `imported` for a chunk no live row of its
+     memory stands behind, a raw-turn chunk that names no memory included
+     (`provenance.chunk_class`); N's `memory.get` of a `chunk:` key names the strictest
+     class of the chunks it stitches. N's session digest hits name the strictest class of
+     the memories they repeat, and its entity summary hits name `imported`. A fact hit a
+     copied set chunk's passage lifts in the fold takes the stricter class of the two. N-1
+     names `""` on those chunk and summary hits and keeps the fact's class on a lifted
+     one. So over MCP, in the text block and in `structuredContent` for a client whose
+     model reads it, N fences a copied chunk's excerpt, a copied passage and those summary
+     hits' excerpts, which N-1 serves unfenced. On every transport N's `memory.search`
+     with `render="reader"` fences them in `reader_block` and its `reader_instructions`
+     carry the sentence that says what the markers mean, and N's `context.pack` fences
+     the section that prints them in `rendered`, sets that section's
+     `section_meta.<section>.copied` and counts the markers in its budget (`fence_room`),
+     so a pack near its budget can keep fewer lines on N; N-1 does none of these for
+     them. Over HTTP the other fields serve the text as stored on both builds. While both
+     builds serve, the same call reads that text fenced from N and unfenced from N-1. N's
+     reply budget counts the markers, so a reply near its budget can be cut sooner on N.
+     N reads the classes from columns both builds' schema holds: `source_url` of
+     `loom.memory_chunks` in the statements that already read each chunk, and
+     `source_class` of `loom.memory_embeddings`, in the date join the chunk leg already
+     runs on ClickHouse, or, for `memory.search` under the Postgres authority, of the
+     rows `pg_memory.parent_heads` reads; `memory.ask`'s chunk reads and `memory.get` of
+     a `chunk:` key read it from `loom.memory_embeddings` under both authorities, in one
+     keyed read after the chunk read. N stores nothing, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
      `tests/unit/test_chunk_hits_resolve_to_parent.py`,
-     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`
-     and `tests/unit/test_provenance.py` check N's side; the mixed-version gate does not
-     check this rule.
+     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_summary_sources.py`,
+     `tests/unit/test_fold_set_chunks.py` and `tests/unit/test_provenance.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

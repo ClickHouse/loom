@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import type { ErasureListRow, ErasureStatus, WhoAmI } from "../../api";
 import { useStore } from "../../lib/state";
-import { ErasuresPanel } from "./Erasures";
+import { ADDED_UNLISTED, ErasuresPanel } from "./Erasures";
 
 vi.mock("../../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api")>();
@@ -1245,6 +1245,117 @@ describe("ErasuresPanel", () => {
       expect(screen.getByRole("checkbox", { name: "ns1" })).toBeChecked();
       expect(screen.getByRole("checkbox", { name: "ns2" })).toBeChecked();
       expect(screen.getByLabelText("Email addresses")).toHaveValue("");
+    });
+
+    // Fails when the receipt hides a row added from the search, words a row otherwise than
+    // the server does, hides the source holding a synced one upstream, a repository file's
+    // follow-up or the namespaces reached for them, or its Preview again carries nothing.
+    it("details a speaker erasure's added rows and previews them again, carrying the erasure", async () => {
+      signIn(["writer"], "admin");
+      const label = "reached only to erase rows added from the identifier search";
+      const follow = "Follow up from this erasure's Preview again within 89 days of its request.";
+      const clear = "current text no longer holds the person's identifiers or names: versions below it purged";
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        erasure_id: "e-7",
+        scope_type: "speaker",
+        scope_value: scope,
+        added_rows_total: 3,
+        added_rows: [
+          {
+            namespace: "wiki",
+            key: "notes/a.md",
+            kind: "document",
+            label: "erased_whole",
+            outcome: "erased",
+            words: "erased with every version",
+            repo_file: false,
+            follow_up: "",
+            source: "wiki-sync",
+          },
+          {
+            namespace: "code",
+            key: "README.md",
+            kind: "document",
+            label: "head_kept",
+            outcome: "head_kept",
+            words: "current text kept, versions below it purged",
+            repo_file: true,
+            follow_up: follow,
+            source: "",
+          },
+          {
+            namespace: "code",
+            key: "NOTES.md",
+            kind: "document",
+            label: "head_clear",
+            outcome: "erased",
+            words: clear,
+            repo_file: true,
+            follow_up: "",
+            source: "",
+          },
+        ],
+        added_erased: { document: 1, memory: 0 },
+        added_namespaces: ["wiki", "code"],
+        added_namespaces_label: label,
+      });
+      expect(within(dialog).getByText(/3 rows · erased 1 document/)).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki/notes/a.md")).toBeInTheDocument();
+      expect(within(dialog).getByText(/held upstream by wiki-sync/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/current text kept, versions below it purged/)).toBeInTheDocument();
+      // A head found clear is worded by its label, never as a document erased whole.
+      expect(within(dialog).getByText(new RegExp(clear))).toBeInTheDocument();
+      expect(within(dialog).getByText(follow)).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki, code")).toBeInTheDocument();
+      expect(within(dialog).getByText(label)).toBeInTheDocument();
+      vi.mocked(speakerPreview).mockResolvedValueOnce({
+        namespaces: [],
+        preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
+        preview_sha256: "f".repeat(64),
+        leads_with_unchecked: false,
+        as_of: "2026-12-01T00:00:00",
+        truncated: false,
+        unchecked_namespaces: [],
+      });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Preview again" }));
+      await userEvent.type(screen.getByLabelText("Email addresses"), "ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+      await waitFor(() => expect(speakerPreview).toHaveBeenCalled());
+      expect(vi.mocked(speakerPreview).mock.calls[0][1]).toMatchObject({ namespaces: ["ns1"], from_erasure: "e-7" });
+    });
+
+    // Fails when the receipt counts an added row it leaves out behind a grant it could not
+    // read, or past the rows it lists, and gives no reason for the shorter list.
+    it("shows the receipt's note of added rows a grant left out", async () => {
+      signIn(["writer"], "admin");
+      const unchecked = "erasure: added_rows_unchecked (a grant could not be read)";
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        added_rows_total: 2,
+        added_rows: [
+          {
+            namespace: "wiki",
+            key: "notes/a.md",
+            kind: "document",
+            label: "erased_whole",
+            outcome: "erased",
+            words: "erased with every version",
+            repo_file: false,
+            follow_up: "",
+            source: "",
+          },
+        ],
+        added_erased: { document: 2, memory: 0 },
+        degraded: [unchecked],
+      });
+      expect(within(dialog).getByText(/2 rows · erased 2 documents/)).toBeInTheDocument();
+      expect(within(dialog).getByText(`1 more ${ADDED_UNLISTED}`)).toBeInTheDocument();
+      const notes = within(dialog).getByRole("status");
+      expect(notes).toHaveTextContent("Part of this answer is missing:");
+      expect(within(notes).getByText(unchecked)).toBeInTheDocument();
     });
 
     it("tells a namespace admin on another namespace to switch to the erasure's before previewing again", async () => {

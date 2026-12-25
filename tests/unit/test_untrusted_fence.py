@@ -2061,6 +2061,10 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
     "server.knowledge.api.models_archive_import:ArchiveUndoOut.outcome": (
         "how an archive import's last undo ended (`undone`, `failed` or `stalled`), Loom's word"
     ),
+    "server.erasure.api.erasure:AddedOutcome.outcome": (
+        "what a person erasure did to a row its requester added (`erased`, `units_removed`, "
+        "`head_kept`, `held` or `already_removed`), Loom's word"
+    ),
 }
 
 
