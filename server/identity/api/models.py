@@ -24,6 +24,16 @@ from server.identity.api.models_attribution import (
     PreviewShaField,
 )
 from server.identity.api.models_grants import FieldClassName
+from server.identity.api.models_labels import (
+    DeclassifyReviewField,
+    DeclassifyRoleField,
+    DefaultLabelField,
+    LabelPersonWritesField,
+    LabelPreviewField,
+    LabelSettingsReadField,
+    LabelSettingsWrittenField,
+    WorkingForField,
+)
 from server.identity.domain.clean_up import CleanUpAuto
 from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
@@ -96,20 +106,6 @@ FacetPersonGroupingField = Annotated[
         description="`deny` refuses facet counts and facets group_by over person-typed "
         "fields in this namespace, while a filter on one person still works; a new "
         "namespace allows them, and null keeps the stored value."
-    ),
-]
-
-# Whether people's writes here are labelled from their runs' reads, set by
-# namespace.register and collection.settings_set: a person's decision, refused on MCP
-# (`person_fields`).
-LabelPersonWritesField = Annotated[
-    bool | None,
-    Field(
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Label people's writes in this namespace or collection from their runs' reads "
-            "too. Default unchanged (off)."
-        ),
     ),
 ]
 
@@ -415,7 +411,13 @@ class NamespaceRegisterInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    # The label settings (`label_settings`): a person's decision about who reads the
+    # namespace's rows, each refused on MCP (`person_fields`).
+    default_label: DefaultLabelField = None
+    working_for: WorkingForField = None
+    declassify_role: DeclassifyRoleField = None
     label_person_writes: LabelPersonWritesField = None
+    declassify_review: DeclassifyReviewField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -442,6 +444,8 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    label_preview: LabelPreviewField = None
+    label_settings: LabelSettingsWrittenField = None
     # Whether people's writes here are labelled from their runs' reads, as this call stores
     # it (a dry run: would store it); None when the call did not name `label_person_writes`.
     label_person_writes: bool | None = None
@@ -674,6 +678,7 @@ class NamespaceGetOutput(AudienceEcho):
     # (`label_person_writes`); None when not found, or when the label settings could not
     # be read.
     label_person_writes: bool | None = None
+    label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

@@ -13,6 +13,7 @@ from typing import Any
 
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import read_receipts
 from server.memory.app.ask.completion import (
     _bridge_complete_memories,
     _facet_complete_memories,
@@ -785,6 +786,12 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
                 getattr(_m, "status", ""),
                 str(getattr(_m, "content_excerpt", "") or "")[:220].replace("\n", " "),
             )
+    # Every model call from here (the cascade and its escalation, the deep pass, whose
+    # rows are ranked ones) reads this window and names the ranked rows it leaves out by
+    # count, dates and key (`elision_note`). The answer's `results`, its receipt's items,
+    # hold fewer: the run's record takes every row of the window and every ranked row the
+    # window leaves out.
+    read_receipts.note_window(str(search_input.namespace), [*run.memories, *_omitted_rows(run)])
     record_note = run.superseded_dropped > 0 or run.stale_sentences_masked > 0
     run.summary_hits = sum(
         1 for m in run.memories if str(getattr(m, "source", "") or "") == "summary"

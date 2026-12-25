@@ -1,19 +1,17 @@
 """A namespace's or collection's attribution opt-out change on `namespace.register` and
 `collection.settings_set`: its dry run, which counts the stored meeting maps it rewrites,
-and its confirmation by the dry run's `preview_sha256`
-(`server.knowledge.app.attribution_optout`)."""
+and its part of the call's `preview_sha256` (`settings_preview.judge`,
+`server.knowledge.app.attribution_optout`)."""
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from server.auth import machines
-from server.core.errors import BackendUnavailableError, PreconditionFailedError
+from server.core.errors import BackendUnavailableError
 from server.identity.api.models_attribution import AttributionPreview, OptOutEntryOut
-from server.identity.domain import settings_preview
 from server.knowledge.domain.attribution_optout import COLUMN, decode, encode
 from server.knowledge.domain.source_controls import OPTOUT_UNREADABLE
 from server.observability import audit
@@ -29,7 +27,6 @@ _UNREAD = (
     "Loom couldn't read this namespace's opt-out list, so nothing was changed. Try again "
     "in a minute."
 )
-_STALE = "The namespace changed since the dry run; run it again and confirm the new counts."
 
 
 class _Fields(Protocol):
@@ -37,17 +34,19 @@ class _Fields(Protocol):
     namespace: str
     attribution_opt_out_add: list[str] | None
     attribution_opt_out_remove: list[str] | None
-    dry_run: bool
-    preview_sha256: str | None
 
 
 @dataclass(frozen=True, slots=True)
 class Change:
     planned: attribution_optout.Planned
-    preview_sha256: str
-    confirmed: bool  # sent with the dry run's value: the call writes it
 
-    def preview(self) -> AttributionPreview:
+    @property
+    def hash(self) -> str:
+        """The change's part of the call's `preview_sha256`."""
+        return self.planned.attribution_hash
+
+    def preview(self, preview_sha256: str) -> AttributionPreview:
+        """The counts with the call's value ('' on the answer that wrote the change)."""
         p = self.planned
         return AttributionPreview(
             meeting_maps=len(p.maps),
@@ -55,7 +54,7 @@ class Change:
             mirrored=p.mirrored,
             added=p.joining,
             removed=p.leaving,
-            preview_sha256="" if self.confirmed else self.preview_sha256,
+            preview_sha256=preview_sha256,
         )
 
     def column(self) -> dict[str, str]:
@@ -87,10 +86,9 @@ async def plan(
     input: _Fields, existing: Mapping[str, Any] | None, ch: Any, *, actor: str
 ) -> Change | None:
     """The call's change to the list, None when it sends none. Planned whatever else the
-    call does: a call sent with `dry_run`, or without `preview_sha256`, answers the
-    preview and writes nothing; one sent with a value other than the dry run's is refused
-    whole, 409 `preview_changed`. 503 `OVERLOADED` until every replica stores the list,
-    503 `optout_unreadable` when the stored list does not read."""
+    call does, and judged with the call's other previewed part (`settings_preview.judge`).
+    503 `OVERLOADED` until every replica stores the list, 503 `optout_unreadable` when the
+    stored list does not read."""
     if not changes(input):
         return None
     from server.knowledge.app import attribution_optout
@@ -110,18 +108,11 @@ async def plan(
         input.attribution_opt_out_remove or [],
         actor=actor,
     )
-    value = settings_preview.sha256(attribution=planned.attribution_hash)
-    sent = input.preview_sha256
-    confirmed = not input.dry_run and sent is not None
-    if confirmed and not hmac.compare_digest(str(sent), value):
-        raise PreconditionFailedError(_STALE, reason="preview_changed")
-    return Change(planned, value, confirmed)
+    return Change(planned)
 
 
-async def after_write(org: str, namespace: str, change: Change, *, actor: str) -> None:
-    """The confirmed change's audit row, counts only, and its rewrite started."""
-    from server.knowledge.app import attribution_optout
-
+async def audit_change(org: str, namespace: str, change: Change, *, actor: str) -> None:
+    """The confirmed change's audit row, counts only."""
     p = change.planned
     await audit.emit(
         CHANGED_EVENT,
@@ -135,6 +126,14 @@ async def after_write(org: str, namespace: str, change: Change, *, actor: str) -
             "held": p.held,
         },
     )
+
+
+def start_rewrite(org: str, namespace: str) -> None:
+    """Start the rewrite of the namespace's meeting maps to its stored list, after the
+    response. Called once the account lock is released: a task started under it would run
+    each statement with the lock's bound and sequential reads (`ch.shared_context`)."""
+    from server.knowledge.app import attribution_optout
+
     attribution_optout.schedule_rewrite(org, namespace)
 
 
@@ -151,10 +150,11 @@ __all__ = [
     "CHANGED_EVENT",
     "OPT_OUT_FIELDS",
     "Change",
-    "after_write",
+    "audit_change",
     "audit_subject",
     "changes",
     "person_fields",
     "plan",
     "read_back",
+    "start_rewrite",
 ]

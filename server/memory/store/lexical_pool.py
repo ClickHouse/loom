@@ -70,6 +70,7 @@ _ROW_COLUMNS = f"""
             e.agent AS agent,
             e.user_id AS user_id,
             e.session_id AS session_id,
+            e.namespace AS namespace,
             e.tags AS tags"""
 
 

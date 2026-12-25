@@ -56,7 +56,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from server.core.ch import query_tag
 from server.core.errors import (
@@ -74,7 +74,7 @@ from server.core.principals import (
     SERVICE_ACCOUNT,
     is_principal_id,
 )
-from server.core.read_envelope import AUDIENCE_MAX_CHARS
+from server.core.read_envelope import AUDIENCE_MAX_CHARS, WithheldReason
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -196,7 +196,10 @@ class Reach:
 class AudienceWithheld(PermissionError):
     """The caller passed and the audience did not: a single-namespace op answers as for a
     namespace the caller cannot read, and a multi-namespace read drops it. A plain
-    `PermissionError`, so no reason tells it apart from that refusal."""
+    `PermissionError` on the wire, so no reason tells it apart from that refusal; `reason`
+    is the withheld count it is noted under (`note_withheld`)."""
+
+    reason: ClassVar[WithheldReason] = "audience"
 
 
 def _unresolved(message: str = _UNRESOLVED) -> ValidationError:
@@ -398,7 +401,8 @@ class _Bound:
     reach: Reach
     delegation: str | None = None
     namespaces: asyncio.Future[frozenset[str]] | None = None
-    withheld: set[str] = field(default_factory=set)
+    # Each namespace cut, with the withheld count it is noted under.
+    withheld: dict[str, WithheldReason] = field(default_factory=dict)
     unlisted: bool = False
     # The audience cut rows no read counts (`note_uncounted`).
     uncounted: bool = False
@@ -628,11 +632,13 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     return found
 
 
-def note_withheld(namespace: str) -> None:
-    """Note a namespace the caller reads and the audience cut."""
+def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
+    """Note a namespace the caller reads and the audience cut: `audience` when the audience
+    does not read it, `labelled_namespace` when it does not read a namespace of its default
+    label."""
     held = _BOUND.get()
     if held is not None:
-        held.withheld.add(namespace)
+        held.withheld[namespace] = reason
 
 
 def note_unlisted() -> None:
@@ -657,10 +663,22 @@ def audience_uncounted() -> bool:
     return held is not None and held.uncounted
 
 
-def withheld_namespaces() -> frozenset[str]:
-    """The namespaces the bound request's audience cut, each one the caller reads."""
+def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
+    """The namespaces the bound request's audience cut, each one the caller reads; with
+    `reason`, those noted under it alone."""
     held = _BOUND.get()
-    return frozenset(held.withheld) if held is not None else frozenset()
+    if held is None:
+        return frozenset()
+    return frozenset(n for n, why in held.withheld.items() if reason is None or why == reason)
+
+
+def withheld_counts() -> dict[WithheldReason, int]:
+    """What the bound request's coverage counts as withheld: the namespaces cut for their
+    default label, under `labelled_namespace`, a count of namespaces kept apart from the
+    rows a read counts under `label`. A namespace the audience alone cut is not counted;
+    the legs it would have fed read partly searched (`read_envelope.audience_marked`)."""
+    n = len(withheld_namespaces("labelled_namespace"))
+    return {"labelled_namespace": n} if n else {}
 
 
 def audience_cut() -> bool:
@@ -709,5 +727,6 @@ __all__ = [
     "resolve",
     "sent_argument",
     "state",
+    "withheld_counts",
     "withheld_namespaces",
 ]

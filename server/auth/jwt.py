@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 import jwt
 
 from server.auth import bot_flags, org_host
-from server.auth.authz import Role, grant_role
+from server.auth.authz import ACCOUNT_STATE_UNREAD, Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
 from server.core import claim_conditions
@@ -972,9 +972,7 @@ async def authenticate_token(
     except login.SignInUnavailable as e:
         # `provisioning`: MCP's open mode refuses this wait as it refuses a person SCIM
         # refuses, never serving the call without a principal (`_served_without_token`).
-        raise AuthUnavailable(
-            "SCIM provisioning cannot be checked yet; retry shortly", reason="provisioning"
-        ) from e
+        raise AuthUnavailable(ACCOUNT_STATE_UNREAD, reason="provisioning") from e
     if refused:
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"

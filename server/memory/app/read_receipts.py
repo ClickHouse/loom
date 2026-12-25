@@ -64,7 +64,7 @@ from server.core import instances, request_work
 from server.core.ch import own_write_reads
 from server.core.diagnostics import codes_only, private_work, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.naming import is_reserved_name, named
+from server.core.naming import is_reserved_name, named, target_of
 from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
@@ -91,7 +91,7 @@ from server.memory.domain.read_receipts import (
     receipts,
 )
 from server.memory.domain.redaction_lineage import is_content_hash
-from server.memory.domain.search_types import hit_row
+from server.memory.domain.search_types import hit_row, named_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
 from server.observability import degradations
@@ -715,6 +715,26 @@ def _note_items(items_of: ItemsOf | None, input: Any, out: Any) -> None:
         log.warning("served namespaces of an answer not read: %s", e)
 
 
+def note_window(namespace: str, hits: Iterable[Any]) -> None:
+    """Note for the run's record the stored row of each of `hits`: memory.ask passes every
+    row of its settled window and every ranked row the window leaves out. Each goes in the
+    namespace its row is in (`hit_row`, `namespace` for a hit that names none), with the
+    label columns its leg read (`_row_label`), else without them, which records its
+    namespace's fallback (`request_work.note_served_row`). Hits that cannot be read count
+    as unknown, as in `_note_items`."""
+    try:
+        for hit in hits:
+            label = getattr(hit, "_row_label", None)
+            request_work.note_served_row(
+                hit_row(hit, namespace)[0],
+                label_set_id=None if label is None else label[0],
+                reach_removed=None if label is None else label[1],
+            )
+    except Exception as e:  # noqa: BLE001 — the window note must not fail the read; the run record fails closed instead
+        request_work.note_served_unknown()
+        log.warning("served rows of a model's window not read: %s", e)
+
+
 def _replicas_can_erase(*, refused: bool = False) -> bool:
     """Whether every live replica can erase a receipt, so an answer's rows may be written:
     each is at the migration that added the private table and the person and audience
@@ -1203,13 +1223,14 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
 def cited_versions(keys: Sequence[str], hits: Iterable[Any], namespace: str) -> list[str]:
     """For each of `keys`, the memory keys an answer cites, the version the answer's
     receipt records for that row, as decimal text: that of the first hit `hit_item`
-    reads as a row of `namespace` under the key with a version. "0" for a key with no
-    such hit: one cited from a passage of its row, or from a hit of another namespace.
-    `hits` are the search's own models, as for `hit_item`."""
+    reads as a row of `namespace` (or of its derived shadow, which the answer names
+    `namespace`) under the key with a version. "0" for a key with no such hit: one cited
+    from a passage of its row, or from a hit of another namespace. `hits` are the
+    search's own models, as for `hit_item`."""
     versions: dict[str, int] = {}
     for hit in hits:
         item = hit_item(hit, namespace)
-        if item is not None and item.namespace == namespace and item.version:
+        if item is not None and target_of(item.namespace) == namespace and item.version:
             versions.setdefault(item.key, item.version)
     return [str(versions.get(key, 0)) for key in keys]
 
@@ -1232,7 +1253,7 @@ def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
     for hit in hits:
         if (item := hit_item(hit, namespace)) is not None:
             items.append(item)
-        items.extend(other_claims(_field(hit)("use_guidance"), hit_row(hit, namespace)[0]))
+        items.extend(other_claims(_field(hit)("use_guidance"), named_row(hit, namespace)[0]))
     return items
 
 

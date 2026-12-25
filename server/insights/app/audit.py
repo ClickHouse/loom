@@ -362,11 +362,11 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if input.namespace == "-":
             # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`)
             # but those naming a namespace an org-wide read leaves out, as the org scope below.
-            from server.auth.context import org_wide_hidden_names, readable_collections
+            from server.auth.context import org_wide_read_hidden, readable_collections
 
             term, bound = erasure_rows_shown(
                 input.org,
-                await org_wide_hidden_names(input.org),
+                await org_wide_read_hidden(input.org),
                 await readable_collections(input.org),
             )
             scope_where += term
