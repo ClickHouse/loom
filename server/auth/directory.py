@@ -78,8 +78,9 @@ class NamespaceDirectory(Protocol):
 
     def code_entries_once(self) -> AbstractContextManager[None]:
         """A block inside which the reads of the configured code-plane entries
-        (`config_classification`, `code_entry` and the rest) derive them once, not at each
-        call."""
+        (`config_classification`, `code_entry` and the rest) derive them once. They read no
+        store, but outside it each call derives every entry again: a parse of the
+        configuration and a `realpath` and a `stat` of each clone directory."""
         ...
 
     async def is_repository(
