@@ -1244,7 +1244,7 @@ having written nothing: the driver can send those again without the count seeing
 process's carry acknowledgement (`loom.carry_acks`), which a write renews first when it
 finds it stale, is not counted: it is no send of the write's rows. The count sees the sends
 of Loom and its driver alone, so nothing between Loom and ClickHouse may send a request
-again by itself ([deployment](../operations/deployment.md#replicated-mergetree-tables)).
+again by itself ([deployment](../operations/deployment.md#clickhouse-requirements)).
 
 A write that meets a stripe left to expire takes another stripe of that scope. A deletion of
 that scope that meets one waits for it as for a write in flight until the stripe has gone

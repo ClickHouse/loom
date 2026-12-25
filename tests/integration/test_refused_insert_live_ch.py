@@ -59,9 +59,16 @@ class _Table:
         return set(self.admin.query(f"SELECT k, v FROM {self.stored}").result_rows)
 
     def drop(self) -> None:
+        """Drop everything made, the view first; a drop that fails keeps none of the rest."""
         ch_mod.describe_cache_clear()
+        failed: list[Exception] = []
         for made in reversed(self.made):
-            self.admin.command(f"DROP TABLE IF EXISTS {made} SYNC")
+            try:
+                self.admin.command(f"DROP TABLE IF EXISTS {made} SYNC")
+            except Exception as e:  # noqa: BLE001 — the other tables are still dropped
+                failed.append(e)
+        if failed:
+            raise failed[0]
 
 
 @pytest.fixture

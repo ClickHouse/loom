@@ -263,11 +263,11 @@ _READ_ONLY_USER = re.compile(
     r"(?:[^\s:]+: Cannot execute query in readonly mode"
     r"|Cannot modify '[^']+' setting in readonly mode)\. \(READONLY\)"
 )
-# What follows it in the 516 of a sign-in the server does not accept. Its end is open: a
-# server adds a hint to the sentence for some users.
+# What follows it in the 516 of a sign-in the server does not accept, with the code's
+# name at once after the sentence, as in the 164.
 _SIGN_IN_REFUSED = re.compile(
     r"[^\s:]+: Authentication failed: password is incorrect, or there is no user with such "
-    r"name\."
+    r"name\. \(AUTHENTICATION_FAILED\)"
 )
 # The sentence a server was measured to give, by code, when it refuses an insert before
 # the statement runs: it checks the `INSERT` grant on the insert's own target before it

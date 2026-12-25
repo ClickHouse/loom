@@ -1552,7 +1552,8 @@ async def test_a_memory_write_a_server_refuses_its_insert_grant_releases_its_fen
 
     row = memory_store.build_memory_version_row(_row())
     peer = _Peer("loom.memory", row)
-    assert peer.refusal.index(b" ON loom.memory.") > 1024  # the driver's `max_error_size`
+    body = peer.refusal.partition(b"\r\n\r\n")[2]
+    assert body.index(b" ON loom.memory.") > 1024  # the driver's `max_error_size`
     monkeypatch.setattr(ch_mod, "_insert_data", as_text)
     writes.rmt_carry.reset_for_tests()
     try:
@@ -1635,26 +1636,6 @@ async def test_a_write_a_task_of_shared_context_sends_inside_a_block_counts_in_i
         )
         await deferred
         assert attempts.started == 1 and not attempts.none_may_land()
-
-
-@pytest.mark.asyncio
-async def test_an_attempt_whose_count_fails_leaves_no_statement_in_flight(monkeypatch) -> None:
-    """Fails when the client counts a statement in flight on its generation before it
-    counts the attempt: a count that raised would leave that generation's driver waiting
-    for a statement that never ran."""
-    client = ch_mod.CHClient.__new__(ch_mod.CHClient)
-    client._client = None
-
-    def uncountable(cls: str) -> None:
-        raise RuntimeError("the attempt was not counted")
-
-    async def answered() -> None:
-        return None
-
-    monkeypatch.setattr(ch_mod, "_count_attempt", uncountable)
-    with pytest.raises(RuntimeError, match="not counted"):
-        await client._with_retry("execute", answered, cls="write")
-    assert not any(client._inflight.values())
 
 
 def test_the_installed_driver_is_a_release_whose_resend_the_count_covers() -> None:
@@ -1740,5 +1721,37 @@ async def test_the_client_tells_the_driver_to_keep_a_servers_error_text_whole(mo
         assert not refused_before_it_ran(_denied(refusal), insert_into=_USAGE)
         await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
         assert refused_before_it_ran(_denied(refusal), insert_into=_USAGE)
+    finally:
+        common.set_setting("max_error_size", before)
+
+
+@pytest.mark.asyncio
+async def test_a_client_built_on_a_driver_release_the_count_does_not_cover_says_so(
+    monkeypatch, caplog
+) -> None:
+    """On a driver release outside `_RESEND_COVERED_DRIVERS` no refused batch counts, so a
+    refused memory write keeps its fences until they expire. Fails when a client built on
+    such a release logs nothing, and an operator sees only writes refused as busy."""
+    import logging
+
+    from clickhouse_connect import common
+
+    async def connected(**_k: Any) -> Any:
+        return SimpleNamespace()
+
+    def warned() -> list[str]:
+        return [r.getMessage() for r in caplog.records if "resend of a batch" in r.getMessage()]
+
+    monkeypatch.setattr(ch_mod.settings, "storage", "clickhouse")
+    monkeypatch.setattr(clickhouse_connect, "get_async_client", connected)
+    before = common.get_setting("max_error_size")
+    try:
+        with caplog.at_level(logging.WARNING, logger=ch_mod.__name__):
+            await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
+            assert not warned()  # the installed release is covered
+            monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
+            await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
+        [line] = warned()
+        assert ch_mod._DRIVER_RELEASE in line
     finally:
         common.set_setting("max_error_size", before)

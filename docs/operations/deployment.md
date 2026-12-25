@@ -465,6 +465,12 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   or `LIMIT BY` on a join side. Every Loom connection to an older server turns the cache
   off when it connects, and on every release a statement that decides access, erasure or
   existence runs with it off ([decision statements](../architecture/clickhouse.md#decision-statements)).
+- **Nothing sends a request again.** Nothing between a Loom process and ClickHouse may
+  send a request again by itself, to the same server or to another replica: no proxy or
+  service-mesh sidecar that retries, and no forward proxy that does, which the driver
+  takes from `http_proxy` or `https_proxy` in the process's environment. A second send
+  hides the first from Loom, which then cannot tell a refused memory write from one that
+  may have landed ([publication](../architecture/storage-authority.md#publication)).
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.
@@ -541,15 +547,12 @@ does not convert existing tables.
 
 Set `LOOM_CH_HOST` of every Loom process (each server, the workers and the command
 line) to the same ClickHouse replica, through an address that does not spread
-connections over replicas, and move every process together when that replica fails. The
-address must also not send a request again by itself: a proxy that sends an insert again
-to another replica hides the first send from Loom, which then cannot tell a refused
-write from one that may have landed. On self-managed `ReplicatedMergeTree` tables a read
-with sequential consistency waits only for inserts written with `insert_quorum` and
-`insert_quorum_parallel = 0`, which most of Loom's inserts do not use, so a read on one
-replica can miss a row that another replica acknowledged a moment before. Two servers on
-different replicas then disagree for that moment: a skill archived through one can still
-be served by the other.
+connections over replicas, and move every process together when that replica fails. On
+self-managed `ReplicatedMergeTree` tables a read with sequential consistency waits only
+for inserts written with `insert_quorum` and `insert_quorum_parallel = 0`, which most
+of Loom's inserts do not use, so a read on one replica can miss a row that another
+replica acknowledged a moment before. Two servers on different replicas then disagree
+for that moment: a skill archived through one can still be served by the other.
 [Read-your-writes](../architecture/clickhouse.md#read-your-writes) lists the guarantees
 that need one replica, and the `replica_consistency` line of `loom doctor` warns while a
 table they rest on has more than one replica.
@@ -2078,7 +2081,7 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 
 | Step            | Do                                                                                                                                                                                                                                                                                                                                                                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                    |
+| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on; nothing between Loom and it retries a request. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).     |
 | Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                         |
 | Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                          |
 | Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                     |

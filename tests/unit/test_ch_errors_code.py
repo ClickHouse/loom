@@ -91,6 +91,13 @@ def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_r
         assert not _before_it_ran(server_error("no", started))
     # No answer at all says nothing of the statement.
     assert not _before_it_ran(OperationalError("Network Error: Server disconnected"))
+    # The `default` user's refused sign-in is another code, with a hint in its sentence.
+    hinted = (
+        "default: Authentication failed: password is incorrect, or there is no user with "
+        "such name\n\nIf you have installed ClickHouse and forgot password you can reset "
+        "it in the configuration file.\n\n. (REQUIRED_PASSWORD)"
+    )
+    assert not _before_it_ran(server_error(hinted, 194))
 
 
 @pytest.mark.parametrize(
@@ -186,6 +193,13 @@ def test_an_error_that_only_resembles_a_refusal_before_the_statement_is_not_one(
             "The connection to the remote table failed with writer: Authentication failed: "
             "password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED)",
             id="the sign-in later in the text",
+        ),
+        pytest.param(
+            516,
+            "writer: Authentication failed: password is incorrect, or there is no user with "
+            "such name.: while pushing to view loom.memory_versions_mv "
+            "(5c2d6a1e-4b7f-4c0a-9d3e-8f1a2b3c4d5e). (AUTHENTICATION_FAILED)",
+            id="a sign-in refused at a view's write",
         ),
     ],
 )

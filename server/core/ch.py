@@ -1615,6 +1615,13 @@ async def _make_driver(
         )
     # A refusal is read from the whole of a server's error text (`refused_before_it_ran`).
     driver_common.set_setting("max_error_size", 0)
+    if _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+        log.warning(
+            "clickhouse-connect %s is not a release whose resend of a batch is counted "
+            "(%s): a memory write ClickHouse refuses keeps its fences until they expire",
+            _DRIVER_RELEASE or "of an unknown release",
+            ", ".join(_RESEND_COVERED_DRIVERS),
+        )
     driver = await clickhouse_connect.get_async_client(
         **configuration,
         compress=True,
