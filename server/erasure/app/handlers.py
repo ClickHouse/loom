@@ -101,6 +101,7 @@ from server.erasure.domain.scope_sentences import (
     OUTSIDE_LINE,
     SCOPE_SENTENCES,
     UNATTRIBUTED_CLAUSE,
+    USER_ERASURE_SENTENCE,
     requester_view,
 )
 from server.erasure.domain.scopes import (
@@ -1258,6 +1259,7 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
         _set_speaker_counts(out, counts)
         _set_speaker_receipt(out, speaker, detail, auth)
         _set_outside_fields(out, auth, speaker, detail, view)
+        out.user_erasure_sentence = USER_ERASURE_SENTENCE
     if scope_type == "user_id":
         out.sources_without_reader, out.sources_without_reader_truncated = await _sources_left(
             str(row["org"])
@@ -1856,9 +1858,12 @@ def _shown_scope_of_row(auth: AuthInfo | None, r: Mapping[str, Any]) -> str:
 async def handle_erasure_list(input: ErasureListInput) -> ErasureListOutput:
     """Audit-shaped roll-up of the org's erasures the caller may see: the
     org-wide view for an org admin, the namespace sagas of the caller's own
-    namespaces otherwise."""
+    namespaces otherwise. Every answer, an empty one included, says what a user
+    erasure erases."""
     with repositories_read_once():  # its scope, views and hold waits read the registry once
-        return await _erasure_list(input)
+        out = await _erasure_list(input)
+    out.user_erasure_sentence = USER_ERASURE_SENTENCE
+    return out
 
 
 async def _erasure_list(input: ErasureListInput) -> ErasureListOutput:

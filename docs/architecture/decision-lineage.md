@@ -737,8 +737,10 @@ that fits one form field:
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
    document), only those created before the address's removal: the worker passes each
    address's newest removal time.
-7. The originals in the document bucket that no remaining version names and no stored
-   version of a document under an active legal hold names.
+7. The originals in the document bucket that no remaining version names, nor an open
+   upload or an open ingestion job needs
+   ([older versions and originals](legal-holds.md#older-versions-and-originals)), and no
+   stored version of a document under an active legal hold names.
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
