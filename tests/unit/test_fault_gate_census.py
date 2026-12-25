@@ -7,12 +7,13 @@ ClickHouse-only documents, which its profile checks in its place.
 
 Content shards: a planted shard table, content lease kind or content worker fails until a
 content case lists it or a row names it. A content module imports the content directory or a
-content module of its own domain; the closure stops at the domain. A module that imports the
-leases declares its lease kinds in a tuple the census reads when it imports the directory,
-is a module of its domain such a module imports (a lease helper) or is a content worker's
-module; other content modules are not asked. A row its owner's case covers must go, a case
-of another owner does not replace it, and a mechanism the plan gives one owner needs that
-owner's case or row, beside which other owners' cases may list it."""
+content module of its own domain; the closure stops at the domain. The census reads the
+lease kinds every content module declares in a tuple, and a module that imports the leases
+must declare them when it imports the directory, is a module of its domain such a module
+imports (a lease helper) or is a content worker's module; other content modules are not
+asked. A row its owner's case covers must go, a case of another owner does not replace it,
+and a mechanism the plan gives one owner needs that owner's case or row, beside which other
+owners' cases may list it."""
 
 from __future__ import annotations
 
@@ -255,9 +256,9 @@ def test_a_worker_and_a_lease_helper_a_few_imports_from_the_directory_count(tree
     ]
 
 
-def test_lease_kinds_are_read_near_the_directory_not_across_its_closure(tree: Path) -> None:
+def test_lease_kinds_are_required_near_the_directory_not_across_its_closure(tree: Path) -> None:
     """With the directory planted in a module much of its domain imports, LEASE_KINDS is
-    asked of that module, the modules of its domain it imports and the content workers'
+    required of that module, the modules of its domain it imports and the content workers'
     modules: not of the modules that import it, nor of those further below."""
     app = "server/knowledge/app"
     _plant(
@@ -288,6 +289,27 @@ def test_lease_kinds_are_read_near_the_directory_not_across_its_closure(tree: Pa
         f"{app}/planted_helper.py imports server.core.leases and assigns no LEASE_KINDS",
         f"{worker} imports server.core.leases and assigns no LEASE_KINDS",
         "worker planted_pass has no fault case or census row",
+    ]
+
+
+def test_a_content_module_above_the_directory_that_declares_kinds_is_read(tree: Path) -> None:
+    """A store module reads the shard and an app writer above it takes the lease. The writer
+    need not declare its kinds, but those it declares are content leases and a malformed
+    declaration fails."""
+    _plant(
+        tree, "server/knowledge/store/shard_heads.py", "from server.core import content_directory\n"
+    )
+    writer = "server/knowledge/app/shard_writer.py"
+    imports = "from server.core import leases\nfrom server.knowledge.store import shard_heads\n"
+    _plant(tree, writer, imports)
+    assert census.check(tree, registered=()) == []
+    _plant(tree, writer, f'{imports}LEASE_KINDS = ("planted-writer",)\n')
+    assert census.check(tree, registered=()) == [
+        "lease planted-writer has no fault case or census row"
+    ]
+    _plant(tree, writer, f'{imports}LEASE_KINDS = ["planted-writer:x"]\n')
+    assert census.check(tree, registered=()) == [
+        f"{writer}:3: LEASE_KINDS is not a tuple of lease kinds"
     ]
 
 

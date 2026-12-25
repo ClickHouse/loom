@@ -33,7 +33,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -519,16 +519,19 @@ def _lease_kind(tree: ast.Module, node: ast.expr) -> str | None:
     return None
 
 
-def lease_kinds(root: Path, sources: Iterable[_Source]) -> tuple[set[str], list[str]]:
+def lease_kinds(
+    root: Path, sources: Iterable[_Source], required: Container[Path]
+) -> tuple[set[str], list[str]]:
     """The lease kinds `sources` declare in LEASE_KINDS, and what is wrong with a module's
-    declaration: missing where it imports server/core/leases.py, or not a tuple of kinds."""
+    declaration: not a tuple of kinds, or missing where a module whose path is in `required`
+    imports server/core/leases.py."""
     kinds: set[str] = set()
     problems: list[str] = []
     for path, tree, imports in sources:
         where = path.relative_to(root)
         value = _assigned(tree, LEASE_KINDS)
         if value is None:
-            if _LEASES in imports:
+            if path in required and _LEASES in imports:
                 problems.append(f"{where} imports {_LEASES} and assigns no {LEASE_KINDS}")
             continue
         unreadable = f"{where}:{value.lineno}: {LEASE_KINDS} is not a tuple of lease kinds"
@@ -578,10 +581,12 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     A content module imports the content directory, or a content module of its own domain: a
     worker or an app module sits a few imports above the store module that reads a shard.
     The closure stays within a domain, since across domains nearly every module reaches
-    every other. Lease kinds come from the modules that import the directory, the modules of
-    their domain they import (where a lease helper sits) and the content workers' own
-    modules, not from the whole closure: above a module much of its domain imports sits most
-    of the domain."""
+    every other. LEASE_KINDS is read from every content module, from each module of its
+    domain that a module importing the directory imports (where a lease helper sits) and
+    from the content workers' own modules. The modules near the directory (those that import
+    it and those helpers) and the workers' modules must assign it when they import the
+    leases; other content modules need not, since above a module much of its domain imports
+    sits most of the domain."""
     sources = content_sources(root)
     # Each module's imports of its own domain's modules, and the reverse.
     below = {
@@ -595,9 +600,11 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     seeds = [m for m, s in sources.items() if CONTENT_DIRECTORY in s.imports]
     modules = _reach(seeds, above)
     by_worker = content_workers(root, modules, sources)
-    asked = {sources[n].path: sources[n] for m in seeds for n in (m, *below[m])}
-    asked |= {s.path: s for s in by_worker.values()}
-    kinds, problems = lease_kinds(root, [asked[p] for p in sorted(asked)])
+    near = {n for m in seeds for n in (m, *below[m])}
+    worker_sources = {s.path: s for s in by_worker.values()}
+    read = {sources[m].path: sources[m] for m in modules | near} | worker_sources
+    required = {sources[m].path for m in near} | set(worker_sources)
+    kinds, problems = lease_kinds(root, [read[p] for p in sorted(read)], required)
     found = {("table", t) for t in shard_tables(root)}
     found |= {("lease", k) for k in kinds}
     found |= {("worker", w) for w in by_worker}
