@@ -1415,6 +1415,7 @@
 37222534b76c	SELECT count() AS n FROM loom.knowledge_source_listings WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 3728ca387845	SELECT org, namespace, suite, memory_key, content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, recorded_at, target_kind FROM loom.knowledge_suite_results WHERE org = {org:Str
 37498afab254	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
+3752b093c4ef	SELECT (SELECT count() FROM loom.code_chunks_prefix WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {label:String}) AS rows, (SELECT count() FROM loom.code_chunks_prefix FIN
 37563269bdef	SELECT count() AS n FROM loom.read_receipts_private WHERE org = {org:String} AND (namespace IN {ns:Array(String)} AND ts < {verified_at:DateTime})
 375c705c9c88	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 375c734f9d5a	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
@@ -2786,6 +2787,7 @@
 69da16d12362	WITH ( SELECT groupArray((subject, relation, object, weight, facet_only, open_rows, ended_rows)) FROM ( SELECT subject, relation, object, sum(co_occur) AS weight, countIf(provenance != ?) = ? AS facet
 69dd5319d904	SELECT count() AS n FROM loom.memory_code_link_queue WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 69e05235784f	SELECT count() AS n FROM loom.run_reads WHERE org = {org:String} AND hasAny(subjects, {spellings:Array(String)})
+69e6c2a9e616	DELETE FROM loom.code_chunks_prefix WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {label:String} AND version <= {cutoff:UInt64} SETTINGS lightweight_deletes_sync = ?
 69e8eda2283f	SELECT toString(record_id) AS rid, min(version) AS first_version FROM loom.memory_record_versions WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND schema_name = {schema:String} AND memory
 6a150ee8b43e	SELECT mention_text, canonical_text, strategy, confidence, created_at FROM loom.entity_canonical_map FINAL WHERE org = {org:String} AND namespace = {ns:String} AND mention_text IN {names:Array(String)
 6a1b77126e2d	SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri
@@ -6239,6 +6241,7 @@ ed30af4d157c	SELECT term, df, avgdl FROM loom.code_term_df WHERE org = {org:Stri
 ed385baa8eec	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
 ed5211eb4ee4	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 ed5c7d5a097f	(SELECT end_key, relation, direction, namespace, owner_uri, asserter, other_key, end_address, other_address, basis, toString(authority) AS served, authority_rule, attributes, valid_from, valid_to, ass
+ed6b0455ca51	INSERT INTO loom.code_chunks_prefix (org, namespace, embedding_model, path, chunk_id, scope, kind, start_line, end_line, embedding, embedding_dim, indexed_commit, tombstoned_at, created_at, version) S
 ed8dccd0d04f	SELECT normalized, uniqExact(asker) AS askers, uniqExactIf(asker, recorded_rule = ?) AS marked_askers FROM loom.search_misses WHERE org = {org:String} AND namespace = {ns:String} AND normalized IN {qu
 ed904c52bd1b	SELECT count() AS n FROM loom.link_target_checks WHERE org = {org:String} AND (lowerUTF8(user_id) IN {spellings:Array(String)} OR from_key IN {person_keys:Array(UInt64)} OR to_key IN {person_keys:Arra
 eda8e45fe6c1	SELECT agent, user_id, session_id, memory_key, sha, score FROM ( SELECT agent, user_id, session_id, memory_key, sha, (greatest( arraySum(arrayMap( t -> if(positionCaseInsensitive(e.content_excerpt, t)

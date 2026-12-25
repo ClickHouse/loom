@@ -1331,11 +1331,12 @@ def _written_cells(d: _Done, reach: int) -> dict[str, Any]:
 
 
 class _Fenced(NamedTuple):
-    """A call's first rows as the transport's fence writes them (`_fenced_cells`)."""
+    """A call's first rows as its answer writes them, and their cells as the transport's
+    fence writes them (`_fenced_cells`)."""
 
     rows: Any  # the rows as its answer writes them
     cells: Any  # the cells the fence reads for them (`_written_cells`), fenced
-    fenced: int  # how many strings the fence fenced
+    fenced_count: int  # how many strings the fence fenced
 
 
 def _fenced_cells(d: _Done, reach: int) -> _Fenced | None:
@@ -1361,7 +1362,7 @@ def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
         reach = _reach(d, chars)
         found = _fenced_cells(d, reach) if fence and d.fmt != "csv" else None
         # A call the fence cannot change is read as written.
-        cells, count = (found.cells, found.fenced) if found else (_written_cells(d, reach), 0)
+        cells, count = (found.cells, found.fenced_count) if found else (_written_cells(d, reach), 0)
         if units.note_chars(cells, count):
             return True
     return False
@@ -1379,7 +1380,7 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     for d in done:
         reach = _reach(d, chars)
         found = _fenced_cells(d, reach) if d.table.rows else None
-        if found is None or not found.fenced:
+        if found is None or not found.fenced_count:
             continue
         fenced = True
         adds = (
