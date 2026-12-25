@@ -31,6 +31,8 @@ from server.knowledge.domain.vector_search_option import (
 )
 
 REPORT_OP = "knowledge.vector_search_report"
+# The scopes a report page holds unless `--page-size` says otherwise: the op's default.
+_PAGE_SIZE = 50
 
 _LABELS = {"brute_force": "Brute force (full scan)", "hnsw": "HNSW index"}
 _NO_REFERENCE = (
@@ -85,7 +87,10 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         "--class", dest="vector_class", choices=VECTOR_CLASSES, help="Only this class's scopes"
     )
     p_report.add_argument(
-        "--page-size", type=int, default=50, help="Scopes a page holds, 1 to 200 (default 50)"
+        "--page-size",
+        type=int,
+        default=_PAGE_SIZE,
+        help=f"Scopes a page holds, 1 to 200 (default {_PAGE_SIZE})",
     )
     p_report.add_argument("--cursor", default=None, help="The next_cursor of the page before")
     p_report.add_argument("--all", action="store_true", help="Read every page")
@@ -155,7 +160,10 @@ def threshold_line(out: dict[str, Any]) -> list[str]:
         )
     if recommended:
         return [f"{head} (recommended {', '.join(recommended)})"]
-    return [f"{head}. {no_recommendation(out.get('scope') or '', out.get('pending_build'))}"]
+    why = no_recommendation(
+        out.get("scope") or "", out.get("pending_build"), out.get("graph_refused")
+    )
+    return [f"{head}. {why}"]
 
 
 def _show_status(out: dict[str, Any]) -> None:
@@ -260,7 +268,8 @@ def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
     )
     recommended = e.get("recommended") or []
     if not recommended:
-        return [head, figures, f"      {no_recommendation(e['scope'], e.get('pending_build'))}"]
+        why = no_recommendation(e["scope"], e.get("pending_build"), e.get("graph_refused"))
+        return [head, figures, f"      {why}"]
     advice = f"      recommended {', '.join(recommended)}"
     if cost := e.get("cost"):
         minutes = max(1, round(cost["build_seconds"] / 60))
@@ -276,15 +285,17 @@ def _show_report(
 ) -> None:
     """The report as text. A page read from `--cursor` prints no rank, which counts from
     the first page; a page with more after it ends with the command that reads the next,
-    whose cursor is bound to the org and the class."""
+    whose cursor is bound to the org and the class, at the page size of this one."""
     lines = _report_state(out)
     for rank, e in enumerate(out.get("entries") or [], start=1):
         lines += _report_rows(None if args.cursor else rank, e)
     if next_cursor:
         who = "--every-org" if org is None else f"--org {org}"
         cls = f" --class {args.vector_class}" if args.vector_class else ""
+        page = f" --page-size {args.page_size}" if args.page_size != _PAGE_SIZE else ""
         lines.append(
-            f"More scopes: rerun with {who}{cls} --cursor {next_cursor}, or --all for every page."
+            f"More scopes: rerun with {who}{cls}{page} --cursor {next_cursor}, or --all for "
+            "every page."
         )
     print("\n".join(lines))
 

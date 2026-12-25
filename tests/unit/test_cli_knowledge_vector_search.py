@@ -431,7 +431,7 @@ def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
         "      recommended hnsw (hnsw: 1.2 GiB loaded, about 40 min to build)",
     ]
     assert lines[3].startswith(" 2  documents  acme/handbook  mirrored sources")
-    assert lines[5] == f"      {cli.no_recommendation('mirror', None)}"
+    assert lines[5] == f"      {cli.no_recommendation('mirror', None, None)}"
 
 
 def test_report_text_names_the_command_that_reads_the_next_page(
@@ -453,6 +453,14 @@ def test_report_text_names_the_command_that_reads_the_next_page(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("memory  acme/support")
     assert lines[-1] == "More scopes: rerun with --every-org --cursor c2, or --all for every page."
+    # A page size of its own is named too, so the next page holds as many.
+    _report_server(monkeypatch, _page(next_cursor="c3"))
+    args = _parse("report", "--org", "acme", "--page-size", "10")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == (
+        "More scopes: rerun with --org acme --page-size 10 --cursor c3, or --all for every page."
+    )
 
 
 def test_report_every_org_sends_a_null_org(
@@ -527,7 +535,7 @@ def test_the_threshold_line_of_a_mirror_ends_with_its_sentence() -> None:
     line = cli.threshold_line(MIRROR_ENTRY | {"filtered_share": None})
     assert line == [
         "threshold report: 92% of the codes_first row threshold; projected p95 230 ms, 460 ms "
-        f"CPU per search. {cli.no_recommendation('mirror', None)}"
+        f"CPU per search. {cli.no_recommendation('mirror', None, None)}"
     ]
     helping = ENTRY | {
         "threshold_state": "clear",
@@ -553,5 +561,21 @@ def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
         "cost": None,
     }
     (line,) = cli.threshold_line(waiting)
-    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held')}")
-    assert cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held')}"
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held', None)}")
+    assert cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held', None)}"
+
+
+def test_a_scope_whose_graph_is_refused_names_the_refusal() -> None:
+    refused = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "graph_refused": "below_minimum",
+        "recommended": [],
+        "cost": None,
+    }
+    sentence = cli.no_recommendation("", None, "below_minimum")
+    assert "fewer live chunks than the graph minimum" in sentence
+    (line,) = cli.threshold_line(refused)
+    assert line.endswith(f"CPU per search. {sentence}")
+    assert cli._report_rows(1, refused)[2] == f"      {sentence}"

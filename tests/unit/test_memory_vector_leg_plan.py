@@ -480,7 +480,11 @@ async def test_the_keys_are_ranked_exactly_inside_the_identity_prewhere(
 
 def _plan_of(full: bool, fallback: str | None = None) -> leg.MemoryLegPlan:
     return leg.MemoryLegPlan(
-        LegPlan(NS, "hnsw", count=480, fallback=fallback), "codes_first", tuple(KEYS), full
+        LegPlan(NS, "hnsw", count=480, fallback=fallback),
+        "codes_first",
+        tuple(KEYS),
+        full,
+        scope="shared",
     )
 
 
@@ -538,7 +542,9 @@ async def test_a_scanned_scope_reads_the_scan_and_builds_no_keyed_statement() ->
     async def keyed_sql() -> str:
         raise AssertionError("a scanned scope builds no keyed statement")
 
-    plan = leg.MemoryLegPlan(LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first")
+    plan = leg.MemoryLegPlan(
+        LegPlan(NS, "codes_first", vi.SKIP_BUILDING), "codes_first", scope="shared"
+    )
     got = await leg.fact_rows(plan, read, "scan", keyed_sql, limit=3)
     assert sent == [("scan", {})]
     assert got.plan is plan and got.keyed is False

@@ -2,7 +2,7 @@
 // server/knowledge/domain/vector_search_option.py holds the same two maps; both are tested
 // against vectorBindingText.fixture.json, so a template changes in all three places.
 
-import type { VectorBinding, VectorPendingBuild } from "../api";
+import type { VectorBinding, VectorGraphRefusal, VectorPendingBuild } from "../api";
 
 /** What a report's `share` is a share of, by its binding. `{share}` and `{filtered}` are
  *  whole percents, `{method}` the serving method. */
@@ -17,12 +17,21 @@ export const BINDING_TEXT: Record<VectorBinding, string> = {
 };
 
 /** What a report with no recommended method says in its place: a mirror's, else the phase
- *  of the graph set for the scope that serves nothing yet, else the last. */
+ *  of the graph set for the scope that serves nothing yet, else why a graph that would help
+ *  is refused now, else the last. */
 export const NO_RECOMMENDATION = {
   mirror: "No method to change: mirrored sources keep compressed scan in this release.",
   queued: "No method to change: the graph set for this scope waits to be built, and searches scan until it is ready.",
   building: "No method to change: the graph set for this scope is building, and searches scan until it is ready.",
   held: "No method to change: the build of the graph set for this scope is held, and searches scan until it is ready.",
+  fleet_upgrading:
+    "No method to change now: a graph would bring this scope below its threshold, but graphs are refused until every server runs this release.",
+  clickhouse_release:
+    "No method to change now: a graph would bring this scope below its threshold, but graphs are refused while a ClickHouse replica is below Loom's floor or its version cannot be read.",
+  below_minimum:
+    "No method to change now: a graph would bring this scope below its threshold, but one is refused while the namespace has fewer live chunks than the graph minimum.",
+  chunk_retention:
+    "No method to change: a graph would bring this scope below its threshold, but one is refused under a chunk retention, since the index table has no expiry.",
   other: "No method this release serves would bring this scope below its threshold.",
 } as const;
 
@@ -50,8 +59,13 @@ export function bindingText(binding: VectorBinding, share: number, method: strin
 }
 
 /** The sentence a report of `scope` with no recommended method shows, whose graph set
- *  and still to serve is in phase `pendingBuild`. */
-export function noRecommendationText(scope: string, pendingBuild?: VectorPendingBuild | null): string {
+ *  and still to serve is in phase `pendingBuild`, and whose graph that would help is
+ *  refused for `graphRefused`. */
+export function noRecommendationText(
+  scope: string,
+  pendingBuild?: VectorPendingBuild | null,
+  graphRefused?: VectorGraphRefusal | null,
+): string {
   if (scope === "mirror") return NO_RECOMMENDATION.mirror;
-  return pendingBuild ? NO_RECOMMENDATION[pendingBuild] : NO_RECOMMENDATION.other;
+  return NO_RECOMMENDATION[pendingBuild ?? graphRefused ?? "other"];
 }

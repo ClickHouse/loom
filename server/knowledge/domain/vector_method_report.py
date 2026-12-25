@@ -31,6 +31,10 @@ from 100 reads, half that share of them are filtered; it clears otherwise, and o
 scope no longer holds a built graph. A scope that never built one is never flagged: a
 document namespace configured `hnsw` below the minimum serves the scan, as it should.
 
+The methods recommended are the class's scan (`codes_first` where its base column carries
+a codec, else `exact`) and `hnsw`. A graph that would help but that the deployment
+refuses now is withheld, and the judgement names the refusal (`GraphRefusal`).
+
 Pure: no I/O.
 """
 
@@ -59,6 +63,11 @@ RateSource = Literal["ledger", "default"]
 # The phase of a graph the scope's own `method` row set while it serves nothing yet: a set
 # of `hnsw` changes nothing then.
 PendingBuild = Literal["queued", "building", "held"]
+# Why a graph is refused for a scope now, on the facts `knowledge.vector_search_set`
+# refuses `hnsw` on: a live process below the class's index migration, the oldest
+# ClickHouse replica below Loom's floor or its version unread, fewer live chunks of the
+# serving model than the graph minimum, or a chunk retention.
+GraphRefusal = Literal["fleet_upgrading", "clickhouse_release", "below_minimum", "chunk_retention"]
 ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
 # The words of a scope's threshold and not-helping slots.
 CLEAR: Final = "clear"
@@ -74,11 +83,9 @@ EXPIRED_S: Final = 2 * REWRITE_S
 MIN_READS: Final = 100
 # The longest a graph rebuild may take: 22 hours.
 REBUILD_BOUND_S: Final = 79_200.0
-# The methods whose share `method_share` measures; a scope serving another is not judged.
+# The methods whose share `method_share` measures; a scope serving another is not judged,
+# and `recommend` never names one outside it.
 JUDGED: Final[frozenset[Method]] = frozenset({"exact", "codes_first", "hnsw"})
-# Cheapest first: the order `recommend` lists methods in. `ivf`, with no share measured,
-# is never recommended.
-_CHEAPEST: Final[tuple[Method, ...]] = ("codes_first", "hnsw")
 
 
 @dataclass(frozen=True)
@@ -93,10 +100,14 @@ class ScopeFacts:
     kind: ScopeKind
     configured: Method
     serving: Method
-    # The methods the scope could move to now: its class's served methods, less
-    # `codes_first` where it reads as `exact`, and less `hnsw` where no graph table holds
-    # the scope's rows or a graph is refused, as `knowledge.vector_search_set` refuses it.
-    offered: frozenset[Method]
+    # The class's scan, which a set of `brute_force` serves: `codes_first` where its base
+    # column carries a Quantized codec, else `exact`.
+    scan: Method
+    # A graph can serve the scope: its class serves `hnsw` and a graph table holds its
+    # rows (memory's `chunks` scope has none).
+    graphed: bool
+    # Why a graph is refused for the scope now; None when it is not.
+    graph_refused: GraphRefusal | None
     # Physical rows the serving method scans or its graph holds.
     rows: int
     # The scope holds a built graph: a graph serves it, or keeps serving while a rebuild
@@ -158,6 +169,9 @@ class Judgement:
     cpu_ms_per_search: float
     filtered_share: float | None
     recommended: tuple[Method, ...]
+    # The refusal that kept a graph that would help out of `recommended`; None when none
+    # was kept out.
+    graph_refused: GraphRefusal | None
 
     @property
     def listed(self) -> bool:
@@ -259,32 +273,40 @@ def _graph_would_open(f: ScopeFacts, t: Thresholds) -> bool:
 
 
 def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: bool) -> list[Method]:
-    """The offered methods that would change the scope and bring it back under the
-    report share, cheapest first. The serving method changes nothing, nor does
-    a graph the scope's own row set that is still to serve (`pending_build`); a
-    configured `hnsw` that serves the scan by the class default stays a candidate, since
-    no graph is built until `hnsw` is set. A scope past its threshold lists each one
-    whose share at its rows is below the report share, and `hnsw` only where its graph
-    would help and the scope is no shadow; a not-helping scope whose threshold is clear
-    lists `codes_first`. A mirror's method is fixed: it lists none."""
+    """The methods that would change the scope and bring it back under the report share,
+    cheapest first: the class's scan (`ScopeFacts.scan`) where its share at the scope's
+    rows is below the report share, then `hnsw` where a new graph would help
+    (`_graph_helps`), refused or not: `judge` withholds a refused one. A not-helping scope
+    whose threshold is clear lists the scan whatever its share, since most of its reads
+    scan already, and a clear scope lists nothing otherwise. The serving method changes
+    nothing. A mirror's method is fixed: it lists none."""
     if f.kind == "mirror":
         return []
-    candidates = [
-        m
-        for m in _CHEAPEST
-        if m in f.offered and m != f.serving and (f.pending_build is None or m != f.configured)
-    ]
+    scan = [f.scan] if f.scan != f.serving else []
     if state == "clear":
-        return ["codes_first"] if not_helping and "codes_first" in candidates else []
-    out: list[Method] = []
-    for method in candidates:
-        if method == "hnsw":
-            helps = f.kind != "derived" and not not_helping and not _graph_would_open(f, t)
-            if helps and graph_share_at(f, t) < t.report:
-                out.append(method)
-        elif rows_share(f.cls, method, f.rows, t) < t.report:
-            out.append(method)
+        return scan if not_helping else []
+    out = [m for m in scan if rows_share(f.cls, m, f.rows, t) < t.report]
+    if _graph_helps(f, t, not_helping):
+        out.append("hnsw")
     return out
+
+
+def _graph_helps(f: ScopeFacts, t: Thresholds, not_helping: bool) -> bool:
+    """Whether a new graph would change the scope and help it: a graph can serve the
+    scope, none serves it now nor waits to after the scope's own row set one
+    (`pending_build`), the scope is no shadow, the graph would not read as not helping at
+    once, and its share of its bounds is below the report share. A configured `hnsw` that
+    serves the scan by the class default stays a candidate: no graph is built until
+    `hnsw` is set."""
+    return (
+        f.graphed
+        and f.serving != "hnsw"
+        and f.pending_build is None
+        and f.kind != "derived"
+        and not not_helping
+        and not _graph_would_open(f, t)
+        and graph_share_at(f, t) < t.report
+    )
 
 
 def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
@@ -296,6 +318,8 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
     if state == "clear":
         shown = _not_helping_binding(prev.not_helping, f, t) if not_helping else None
     target = TARGETS[f.cls]
+    would = recommend(f, t, state, not_helping)
+    refused = f.graph_refused if "hnsw" in would else None
     return Judgement(
         state=state,
         not_helping=not_helping,
@@ -304,7 +328,8 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
         projected_p95_ms=round(share * target.p95_ms, 1),
         cpu_ms_per_search=round(share * target.cpu_s * 1000.0, 1),
         filtered_share=None if (fs := filtered_share(f)) is None else round(fs, 4),
-        recommended=tuple(recommend(f, t, state, not_helping)),
+        recommended=tuple(m for m in would if m != "hnsw" or refused is None),
+        graph_refused=refused,
     )
 
 

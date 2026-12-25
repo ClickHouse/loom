@@ -2947,9 +2947,10 @@ Set a namespace's document vector search method.
 | `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the scope has never been listed: the watch has not evaluated it, or has found it clear each time. |
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
 | `pending_build` | `Literal['queued', 'building', 'held'] \| None` | The phase of the graph the namespace's `method` row set, while it serves nothing yet: `queued`, `building` or `held`. |
+| `graph_refused` | `Literal['fleet_upgrading', 'clickhouse_release', 'below_minimum', 'chunk_retention'] \| None` | Why a graph that would bring the scope back under the report share is refused now, so `recommended` leaves `hnsw` out: `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse replica below Loom's floor, or its… |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
-| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would. |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first: the class's scan (`codes_first` where its vector column carries a codec, else `exact`), then `hnsw`; empty when none would. |
 | `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
 | `projected_p95_ms` | `float \| None` | The p95 latency of one search, projected from `share`. |
 | `cpu_ms_per_search` | `float \| None` | The CPU time of one search, projected from `share`. |
@@ -3000,9 +3001,10 @@ Read a namespace's document vector search method and the status of its index.
 | `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the scope has never been listed: the watch has not evaluated it, or has found it clear each time. |
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
 | `pending_build` | `Literal['queued', 'building', 'held'] \| None` | The phase of the graph the namespace's `method` row set, while it serves nothing yet: `queued`, `building` or `held`. |
+| `graph_refused` | `Literal['fleet_upgrading', 'clickhouse_release', 'below_minimum', 'chunk_retention'] \| None` | Why a graph that would bring the scope back under the report share is refused now, so `recommended` leaves `hnsw` out: `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse replica below Loom's floor, or its… |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
-| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would. |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first: the class's scan (`codes_first` where its vector column carries a codec, else `exact`), then `hnsw`; empty when none would. |
 | `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
 | `projected_p95_ms` | `float \| None` | The p95 latency of one search, projected from `share`. |
 | `cpu_ms_per_search` | `float \| None` | The CPU time of one search, projected from `share`. |

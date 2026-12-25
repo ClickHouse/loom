@@ -25696,6 +25696,11 @@ class VectorSearchReportEntry(TypedDict, total=False):
     configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
+    graph_refused: NotRequired[
+        Optional[
+            Literal["fleet_upgrading", "clickhouse_release", "below_minimum", "chunk_retention"]
+        ]
+    ]
     threshold_state: Required[Literal["clear", "report", "over"]]
     not_helping: Required[bool]
     share: Required[float]
@@ -25790,6 +25795,11 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
     evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
     pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
+    graph_refused: NotRequired[
+        Optional[
+            Literal["fleet_upgrading", "clickhouse_release", "below_minimum", "chunk_retention"]
+        ]
+    ]
     share: NotRequired[Optional[float]]
     binding: NotRequired[
         Optional[
@@ -25895,6 +25905,11 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
     evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
     pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
+    graph_refused: NotRequired[
+        Optional[
+            Literal["fleet_upgrading", "clickhouse_release", "below_minimum", "chunk_retention"]
+        ]
+    ]
     share: NotRequired[Optional[float]]
     binding: NotRequired[
         Optional[

@@ -64464,6 +64464,19 @@ pub enum VectorSearchReportEntryPendingBuild {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchReportEntryGraphRefused {
+    #[serde(rename = "fleet_upgrading")]
+    FleetUpgrading,
+    #[serde(rename = "clickhouse_release")]
+    ClickhouseRelease,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+    #[serde(rename = "chunk_retention")]
+    ChunkRetention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchReportEntryThresholdState {
     #[serde(rename = "clear")]
     Clear,
@@ -64545,6 +64558,8 @@ pub struct VectorSearchReportEntry {
     pub serving: VectorSearchReportEntryServing,
     #[serde(default = "default_vector_search_report_entry_pending_build")]
     pub pending_build: Option<VectorSearchReportEntryPendingBuild>,
+    #[serde(default = "default_vector_search_report_entry_graph_refused")]
+    pub graph_refused: Option<VectorSearchReportEntryGraphRefused>,
     pub threshold_state: VectorSearchReportEntryThresholdState,
     pub not_helping: bool,
     pub share: f64,
@@ -64826,6 +64841,19 @@ pub enum VectorSearchSetOutputPendingBuild {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchSetOutputGraphRefused {
+    #[serde(rename = "fleet_upgrading")]
+    FleetUpgrading,
+    #[serde(rename = "clickhouse_release")]
+    ClickhouseRelease,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+    #[serde(rename = "chunk_retention")]
+    ChunkRetention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchSetOutputBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
@@ -64921,6 +64949,8 @@ pub struct VectorSearchSetOutput {
     pub evaluated_method: Option<VectorSearchSetOutputEvaluatedMethod>,
     #[serde(default = "default_vector_search_set_output_pending_build")]
     pub pending_build: Option<VectorSearchSetOutputPendingBuild>,
+    #[serde(default = "default_vector_search_set_output_graph_refused")]
+    pub graph_refused: Option<VectorSearchSetOutputGraphRefused>,
     #[serde(default = "default_vector_search_set_output_share")]
     pub share: Option<f64>,
     #[serde(default = "default_vector_search_set_output_binding")]
@@ -65108,6 +65138,19 @@ pub enum VectorSearchStatusOutputPendingBuild {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchStatusOutputGraphRefused {
+    #[serde(rename = "fleet_upgrading")]
+    FleetUpgrading,
+    #[serde(rename = "clickhouse_release")]
+    ClickhouseRelease,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+    #[serde(rename = "chunk_retention")]
+    ChunkRetention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchStatusOutputBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
@@ -65203,6 +65246,8 @@ pub struct VectorSearchStatusOutput {
     pub evaluated_method: Option<VectorSearchStatusOutputEvaluatedMethod>,
     #[serde(default = "default_vector_search_status_output_pending_build")]
     pub pending_build: Option<VectorSearchStatusOutputPendingBuild>,
+    #[serde(default = "default_vector_search_status_output_graph_refused")]
+    pub graph_refused: Option<VectorSearchStatusOutputGraphRefused>,
     #[serde(default = "default_vector_search_status_output_share")]
     pub share: Option<f64>,
     #[serde(default = "default_vector_search_status_output_binding")]
@@ -130832,6 +130877,10 @@ fn default_vector_search_report_entry_pending_build() -> Option<VectorSearchRepo
 {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_vector_search_report_entry_graph_refused() -> Option<VectorSearchReportEntryGraphRefused>
+{
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_report_entry_filtered_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -130910,6 +130959,9 @@ fn default_vector_search_set_output_evaluated_method(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_set_output_pending_build() -> Option<VectorSearchSetOutputPendingBuild> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_graph_refused() -> Option<VectorSearchSetOutputGraphRefused> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_set_output_share() -> Option<f64> {
@@ -131004,6 +131056,10 @@ fn default_vector_search_status_output_evaluated_method(
 }
 fn default_vector_search_status_output_pending_build(
 ) -> Option<VectorSearchStatusOutputPendingBuild> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_graph_refused(
+) -> Option<VectorSearchStatusOutputGraphRefused> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_status_output_share() -> Option<f64> {

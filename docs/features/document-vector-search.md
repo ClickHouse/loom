@@ -275,18 +275,22 @@ Each entry gives the scope's rows, its share, the term that binds it, its projec
 and CPU time per search at its read rate (measured over the last hour, a scope with fewer
 than 100 reads counted at 100), its share of the deployment's scan CPU, and the served
 methods other than the one serving it that would bring it back under the report share,
-cheapest first, with the estimate of the first. A namespace whose `hnsw` is the class
-default serves the scan, since no graph is built until `hnsw` is set, so its entry can
-recommend `hnsw`. Once `hnsw` is set, a set of it changes nothing until its build
+cheapest first, with the estimate of the first. The scan an entry recommends is the
+class's, the one `brute_force` reads as: `codes_first`, or `exact` on a table whose
+vector column carries no codec. A graph that is not helping and whose threshold is clear
+is told that scan, since most of its reads scan already. A namespace whose `hnsw` is the
+class default serves the scan, since no graph is built until `hnsw` is set, so its entry
+can recommend `hnsw`. Once `hnsw` is set, a set of it changes nothing until its build
 fails, so while its graph waits, builds or is held (`pending_build`) the entry names
 that phase in place of a recommendation. No entry recommends `hnsw` where
-`knowledge.vector_search_set` refuses it: a ClickHouse release below Loom's floor, a
-process below the index's migration, a chunk retention of the deployment, the namespace
-or its org, or a namespace below `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`. Nor does one
-recommend `codes_first` on a table whose vector column carries no codec, where it reads
-as `exact`. A mirror's method is fixed, so its entry recommends nothing, and the
-`chunks` memory scope has no graph, so its entry never recommends `hnsw`. The list is
-ranked by scan CPU share, then share.
+`knowledge.vector_search_set` refuses it; the entry names the refusal in
+`graph_refused` instead: `fleet_upgrading` (a process below the index's migration),
+`clickhouse_release` (a ClickHouse release below Loom's floor, or one that cannot be
+read), `below_minimum` (fewer live chunks of the serving model than
+`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`) or `chunk_retention` (a chunk retention of the
+deployment, the namespace or its org). A mirror's method is fixed, so its entry
+recommends nothing, and the `chunks` memory scope has no graph, so its entry never
+recommends `hnsw`. The list is ranked by scan CPU share, then share.
 
 Where to read it:
 

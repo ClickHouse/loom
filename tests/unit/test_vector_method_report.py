@@ -4,6 +4,7 @@ state that moves with hysteresis, whether its graph helps, and the methods recom
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import get_args
 
 import pytest
 
@@ -36,7 +37,9 @@ def facts(**kw: object) -> r.ScopeFacts:
         "kind": "memory",
         "configured": "codes_first",
         "serving": "codes_first",
-        "offered": frozenset({"exact", "codes_first", "hnsw"}),
+        "scan": "codes_first",
+        "graphed": True,
+        "graph_refused": None,
         "rows": 500_000,
         "graph_built": False,
         "model_bytes": GiB,
@@ -71,9 +74,8 @@ def test_only_the_methods_a_share_is_measured_for_are_judged() -> None:
     """An `ivf` read scans the clusters it probes, which the scope's rows do not bound:
     no share is measured for it, and no recommendation names it."""
     assert r.JUDGED == {"exact", "codes_first", "hnsw"}
-    offered = frozenset({"exact", "codes_first", "hnsw", "ivf"})
-    past = facts(cls="documents", scope="", kind="namespace", offered=offered, rows=2_400_000)
-    assert "ivf" not in r.judge(past, T, r.Prev()).recommended
+    past = facts(cls="documents", scope="", kind="namespace", serving="exact", rows=2_400_000)
+    assert set(r.judge(past, T, r.Prev()).recommended) <= r.JUDGED
 
 
 def test_a_graph_scope_reads_its_largest_term() -> None:
@@ -185,7 +187,7 @@ def test_recommend_lists_served_methods_cheapest_first() -> None:
         cls="code",
         scope="",
         kind="namespace",
-        offered=frozenset({"exact", "codes_first"}),
+        graphed=False,
         configured="exact",
         serving="exact",
         rows=150_000,
@@ -233,20 +235,50 @@ def test_recommend_never_names_a_graph_its_row_set_that_is_still_to_serve(
     assert r.judge(replace(waiting, pending_build=None), T, r.Prev()).recommended == ("hnsw",)
 
 
-def test_recommend_names_only_the_methods_offered() -> None:
-    """A method a set cannot move the scope to (a graph the set refuses, or `codes_first`
-    on a column without a codec) is never named."""
-    no_graph = facts(cls="documents", scope="", kind="namespace", rows=2_000_000)
-    no_graph = replace(no_graph, configured="hnsw", offered=frozenset({"exact", "codes_first"}))
-    assert r.judge(no_graph, T, r.Prev()).recommended == ()
+def test_recommend_names_the_class_scan_as_it_reads() -> None:
+    """The scan a set of `brute_force` serves is the class's, `exact` on a column without
+    a codec: a scope serving it is told no scan, and a graph past its bounds is weighed
+    against the exact threshold."""
     uncoded = facts(cls="code", scope="", kind="namespace", configured="exact", serving="exact")
-    uncoded = replace(uncoded, offered=frozenset({"exact"}), rows=150_000)
+    uncoded = replace(uncoded, scan="exact", graphed=False, rows=150_000)
     j = r.judge(uncoded, T, r.Prev())
     assert j.state == "report" and j.recommended == ()
+    graph = facts(
+        cls="documents",
+        scope="",
+        kind="namespace",
+        configured="hnsw",
+        serving="hnsw",
+        scan="exact",
+        graph_built=True,
+        rows=200_000,
+        parts=2_100,
+    )
+    j = r.judge(graph, T, r.Prev())
+    assert (j.state, j.binding, j.recommended) == ("report", "graph_parts", ("exact",))
+    # Past the report share of the exact threshold, the scan is no recommendation.
+    assert r.judge(replace(graph, rows=250_000), T, r.Prev()).recommended == ()
+
+
+@pytest.mark.parametrize("why", get_args(r.GraphRefusal))
+def test_a_graph_the_deployment_refuses_is_withheld_and_named(why: r.GraphRefusal) -> None:
+    """A graph that would help but that a set would refuse is not recommended: the
+    judgement names the refusal instead, beside any scan that helps."""
+    default = facts(cls="documents", scope="", kind="namespace", configured="hnsw")
+    default = replace(default, rows=2_000_000, graph_refused=why)
+    j = r.judge(default, T, r.Prev())
+    assert (j.state, j.recommended, j.graph_refused) == ("report", (), why)
+    exact = facts(configured="exact", serving="exact", rows=150_000, graph_refused=why)
+    j = r.judge(exact, T, r.Prev())
+    assert (j.recommended, j.graph_refused) == (("codes_first",), why)
+    # A graph that would not help is withheld for that, and names no refusal.
+    filtered = r.judge(replace(default, reads=200, filtered=180), T, r.Prev())
+    assert (filtered.recommended, filtered.graph_refused) == ((), None)
+    assert r.judge(replace(default, graph_refused=None), T, r.Prev()).graph_refused is None
 
 
 def test_recommend_names_no_graph_for_a_scope_no_graph_table_holds() -> None:
-    chunks = facts(scope="chunks", offered=frozenset({"exact", "codes_first"}), rows=984_400)
+    chunks = facts(scope="chunks", graphed=False, rows=984_400)
     j = r.judge(chunks, T, r.Prev())
     assert j.state == "report" and j.recommended == ()
 
@@ -263,23 +295,31 @@ def test_recommend_gives_a_mirror_none_and_a_shadow_no_graph() -> None:
     assert r.judge(facts(rows=1_000_000), off, r.Prev()).recommended == ()
 
 
-def test_a_not_helping_scope_whose_threshold_is_clear_is_told_codes_first() -> None:
+def test_a_not_helping_scope_whose_threshold_is_clear_is_told_the_class_scan() -> None:
+    """Most of its reads scan already: it is told the class's scan whatever the scan's
+    share, `exact` on a column without a codec."""
     graph = facts(configured="hnsw", serving="hnsw", graph_built=True, rows=600_000, parts=5)
-    j = r.judge(replace(graph, reads=200, filtered=180), T, r.Prev())
-    assert j.recommended == ("codes_first",)
+    filtered = replace(graph, reads=200, filtered=180)
+    j = r.judge(filtered, T, r.Prev())
+    assert (j.state, j.recommended) == ("clear", ("codes_first",))
+    j = r.judge(replace(filtered, scan="exact"), T, r.Prev())
+    assert (j.state, j.recommended) == ("clear", ("exact",))
 
 
 def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> None:
-    assert report_detail("vector_rows", 0.844, "codes_first", None, ["hnsw"], "shared", None) == (
-        "84% of the codes_first row threshold; recommended: hnsw"
-    )
-    mirror = report_detail("vector_rows", 0.92, "codes_first", None, [], "mirror", None)
+    told = report_detail("vector_rows", 0.844, "codes_first", None, ["hnsw"], "shared", None, None)
+    assert told == "84% of the codes_first row threshold; recommended: hnsw"
+    mirror = report_detail("vector_rows", 0.92, "codes_first", None, [], "mirror", None, None)
     assert mirror == f"92% of the codes_first row threshold. {NO_RECOMMENDATION['mirror']}"
-    other = report_detail("vector_rows", 1.3, "codes_first", None, [], "shared", None)
+    other = report_detail("vector_rows", 1.3, "codes_first", None, [], "shared", None, None)
     assert other.endswith(NO_RECOMMENDATION["other"])
     assert "hnsw" not in mirror + other
-    waiting = report_detail("vector_rows", 0.9, "codes_first", None, [], "", "building")
+    waiting = report_detail("vector_rows", 0.9, "codes_first", None, [], "", "building", None)
     assert waiting.endswith(NO_RECOMMENDATION["building"])
+    refused = report_detail(
+        "vector_rows", 0.9, "codes_first", None, [], "", None, "fleet_upgrading"
+    )
+    assert refused.endswith(NO_RECOMMENDATION["fleet_upgrading"])
 
 
 def test_scan_cpu_shares_sum_to_at_most_one() -> None:

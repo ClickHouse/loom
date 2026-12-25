@@ -252,6 +252,7 @@ async def _vector_methods(org: str) -> list[OpsIncident]:
                 e.recommended,
                 e.scope,
                 e.pending_build,
+                e.graph_refused,
             ),
         )
         for e in await vector_search_report.rows(org, None)

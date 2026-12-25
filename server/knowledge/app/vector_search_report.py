@@ -61,6 +61,7 @@ _ENTRY_DETAIL: Final = (
     "configured",
     "serving",
     "pending_build",
+    "graph_refused",
     "share",
     "binding",
     "scan_cpu_share",
@@ -74,6 +75,7 @@ _ENTRY_DETAIL: Final = (
 )
 _STATUS_DETAIL: Final = (
     "pending_build",
+    "graph_refused",
     "share",
     "binding",
     "scope_vectors",

@@ -46,10 +46,14 @@ class World:
         self.written: list[ReportSlot] = []
         self.held = True
         self.leases: list[str] = []
-        self.clickhouse = "26.9.1.1"
+        # The oldest replica's version; None when it cannot be read.
+        self.clickhouse: str | None = "26.9.1.1"
         self.fleet = True
         # Each (org, namespace)'s own retention days, and its org's.
         self.retention: dict[tuple[str, str], tuple[int, int]] = {}
+        # Each (org, namespace)'s live chunks of the serving model, and the namespaces read.
+        self.live: dict[tuple[str, str], int] = {}
+        self.live_read: list[tuple[str, str]] = []
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -105,6 +109,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.conflicts
 
     async def clickhouse(ch: Any) -> str:
+        if w.clickhouse is None:
+            raise ConnectionError("replica unreachable")
         return w.clickhouse
 
     async def fleet(ch: Any, migration: int) -> bool:
@@ -112,6 +118,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def stamps(keys: set[tuple[str, str]], **_: Any) -> dict[tuple[str, str], Stamp]:
         return {k: Stamp(*w.retention.get(k, (0, 0)), warm_days=0, read_at=0.0) for k in keys}
+
+    async def live_chunks(org: str, namespace: str, *, model: str, **_: Any) -> int:
+        w.live_read.append((org, namespace))
+        return w.live.get((org, namespace), 10_000_000)
 
     monkeypatch.setattr(watch.leases, "holding", holding)
     monkeypatch.setattr(watch.index_state, "slot_values", slot_values)
@@ -130,6 +140,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.preflight, "oldest_replica_version", clickhouse)
     monkeypatch.setattr(watch, "fleet_at", fleet)
     monkeypatch.setattr(watch.retention_stamp, "stamps", stamps)
+    monkeypatch.setattr(watch.index_repo, "live_chunks", live_chunks)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 64 * 1024**3)
     thresholds.record_levels(None)
     return w
@@ -275,20 +286,34 @@ def test_a_namespace_waiting_on_the_graph_it_set_is_not_told_to_set_it_again(
 
 
 @pytest.mark.parametrize(
-    "refusal",
-    ["clickhouse_floor", "fleet", "chunk_retention", "namespace_retention", "org_retention"],
+    ("refusal", "named"),
+    [
+        ("clickhouse_floor", "clickhouse_release"),
+        ("clickhouse_unread", "clickhouse_release"),
+        ("fleet", "fleet_upgrading"),
+        ("below_minimum", "below_minimum"),
+        ("chunk_retention", "chunk_retention"),
+        ("namespace_retention", "chunk_retention"),
+        ("org_retention", "chunk_retention"),
+    ],
 )
-def test_a_graph_the_set_would_refuse_is_never_recommended(
-    world: World, monkeypatch: pytest.MonkeyPatch, refusal: str
+def test_a_graph_the_set_would_refuse_is_withheld_and_its_refusal_named(
+    world: World, monkeypatch: pytest.MonkeyPatch, refusal: str, named: str
 ) -> None:
-    """`knowledge.vector_search_set` refuses `hnsw` below Loom's ClickHouse floor, while a
-    process is below the index's migration, and under a chunk retention: a namespace on
-    the default graph past its threshold is told nothing it would refuse."""
+    """`knowledge.vector_search_set` refuses `hnsw` below Loom's ClickHouse floor or with
+    the version unread, while a process is below the index's migration, below the graph
+    minimum of live chunks and under a chunk retention: a namespace on the default graph
+    past its threshold is told nothing it would refuse, and its entry names why."""
     match refusal:
         case "clickhouse_floor":
             world.clickhouse = "25.3.1.1"
+        case "clickhouse_unread":
+            world.clickhouse = None
         case "fleet":
             world.fleet = False
+        case "below_minimum":
+            # Its physical rows hold old versions and another model's: past the minimum.
+            world.live = {("acme", "big"): 150_000}
         case "chunk_retention":
             monkeypatch.setattr(settings, "retention_chunks_days", 30)
         case "namespace_retention":
@@ -300,6 +325,35 @@ def test_a_graph_the_set_would_refuse_is_never_recommended(
     run(world)
     row = written(world)["big", "threshold/documents/"]
     assert row.value == "report" and row.detail["recommended"] == []
+    assert row.detail["graph_refused"] == named and row.detail["cost"] is None
+    world.slots = world.slot_rows()
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    assert entry.graph_refused == named
+
+
+def test_the_live_chunks_are_read_only_for_a_namespace_told_a_graph(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph minimum is judged on the live chunks the set counts, read only where the
+    pass would tell `hnsw`; once the refusal clears, the next pass tells it again."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.sizes = [
+        store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True),
+        store.Sized("documents", "acme", "small", "", 10_000, graphed=True),
+        store.Sized("memory", "acme", "big", "shared", 984_400, graphed=True),
+    ]
+    world.live = {("acme", "big"): 150_000}
+    run(world)
+    assert world.live_read == [("acme", "big")]
+    assert written(world)["big", "threshold/documents/"].detail["graph_refused"] == "below_minimum"
+    # The memory scope is no namespace's documents: no live count refuses its graph.
+    memory = written(world)["big", "threshold/memory/shared"].detail
+    assert (memory["recommended"], memory["graph_refused"]) == (["hnsw"], None)
+    world.slots, world.written = world.slot_rows(), []
+    world.live = {}
+    assert run(world)["written"] == 1
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == (["hnsw"], None)
 
 
 def test_a_class_on_a_column_without_a_codec_is_not_told_codes_first(world: World) -> None:
@@ -354,6 +408,25 @@ def test_a_graph_whose_reads_are_mostly_filtered_is_not_helping(world: World) ->
     ]
     levels = thresholds.levels()
     assert levels is not None and levels.not_helping["documents"] == 1
+
+
+def test_a_graph_not_helping_on_a_column_without_a_codec_is_told_the_exact_scan(
+    world: World,
+) -> None:
+    """`brute_force` reads as the class's scan, `exact` where the vector column carries no
+    codec: a graph whose reads are mostly filtered is told that scan."""
+    codes_state.set_coded(set())
+    world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
+    world.sizes = [store.Sized("documents", "acme", "big", "", 900_000, graphed=True)]
+    world.graphs = {("documents", "acme", "big", ""): store.Graph(900_000, 12)}
+    world.legs = [
+        ("acme", leg("big", "documents", "", "exact", "filtered", "filtered"), 80),
+        ("acme", leg("big", "documents", "", "hnsw"), 20),
+    ]
+    run(world)
+    row = written(world, store.NOT_HELPING)["big", "not_helping/documents/"]
+    assert row.value == "open" and row.detail["recommended"] == ["exact"]
+    assert written(world)["big", "threshold/documents/"].value == "clear"
 
 
 def test_a_scope_that_serves_a_method_no_share_is_measured_for_is_not_judged(

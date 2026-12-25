@@ -22701,6 +22701,11 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:pending_build"
     );
     assert_eq!(
+        encoded["graph_refused"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:graph_refused"
+    );
+    assert_eq!(
         encoded["share"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:share"
@@ -22856,6 +22861,11 @@ fn knowledge_vector_search_set() {
         encoded["pending_build"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_set:pending_build"
+    );
+    assert_eq!(
+        encoded["graph_refused"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:graph_refused"
     );
     assert_eq!(
         encoded["share"],

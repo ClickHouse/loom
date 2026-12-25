@@ -263,7 +263,9 @@ async def test_the_gap_leg_reads_in_the_order_of_the_rows_it_joins(
 
     async def plan() -> memory_vector_leg.MemoryLegPlan:
         leg = LegPlan("n", "hnsw", count=vi.CANDIDATE_FLOOR)
-        return memory_vector_leg.MemoryLegPlan(leg, "codes_first", (("a", "u", "-", "k"),), True)
+        return memory_vector_leg.MemoryLegPlan(
+            leg, "codes_first", (("a", "u", "-", "k"),), True, scope="shared"
+        )
 
     async def keyed_sql() -> str:
         return "graph"

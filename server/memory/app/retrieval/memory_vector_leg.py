@@ -122,8 +122,9 @@ class MemoryLegPlan:
     fact_keys: tuple[FactKey, ...] | None = None
     # The graph gave every candidate asked for: more keys lie past them.
     full: bool = False
-    # The memory scope the leg reads, `private` or `shared`.
-    scope: str = "shared"
+    # The memory scope the leg reads, `private` or `shared`: every plan names it, so a
+    # private read is never counted as a shared one.
+    scope: str = dataclasses.field(kw_only=True)
 
     def fell(self) -> MemoryLegPlan:
         """The plan once the graph's page came back short: the scan, named with the

@@ -377,8 +377,10 @@ export function Health() {
           <Tabs.Content value="indexmethods">
             <p className="m-0 mb-3 text-sm text-text-muted">
               The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
-              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: a
-              namespace admin sets one of the recommended methods.
+              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
+              admin of a namespace sets a recommended method for its documents on the Vector search tab of its settings,
+              where brute force sets the class's scan. Every other scope follows its stored method or its class's
+              default.
             </p>
             <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
               <HealthIndexMethods />

@@ -36,6 +36,7 @@ from server.core.vectors.index import classes
 from server.knowledge.domain.vector_method_report import (
     Binding,
     Flag,
+    GraphRefusal,
     PendingBuild,
     RateSource,
     ReportState,
@@ -177,6 +178,12 @@ class VectorSearchStatusOutput(BaseModel):
     # yet: `queued`, `building` or `held`. A set of `hnsw` changes nothing then, so it is
     # not recommended.
     pending_build: PendingBuild | None = None
+    # Why a graph that would bring the scope back under the report share is refused now,
+    # so `recommended` leaves `hnsw` out: `fleet_upgrading` (a server below this release),
+    # `clickhouse_release` (a ClickHouse replica below Loom's floor, or its version
+    # unread), `below_minimum` (fewer live chunks than the graph minimum) or
+    # `chunk_retention`.
+    graph_refused: GraphRefusal | None = None
     # The share of the bound `binding` names: 1.0 is at it.
     share: float | None = None
     # What `share` is a share of: `vector_rows` (the serving method's row threshold),
@@ -186,8 +193,10 @@ class VectorSearchStatusOutput(BaseModel):
     # `below_minimum`.
     binding: Binding | None = None
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first; empty when none would. A scope whose threshold is clear lists
-    # `codes_first` while its graph is not helping, and nothing otherwise.
+    # share, cheapest first: the class's scan (`codes_first` where its vector column
+    # carries a codec, else `exact`), then `hnsw`; empty when none would. A scope whose
+    # threshold is clear lists the scan while its graph is not helping, and nothing
+    # otherwise.
     recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
     # The physical rows the serving method scans or its graph holds.
     scope_vectors: int | None = None
@@ -249,6 +258,12 @@ class VectorSearchReportEntry(BaseModel):
     # yet: `queued`, `building` or `held`. A set of `hnsw` changes nothing then, so it is
     # not recommended.
     pending_build: PendingBuild | None = None
+    # Why a graph that would bring the scope back under the report share is refused now,
+    # so `recommended` leaves `hnsw` out: `fleet_upgrading` (a server below this release),
+    # `clickhouse_release` (a ClickHouse replica below Loom's floor, or its version
+    # unread), `below_minimum` (fewer live chunks than the graph minimum) or
+    # `chunk_retention`.
+    graph_refused: GraphRefusal | None = None
     # `clear`, `report` or `over`.
     threshold_state: ReportState
     not_helping: bool
@@ -263,8 +278,10 @@ class VectorSearchReportEntry(BaseModel):
     filtered_share: float | None = None
     rate_source: RateSource
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first; empty for a mirror, whose method is fixed, and for a scope no
-    # served method brings under it.
+    # share, cheapest first: the class's scan (`codes_first` where its vector column
+    # carries a codec, else `exact`), then `hnsw`; empty for a mirror, whose method is
+    # fixed, and for a scope no served method brings under it. A not-helping scope whose
+    # threshold is clear lists the scan.
     recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
     # What a change to the first recommended method takes: an HNSW index's estimate;
     # null for a scan, which builds nothing, and with no recommendation.

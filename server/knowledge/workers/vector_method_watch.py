@@ -1,8 +1,8 @@
-"""The vector method threshold watch. Each pass sizes every vector scope, counts its
-vector reads and its write-time conflict check from the last hour of the ledger, judges
-it against its serving method's threshold (`domain.vector_method_report`), and writes its
-`threshold` and `not_helping` slots where they changed or are an hour old. It changes no
-method: an admin does, from the report.
+"""Judges every vector scope against its serving method's threshold and writes the
+threshold report's slots. Each pass sizes every vector scope, counts its vector reads and
+its write-time conflict check from the last hour of the ledger, judges it
+(`domain.vector_method_report`), and writes its `threshold` and `not_helping` slots where
+they changed or are an hour old. It changes no method: an admin does, from the report.
 
 A scope is reported under the address its control sets it by. A mirror's rows go under
 the namespace that owns it, with scope `mirror`, its slots kept under the mirror's own
@@ -11,11 +11,13 @@ store's rows have no control of their own and are left out, as is a scope servin
 method no share is measured for (`ivf`). Memory's `chunks` scope has no graph table, so
 no recommendation names `hnsw` for it.
 
-A recommendation never names `hnsw` where a graph would be refused on the facts
-`knowledge.vector_search_set` refuses it on (a ClickHouse release below the floor, a
-process below the index's migration, a chunk retention, a namespace below the graph
-minimum), `codes_first` where it reads as `exact`, nor a graph the scope's own row
-already set that is still to serve.
+A recommendation names the class's scan as it reads (`codes_first` where the base column
+carries a codec, else `exact`), and never `hnsw` where a graph would be refused on the
+facts `knowledge.vector_search_set` refuses it on: a process below the index's migration,
+a ClickHouse release below the floor or unread, a namespace's documents with fewer live
+chunks of the serving model than the graph minimum, or under a chunk retention. The slot
+names the refusal in `graph_refused` instead. The live chunks are counted only for a
+namespace a pass would tell `hnsw`.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import json
 import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
@@ -37,13 +40,15 @@ from server.core.repo_base import _CHClient
 from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, thresholds
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VECTOR_CLASSES, Method, VectorClass
+from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
 from server.core.vectors.index.domain import ReportSlot
+from server.embedding import get_embedder
 from server.identity.app import retention_stamp
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_method_report as report
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import mirrors
+from server.knowledge.store import vector_index as index_repo
 from server.knowledge.store import vector_method_watch as store
 from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
 from server.settings import settings
@@ -59,7 +64,7 @@ LEASE_TTL_S: Final = 600.0
 MAX_PASS_SECONDS: Final = 200
 # The ledger window the rates and the conflict check's p95 are read over.
 WINDOW_S: Final = 3600
-# The orgs' state reads in flight at once.
+# The reads of the orgs' states, or of the namespaces' live chunks, in flight at once.
 _STATE_READS: Final = 8
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
@@ -126,60 +131,51 @@ async def _graph_memory(ch: _CHClient | None) -> int:
     return int(await budget.limit_bytes(ch=ch) * settings.vector_index_memory_org_share_max)
 
 
-async def _refused_graphs(ch: _CHClient) -> set[VectorClass]:
-    """The classes whose graphs are refused everywhere now, on the facts
-    `knowledge.vector_search_set` refuses `hnsw` on: every graph class while the oldest
-    ClickHouse replica is below Loom's floor or cannot be asked, each while a live process
-    is below its index's migration, and documents under the deployment's chunk
-    retention."""
+async def _refused_graphs(ch: _CHClient) -> dict[VectorClass, report.GraphRefusal]:
+    """Each class whose graphs are refused everywhere now, with the first fact
+    `knowledge.vector_search_set` refuses `hnsw` on: a live process below the class's
+    index migration, then the oldest ClickHouse replica below Loom's floor or unread."""
     try:
         floor = preflight.floor_refusal(await preflight.oldest_replica_version(ch))
     except Exception as e:  # noqa: BLE001 — an unread release refuses graphs, never fails the pass
         log.warning("vector method watch: ClickHouse release unread: %s", error_summary(e))
         floor = "unread"
-    out: set[VectorClass] = set()
+    out: dict[VectorClass, report.GraphRefusal] = {}
     for cls in VECTOR_CLASSES:
-        if "hnsw" in methods.SERVED[cls] and (
-            floor or not await fleet_at(ch, state_spec(cls).migration)
-        ):
-            out.add(cls)
-    if settings.retention_chunks_days > 0:
-        out.add("documents")
+        if "hnsw" not in methods.SERVED[cls]:
+            continue
+        if not await fleet_at(ch, state_spec(cls).migration):
+            out[cls] = "fleet_upgrading"
+        elif floor:
+            out[cls] = "clickhouse_release"
     return out
 
 
-async def _retained(scopes: Iterable[Scope]) -> set[tuple[str, str]]:
-    """The (org, namespace) of each namespace's documents under a retention of its own or
-    its org's, which refuses its graph as `knowledge.vector_search_set` does."""
-    keys = {
-        (s.org, s.namespace) for s in scopes if s.cls == "documents" and s.at.kind == "namespace"
-    }
+async def _namespace_refusals(
+    keys: Collection[tuple[str, str]], min_rows: int, ch: _CHClient | None
+) -> dict[tuple[str, str], report.GraphRefusal]:
+    """The refusal of a graph of each (org, namespace)'s documents on its own facts, as
+    `knowledge.vector_search_set` reads them: fewer live chunks of the serving model than
+    `min_rows`, the graph minimum, then a chunk retention of the deployment, the
+    namespace or its org. A namespace with neither is left out."""
     if not keys:
-        return set()
-    found = await retention_stamp.stamps(keys)
-    return {k for k, st in found.items() if st.retention_days or st.org_retention_days}
-
-
-def _offered(
-    s: Scope,
-    t: report.Thresholds,
-    no_graph: Collection[VectorClass],
-    retained: Collection[tuple[str, str]],
-) -> frozenset[Method]:
-    """The methods the scope could move to now: its class's served methods, less
-    `codes_first` where the class's base column carries no codec (it reads as `exact`
-    there), and less `hnsw` where no graph table holds the scope's rows or a graph is
-    refused: everywhere (`no_graph`), or for a namespace's documents below the graph
-    minimum or under a retention, as `knowledge.vector_search_set` refuses it."""
-    out = set(methods.SERVED[s.cls])
-    if methods.class_scan(s.cls) == "exact":
-        out.discard("codes_first")
-    refused_here = s.cls == "documents" and (
-        s.rows < t.min_rows or (s.org, s.namespace) in retained
+        return {}
+    ordered = sorted(keys)
+    model = get_embedder().model_name
+    live = await bounded_gather(
+        _STATE_READS,
+        [index_repo.live_chunks(org, ns, model=model, ch=ch) for org, ns in ordered],
     )
-    if not s.graphed or s.cls in no_graph or refused_here:
-        out.discard("hnsw")
-    return frozenset(out)
+    every = settings.retention_chunks_days > 0
+    stamps = {} if every else await retention_stamp.stamps(set(ordered))
+    out: dict[tuple[str, str], report.GraphRefusal] = {}
+    for key, n in zip(ordered, live, strict=True):
+        stamp = stamps.get(key)
+        if n < min_rows:
+            out[key] = "below_minimum"
+        elif every or (stamp is not None and (stamp.retention_days or stamp.org_retention_days)):
+            out[key] = "chunk_retention"
+    return out
 
 
 def _pending_build(state: methods.MethodState) -> report.PendingBuild | None:
@@ -279,9 +275,9 @@ def _prev(rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str) -> re
 
 def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
     """Whether the scope's slots are written this pass: its state or its advice (the
-    methods recommended, the phase of a graph still to serve) changed, so a set shows at
-    the next pass, or its slots exist and are `report.REWRITE_S` old. A scope never
-    listed holds none."""
+    methods recommended, the phase of a graph still to serve, the refusal of a graph
+    withheld) changed, so a set shows at the next pass, or its slots exist and are
+    `report.REWRITE_S` old. A scope never listed holds none."""
     s, verdict = j.scope, j.judgement
     if (verdict.state, verdict.not_helping) != (j.prev.state, j.prev.not_helping):
         return True
@@ -290,7 +286,11 @@ def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
         for k in (store.THRESHOLD, store.NOT_HELPING)
         if (r := rows.get(store.slot(k, s.cls, s.at.slot_scope))) is not None
     ]
-    advice = {"recommended": list(verdict.recommended), "pending_build": j.facts.pending_build}
+    advice = {
+        "recommended": list(verdict.recommended),
+        "pending_build": j.facts.pending_build,
+        "graph_refused": verdict.graph_refused,
+    }
     return any(
         (now - r.written_at).total_seconds() >= report.REWRITE_S
         or any(r.detail.get(k) != v for k, v in advice.items())
@@ -331,7 +331,6 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         slots[r.org, r.namespace][r.slot] = r
     values = await _values({s.org for s in scopes})
     no_graph = await _refused_graphs(ch or get_client())
-    retained = set() if "documents" in no_graph else await _retained(scopes)
     widths = {
         True: await index_state.declared_width(MEMORY_INDEX, ch=ch) or settings.embedding_dim,
         False: await index_state.declared_width(DOCUMENT_INDEX, ch=ch) or settings.embedding_dim,
@@ -373,7 +372,9 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             kind=at.kind,
             configured=configured,
             serving=serving,
-            offered=_offered(s, t, no_graph, retained),
+            scan=methods.class_scan(s.cls),
+            graphed=s.graphed and "hnsw" in methods.SERVED[s.cls],
+            graph_refused=no_graph.get(s.cls),
             rows=rows,
             graph_built=serving == "hnsw",
             pending_build=pending,
@@ -388,6 +389,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         )
         prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope)
         judged.append(_Judged(s, f, prev, report.judge(f, t, prev), dims))
+    judged = await _withhold_refused(judged, t, ch)
     shares = report.scan_cpu_shares(
         {
             i: j.judgement.cpu_ms_per_search * report.reads_per_hour(j.facts, WINDOW_S)
@@ -403,6 +405,34 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         "listed": sum(j.judgement.listed for j in judged),
         "written": len(writes) // 2,
     }
+
+
+def _told_graph(j: _Judged) -> tuple[str, str] | None:
+    """The (org, namespace) of a namespace's documents the pass tells `hnsw`; None for
+    any other scope."""
+    s = j.scope
+    if s.cls == "documents" and s.at.kind == "namespace" and "hnsw" in j.judgement.recommended:
+        return s.org, s.namespace
+    return None
+
+
+async def _withhold_refused(
+    judged: list[_Judged], t: report.Thresholds, ch: _CHClient | None
+) -> list[_Judged]:
+    """`judged`, with each namespace's documents told `hnsw` judged again where its own
+    facts refuse the graph (`_namespace_refusals`): the graph is withheld and the refusal
+    named."""
+    told = {k for j in judged if (k := _told_graph(j)) is not None}
+    refusals = await _namespace_refusals(told, t.min_rows, ch)
+    out: list[_Judged] = []
+    for j in judged:
+        key = _told_graph(j)
+        why = refusals.get(key) if key is not None else None
+        if why is not None:
+            f = replace(j.facts, graph_refused=why)
+            j = j._replace(facts=f, judgement=report.judge(f, t, j.prev))
+        out.append(j)
+    return out
 
 
 def _writes(
@@ -467,6 +497,7 @@ def _detail(
         "configured": f.configured,
         "serving": f.serving,
         "pending_build": f.pending_build,
+        "graph_refused": j.graph_refused,
         "share": j.share,
         "binding": j.binding,
         "recommended": list(j.recommended),

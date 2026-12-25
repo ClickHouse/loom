@@ -125,7 +125,8 @@ BINDING_TEXT: Final[dict[str, str]] = {
     "below_minimum": "fewer rows than the graph minimum",
 }
 # What a report with no recommended method says in its place: a mirror's, else the phase
-# of the graph set for the scope that serves nothing yet, else the last.
+# of the graph set for the scope that serves nothing yet, else why a graph that would help
+# is refused now, else the last.
 NO_RECOMMENDATION: Final[dict[str, str]] = {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
     "queued": (
@@ -139,6 +140,23 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
     "held": (
         "No method to change: the build of the graph set for this scope is held, and "
         "searches scan until it is ready."
+    ),
+    "fleet_upgrading": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "graphs are refused until every server runs this release."
+    ),
+    "clickhouse_release": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "graphs are refused while a ClickHouse replica is below Loom's floor or its "
+        "version cannot be read."
+    ),
+    "below_minimum": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "one is refused while the namespace has fewer live chunks than the graph minimum."
+    ),
+    "chunk_retention": (
+        "No method to change: a graph would bring this scope below its threshold, but one "
+        "is refused under a chunk retention, since the index table has no expiry."
     ),
     "other": "No method this release serves would bring this scope below its threshold.",
 }
@@ -156,12 +174,14 @@ def binding_text(binding: str, share: float, method: str, filtered: float | None
     )
 
 
-def no_recommendation(scope: str, pending_build: str | None) -> str:
+def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
     """The sentence a report of `scope` with no recommended method ends with, whose graph
-    set and still to serve is in phase `pending_build` (None for none)."""
+    set and still to serve is in phase `pending_build`, and whose graph that would help is
+    refused for `graph_refused` (None for none)."""
     if scope == "mirror":
         return NO_RECOMMENDATION["mirror"]
-    return NO_RECOMMENDATION.get(pending_build or "other", NO_RECOMMENDATION["other"])
+    key = pending_build or graph_refused or "other"
+    return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
 
 
 def report_detail(
@@ -172,13 +192,14 @@ def report_detail(
     recommended: Sequence[str],
     scope: str,
     pending_build: str | None,
+    graph_refused: str | None,
 ) -> str:
     """One report as a line: its binding text, then the methods recommended, or the
     sentence that says why there are none."""
     text = binding_text(binding, share, method, filtered)
     if recommended:
         return f"{text}; recommended: {', '.join(recommended)}"
-    return f"{text}. {no_recommendation(scope, pending_build)}"
+    return f"{text}. {no_recommendation(scope, pending_build, graph_refused)}"
 
 
 # A held build whose row names no setting: one the release before this one wrote as

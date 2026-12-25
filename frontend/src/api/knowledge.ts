@@ -1491,6 +1491,8 @@ export interface VectorSearchStatus {
   evaluated_method?: VectorMethodId | null;
   /** The phase of the graph the namespace's `method` row set, while it serves nothing yet. */
   pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
   share?: number | null;
   binding?: VectorBinding | null;
   recommended?: VectorMethodId[];
@@ -1523,6 +1525,10 @@ export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
 /** The phase of a graph a scope's own `method` row set while it serves nothing yet: a set
  *  of `hnsw` changes nothing then, so it is not recommended. */
 export type VectorPendingBuild = "queued" | "building" | "held";
+/** Why a graph that would help a scope is refused now, as `knowledge.vector_search_set`
+ *  refuses `hnsw`: a server below this release, a ClickHouse replica below the floor or
+ *  unread, fewer live chunks than the graph minimum, or a chunk retention. */
+export type VectorGraphRefusal = "fleet_upgrading" | "clickhouse_release" | "below_minimum" | "chunk_retention";
 
 /** One scope `knowledge.vector_search_report` lists. */
 export interface VectorSearchReportEntry {
@@ -1539,6 +1545,8 @@ export interface VectorSearchReportEntry {
   serving: VectorMethodId;
   /** The phase of the graph the scope's own `method` row set, while it serves nothing yet. */
   pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
   threshold_state: VectorThresholdState;
   not_helping: boolean;
   share: number;

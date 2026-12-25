@@ -525,16 +525,21 @@ First step: `loom knowledge vector-search report --every-org` lists each scope p
 report share, ranked by its share of the scan CPU, with the methods that would bring it
 back under the share and the cost of the first. Only a namespace's documents (scope
 `whole namespace`) take a method of their own: an admin of the namespace applies `hnsw`
-with `loom knowledge vector-search set hnsw --namespace <ns> --apply`, and `codes_first`
-with `loom knowledge vector-search set brute_force --namespace <ns> --apply`, since
+with `loom knowledge vector-search set hnsw --namespace <ns> --apply`, and the class's
+scan (`codes_first`, or `exact` where the vector column carries no codec) with
+`loom knowledge vector-search set brute_force --namespace <ns> --apply`, since
 `brute_force` reads as the class's scan method. No op sets the method of any other
 scope: a memory scope, or a scope of another class, follows its stored `method` row,
 else its class default (`LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`), which sets every scope of
 the class that has no row, and a memory graph is built only for a namespace whose memory
 `method` row says `hnsw`. A documents scope whose graph is set and still to serve names
 its build's phase in place of a recommendation;
-`loom knowledge vector-search status --namespace <ns>` says what holds it. A scope with
-no recommendation otherwise needs fewer rows.
+`loom knowledge vector-search status --namespace <ns>` says what holds it. A scope whose
+graph would help but is refused names the refusal (`graph_refused`): a server below
+this release, a ClickHouse replica below the floor or unread, a namespace with fewer
+live chunks than `knowledge_vector_index_min_chunks`, or a chunk retention; the graph is
+recommended again once the refusal clears. A scope with no recommendation otherwise
+needs fewer rows.
 
 ## LoomVectorMethodNotHelping
 
@@ -546,9 +551,10 @@ costs memory and builds for nothing. A scope whose graph was never built is neve
 flagged.
 
 First step: the scope in `loom knowledge vector-search report --every-org`, which
-recommends `codes_first`. For a namespace's documents,
-`loom knowledge vector-search set brute_force --namespace <ns> --apply` sets the scan,
-which reads as `codes_first`, and drops the graph. No op changes a memory scope's
+recommends the class's scan: `codes_first`, or `exact` where the vector column carries no
+codec. For a namespace's documents,
+`loom knowledge vector-search set brute_force --namespace <ns> --apply` sets that scan
+and drops the graph. No op changes a memory scope's
 method: a memory graph stays while its namespace's memory `method` row says `hnsw`. The
 flag clears once the scope no longer holds a graph.
 

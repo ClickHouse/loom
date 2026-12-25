@@ -37,4 +37,10 @@ describe("vector threshold report words", () => {
     expect(noRecommendationText("", "building")).toBe(NO_RECOMMENDATION.building);
     expect(noRecommendationText("", "held")).toBe(NO_RECOMMENDATION.held);
   });
+
+  it("say why a graph that would help is refused", () => {
+    expect(noRecommendationText("", null, "below_minimum")).toBe(NO_RECOMMENDATION.below_minimum);
+    expect(noRecommendationText("shared", null, "fleet_upgrading")).toBe(NO_RECOMMENDATION.fleet_upgrading);
+    expect(noRecommendationText("mirror", null, "clickhouse_release")).toBe(NO_RECOMMENDATION.mirror);
+  });
 });
