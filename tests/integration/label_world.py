@@ -4,6 +4,8 @@ whose every replica runs this build.
 
 Its namespaces, each registered: `c`, which every caller reads; `r1` and `r2`, which the
 minted subject does not; `k`, for a default label; and `w`, bot x's working namespace.
+Beside them `col-all`, a collection granted to everyone in the org, which only x's token
+names: a write after reading it drops it from its label as a removal.
 
 Its callers, each a bearer minted with this process's secret (`World.bearer`), each with
 a token id of its own (`World.jti`):
@@ -37,6 +39,7 @@ from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
 
 NAMESPACES = ("c", "r1", "r2", "k", "w")
+EVERYONE_COLLECTION = "col-all"
 P1 = "p1@example.com"
 BASE_URL = "http://loom.test"
 
@@ -83,7 +86,8 @@ class World:
 
     def _roles(self, caller: str) -> dict[str, str]:
         if caller == "x":
-            return {ns: "writer" if ns in ("c", "w") else "viewer" for ns in NAMESPACES}
+            roles = {ns: "writer" if ns in ("c", "w") else "viewer" for ns in NAMESPACES}
+            return {**roles, EVERYONE_COLLECTION: "viewer"}
         if caller == "minted":
             return {ns: "writer" for ns in NAMESPACES if ns not in ("r1", "r2")}
         return dict.fromkeys(NAMESPACES, "viewer")
@@ -141,9 +145,12 @@ class World:
         return str(begun["run_id"])
 
     async def _seed(self, ch: Any) -> None:
-        """The namespaces, p1's grants and bot x's row."""
+        """The namespaces, p1's grants, the collection granted to everyone and bot x's
+        row."""
         from server.auth import machines
+        from server.core import grant_cache
         from server.identity.app import account_admin
+        from server.identity.store import collections as collections_repo
 
         now = datetime.now(UTC).replace(tzinfo=None)
         await register_rows(
@@ -159,8 +166,9 @@ class World:
                     "classification": "standard",
                     "created_at": now,
                     "updated_at": now,
+                    "kind": "collection" if ns == EVERYONE_COLLECTION else "memory",
                 }
-                for ns in NAMESPACES
+                for ns in (*NAMESPACES, EVERYONE_COLLECTION)
             ],
         )
         await grant_rows(
@@ -178,6 +186,25 @@ class World:
                     "status": "active",
                 }
                 for ns in NAMESPACES
+            ],
+        )
+        # As collection.create and grants.create write them.
+        await collections_repo.write(collections_repo.collection_row(self.org, EVERYONE_COLLECTION))
+        await grant_cache.changed(self.org, kind=grant_cache.COLLECTIONS)
+        await grant_rows(
+            ch,
+            [
+                {
+                    "org": self.org,
+                    "namespace": EVERYONE_COLLECTION,
+                    "subject": "everyone",
+                    "role": "viewer",
+                    "granted_at": now,
+                    "granted_by": "owner@example.com",
+                    "revoked_at": None,
+                    "version": 1,
+                    "status": "active",
+                }
             ],
         )
         _, public = machines.generate_key()
