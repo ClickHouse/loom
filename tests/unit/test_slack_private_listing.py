@@ -463,18 +463,24 @@ def test_the_list_says_whether_private_channels_may_be_added(
 
     monkeypatch.setattr(source_controls, "is_admin", is_admin)
 
-    def flag() -> bool:
+    def flag() -> tuple[bool, bool]:
         out = asyncio.run(
             app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
         )
-        return out.slack_private_channels
+        return out.slack_private_channels, out.slack_private_channel_members
 
-    assert flag() is True
+    assert flag() == (True, True)
     flagged["admin"] = False
-    assert flag() is False
+    assert flag() == (False, False)
     flagged["admin"] = True
+    # Member access is offered where an add of it passes: mirrored sources on.
+    monkeypatch.setattr(app.settings, "knowledge_mirrored_sources_enabled", False)
+    assert flag() == (True, False)
+    monkeypatch.setattr(app.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(type(app.settings), "auth_actually_required", lambda self: False)
+    assert flag() == (True, False)
     monkeypatch.setattr(app.settings, "knowledge_slack_private_channels_enabled", False)
-    assert flag() is False
+    assert flag() == (False, False)
 
 
 def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(

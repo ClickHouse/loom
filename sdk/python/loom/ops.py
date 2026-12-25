@@ -22774,6 +22774,7 @@ class LiveOperationView(TypedDict, total=False):
     probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
     probed_at: NotRequired[Optional[str]]
     probe_reason: NotRequired[str]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     example: Required["NextCall"]
 
 
@@ -29022,6 +29023,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
     accepts_sources: NotRequired[bool]
     self_service: NotRequired[bool]
     slack_private_channels: NotRequired[bool]
+    slack_private_channel_members: NotRequired[bool]
     linear_private_team_members: NotRequired[bool]
     revoked_sources: NotRequired[list["KnowledgeSourceRevoked"]]
     extractor_defaults: NotRequired[Optional[list["ExtractorDefault"]]]
@@ -32279,13 +32281,13 @@ class LiveReceipt(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for"
+    "Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a"
 
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse", "postgres", "promql"]]
+    engine: NotRequired[Literal["clickhouse", "postgres", "promql", "mapped"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -32302,6 +32304,10 @@ class LiveSourceAddInput(TypedDict, total=False):
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
     promql: NotRequired[Optional["PromqlOptions"]]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[Optional[str]]
+    account_profile_digest: NotRequired[Optional[str]]
+    placement_values: NotRequired[Optional[list[str]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32337,13 +32343,13 @@ class Matcher(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for"
+    "Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a"
 
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
-    engine: NotRequired[Literal["clickhouse", "postgres", "promql"]]
+    engine: NotRequired[Literal["clickhouse", "postgres", "promql", "mapped"]]
     credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
     host: NotRequired[Optional[str]]
     port: NotRequired[Optional[int]]
@@ -32360,6 +32366,10 @@ class LiveSourceAddBody(TypedDict, total=False):
     required_filters: NotRequired[Optional[dict[str, str]]]
     ad_hoc_sql: NotRequired[Optional[bool]]
     promql: NotRequired[Optional["PromqlOptions"]]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[Optional[str]]
+    account_profile_digest: NotRequired[Optional[str]]
+    placement_values: NotRequired[Optional[list[str]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32395,6 +32405,10 @@ class LiveSourceRow(TypedDict, total=False):
     hop_grant_public_key: NotRequired[Optional[str]]
     hop_grant_issuer: NotRequired[Optional[str]]
     promql: NotRequired[Optional["PromqlOptions"]]
+    worker_id: NotRequired[Optional[str]]
+    profile_digest: NotRequired[Optional[str]]
+    account_profile_digest: NotRequired[Optional[str]]
+    placement_values: NotRequired[Optional[list[str]]]
     ad_hoc_sql_stored: NotRequired[Optional[bool]]
     ad_hoc_sql_off: NotRequired[Optional[Literal["deployment", "role"]]]
     pending: NotRequired[Optional["LivePendingSpec"]]
@@ -32419,6 +32433,8 @@ class LiveOperationCard(TypedDict, total=False):
     probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
     probed_at: NotRequired[Optional[str]]
     probe_reason: NotRequired[str]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+    attested: NotRequired[bool]
 
 
 class LiveParamIn(TypedDict, total=False):
@@ -32644,6 +32660,7 @@ class LiveSourceSetSpecInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     spec: Required[dict[str, Any]]
+    attest_read_posts: NotRequired[list[str]]
 
 
 class LiveSourceSetSpecBody(TypedDict, total=False):
@@ -32653,6 +32670,7 @@ class LiveSourceSetSpecBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     spec: Required[dict[str, Any]]
+    attest_read_posts: NotRequired[list[str]]
 
 
 class LiveSourceSetSpecOutput(TypedDict, total=False):
@@ -42668,6 +42686,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
     access_lists: NotRequired[Literal["pending", "enforced"]]
+    mirrored_sources: NotRequired[Optional[bool]]
     bot_flags: NotRequired[Literal["pending", "enforced"]]
     audience: NotRequired[Literal["pending", "enforced"]]
     assistant_audience: NotRequired[Literal["unsupported", "enforced"]]

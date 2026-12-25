@@ -582,6 +582,10 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
 export type RegisterResult = {
   writer_proposals?: string;
   registered: boolean;
+  /** True when the call created the namespace; false when it wrote a registered one's
+   *  settings or wrote nothing (`registered` false); absent from a server that does not
+   *  answer it. */
+  created?: boolean;
   namespace: string;
   updated_at: string;
   visibility?: string;

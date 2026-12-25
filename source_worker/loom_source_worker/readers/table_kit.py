@@ -84,6 +84,9 @@ KIT_CODES: Final[Mapping[str, ReaderCode]] = {
     "clock": "protocol",
     "unique_id": "protocol",
 }
+# `system.columns` lists a column only to a user that may select it, so a column it does
+# not list may exist behind a column-level grant.
+_MISSING = "missing or not granted to the user"
 
 _ZONED = re.compile(r"DateTime\('[^']*'\)")
 _ZONED64 = re.compile(r"DateTime64\((\d+),\s*'[^']*'\)")
@@ -211,7 +214,8 @@ def judge_columns(
     for logical, column in mapped.items():
         found = described.get(column)
         if found is None:
-            failed.append(Finding("columns", "FAIL", f"{logical} ({column}) is missing"))
+            missing = f"{logical} ({column}) is {_MISSING}"
+            failed.append(Finding("columns", "FAIL", missing))
         elif not admitted(logical, found):
             allowed = ", ".join(ADMITTED_TYPES[logical])
             failed.append(
@@ -219,7 +223,7 @@ def judge_columns(
             )
     others = sorted(set(kept) - set(mapped.values()))
     failed += [
-        Finding("columns", "FAIL", f"kept column {column} is missing")
+        Finding("columns", "FAIL", f"kept column {column} is {_MISSING}")
         for column in others
         if column not in described
     ]

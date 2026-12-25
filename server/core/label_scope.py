@@ -684,13 +684,11 @@ class LabelScope:
     read whole. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those. `est_hidden` maps a
-    target to the rows its `unheld` entries hold by the summary's estimate, cleared
-    entries counting none: what a read plan weighs, never what a read serves.
-    `shadows_unread` says the label sets, or the grant of a namespace one names, could not
-    be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
-    a caller that keeps the readable sets past the request (an erasure's plan) refuses
-    instead. The condition reads neither, so `cache_key` leaves both out."""
+    the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
+    the label sets, or the grant of a namespace one names, could not be read, so `shadows`
+    may lack a set the request reads: a read serves fewer rows, while a caller that keeps
+    the readable sets past the request (an erasure's plan) refuses instead. The condition
+    does not read it, so `cache_key` leaves it out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -700,7 +698,6 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
-    est_hidden: Mapping[str, int] = field(default_factory=dict)
     shadows_unread: bool = False
 
     @property
@@ -750,15 +747,6 @@ class LabelScope:
             self.org,
             None if self.admit is None else (tuple(sorted(self.admit.allowed)), self.admit.persons),
         )
-
-
-def removal_share(scope: LabelScope, namespace: str, rows: int) -> float | None:
-    """The share of `namespace`'s `rows` the scope's removals leave in, by the summary's
-    estimate (`est_hidden`); None when the scope leaves none of them out, so a read there
-    takes no removal condition. A plan reads it, never a read's answer."""
-    if not scope.unheld.get(namespace):
-        return None
-    return max(0.0, 1.0 - scope.est_hidden.get(namespace, 0) / max(rows, 1))
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:

@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from server.knowledge.domain.source_contract import WORDS
-from tests.integration._resources import seed_namespaces, unique_org
+from tests.integration._resources import require_mirrored_sources, seed_namespaces, unique_org
 
 WORKER = "sa:fleet:scout"
 HOME = "fleet-scout"
@@ -60,7 +60,7 @@ def _assign_notes(
 ) -> None:
     """`namespace` of `org`, the home of the agent whose subject is `worker`, holding the
     source `notes` assigned to that agent: two selected pages, or what `assignment`
-    names in their place."""
+    names in their place. A mirrored assignment skips on a server that takes none."""
     seed_namespaces(
         ch_client,
         [{"org": org, "namespace": namespace, "owner_email": worker, "tags": ["machine:fleet"]}],
@@ -71,6 +71,8 @@ def _assign_notes(
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
     host = mint_test_token(org=org, namespaces=[namespace], roles=["admin"], subject=HOST)
+    if assignment.get("access") == "mirrored":
+        require_mirrored_sources(base, host)
     made = _post(
         base,
         host,

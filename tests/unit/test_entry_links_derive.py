@@ -175,9 +175,10 @@ async def test_a_declared_link_the_write_refuses_is_counted_and_not_stored(
 async def test_the_put_keeps_every_link_the_registry_takes(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the put drops a well-formed link the write would store: one of a
-    relation declaring as many attributes as an operator may let it, past 16, or one whose
-    address attribute is longer than 512 characters, up to an address's 2,048."""
+    """Fails when the put drops, for a field bound, a well-formed link the write would
+    store (ENTRY_LINKS_CHARS_MAX still caps the total): one of a relation declaring as
+    many attributes as an operator may let it, or one whose address attribute is as long
+    as an address may be."""
     keywords = [AttributeDef(f"k{n:02}", "keyword") for n in range(RELATION_ATTRIBUTES_CEILING - 1)]
     wide = RelationDef("cites_widely", attributes=(*keywords, AttributeDef("origin", "address")))
     registry = relations.index([wide])
@@ -192,7 +193,7 @@ async def test_the_put_keeps_every_link_the_registry_takes(
     monkeypatch.setattr(item_links_write, "load_relations", load)
     origin = f"{TARGET}/{'p' * (relations.ADDRESS_CHARS - len(TARGET) - 1)}"
     attributes = {a.name: "v" for a in keywords} | {"origin": origin}
-    assert len(attributes) > 16 and 512 < len(origin) <= relations.ADDRESS_CHARS
+    assert (len(attributes), len(origin)) == (RELATION_ATTRIBUTES_CEILING, relations.ADDRESS_CHARS)
     kept, invalid = clean_links([_link("cites_widely", **attributes)])
     assert invalid == 0
     record = await _derive(links, _profile(), declared=[asdict(link) for link in kept])

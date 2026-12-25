@@ -81,7 +81,7 @@ from server.live.domain import cards as schema_cards
 from server.live.domain import checks, outcomes, probes, schema_text
 from server.live.domain.cards import ColumnValues
 from server.live.domain.leg_identity import PERSON_MODES
-from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow
+from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow, op_mode
 from server.live.store import remote_clickhouse, specs
 from server.live.store.specs import ActiveOp, DueOp
 from server.llm import customer
@@ -881,6 +881,7 @@ def _op_view(row: SourceRow, active: ActiveOp) -> LiveOperationView:
         probe_state=active.shown_state,
         probed_at=active.probed_at,
         probe_reason=active.probe_reason,
+        credential_mode=op_mode(op, row),
         example=_example(address, op),
     )
 
@@ -907,19 +908,19 @@ async def _admitted(
     on its namespace, each verdict read once per namespace and audience into `seen`. A
     request narrowed to an audience is admitted to those with no audience alone and reads
     no role an operation's audience names (`LiveReach.audience_admits`); it is admitted to
-    none of a source that reads a person's account (`connected` or `obo`), nor in a
-    namespace the live reach refuses or cannot verify (`LiveReach.admits`), such as a
-    bot's working namespace in its delegated or strict run, which the gate admits though
-    the audience does not read it: every call of these answers `skipped: audience`,
-    `not_found` or `unavailable: reach_unverified` there (`broker._classify`). The card
-    lists none of them, and so no catalogue hit, which is read from the card, serves
-    one."""
-    if reach.narrowed and (
-        row.credential_mode in PERSON_MODES or await reach.admits(row.namespace) is not True
-    ):
+    no operation that reads a person's account (`connected` or `obo`, by the operation's
+    own mode, else its registration's: `model.op_mode`), nor in a namespace the live reach
+    refuses or cannot verify (`LiveReach.admits`), such as a bot's working namespace in its
+    delegated or strict run, which the gate admits though the audience does not read it:
+    every call of these answers `skipped: audience`, `not_found` or `unavailable:
+    reach_unverified` there (`broker._classify`). The card lists none of them, and so no
+    catalogue hit, which is read from the card, serves one."""
+    if reach.narrowed and await reach.admits(row.namespace) is not True:
         return []
     out: list[ActiveOp] = []
     for a in ops:
+        if reach.narrowed and op_mode(a.operation, row) in PERSON_MODES:
+            continue
         key = (row.namespace, a.operation.audience)
         if (verdict := seen.get(key)) is None:
             verdict = seen[key] = await reach.audience_admits(*key) is True

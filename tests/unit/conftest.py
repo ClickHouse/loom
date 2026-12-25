@@ -514,6 +514,22 @@ def mirror_latch_world(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def first_mirror_waits() -> Iterator[None]:
+    """A namespace's first mirror is registered once the latch's keep window has passed
+    (`mirrors.ensure_mirror`): here that wait takes no time. A test of the window replaces
+    `mirrors._sleep` with a clock's. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import mirrors
+
+    async def wait(seconds: float) -> None:
+        return None
+
+    real = mirrors._sleep
+    mirrors._sleep = wait  # type: ignore[assignment]
+    yield
+    mirrors._sleep = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_retention_stamp_reads() -> Iterator[None]:
     """`ch.insert` stamps each row bound for a table under namespace retention from the
     namespace directory (`server/identity/app/retention_stamp.py`). The unit fakes of the

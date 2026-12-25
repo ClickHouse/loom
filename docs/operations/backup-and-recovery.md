@@ -973,6 +973,9 @@ says; then:
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   A server's startup reads the mirror registry alone, never the documents, so this step
+   is what sets the latch for the documents of a mirror the restore took out of the
+   registry.
    Before it runs any erasure again, `--apply` brings the restored store's legal holds up
    to the other store's (the `legal_holds` step below); if that step fails it exits 1 with
    no erasure run, and is run again.

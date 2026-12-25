@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime
 
 from server.core import ch_params, pg
+from server.core.ch import decision_reads
 from server.core.naming import mirror_name_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.store import pg_knowledge_mirrors
@@ -64,21 +65,34 @@ async def owners_of(
     return {(str(r["org"]), str(r["mirror"])): str(r["namespace"]) for r in rows}
 
 
+async def any_registered(*, ch: _CHClient | None = None) -> bool:
+    """Whether the registry names a mirror not written `deleted`, in any org: one read of
+    the registry's few rows, never of the documents (`any_live` reads those too). Its
+    answer decides the latch at boot, so it is a decision read."""
+    if pg.enabled():
+        return await pg_knowledge_mirrors.any_live()
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT 1 AS live FROM {TABLE} FINAL WHERE NOT deleted LIMIT 1"
+        )
+    return row is not None
+
+
 async def any_live(*, ch: _CHClient | None = None) -> bool:
     """Whether any namespace of any org has a mirror not written `deleted`, whose documents
     a namespace erasure has not purged (`loom reconcile` after a Postgres restore). In
     Postgres mode a restore takes the registry back while ClickHouse keeps the documents
-    written since, so a document under a mirror's name counts too."""
-    if pg.enabled():
-        if await pg_knowledge_mirrors.any_live():
-            return True
+    written since, so a document under a mirror's name counts too: a read of the documents'
+    namespaces, which the reconcile alone runs. Its answer decides the latch, as the
+    registry's does."""
+    if await any_registered(ch=ch):
+        return True
+    if not pg.enabled():
+        return False
+    with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT 1 AS live FROM loom.documents WHERE {mirror_name_sql()} LIMIT 1"
         )
-        return row is not None
-    row = await (ch or _default_client()).query_one(
-        f"SELECT 1 AS live FROM {TABLE} FINAL WHERE NOT deleted LIMIT 1"
-    )
     return row is not None
 
 

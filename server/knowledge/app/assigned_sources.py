@@ -487,6 +487,10 @@ async def _planned(request: _Request) -> _Plan:
     # with one of their retries. The gate above answers first, before the held row is read.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
+        # A resent mirrored assignment is taken, so its worker keeps its turns.
+        if assigned is None or assigned.access != MIRRORED_ACCESS:
+            if refused := source_ops.mirror_refusal("access: mirrored"):
+                raise refused
         if request.config.changed_since:
             raise BadConfigError(
                 "changed_since: a mirrored source lists every document on each pass, to "

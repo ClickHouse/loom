@@ -111,10 +111,29 @@ The result lists the observed tokens, cache categories and tool events per
 turn. `prior_turn_rereads` counts local reads overlapping source delivered
 by code tools on earlier turns. `same_turn_rereads` counts those overlapping
 source from the current turn. A read can qualify for both. `rereads` counts it
-once. A file change, permission reset or compaction clears visible ranges.
+once. `local_repeats` counts local reads overlapping a previous local read
+in this turn or an earlier one. It can count a read even when no code tool
+ran. A file change, permission reset or compaction clears visible ranges.
 Unknown source coverage or an incomplete turn makes repeat counts unknown
 from that turn onward. Session identifiers and source text stay out of the
 report.
+
+To count automatic lookup decisions, give one disposable session its own
+private temporary directory. Run the client with `LOOM_PROMPT_PLAN=compact`
+and `LOOM_PROMPT_RECEIPTS=on`. Set `LOOM_PROMPT_REUSE=on` to allow verified
+read reuse. Use the same `TMPDIR` on each turn and add
+`--prompt-receipt-dir "$TMPDIR"` to the collector command above. The hook
+writes a small private file named with a hash of the native session ID.
+Keep it local and remove the disposable directory after collection.
+
+`prompt_plan` reports routes, outcomes, pointer bytes and the number of
+prompts classified as a read or recheck. `automatic_lookups_suppressed`
+counts bare edits where the hook verified an inline read and skipped a
+location lookup. The counts describe hook decisions. They cannot establish
+model visibility, prevented tool calls or billing savings. The whole field
+is null unless the client and session match and the collector finds one
+valid record per completed turn. Off-record prompts, an incomplete stream
+or a full receipt file can leave counts unknown.
 
 A resumed client may report cumulative usage. Keep `reported_dollars` and
 token counts separate by turn until provider records confirm their scope.
