@@ -20089,6 +20089,64 @@ in ClickHouse as before.
      `tests/unit/test_chunk_hits_resolve_to_parent.py` check N's side; the mixed-version
      gate does not check this rule.
 
+830. **A query Loom composed from a copy that may be rolling is not logged** (no
+     migration; no wire field added or removed). N stores a query Loom composed from
+     records in `loom.search_trace_log.query` and `loom.query_nodes` only when its
+     composer read those records as no copy that may be rolling
+     ([rolling sources](source-governance.md#rolling-sources)): the restatement check of
+     a decision mined from a Drive copy and each entity follow of `memory.ask` that
+     searches by meaning write the trace row with an empty query and no query node. N-1
+     stores each such query where query capture is on, so during the rollout a search
+     N-1 serves still logs one. The rows N-1 logged, as those logged before the upgrade,
+     keep it, and no step but a namespace's erasure removes them sooner: the trace log
+     keeps them to its 180-day TTL, the query nodes with no TTL. A reader of either build
+     reads N's empty query as one not captured, as under a namespace whose capture is
+     off. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_search_trace_row.py`, `tests/unit/test_ask_scope_settles_once.py`,
+     `tests/unit/test_decision_extract.py` and
+     `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+831. **A citation of a companion's run that recorded no read is refused** (no migration;
+     no stored form or wire field differs). N answers a write whose `derived_from_run`
+     names a run of a bot that names the writer its companion writer, when neither that
+     run nor a run it continues recorded a read, 422 `VALIDATION_FAILED` with reason
+     `derivation_unknown`, in the body every other run the writer may not cite answers,
+     and stores nothing; a bulk entry is refused alone
+     ([labels](labels.md#writer-rules)). N-1 stores such a write with the label the rest
+     of its evidence gives: with none, as content from outside Loom, an empty label whose
+     audit row names the declaration `external` and the cited run. While both builds
+     serve, the same write is stored by one replica and refused by another; a client that
+     is refused sends `labels: []` for content from outside Loom, or cites a run that
+     read. The rows N-1 stored stay as they are, and a rollback leaves nothing behind.
+     `tests/unit/test_label_for_write.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+832. **A fresh read re-reads a tracker issue, and an issue's copy records its newest
+     comment change** (no migration; no wire field differs; a stored form: the copy's
+     metadata key `source_commented_at`). N's `linear` reader binds an issue's
+     `linear://<organization>/issue/<id>` address beside a project document's link, so N
+     reads an issue copy's state through its source's credential and answers it in
+     `fresh`, where N-1 binds no issue address and answers `fresh_unavailable: no_binding`
+     with nothing sent ([tracker teams](document-sources.md#tracker-teams-and-workspaces)).
+     N's turn writes an issue's copy with the newest change among its comments in
+     `source_commented_at`, and N's fresh read moves the copy's revision by a comment
+     later than it. N-1 writes no such key, so a copy N-1 wrote or wrote again carries
+     none, and N's fresh read of it compares the issue's own change alone: a comment
+     posted after that write reads unchanged until a turn writes the issue again. No copy
+     is written again for the key; each gains it at N's next write of its issue. While
+     both builds serve, the same `knowledge.get` with `fresh` answers an issue copy's
+     state from N and `no_binding` from N-1, and a search's permission recheck of a
+     connected source's issue copy reads it on N and names it in
+     `coverage.recheck_unavailable` on N-1. An issue N finds changed, gone or moved asks
+     its source's sync, which a turn of either build runs alike. N's issue state read,
+     which a turn's lookup of an absent issue copy shares, also asks for the issue's last
+     change, link and newest comment; the lookup of either build decides on the fields it
+     read before. A rollback leaves the key on the copies N wrote, which N-1 reads nowhere
+     and drops at its next write of each. `tests/unit/test_read_item_native.py`,
+     `tests/unit/test_live_fresh.py` and `tests/unit/test_linear_teams_turn.py` check N's
+     side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

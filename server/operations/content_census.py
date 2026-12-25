@@ -589,6 +589,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_namespace_tune:TuneProposal.scope": "id",
     "server.identity.api.models_namespace_tune:TuneUndo.op": "enum",
     "server.identity.api.models_ontology_confirm:NamespaceConfirmOntologyOutput.commits": "hash",
+    "server.identity.api.models_ontology_files:ExportPartial.unreadable": "config",
     "server.identity.api.models_ontology_inherited:NamespaceOntologyVerbsOutput.stored_forms": "config",
     "server.identity.api.models_ontology_inherited:NamespaceSetInheritedOntologyOutput.consequence": "server_text",
     "server.identity.api.models_ontology_inherited:NamespaceSetInheritedOntologyOutput.folds": "config",

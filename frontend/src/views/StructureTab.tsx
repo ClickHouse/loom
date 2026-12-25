@@ -83,6 +83,7 @@ import { type RowAction, type Settled, TermRow, isStale } from "./structure/Term
 import { TryPrompt } from "./structure/TryPrompt";
 import { type Placed, treeOrder } from "./structure/treeOrder";
 import { VerbsOutsidePanel } from "./structure/VerbsOutsidePanel";
+import { ExportDialog } from "./structure/ExportDialog";
 import {
   AddTermButton,
   DraftFromCode,
@@ -823,6 +824,7 @@ function Vocabulary({
   // kept until the next status replaces it: a re-read of the list does not.
   const [notice, setNotice] = useState("");
   const [settled, setSettled] = useState<Settled | null>(null);
+  const [exporting, setExporting] = useState(false);
   const headingId = useId();
   const filterBox = useRef<HTMLDivElement>(null);
   const vocab = data ?? NO_LIST;
@@ -1265,7 +1267,9 @@ function Vocabulary({
         filterBox={filterBox}
         registerReason={registerReason}
         onAdd={add}
+        onExport={() => setExporting(true)}
       />
+      {exporting && <ExportDialog scope={identity} onExported={setNotice} onClose={() => setExporting(false)} />}
       <SectionState error={error} loading={data === null} things="the team vocabulary" onRetry={refresh} />
       {firstRun && (
         <EmptyState

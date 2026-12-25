@@ -185,15 +185,10 @@ def _indexable_prefixes(org: str, ns: str) -> tuple[str, ...]:
 async def _declaration_line_test(
     repo: CodeRepo, org: str, ns: str, path: str
 ) -> Callable[[int], bool] | None:
-    """Cross-tier validation: scip-clang 0.4.0 emits no enclosing_range, so
-    the converter attributes references to the nearest preceding function
-    definition — which turns member-function DECLARATIONS in class bodies
-    into false call edges from whatever inline method precedes them
-    (e.g. ReplicatedMergeTreeSink::getName 'calling' commitPart from the
-    declaration in ReplicatedMergeTreeSink.h). The treesitter
-    chunker DOES know body extents: a reference line inside a class
-    skeleton but inside no function body is a declaration, not a call.
-    Returns None when the file has no treesitter coverage (keep all edges)."""
+    """Without source or enclosing ranges, conversion can assign a method
+    declaration to the preceding inline function. Check the stored class
+    and function spans before accepting that call. Keep all edges when
+    the parser has no coverage of this file."""
     try:
         spans = await repo.chunk_spans_for_path(org, ns, path)
     except Exception:  # noqa: BLE001 — validation is best-effort

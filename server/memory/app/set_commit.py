@@ -60,7 +60,6 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.labels import LabelSet, Pair
-from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
@@ -1026,6 +1025,7 @@ async def _set_conflict_verdict(
             write_scope=_write_scope(input),
             write_tags=input.tags or (),
             undecided=memory_stage.row_stage(w.memory_row) == "undecided",
+            ended=memory_stage.row_ended(w.memory_row),
             label_set_id=_label_set_id(input),
             **check_kwargs,
         )
@@ -1081,11 +1081,11 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     """The peer rows a Postgres-authority verdict is reached against, fetched here and
     passed in so a commit landing during the check can be added to them
     (`pg_admission.absorb`) instead of reading them all again; returns the namespace's
-    conflict policy, resolved first (an `append_only` namespace, or a row judged alone,
-    reads no peer). The vectors are scanned with sequential consistency: every row the captured
-    watermark counts as published is visible to the check, on any replica. The scoped
-    peers' rows are then read from their heads, which no projection trails; a head that
-    moved since the capture is in the gap the commit reads."""
+    conflict policy, resolved first (an `append_only` namespace, and a row
+    `memory_stage.reads_no_peer` names, read no peer). The vectors are scanned with sequential
+    consistency: every row the captured watermark counts as published is visible to the
+    check, on any replica. The scoped peers' rows are then read from their heads, which no
+    projection trails; a head that moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -1095,8 +1095,8 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
         input.org, input.namespace, ch=get_client()
     )
     if w.peer_rows is None:
-        if judged_alone(input):
-            w.peer_rows = []  # a verdict judged alone reads no peer, and has no reach
+        if memory_stage.reads_no_peer(w.memory_row):
+            w.peer_rows = []  # its verdict reads no peer, and has no reach
         else:
             w.max_distance = await peer_distance(input.org, input.namespace, input.memory_type, cfg)
             if policy == APPEND_ONLY_POLICY:
@@ -1602,13 +1602,19 @@ def _attested(w: _SetWrite) -> bool:
 
 
 def _same_key_batch(
-    input: MemorySetInput, memory_id: str, *, person_attested: bool = False
+    input: MemorySetInput,
+    memory_id: str,
+    *,
+    expires_at: datetime | None,
+    person_attested: bool = False,
 ) -> list[dict[str, Any]]:
     """The one-row batch same-key supersession takes, with the serialized value (the form
     the row stores), the write's user, so the peer read stays in that user's scope, and
     what its stage is read from (an undecided row retires nothing): `person_attested`,
-    the carried attestation binds the new text. Its session and tags give its scope key:
-    a live row retires only behind a new row of its own."""
+    the carried attestation binds the new text. `expires_at`: the stored one, which with
+    its `valid_to` says whether it is past its end (such a row retires nothing either). Its
+    session and tags give its scope key: a live row retires only behind a new row of its
+    own."""
     stored = json.dumps(input.value, default=str) if input.value is not None else ""
     return [
         {
@@ -1621,6 +1627,8 @@ def _same_key_batch(
             "tags": list(input.tags or ()),
             "pinned": input.pinned,
             "verification": "human" if person_attested else "",
+            "expires_at": expires_at,
+            "valid_to": input.valid_to,
         }
     ]
 
@@ -1650,7 +1658,9 @@ async def _set_post_insert(
     input, memory_id = w.input, w.memory_id
 
     async def _supersession() -> None:
-        batch = _same_key_batch(input, memory_id, person_attested=_attested(w))
+        batch = _same_key_batch(
+            input, memory_id, person_attested=_attested(w), expires_at=w.expires_at
+        )
         await supersede_same_key_rows(
             org=input.org,
             namespace=input.namespace,

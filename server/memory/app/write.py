@@ -69,7 +69,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
-from server.memory.domain import fact_scope, protection, review_policy
+from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
@@ -108,7 +108,6 @@ from server.memory.domain.memory_types import (  # noqa: E402
     NOT_SEARCHABLE_ADVISORIES,
     is_embedded,
     is_searchable_type,
-    judged_alone,
 )
 
 # Terminal failure shapes of `memory.set`, keyed by the `code` in the HTTPException detail.
@@ -281,7 +280,9 @@ async def _guard_existing_row(
         holder is None
         # A create over the writer's own row is told that the row exists.
         or (input.if_match_sha256 == "absent" and not _absent(existing))
-        or not pin_guard.refuses(holder, sha, existing if restated else None)
+        or not pin_guard.refuses(
+            holder, sha, existing if restated else None, valid_to=input.valid_to
+        )
     ):
         return restated, None
     else:
@@ -1031,10 +1032,9 @@ async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
     """The generations a Postgres-authority verdict is reached at: the check must see
     every commit through them, in the target and, for a write stored apart, in the shadow,
     whose rows of the write's own label set are its peers too (`label_scope.beside_write`);
-    the commit judges both. A verdict judged alone (a definition, requirement, hypothesis
-    or experiment) reads no peer, so it captures only the policy's: no commit to the
-    namespace in between can move it."""
-    if judged_alone(w.input):
+    the commit judges both. A verdict that reads no peer (`memory_stage.reads_no_peer`)
+    captures only the policy's: no commit to the namespace in between can move it."""
+    if memory_stage.reads_no_peer(w.memory_row):
         return dict(w.policy)
     namespaces = dict.fromkeys((w.input.namespace, w.stored_in))
     captured: dict[tuple[str, str], int] = {}

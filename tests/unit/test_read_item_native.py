@@ -12,13 +12,15 @@ import pytest
 
 from server.clients import gdrive, linear, notion, slack
 from server.clients.upstream_draw import DrawScope
+from server.core.datetimes import parse_iso_aware
 from server.core.errors import AuthInsufficientError
 from server.knowledge.app import connected_accounts, read_item, source_sync
 from server.knowledge.app import read_item_native as native
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.domain import access_list
 from server.knowledge.domain import slack as slack_domain
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.kinds import linear as linear_kind
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
 from tests.unit.connected_account_fake import checked, connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack, refused
 
@@ -369,6 +371,251 @@ async def test_a_linear_copy_with_no_document_id_reads_unknown(
         _source("linear"), "https://linear.example.com/acme/document/x", _opts(upstream_id="x")
     )
     assert got == ItemRead(state="unknown") and calls == []
+
+
+# --- linear issues -----------------------------------------------------------------------
+
+ISSUE_ID = "3c4d5e6f-1111-4222-8333-444455556666"
+TEAM_ID = "7e8f9a0b-1111-4222-8333-444455556666"
+ISSUE_ADDRESS = linear_kind.address("org-1", "issue", ISSUE_ID)
+ISSUE_UPDATED = "2026-02-01T10:00:00.000Z"
+ATTESTED = {
+    "private_teams": {"access": "namespace"},
+    "private_teams_attested": {"at": "2026-01-01T00:00:00Z", "sha256": "ab" * 32},
+}
+
+
+def _team_source(**over: Any) -> KnowledgeSource:
+    over.setdefault("items", [{"type": "team", "id": TEAM_ID}])
+    return KnowledgeSource("acme", "team", "tracker", "linear", "src-1", **over)
+
+
+def _issue_state(*comments: str, **over: Any) -> dict[str, Any]:
+    """An issue as its state read answers it, its comments' change times newest first."""
+    return {
+        "id": ISSUE_ID,
+        "trashed": False,
+        "archivedAt": None,
+        "updatedAt": ISSUE_UPDATED,
+        "url": "https://linear.example.com/acme/issue/ENG-7/login-fails",
+        "team": {"id": TEAM_ID, "visibility": "public"},
+        "comments": {"nodes": [{"updatedAt": at} for at in comments[:1]]},
+        **over,
+    }
+
+
+def _linear_issue(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any] | Exception) -> list[str]:
+    asked: list[str] = []
+
+    async def issue_state(key: Any, issue_id: str) -> dict[str, Any]:
+        asked.append(issue_id)
+        if isinstance(state, Exception):
+            raise state
+        return state
+
+    monkeypatch.setattr(linear, "issue_state", issue_state)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("address", "binds"),
+    [
+        (ISSUE_ADDRESS, True),
+        (mirror_uri(ISSUE_ADDRESS, "src-1"), True),  # a source's own copy
+        ("https://linear.example.com/acme/document/plan-1c2d", True),
+        (linear_kind.address("org-1", "project", ISSUE_ID), False),
+        (linear_kind.address("org-1", "project-update", ISSUE_ID), False),
+        (linear_kind.address("org-1", "customer-request", ISSUE_ID), False),
+    ],
+)
+def test_the_linear_reader_binds_an_issue_and_a_document(address: str, binds: bool) -> None:
+    entry = read_item.reader_for("linear")
+    assert entry is not None and entry.binds(address) is binds
+
+
+async def test_a_linear_issue_reads_its_change_and_link_in_one_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read through the kind's registered reader, as a fresh read reads it, with nothing
+    asked of the document reader."""
+    asked = _linear_issue(monkeypatch, _issue_state())
+    calls = _linear(monkeypatch, _LINEAR_STATE)
+    entry = read_item.reader_for("linear")
+    assert entry is not None
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=ISSUE_UPDATED)
+    got = await entry.reader(_team_source(), ISSUE_ADDRESS, opts)
+    assert got == ItemRead(
+        state="present",
+        revision=ISSUE_UPDATED,
+        source_modified_at=parse_iso_aware(ISSUE_UPDATED),
+        permalink="https://linear.example.com/acme/issue/ENG-7/login-fails",
+    )
+    assert (asked, calls) == ([ISSUE_ID], [])
+
+
+COMMENTED = "2026-02-02T10:00:00.000Z"
+LATER = "2026-02-03T10:00:00.000Z"
+
+
+@pytest.mark.parametrize(
+    ("state", "stored", "recorded", "revision"),
+    [
+        # A team's first turn stamps the copy with the issue's own change and records its
+        # later comment, which no comment stream named: unchanged.
+        (_issue_state(COMMENTED), ISSUE_UPDATED, COMMENTED, ISSUE_UPDATED),
+        # The comment stream moved the copy's revision to its comment.
+        (_issue_state(COMMENTED), COMMENTED, COMMENTED, COMMENTED),
+        # A comment changed since the copy recorded its newest one.
+        (_issue_state(LATER), ISSUE_UPDATED, COMMENTED, LATER),
+        # The first comment on an issue whose copy recorded none.
+        (_issue_state(COMMENTED), ISSUE_UPDATED, "", COMMENTED),
+        # The issue changed since the copy.
+        (_issue_state(COMMENTED, updatedAt=LATER), COMMENTED, COMMENTED, LATER),
+        # The newest comment was deleted: the copy's revision stays, as a turn keeps it.
+        (_issue_state(), COMMENTED, COMMENTED, COMMENTED),
+        # A copy that recorded no comment change compares the issue's own time alone.
+        (_issue_state(LATER), ISSUE_UPDATED, None, ISSUE_UPDATED),
+        (_issue_state(COMMENTED, updatedAt=LATER), ISSUE_UPDATED, None, LATER),
+    ],
+)
+async def test_a_linear_issue_reads_the_revision_its_turn_stamps(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    stored: str,
+    recorded: str | None,
+    revision: str,
+) -> None:
+    _linear_issue(monkeypatch, state)
+    kept = {} if recorded is None else {"commented_at": recorded}
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=stored, stored=kept)
+    got = await native.linear_issue_item(_team_source(), ISSUE_ADDRESS, opts)
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.revision, got.source_modified_at) == (
+        "present",
+        revision,
+        parse_iso_aware(revision),
+    )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "kept"),
+    [
+        ({"source_commented_at": COMMENTED}, {"commented_at": COMMENTED}),
+        ({"source_commented_at": ""}, {"commented_at": ""}),  # written with no comment
+        ({"source_revision": ISSUE_UPDATED}, {}),  # written without the field
+    ],
+)
+def test_a_linear_copy_hands_its_reader_the_comment_change_it_recorded(
+    metadata: dict[str, Any], kept: dict[str, str]
+) -> None:
+    entry = read_item.reader_for("linear")
+    assert entry is not None and entry.stored(metadata) == kept
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "expected"),
+    [
+        (_issue_state(trashed=True), _team_source(), ItemRead(state="gone", status="deleted")),
+        # In a team the source does not read: nothing of it is answered.
+        (
+            _issue_state(team={"id": "another", "visibility": "public"}),
+            _team_source(),
+            ItemRead(state="moved"),
+        ),
+        (_issue_state(team=None), _team_source(), ItemRead(state="moved")),
+        # A workspace item that reads no issues.
+        (
+            _issue_state(),
+            _team_source(items=[{"type": "workspace", "include": ["projects"]}]),
+            ItemRead(state="moved"),
+        ),
+        # Private now, on a source that withholds private teams.
+        (
+            _issue_state(team={"id": TEAM_ID, "visibility": "private"}),
+            _team_source(),
+            ItemRead(state="moved"),
+        ),
+        (
+            _issue_state(archivedAt=LATER),
+            _team_source(kind_options={"archived": "retire"}),
+            ItemRead(state="gone", status="archived"),
+        ),
+        (
+            linear.NotFound("issue", "not_found"),
+            _team_source(),
+            ItemRead(state="gone", status="deleted"),
+        ),
+        (
+            linear.RateLimited("issue", "rate_limited", status=429),
+            _team_source(),
+            ReadUnavailable("rate_limited"),
+        ),
+        (
+            linear.CredentialRefused("issue", "http_401", status=401),
+            _team_source(),
+            ReadUnavailable("credential"),
+        ),
+        (
+            linear.LinearError("issue", "forbidden", kind="forbidden"),
+            _team_source(),
+            ItemRead(state="no_access"),
+        ),
+        (
+            linear.LinearError("issue", "http_500", status=500),
+            _team_source(),
+            ReadUnavailable("unavailable"),
+        ),
+    ],
+)
+async def test_a_linear_issue_state(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any] | Exception,
+    src: KnowledgeSource,
+    expected: ItemRead | ReadUnavailable,
+) -> None:
+    _linear_issue(monkeypatch, state)
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=ISSUE_UPDATED)
+    assert await native.linear_issue_item(src, ISSUE_ADDRESS, opts) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "status"),
+    [
+        # Archived, on a source that keeps archived issues marked.
+        (_issue_state(archivedAt=LATER), _team_source(), "archived"),
+        # Any team on a workspace item that reads issues.
+        (_issue_state(), _team_source(items=[{"type": "workspace"}]), None),
+        # A private team, on a source whose namespace readers a person attested.
+        (
+            _issue_state(team={"id": TEAM_ID, "visibility": "private"}),
+            _team_source(kind_options=ATTESTED),
+            None,
+        ),
+    ],
+)
+async def test_a_linear_issue_the_source_reads_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    src: KnowledgeSource,
+    status: str | None,
+) -> None:
+    _linear_issue(monkeypatch, state)
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=ISSUE_UPDATED)
+    got = await native.linear_issue_item(src, ISSUE_ADDRESS, opts)
+    assert isinstance(got, ItemRead) and (got.state, got.status) == ("present", status)
+
+
+@pytest.mark.parametrize(("upstream_id", "credential"), [("ENG-7", "key-acme"), (ISSUE_ID, "")])
+async def test_a_linear_issue_read_sends_nothing_it_cannot_ask(
+    monkeypatch: pytest.MonkeyPatch, upstream_id: str, credential: str
+) -> None:
+    """A copy whose upstream id is no issue id reads `unknown`, and a source with no
+    credential `credential`, with nothing sent."""
+    asked = _linear_issue(monkeypatch, _issue_state())
+    opts = _opts(upstream_id=upstream_id, credential=credential)
+    got = await native.linear_issue_item(_team_source(), ISSUE_ADDRESS, opts)
+    assert got == (ItemRead(state="unknown") if credential else ReadUnavailable("credential"))
+    assert asked == []
 
 
 # --- notion ------------------------------------------------------------------------------

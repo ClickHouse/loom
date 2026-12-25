@@ -153,6 +153,7 @@ async def test_a_postgres_point_write_reads_no_peer_for_a_row_judged_alone(
     w = set_commit._SetWrite(
         input=input, version=1, retyped_from="", existing=None, expires_at=None
     )
+    w.memory_row = {"memory_type": judged}
     policy = await set_commit._pg_peer_rows(w, SimpleNamespace(policy="auto_reinforce"))
     assert (policy, w.peer_rows, w.max_distance) == ("auto_reinforce", [], 0.0)
 
@@ -163,7 +164,7 @@ def test_a_bulk_row_judged_alone_never_folds_into_another_row_of_its_bytes(judge
 
     def folded(memory_type: str) -> dict[str, str]:
         state = _BulkWriteState()
-        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type)
+        entry = SimpleNamespace(memory_key=KEYS[judged], memory_type=memory_type, valid_to=None)
         dup = Keeper("arr_note", "mid-1", ())  # the same bytes under another key
         _bulk_skip_gate(entry, "sha", state, dup)
         return state.identity_duplicates
@@ -187,7 +188,8 @@ async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy
 
     def w(memory_type: str) -> Any:
         return SimpleNamespace(
-            input=SimpleNamespace(org="o", namespace="n", memory_type=memory_type),
+            input=SimpleNamespace(org="o", namespace="n"),
+            memory_row={"memory_type": memory_type},
             policy=policy,
             stored_in="n",
         )
