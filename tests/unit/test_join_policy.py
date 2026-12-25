@@ -211,6 +211,113 @@ async def test_a_restricted_namespace_answers_a_stranger_as_an_absent_one(
     assert out.status == "pending" and ch.inserted[0]["status"] == "pending"
 
 
+@pytest.mark.asyncio
+async def test_a_namespace_whose_default_label_the_caller_does_not_hold_answers_as_an_absent_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`team`'s default label names `vault`, and the gate answers `team` as missing to a
+    caller who does not read `vault`. Its open rule must not grant that caller viewer, nor
+    tell a member it is joined, either of which confirms the name; a caller who reads
+    `vault` joins."""
+    import server.identity.app.namespace_membership as ns
+    from server.auth import authz, namespace_labels
+    from server.core.errors import NotFoundError
+    from server.identity.api.models import NamespaceJoinInput
+    from server.identity.store import grants as grants_repo
+    from tests.unit.principals import acting_as, principal
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "team", "default_label": ["vault"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace in auth.namespaces
+
+    async def _member(*_a: Any, **_k: Any) -> GrantState:
+        return GrantState.from_row({"role": "viewer", "status": "active", "pending_role": None})
+
+    def caller(*namespaces: str) -> Any:
+        return acting_as(principal("viewer", org="acme", subject="alice", namespaces=namespaces))
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    body = NamespaceJoinInput(org="acme", namespace="team")
+    ch = wire_join(monkeypatch, directory_row(kind="memory", visibility="public"))
+    with caller("team"), pytest.raises(NotFoundError) as labelled:
+        await ns.handle_namespace_join(body)
+    monkeypatch.setattr(grants_repo, "find_any_grant", _member)
+    with caller("team"), pytest.raises(NotFoundError):
+        await ns.handle_namespace_join(body)
+    wire_join(monkeypatch, None)
+    with caller("team"), pytest.raises(NotFoundError) as absent:
+        await ns.handle_namespace_join(body)
+    assert str(labelled.value) == str(absent.value)
+    assert ch.inserted == []
+
+    ch = wire_join(monkeypatch, directory_row(kind="memory", visibility="public"))
+    with caller("team", "vault"):
+        out = await ns.handle_namespace_join(body)
+    assert (out.status, out.role) == ("active", "viewer") and len(ch.inserted) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_join_is_refused_with_nothing_written_when_the_label_state_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the label state unread the join cannot tell whether the namespace reads as
+    missing to the caller: it is refused 503 before any grant is read or written."""
+    import server.identity.app.namespace_membership as ns
+    from server.auth import namespace_labels
+    from server.identity.api.models import NamespaceJoinInput
+    from tests.unit.principals import acting_as, principal
+
+    async def down(org: str) -> None:
+        raise namespace_labels.LabelStateUnavailable()
+
+    async def no_rows(*_a: Any) -> list[Any]:
+        raise AssertionError("the caller's grants were read")
+
+    monkeypatch.setattr(namespace_labels, "_load", down)
+    ch = wire_join(monkeypatch, directory_row(kind="memory", visibility="public"))
+    monkeypatch.setattr(ns, "_caller_rows", no_rows)
+    with acting_as(principal("viewer", org="acme", subject="alice", namespaces=("team",))):
+        with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+            await ns.handle_namespace_join(NamespaceJoinInput(org="acme", namespace="team"))
+    assert refused.value.status_code == 503 and ch.inserted == []
+
+
+@pytest.mark.asyncio
+async def test_a_join_whose_label_reach_could_not_be_read_is_refused_for_a_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`team`'s default label names `vault`, and the grant that decides whether the caller
+    reads `vault` could not be read: the join answers the gate's retryable 403, never the
+    404 of an absent name, with nothing read or written."""
+    import server.identity.app.namespace_membership as ns
+    from server.auth import authz, namespace_labels
+    from server.core.errors import AuthInsufficientError
+    from server.identity.api.models import NamespaceJoinInput
+    from tests.unit.principals import acting_as, principal
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "team", "default_label": ["vault"]}])
+
+    async def claims_reach(*_a: Any) -> bool | None:
+        return None
+
+    async def no_rows(*_a: Any) -> list[Any]:
+        raise AssertionError("the caller's grants were read")
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    ch = wire_join(monkeypatch, directory_row(kind="memory", visibility="public"))
+    monkeypatch.setattr(ns, "_caller_rows", no_rows)
+    with acting_as(principal("viewer", org="acme", subject="alice", namespaces=("team",))):
+        with pytest.raises(AuthInsufficientError) as refused:
+            await ns.handle_namespace_join(NamespaceJoinInput(org="acme", namespace="team"))
+    assert refused.value.status_code == 403
+    assert refused.value.extra.get("retryable") is True and ch.inserted == []
+
+
 # (namespace, kind, visibility, join_policy, requires_approval, classification): seven
 # shapes restricted by the directory row, three by the repository config alone
 # (`_CONFIG_RESTRICTED`, one over a row that is not a repository's), and two that are not
@@ -350,6 +457,105 @@ def test_browse_matches_no_summary_of_more_restricted_names_than_one_parameter_c
 
     assert browse("") == [first, "mem-public", last]  # each row is in the directory
     assert browse("plans") == ["mem-public"]
+
+
+def test_browse_lists_no_namespace_whose_default_label_the_caller_does_not_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`team`'s default label names `vault`, and the gate answers `team` as missing to a
+    caller who does not read `vault`. Browse leaves it out for that caller, in SQL, before
+    the LIMIT: a one-row page holds `open`, which has fewer members, not nothing. A caller
+    who reads `vault` is listed `team`, and so is a caller with auth off."""
+    import asyncio
+
+    from server.auth import namespace_labels
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+    from tests.unit.principals import acting_as, principal
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'team', 'memory', 'public', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'open', 'memory', 'public', 'open', 0, 'standard', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
+        " granted_by, version) VALUES ('o', 'team', 'ann', 'admin', 'active', now(), 'ann', 1)",
+    )
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "team", "default_label": ["vault"]}])
+
+    async def _none(*_a: Any) -> set[str]:
+        return set()
+
+    async def _no_guides(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject]
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(ns_app, "_restricted_names", _none)
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
+    monkeypatch.setattr(namespace_guides, "summaries", _no_guides)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+
+    def listed(*namespaces: str, limit: int = 100) -> list[str]:
+        body = NamespaceBrowseInput(org="o", limit=limit)
+        who = principal("viewer", org="o", subject="bob", namespaces=namespaces)
+        with acting_as(who if namespaces else None):  # no namespaces: auth off
+            return [r.namespace for r in asyncio.run(ns_app.handle_namespace_browse(body)).rows]
+
+    assert listed("team", "open") == ["open"]
+    assert listed("team", "open", limit=1) == ["open"]
+    assert listed("team", "open", "vault") == ["team", "open"]
+    monkeypatch.setattr(ns_app, "resolve_subject", lambda *_a: None)
+    assert listed() == ["team", "open"]
+
+
+def test_browse_is_refused_before_its_statement_when_the_label_state_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the label state unread browse cannot tell which namespaces read as missing to
+    the caller: it is refused 503 and lists nothing, its directory statement unsent."""
+    import asyncio
+
+    from server.auth import namespace_labels
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from tests.unit.principals import acting_as, principal
+
+    async def down(org: str) -> None:
+        raise namespace_labels.LabelStateUnavailable()
+
+    async def no_standing(org: str, subject: str) -> dict[str, Any]:
+        return {}
+
+    async def none_restricted(org: str) -> set[str]:
+        return set()
+
+    async def no_page(*_a: Any) -> list[dict[str, Any]]:
+        raise AssertionError("the directory page was read")
+
+    monkeypatch.setattr(namespace_labels, "_load", down)
+    monkeypatch.setattr(ns_app, "_my_standing", no_standing)
+    monkeypatch.setattr(ns_app, "_restricted_names", none_restricted)
+    monkeypatch.setattr(ns_app, "_clickhouse_browse", no_page)
+    monkeypatch.setattr(ns_app, "_pg_browse", no_page)
+    body = NamespaceBrowseInput(org="o", limit=10)
+    with acting_as(principal("viewer", org="o", subject="bob", namespaces=("team",))):
+        with pytest.raises(namespace_labels.LabelStateUnavailable) as refused:
+            asyncio.run(ns_app.handle_namespace_browse(body))
+    assert refused.value.status_code == 503
 
 
 def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(

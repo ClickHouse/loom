@@ -791,6 +791,7 @@ _NOTES_NOTHING = {
     ),
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
     "claims_reach": "judges claims no request carries",
+    "audience_withholds": "judges the request's narrowed audience, not the caller",
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_admin_of": "reads the token's own flat role, which a stored answer does not record",

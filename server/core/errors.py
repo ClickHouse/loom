@@ -1276,6 +1276,10 @@ class PreconditionFailedError(LoomServerError):
     grants the repository held. It answers `reason: "audience_grants_entry_owned"`, with
     `entry`, for a repository whose deployment configuration entry sets its audience
     grants: change them there.
+    `namespace.register` and `collection.settings_set` answer it with `reason:
+    "preview_changed"` when the `preview_sha256` of a dry run no longer matches what the
+    change of `default_label`, `working_for` or the attribution opt-out list does now:
+    show the new dry run and confirm its value.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -2097,7 +2101,9 @@ class OverloadedError(LoomServerError):
     nothing was written); a `knowledge.source.add` whose profile declares
     `unresolvable_schemes`, or a `.update` that changes them to a non-empty list, while a
     live replica lacks the link target checks table (the same reason and retry; nothing
-    was written); a
+    was written); a `namespace.register` or `collection.settings_set` changing a label
+    setting while a live replica runs a build that does not apply default labels (the same
+    reason, retry and text; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
@@ -2314,7 +2320,9 @@ class BackendUnavailableError(LoomServerError):
     repository could not be read: nothing was written; resend the call.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
-    finds the stored list unreadable: nothing was changed, so resend the call.
+    finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
+    wait when a grant that decides whether the caller reads a namespace a `default_label`
+    change adds could not be read: nothing was changed, so resend the call.
     A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
     when the store of stored answers or of in-progress claims did not answer: nothing
     ran, so resend the same call with the same key.

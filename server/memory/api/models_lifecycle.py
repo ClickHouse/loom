@@ -209,7 +209,9 @@ class DefinitionClaim(BaseModel):
     applies_to_invalid: bool = False
     # Who wrote the current version: `human:<subject>` or `process:<subject>`.
     actor: str = ""
-    # How the current version's content entered memory, as the row stores it.
+    # How the current version's content entered memory: the row's class, or `imported`
+    # for a row that stores none or one Loom does not know, so that a reader fences
+    # its text as copied (`provenance.fenced_class`).
     source_class: str = ""
     # The resource the current version was lifted from; '' when none.
     source_resource_id: str = ""

@@ -33,6 +33,7 @@ from server.memory.domain.resolved_head import (
 )
 from server.memory.store import MemoryRow, key_write_lock, protection_gate
 from server.settings import settings
+from tests.unit.ch_fake import write_attempt
 from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime(2026, 9, 12, 12, 0, 0)
@@ -931,7 +932,8 @@ async def test_a_failed_row_reports_the_error_kind_not_its_text(
 
     class _Failing(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-            raise RuntimeError("Code: 62. SELECT value FROM loom.memory WHERE org = 'other'")
+            with write_attempt():  # a send the client counts, with no answer
+                raise RuntimeError("Code: 62. SELECT value FROM loom.memory WHERE org = 'other'")
 
     ch = _Failing()
     _stub(monkeypatch, {"a": _row("a")}, ch)
@@ -1525,7 +1527,8 @@ async def test_a_refused_or_failed_demote_row_carries_no_confidence(
 
     class _Failing(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-            raise RuntimeError("Code: 62. the insert did not land")
+            with write_attempt():  # a send the client counts, with no answer
+                raise RuntimeError("Code: 62. the insert did not land")
 
     _stub(monkeypatch, {"a": _row("a")}, _Failing())
     failed = await handle_memory_apply(_enforce("demote"))
@@ -1872,7 +1875,8 @@ async def test_one_failing_row_leaves_the_rows_after_it_applied_and_reported(
     class _FailsForB(_CH):
         async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
             if table == "loom.memory" and rows[0]["memory_key"] == "b":
-                raise RuntimeError("Code: 62. the insert of b did not land")
+                with write_attempt():  # a send the client counts, with no answer
+                    raise RuntimeError("Code: 62. the insert of b did not land")
             await super().insert(table, rows, **kw)
 
     ch = _FailsForB()

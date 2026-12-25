@@ -279,6 +279,15 @@ The hash covers `ts`, `event_type`, `org`, `namespace`, `actor`, `subject` and
 The build, instance, consumer and token stamps are outside the hash, so adding a stamp
 column does not invalidate old rows.
 
+A row written while a request that has an id is served carries that id whether or not
+the code that writes it passes one, and so does a row a follow-up task of the request
+writes after the response. An op call over HTTP or MCP has an id, and so do a `/v1/me`
+call, an assistant call, an evidence pack export and the delegation page. Over HTTP the
+id is the caller's `X-Request-Id` when the caller sends a valid one, so two requests can
+share an id. An id a writer names is kept: an erasure's rows carry the erasure's id, and
+a restored snapshot's row the snapshot's. A row of a worker, or of a route that has no
+id such as a sign-in, has an empty `request_id`.
+
 `audit.list`, `erasure.export` and `namespace.snapshot` return an `erasure.failed` or
 `erasure.abandoned` row's subject with its failure reason cut to the step and the error's
 kind, so a hash recomputed from those rows can differ from the stored one. So does one

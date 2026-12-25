@@ -703,7 +703,7 @@ async def test_an_export_records_the_namespace_of_each_row_it_serves(
     monkeypatch.setattr(exports, "_default_client", lambda: _Rows())
     monkeypatch.setattr(handlers, "_receipts_page", no_receipts)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(auth_context, "org_wide_hidden_names", none_hidden)
+    monkeypatch.setattr(auth_context, "org_wide_read_hidden", none_hidden)
     monkeypatch.setattr(handlers.audit, "emit", emitted)
     monkeypatch.setattr(run_reads, "ANSWER_NODES_MAX", 3)
     auth_context.set_current_auth(None)

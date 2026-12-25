@@ -46,6 +46,7 @@ from server.core import request_tail
 from server.core.errors import ReplyBudgetTooSmallError
 from server.core.escaped_text import escaped_len
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     CutReason,
     NextCall,
@@ -66,9 +67,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_links import Graph
 from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
-from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.memory.app import person_identity
-from server.memory.domain import prompt_fence
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
@@ -284,10 +283,9 @@ def _graph_room(out: KnowledgeGetOutput, budget: ReplyBudget) -> item_links_read
     what the sent reply adds; None with no budget."""
     if budget.chars is None:
         return None
-    fenced = budget.fences_copied_text
     empty = Graph(nodes=[], edges=[])
     bare = out.model_copy(update={"graph": empty})
-    rest = budget.chars - _sent_size(bare, fenced=fenced) - PAGE_MARGIN_CHARS
+    rest = budget.chars - _sent_size(bare, budget) - PAGE_MARGIN_CHARS
     return item_links_read.Room(
         rest + units.reply_chars(empty.model_dump(mode="json")),
         lambda graph: item_links_read.graph_chars(graph, None, budget),
@@ -322,7 +320,7 @@ async def _fitted(
                     break  # a later item no page of which fits waits for its own call
                 if isinstance(got, BaseException):
                     raise _widened(got, held, budget)
-                size = _sent_size(got.answer, fenced=budget.fences_copied_text)
+                size = _sent_size(got.answer, budget)
                 if not served and size > room:
                     # A first item with no text to page (a missing one, `fields` without
                     # `content`) is served whole or not at all.
@@ -384,7 +382,7 @@ async def _read_fresh(
             break
         if isinstance(again, BaseException):
             raise _widened(again, held, budget)
-        size = _sent_size(again.answer, fenced=budget.fences_copied_text)
+        size = _sent_size(again.answer, budget)
         if size > grant:
             if out:
                 break
@@ -402,16 +400,12 @@ async def _again(read: ReadItem, item: FetchItem, first: Read, grant: int) -> Re
         return await read(item)
 
 
-def _sent_size(answer: DocumentAnswer, *, fenced: bool) -> int:
-    """What `answer` takes in the reply, as `units.reply_chars` measures it. When the
-    transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP), a document copied
-    from outside Loom is measured fenced, with the line that says what the markers mean,
-    as its page was fitted (`document_reads._without_text`)."""
-    sent = answer.model_dump(mode="json")
-    if not fenced:
-        return units.reply_chars(sent)
-    sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
-    return units.reply_chars(sent) + (len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0)
+def _sent_size(answer: DocumentAnswer, budget: ReplyBudget) -> int:
+    """What `answer` takes in the reply sent under `budget`, as dumped, with the lines MCP's
+    text block writes before the JSON (`units.text_block_chars`): a document copied from
+    outside Loom measured fenced, with the line that says what the markers mean, as its
+    page was fitted (`document_reads._without_text`)."""
+    return units.text_block_chars(answer.model_dump(mode="json"), budget)
 
 
 def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
@@ -521,7 +515,7 @@ def _held(
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = _answer(input, [], items, budget, max_items)
     if walk is None:
-        return _sent_size(skeleton, fenced=budget.fences_copied_text) + PAGE_MARGIN_CHARS
+        return _sent_size(skeleton, budget) + PAGE_MARGIN_CHARS
     item_links_read.note_walk(skeleton, walk, input)
     room = _graph_room(skeleton, budget)
     assert budget.chars is not None and room is not None  # only a bounded read holds room

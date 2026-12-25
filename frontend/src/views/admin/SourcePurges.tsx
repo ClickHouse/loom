@@ -43,7 +43,8 @@ function PurgeList({ org, namespace }: { org: string; namespace: string }) {
   if (error)
     body = <ListState kind="error" things="source purges" error={error} onRetry={() => setReload((n) => n + 1)} />;
   else if (rows === null) body = <Loading label="Loading source purges" />;
-  else if (rows.length === 0) body = <p className="text-sm text-text-muted">No source's copies were purged here.</p>;
+  else if (rows.length === 0)
+    body = <p className="text-sm text-text-muted">No source&apos;s copies were purged here.</p>;
   else
     body = (
       <ul className="space-y-1 text-sm">

@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, sharing
+from server.auth import authz, namespace_labels, reach, sharing
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
@@ -72,10 +72,10 @@ def _removals(monkeypatch: pytest.MonkeyPatch, *entries: Removal) -> list[str]:
 
 
 def _reach(monkeypatch: pytest.MonkeyPatch, answers: dict[str, bool | None]) -> None:
-    async def row_reach(org: str, namespace: str) -> bool | None:
+    async def gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
         return answers.get(namespace, False)
 
-    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
 
 
 async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds_the_name(
@@ -94,13 +94,40 @@ async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a lapsed entry is held by a caller the gate refuses, or could not
-    verify (`row_reach` None), or is left out for a caller the gate admits."""
+    verify (`_gate_reads` None), or is left out for a caller the gate admits."""
     _removals(monkeypatch, LAPSED)
     _reach(monkeypatch, {"s": None})
     assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {"t": (LAPSED.entry,)}
     set_current_auth(_caller())  # a new request
     _reach(monkeypatch, {"s": True})
     assert (await namespace_labels.request_scope(ORG, ("t",))).unheld == {}
+
+
+async def test_holding_an_entry_notes_no_namespace_withheld(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when deciding whether the caller holds a lapsed entry notes the entry's
+    namespace as withheld: `s` has a default label, `k`, that the caller reads and the
+    request's audience does not, so the gate refuses `s`, but a read that only holds an
+    entry for `s` left no namespace out."""
+    _removals(monkeypatch, LAPSED)
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "s", "default_label": ["k"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return True
+
+    async def audience_withholds(org: str, namespace: str) -> bool:
+        return namespace == "k"
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    monkeypatch.setattr(authz, "audience_withholds", audience_withholds)
+    with reach.bound(reach.Reach(org=ORG, audience=reach.Audience("group", "eng"))):
+        scope = await namespace_labels.request_scope(ORG, ("t",))
+        assert reach.withheld_namespaces() == frozenset() and reach.withheld_counts() == {}
+    assert scope.unheld == {"t": (LAPSED.entry,)}
 
 
 async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
@@ -229,11 +256,11 @@ async def test_one_request_reads_one_scope_per_set_of_targets(
     loads = _removals(monkeypatch, LAPSED)
     calls: list[str] = []
 
-    async def row_reach(org: str, namespace: str) -> bool:
+    async def gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool:
         calls.append(f"{org}/{namespace}")
         return False
 
-    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
     first = await namespace_labels.request_scope(ORG, ("t",))
     assert await namespace_labels.request_scope(ORG, ("t",)) is first
     assert await namespace_labels.request_scope(ORG, ("t", "u")) is not first
@@ -316,11 +343,11 @@ async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(
     _removals(monkeypatch, LAPSED)
     calls: list[str] = []
 
-    async def row_reach(org: str, namespace: str) -> bool:
+    async def gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool:
         calls.append(namespace)
         return False
 
-    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
     (first,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
     assert await namespace_labels.request_scope(ORG, ("t",)) is first
     (beside,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))

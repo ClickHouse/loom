@@ -689,11 +689,12 @@ def _covered(
     when it has one (`links_expand`), the facet counts' leg when they left readable items
     out or could not be read, the sources of the namespaces it read, the copies its reads
     left out for their state and the chunks they left out for the audience
-    (`coverage_tally`), and the notes its producers added to the output, naming only the
-    hits it serves. The documents leg reads partly searched for the audience only when
-    part of what the audience cost it went uncounted: its reads count every namespace the
-    audience cut from its scope, and the mirrored copies it cost them, which no count
-    covers, mark the tally (`note_audience_mirrors`)."""
+    (`coverage_tally`), the namespaces the request withheld for their default label,
+    counted apart from any copy (`reach.withheld_counts`), and the notes its producers
+    added to the output, naming only the hits it serves. The documents leg reads partly
+    searched for the audience only when part of what the audience cost it went uncounted:
+    its reads count every namespace the audience cut from its scope, and the mirrored
+    copies it cost them, which no count covers, mark the tally (`note_audience_mirrors`)."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
@@ -720,7 +721,7 @@ def _covered(
     coverage = present_coverage(
         legs,
         sources=output._sources,
-        withheld=coverage_tally.withheld(),
+        withheld=coverage_tally.withheld() | reach.withheld_counts(),
         trimmed=trimmed or None,
         empty=not output.results and not live,
         view=input.coverage,

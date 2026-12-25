@@ -786,18 +786,18 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out and the labelling of people's writes; and **Vector
-search**, which holds the **Document vector search** block (a repository's namespace has
-the same tabs, with nothing to set under Governance or Vector search). Anyone else reads
-one pane with no tab bar: General with every field locked and the reason, then the vector
-search method and its state. A field the server does not return, as from a server a
-release behind, is read-only with "This server does not serve this setting yet." A shared
-collection's menu offers **Settings…** before **Budget…**, to its admins and to platform
-admins (anyone else sees it unavailable with the role it needs), on the same four tabs:
-General and Governance hold the same archive, person grouping, opt-out and labelling
-fields as a namespace's, saved through `collection.settings_set`, and Answers and Vector
-search have nothing to set yet. A server without `collection.settings_set` is said: "This
-server does not serve collection settings yet."
+which holds the attribution opt-out, the labelling of people's writes and the labels; and
+**Vector search**, which holds the **Document vector search** block (a repository's
+namespace has the same tabs, with nothing to set under Governance or Vector search).
+Anyone else reads one pane with no tab bar: General with every field locked and the
+reason, then the vector search method and its state. A field the server does not return,
+as from a server a release behind, is read-only with "This server does not serve this
+setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to its
+admins and to platform admins (anyone else sees it unavailable with the role it needs), on
+the same four tabs: General and Governance hold the same archive, person grouping, opt-out
+and label fields as a namespace's, saved through `collection.settings_set`, and Answers
+and Vector search have nothing to set yet. A server without `collection.settings_set` is
+said: "This server does not serve collection settings yet."
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -831,6 +831,19 @@ settings again to retry." A server a release behind that ignores a field
 answers "Not applied by this server: …", and what was typed stays. When the settings
 cannot be read again after a stored change, the dialog says "Saved; couldn't read the
 settings again" with the reason, and General's fields keep what was typed.
+
+Governance's **Labels** sets the [label settings](../architecture/labels.md#default-label).
+**Default label** and **Working for**, comma-separated namespaces and bots, show only to an
+org admin. **Dry run…** answers who loses reach, the rows withheld, the admins who lose the
+namespace's administration and whether you keep reach, and **Confirm** applies that exact
+change; when the namespace changed since the dry run, the dialog says so and offers the dry
+run again. A dry run that counts nothing says the labels already hold these values.
+Emptying the label clears the bots too, since they need one. A label that names namespaces
+you cannot read is locked, with how many it names, and the bots stay editable. Below them,
+an admin of the namespace or collection sets, with **Save labels** and no dry run, who
+declassifies (on a collection, **Group that declassifies**, a group with a grant on it; on
+a namespace, its admins) and **List labelled rows for review**. When the server could not read the label settings, the whole
+control is locked and says so.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -2136,19 +2149,19 @@ when the next is due:
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                | The last run                                                                      |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
-| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
-| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
-| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
-| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
-| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
-| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
+| Line                                                                                     | The last run                                                                                |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Waiting: 25 proposals undecided. Decide some and the next run proposes more.             | Proposed nothing, because the rule held its 25 undecided proposals.                         |
+| Stopped: the owner no longer reads the source or writes here by a grant.                 | Was refused: the owner lost a grant on the source or on this namespace.                     |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.         | Was refused: the owner can no longer sign in.                                               |
+| Stopped: a scheduled run never reads a restricted namespace or one with a default label. | Was refused: the source or this namespace is restricted, or the source has a default label. |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                           | Was refused: a run never covers a part of what a rule selects.                              |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.            | Was refused: a condition on recorded reads cannot be checked.                               |
+| Stopped: this server cannot read what the rule selects.                                  | Was refused: the stored conditions hold one this build does not know.                       |
+| Failed: the owner's access could not be checked. It is tried again within the hour.      | Failed while reading the owner's access.                                                    |
+| Failed. It is tried again within the hour.                                               | Failed for another reason. The server log holds it.                                         |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.           | Was refused or failed, and the viewer neither owns the rule nor reads its source.           |
+| Stopped for a reason this dashboard does not know, with the code.                        | Has an outcome or a reason a later build of the server names.                               |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules

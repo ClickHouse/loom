@@ -1328,10 +1328,10 @@ async def _emit(
     namespace: str,
     actor: str,
     subjects: list[dict[str, Any]],
-    request_id: str = "",
+    request_id: str | None = None,
 ) -> None:
     """The broker's one audit write: fail open, answered once ClickHouse queued the
-    rows."""
+    rows. `request_id`: None reads the request's own (`audit.audit_row`)."""
     await audit.emit_many(
         event,
         org=org,

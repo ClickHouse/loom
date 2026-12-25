@@ -18760,7 +18760,7 @@ in ClickHouse as before.
      role map it reads only the namespaces the map names at admin. So N lists no request
      on a restricted namespace to a token whose own role is below admin, such as the
      `writer` sign-in of a person who is no org admin, and none on a namespace whose
-     settings carry a default label, which the gate refuses to everyone. N-1 lists every
+     default label the token does not hold, which the gate refuses it. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
      creator holds no admin grant; to a token with a role map that acts for no one, those
      the map does not name at admin; on a restricted namespace, to a token whose own role
@@ -19497,26 +19497,26 @@ in ClickHouse as before.
      checks N's side; the mixed-version gate does not check this rule.
 
 811. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
-     migration). On every transport, N's `memory.for_file` fences, in its
-     `rendered`, `documents_rendered` and `printed` lines, the words a check line quotes
-     and the term it suggests on a row of any class, and the decision text a mark's note
-     quotes, and names a copied document's `source_class` on each `document_marks[]` row;
-     N's `reader_block` fences a check line's words and suggested term, and a copied hit's
+     migration). On every transport, N's `memory.for_file` fences, in its `rendered`,
+     `documents_rendered` and `printed` lines, the words a check line quotes and the
+     term it suggests on a row of any class, and the decision text a mark's note quotes,
+     and names a copied document's `source_class` on each `document_marks[]` row; N's
+     `reader_block` fences a check line's words and suggested term, and a copied hit's
      type, and N's `loom_search` prints the sentence that says what the markers mean
-     whenever its reader block fences text. A decision's `line` on N's `code.why`, `code.catch_up` and `code.review_brief`
-     fences them too and is cut to fit with them. N-1
-     serves those unfenced. A coding plugin's file hook compares a row's printed line to
-     leave out a line it already gave, so the first read from N after one from N-1 prints
-     such a row again. N's `memory.export_evidence` names a `source_class` on each chunk,
-     digest and typed link, and `loom export` on N writes it in each evidence and digest
-     file's `loom:` block, `''` for Loom's own; neither build's import reads it. N's
-     `memory.import_evidence` stores every chunk under a `source_url` that starts with
-     `okf:`: a source sent that does not is stored behind it, and a chunk sent with none
-     takes the default `source_trace`, `okf:import` on N and `okf-import` on N-1. N-1
-     stores the source as sent, so a chunk an N-1 replica imports while both serve can
-     keep a source with no mark, and an own export (`loom export --own`) carries it, as it
-     carries every such chunk written before N. A rollback leaves N's
-     `okf:` sources, which N-1 also reads as an import's mark. N's
+     whenever its reader block fences text. A decision's `line` on N's `code.why`,
+     `code.catch_up` and `code.review_brief` fences them too and is cut to fit with
+     them. N-1 serves those unfenced. A coding plugin's file hook compares a row's
+     printed line to leave out a line it already gave, so the first read from N after
+     one from N-1 prints such a row again. N's `memory.export_evidence` names a
+     `source_class` on each chunk, digest and typed link, and `loom export` on N writes
+     it in each evidence and digest file's `loom:` block, `''` for Loom's own; neither
+     build's import reads it. N's `memory.import_evidence` stores every chunk under a
+     `source_url` that starts with `okf:`: a source sent that does not is stored behind
+     it, and a chunk sent with none takes the default `source_trace`, `okf:import` on N
+     and `okf-import` on N-1. N-1 stores the source as sent, so a chunk an N-1 replica
+     imports while both serve can keep a source with no mark, and an own export
+     (`loom export --own`) carries it, as it carries every such chunk written before N.
+     A rollback leaves N's `okf:` sources, which N-1 also reads as an import's mark. N's
      `memory.instructions_plan` adds no memory whose class is `imported`, `external` or
      empty, rewrites no line to such text and lists each in `copied`; N-1 adds and
      rewrites them, so a plan from N-1 can still propose a copied rule while both serve,
@@ -19705,6 +19705,89 @@ in ClickHouse as before.
      `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
      `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
      does not check this rule.
+818. **Entity types take a parent type** (`409_ontology_types.sql`: `parent_type` and
+     `source` on `loom.namespace_ontology`, both `DEFAULT ''`). N-1 writes every column it
+     knows, so its register over a row resets both to `''`. N stores a non-empty
+     `parent_type` only once `machines.fleet_at` says every live process runs the
+     migration (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until
+     then); `parent_type: ""` and every other write are not gated, since N-1 stores the
+     same row. No build writes `source` yet: N keeps the stored value. While both serve:
+     - N-1 ignores a register's `parent_type` and names it in `ignored_args`; the SDKs
+       raise `NotAppliedError`, the term dialog says the rest was saved, and
+       `loom ontology` says the server stored the call without it.
+     - N-1's closed `namespace.try_ontology` model refuses `entry.parent_type` (422); the
+       term dialog and `loom ontology set` ask again without it and say the line leaves
+       the parent type out.
+     - N's `parent_type` on each listed entity type, its `parent_type_chain_broken`
+       warning and the `ontology_warnings` check of `namespace.validate` are absent from
+       N-1's answers, which the dashboard and the SDKs read at their defaults.
+     - N's delivered lines name an entity type's parent type while the type tree links
+       it, so not one N-1 retired, and a relation's inverse; a relation that follows the
+       seed is shown and matched with the seed's aliases, and
+       N's full startup index drops notes before names; N-1's lines, matches and index
+       read as before, so a session started on one build and served by the other sees
+       both forms.
+       A rollback to N-1 keeps the stored parent types, which N-1 neither reads nor serves,
+       until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
+       checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
+       checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
+819. **A definition claim names `imported` for a head that names no class** (no migration;
+     no wire field added or removed). On `memory.definitions.disputes` (`claims[]`) and on
+     each read that serves the other claims of a disputed definition
+     (`use_guidance.definition_dispute.others[]`, on the reads
+     [using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+     lists), N names the class a claim's head stores, and `imported` for one that stores
+     none or a class N does not know (`provenance.fenced_class`); N-1 names the stored
+     value, `""` for none. So over MCP N fences such a claim's body, term and scope, and
+     on `memory.definitions.disputes` its aliases and source resource too; N-1 fences them
+     only where the record they are listed under is itself copied. The dashboard's
+     definitions view and `loom definitions disputes` print the class beside a claim's
+     writer: `imported` on N for such a claim that names a writer, where N-1 prints the
+     stored class, and none for an empty one. Nothing is stored in another form, so a
+     rollback needs no step. `tests/unit/test_definition_disputes.py` and
+     `tests/unit/test_dispute_mark.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+820. **`loom_search` fences the check lines on every page, and a reply measured as MCP
+     writes it counts the line on the markers whenever its text holds one** (no
+     migration; no stored form, wire field or setting differs). N's `loom_search` fences
+     the words a decision's check line quotes and the term it suggests on its plain hit
+     lines, a later page's and those of private notes, as its reader block does on the
+     first page, and its text then says once what the markers mean; N-1 prints those
+     check lines as written, without that sentence where nothing else is fenced. During
+     the rollout the pages of one search can read fenced from N and unfenced from N-1.
+     Over MCP N measures a `live.query` reply, a `knowledge.get` page, each passage and
+     graph it serves and each item of a read of several, and a `knowledge.catalog` page
+     with its entries, with the line that says what the markers mean whenever the text
+     measured holds a marker, also where nothing is fenced, such as a csv cell, a
+     Loom-written document or a card's description that holds text fenced earlier; the
+     least budget a refusal names counts that line when what it serves holds one. N-1
+     counts that line for a `live.query` reply and a `knowledge.get` answer only where
+     the transport fenced text, and never for a `knowledge.catalog` page. N's page can
+     then end earlier than N-1's and the least budget it names can be larger. A `next`
+     of either build names where its page stopped, which both read alike, so the pages N
+     and N-1 serve in turn join. Over HTTP both builds measure a reply alike. The coding
+     plugins' file hook leaves out a row it already gave whose line spans several lines,
+     with check lines or with the other definitions of a disputed definition under it,
+     from 1.2.730 on, against either build. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_unconfirmed_decision_surfaces.py`,
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_untrusted_fence.py` and `tests/unit/test_catalog_cards.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+821. **A stored `memory.ask` answer is keyed by what its search may read** (no migration;
+     no column changes). N hashes into each precedent's shape the label scope of each
+     namespace the ask's search reads (the addressed one, or the `all_mine` fan-out), read
+     alone as the search reads it: the namespaces read beside the addressed one while every
+     reader of each reads the same rows, else each scope whole. N stores no answer whose
+      window holds a row of a namespace the key does not read, or a labelled row those
+      scopes leave out. N-1 hashes no label scope, so no shape of N equals one of N-1's: N
+      matches no precedent N-1 stored, and N-1 none N stored. During the upgrade N-1 serves
+      its own precedents to its own readers without the label scope, so a deployment with
+      `memory_ask_precedents` on turns it off until every replica runs N. N-1's precedents
+      expire with the table's 30-day TTL. A rollback needs no step.
+      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

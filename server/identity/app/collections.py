@@ -37,9 +37,11 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
+from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
     attribution_settings,
     facet_grouping,
+    label_settings,
     namespace_lifecycle,
     registration,
 )
@@ -446,8 +448,8 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    labels, counts, in_sessions, rules, page_settings, (opt_outs, labelled) = await asyncio.gather(
-        _labels(input.org, authorized),
+    titles, counts, in_sessions, rules, page_settings, nested = await asyncio.gather(
+        _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
@@ -456,21 +458,24 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         asyncio.gather(
             _page_opt_outs(input.org, administered),
             _page_label_person_writes(input.org, authorized),
+            _page_label_settings(input.org, authorized),
         ),
     )
+    opt_outs, person_writes, label_rules = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
             parent=tree.parent.get(ns, ""),
             personal=sharing.is_personal(ns),
             role=role.name.lower(),
-            description=labels.get(ns, {}).get("description", ""),
-            title=labels.get(ns, {}).get("title", ""),
+            description=titles.get(ns, {}).get("description", ""),
+            title=titles.get(ns, {}).get("title", ""),
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
-            label_person_writes=labelled.get(ns),
+            label_person_writes=person_writes.get(ns),
+            label_settings=label_rules.get(ns),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -480,7 +485,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     return CollectionListOutput(collections=entries, next_cursor=page[-1] if more else None)
 
 
-async def _labels(org: str, names: list[str]) -> dict[str, dict[str, str]]:
+async def _titles(org: str, names: list[str]) -> dict[str, dict[str, str]]:
     with own_write_reads():  # a collection created on another replica a moment ago
         return await namespaces_repo.labels(org, names)
 
@@ -569,6 +574,18 @@ async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptO
         if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
             out[ns] = entries
     return out
+
+
+async def _page_label_settings(org: str, namespaces: list[str]) -> dict[str, LabelSettingsOut]:
+    """The label settings of each of the page's collections that sets one; none when they
+    cannot be read, noted: a list answers without them."""
+    try:
+        return await label_settings.settings_out_of(
+            org, await namespace_labels.settings_of(org, namespaces)
+        )
+    except Exception as e:  # noqa: BLE001 — the list answers without the label settings
+        degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
 
 
 async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDeleteOutput:

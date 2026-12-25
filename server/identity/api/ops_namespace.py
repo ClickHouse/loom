@@ -82,7 +82,7 @@ from server.identity.api.models_namespace_tune import (
 )
 from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
 from server.identity.app.attribution_settings import audit_subject as attribution_audit_subject
-from server.identity.app.attribution_settings import person_fields as attribution_person_fields
+from server.identity.app.label_settings import person_fields as settings_person_fields
 from server.identity.app.namespace import (
     handle_namespace_browse,
     handle_namespace_delete,
@@ -142,12 +142,12 @@ from server.operations.reply_shape import ReplyShape
 
 def _register_person_fields(input: NamespaceRegisterInput) -> tuple[str, ...]:
     """The fields of a register only a person sends, which MCP refuses: the attribution
-    opt-out lists, a restriction, which a person who keeps access makes, the memory
-    protection, which keeps agents from what people vouch for, and `label_person_writes`,
-    which decides how people's writes are labelled."""
-    person = ("classification", "memory_protection", "label_person_writes")
+    opt-out lists and the label settings (`label_settings.person_fields`), a restriction,
+    which a person who keeps access makes, and the memory protection, which keeps agents
+    from what people vouch for."""
+    person = ("classification", "memory_protection")
     sent = tuple(name for name in person if getattr(input, name) is not None)
-    return attribution_person_fields(input) + sent
+    return settings_person_fields(input) + sent
 
 
 namespace_register = Operation(
@@ -178,8 +178,8 @@ namespace_list = Operation(
     # No replay: the answer depends on what the calling token may read.
     replays=False,
     # The org's namespaces, private ones included, for an org admin; the handler leaves
-    # out the collections and the restricted namespaces the caller cannot read. A
-    # member uses namespace.list_mine.
+    # out the collections, the restricted namespaces and the namespaces with a default
+    # label the caller cannot read. A member uses namespace.list_mine.
     required_role=Role.ORG_ADMIN,
     skip_namespace_authz=True,
     audit=False,

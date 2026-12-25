@@ -354,8 +354,45 @@ export interface NamespaceInfo {
   /** Whether people's writes here are labelled from what their runs read; null when the
    *  label settings could not be read, absent from a server that does not serve it. */
   label_person_writes?: boolean | null;
+  /** Its label settings; null while each holds its default, or when they could not be read,
+   *  which `degraded` names (`namespace.get: label_settings_unread`); absent from a server a
+   *  release behind. */
+  label_settings?: LabelSettings | null;
   created_at: string;
   updated_at: string;
+  /** What the answer could not read; absent from a complete answer. */
+  degraded?: string[];
+}
+
+/** A namespace's label settings as the caller reads them: the default label's namespaces
+ *  the caller reads, the others only counted. */
+export interface LabelSettings {
+  default_label: string[];
+  default_label_hidden: number;
+  working_for: string[];
+  /** "admin", or "group:<id>" on a collection. */
+  declassify_role: string;
+  label_person_writes: boolean;
+  declassify_review: boolean;
+}
+
+/** What a change of the default label or of the bots a namespace works for does to who
+ *  reads it: the dry run's counts with the `preview_sha256` that confirms them, or the
+ *  confirmed change's, whose hash is "". */
+export interface LabelPreview {
+  /** People granted on it, directly or through a group; no bot or agent. */
+  grant_holders: number;
+  /** Of them, those judged: every one when the change adds no namespace to the label,
+   *  else one by one, the caller first, then admins, at most 200. */
+  persons_judged: number;
+  persons_losing: number;
+  groups_losing: number;
+  rows_withheld: number;
+  /** Its admins who lose it and its administration, at most 20. */
+  admins_losing: string[];
+  admins_losing_total: number;
+  caller_keeps: boolean;
+  preview_sha256: string;
 }
 
 /** The memories a namespace's `memory_protection` covers, each counted once. */
@@ -398,7 +435,13 @@ export interface SharedSettingsFields {
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
+  /** The whole list; [] clears it. An org admin's, previewed. */
+  default_label?: string[];
+  /** The whole list; [] clears it. An org admin's, previewed. */
+  working_for?: string[];
+  declassify_role?: string;
   label_person_writes?: boolean;
+  declassify_review?: boolean;
   dry_run?: boolean;
   preview_sha256?: string;
 }
@@ -410,7 +453,11 @@ const SHARED_SETTINGS = Object.keys({
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
+  default_label: 1,
+  working_for: 1,
+  declassify_role: 1,
   label_person_writes: 1,
+  declassify_review: 1,
   dry_run: 1,
   preview_sha256: 1,
 } satisfies Record<keyof SharedSettingsFields, 1>) as (keyof SharedSettingsFields)[];
@@ -530,6 +577,11 @@ export type RegisterResult = {
   document_rules?: DocumentRulesOut | null;
   /** The count of the call's change to the attribution opt-out list; null for none. */
   attribution_preview?: AttributionPreview | null;
+  /** The counts of the call's change of the default label or the bots it works for. */
+  label_preview?: LabelPreview | null;
+  /** The label settings as the call stores them, when it sends one; null while each holds
+   *  its default. */
+  label_settings?: LabelSettings | null;
 };
 
 /** Register or update the namespace. Doubles as the flag-flip op: a

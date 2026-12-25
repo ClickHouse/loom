@@ -6,13 +6,14 @@ time."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import read_receipts
 from server.memory.app.ask.completion import (
     _bridge_complete_memories,
     _facet_complete_memories,
@@ -61,6 +62,9 @@ from server.memory.app.ask.synthesis import _publish_window_keys
 from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +133,9 @@ class _AskRun:
     synth_pool: list[Any] = dc_field(default_factory=list)
     retrieved_at: Any = None
     retrieval: Any = None
+    # The label scopes the precedent's key was hashed from, by namespace (None: no key);
+    # the store checks the window against them.
+    precedent_scopes: Mapping[str, LabelScope] | None = None
     # Rows dropped as superseded, sentences masked as stale,
     # and the superseded rows that masked them (the final pass reuses them).
     superseded_dropped: int = 0
@@ -785,6 +792,12 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
                 getattr(_m, "status", ""),
                 str(getattr(_m, "content_excerpt", "") or "")[:220].replace("\n", " "),
             )
+    # Every model call from here (the cascade and its escalation, the deep pass, whose
+    # rows are ranked ones) reads this window and names the ranked rows it leaves out by
+    # count, dates and key (`elision_note`). The answer's `results`, its receipt's items,
+    # hold fewer: the run's record takes every row of the window and every ranked row the
+    # window leaves out.
+    read_receipts.note_window(str(search_input.namespace), [*run.memories, *_omitted_rows(run)])
     record_note = run.superseded_dropped > 0 or run.stale_sentences_masked > 0
     run.summary_hits = sum(
         1 for m in run.memories if str(getattr(m, "source", "") or "") == "summary"

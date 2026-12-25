@@ -312,12 +312,17 @@ def _wire_hit(
 def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
     """What a service-layer hit read of its stored row, kept on the wire hit privately:
     a fact-table leg's `tags` (chunk / summary / record hits read none and stay unstamped;
-    the belt does not judge them), a fact row's identity, a chunk's identity, a record's
-    parent, and whether the hit is a chunk made into its row's hit."""
+    the belt does not judge them), a fact row's identity and the namespace it is in, a
+    chunk's identity, a record's parent, the label columns of a row with no head of its
+    own, and whether the hit is a chunk made into its row's hit."""
     if _tagged_row_hit(wire_hit):
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
         wire_hit._row_identity = identity  # type: ignore[attr-defined]
+    if stored := getattr(leg_hit, "row_namespace", ""):
+        wire_hit._row_namespace = stored  # type: ignore[attr-defined]
+    if (label := getattr(leg_hit, "label", None)) is not None:
+        wire_hit._row_label = label  # type: ignore[attr-defined]
     if digest := getattr(leg_hit, "content_sha256", ""):
         wire_hit._row_content_sha256 = digest  # type: ignore[attr-defined]
     if (chunk := getattr(leg_hit, "chunk", None)) is not None:
