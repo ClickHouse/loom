@@ -53799,7 +53799,8 @@
                 "org",
                 "server_url",
                 "token",
-                "profile"
+                "profile",
+                "progress"
                ]
               }
              ],
@@ -53896,6 +53897,21 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--progress"
+               ],
+               "dest": "progress",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print a table of each source's first and last complete listing, listing progress, write rate and last good pass instead",
+               "metavar": null
               }
              ]
             },

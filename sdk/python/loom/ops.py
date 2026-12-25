@@ -22604,6 +22604,7 @@ class CatalogCard(TypedDict, total=False):
     live: NotRequired[Optional["LiveCardView"]]
     composite: NotRequired[Optional["CompositeCardView"]]
     mode_advice: NotRequired[Optional["ModeAdvice"]]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     continued: NotRequired[bool]
 
 
@@ -22820,6 +22821,21 @@ class ModeMove(TypedDict, total=False):
     reasons: NotRequired[list[str]]
     signals: NotRequired[Optional[dict[str, float]]]
     applicable: NotRequired[bool]
+
+
+class KnowledgeSourceProgress(TypedDict, total=False):
+    "The source's current listing: a full one while it backfills. Its documents and"
+
+    engine: Required[str]
+    scope: NotRequired[Literal["all", "admitted"]]
+    pages_listed: NotRequired[Optional[int]]
+    documents_done: NotRequired[Optional[int]]
+    documents_total_estimate: NotRequired[Optional[int]]
+    rate_per_hour: NotRequired[Optional[int]]
+    items_done: NotRequired[Optional[int]]
+    items_total: NotRequired[Optional[int]]
+    listing_started_at: NotRequired[str]
+    listing_ended_at: NotRequired[str]
 
 
 class PushedSet(TypedDict, total=False):
@@ -28525,6 +28541,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -28546,6 +28564,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
     last_full_at: NotRequired[str]
+    first_full_at: NotRequired[str]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
     silent: NotRequired[bool]
@@ -28985,6 +29004,23 @@ class KnowledgeSourceTableContract(TypedDict, total=False):
     kit_detail: NotRequired[str]
 
 
+class KnowledgeSourcePass(TypedDict, total=False):
+    "One pass of the source that ended ok: its counts are documents."
+
+    engine: Required[str]
+    pass_id: Required[str]
+    trigger: Required[str]
+    full: Required[bool]
+    started_at: Required[str]
+    ended_at: Required[str]
+    listed: NotRequired[int]
+    written: NotRequired[int]
+    unchanged: NotRequired[int]
+    retired: NotRequired[int]
+    failed: NotRequired[int]
+    withheld: NotRequired[int]
+
+
 class KnowledgeSourceDerivation(TypedDict, total=False):
     "The source's re-derivation of its stored items: current, a backfill after a"
 
@@ -29109,6 +29145,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
@@ -30162,6 +30200,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
+    total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30201,6 +30240,8 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     links_refused: NotRequired[dict[str, int]]
     links_capped: NotRequired[int]
     facets_dropped: NotRequired[int]
+    pages: NotRequired[Optional[int]]
+    passed: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -30338,6 +30379,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
+    total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 

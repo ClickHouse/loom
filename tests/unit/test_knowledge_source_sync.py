@@ -170,6 +170,8 @@ class _World:
         # Whether every replica keeps a rolling window, and each read of it.
         self.rolling_fleet = True
         self.fleet_reads: list[int] = []
+        # The pass records the turns left (`source_passes.record`).
+        self.passes: list[Any] = []
         # The `limit` of each read of a tracker source's addresses by container.
         self.address_reads: list[int] = []
 
@@ -427,6 +429,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.rolling_fleet
 
     monkeypatch.setattr(source_sync.machines, "fleet_at_cached", _fleet_at_cached)
+
+    async def _record_passes(records: Any) -> None:
+        w.passes.extend(records or ())  # its fleet gate and insert: `test_source_passes`
+
+    monkeypatch.setattr(source_sync.source_passes, "record", _record_passes)
 
     async def _no_heads(org: str, ns: str, keys: Any) -> dict[str, Any]:
         return {}  # a rolling write leaves nothing to purge below it (`_Rolling` reads heads)
@@ -2838,13 +2845,13 @@ def test_a_document_written_by_a_turn_that_did_not_finish_is_mined_next_pass(
     write_state = source_sync._write_state
     calls: list[int] = []
 
-    async def _first_fails(*a: Any, **kw: Any) -> None:
+    async def _first_fails(*a: Any, **kw: Any) -> Any:
         calls.append(1)
         if len(calls) == 1:
             raise (
                 RuntimeError("state store down") if stop == "raises" else pass_context.PassStopped()
             )
-        await write_state(*a, **kw)
+        return await write_state(*a, **kw)
 
     # The turn writes the file, then fails or is stopped before its state is written:
     # nothing records the write but the document itself.
@@ -3440,10 +3447,11 @@ def test_a_failed_read_of_a_source_s_documents_is_that_source_s_error(
 
     write_state = source_sync._write_state
 
-    async def _then(*a: Any, **kw: Any) -> None:
-        await write_state(*a, **kw)
+    async def _then(*a: Any, **kw: Any) -> Any:
+        written = await write_state(*a, **kw)
         if a[0].name == "notes":
             noted.append("sync-done")  # both turns done: the leg's read of decks fails
+        return written
 
     monkeypatch.setattr(source_sync.store, "source_revisions", _decks_down)
     monkeypatch.setattr(source_sync, "_write_state", _then)
@@ -4003,6 +4011,68 @@ def test_a_requested_source_out_of_time_leaves_the_rest_their_place(
     assert cursor["at"] == f"{ORG}/{NS}/ccc"
 
 
+def test_a_turn_advances_its_listing_and_records_its_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn leaves the source's listing as it was, or its pass leaves no record
+    once its leases are released."""
+    src = _source()
+    world.sources = [src]
+    asked = {"requested_at": "2026-01-01T00:00:00Z"}
+    world.states[src.name] = {"state_value": "", "detail": json.dumps(asked)}
+
+    async def _turn(source: Any, state: Any, run: Any) -> source_sync.TurnResult:
+        return source_sync.TurnResult(documents_seen=7, changed=2, removed=1, full=True)
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda source: _turn)
+    run = source_sync.Pass(source_sync._budget(), left=5)
+    turn = asyncio.run(source_sync._sync_turn(src, run, source_sync.PassResult()))
+    assert turn is not None
+    detail = _detail(world, src.name)
+    listing = detail["listing"]
+    assert (listing["base_done"], listing["ended_at"]) == (7, detail["last_synced_at"])
+    assert listing["started_at"] <= listing["ended_at"]
+    [one] = world.passes
+    assert (one.engine, one.trigger, one.status, one.full, one.pass_id) == (
+        "native",
+        "request",
+        "ok",
+        True,
+        turn.pass_id,
+    )
+    assert (one.listed, one.written, one.unchanged, one.retired) == (7, 2, 5, 1)
+    # The full listing's end is shown as `last_full_at`.
+    shown = sync_of(world.states[src.name]["detail"])
+    assert shown["last_full_at"] == detail["last_full_at"] == detail["full_listed_at"]
+
+
+def test_a_turn_that_fails_past_its_state_write_records_its_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a step after the turn's state write raises, as its ledger row's, and the
+    pass whose progress the state shows leaves no record."""
+    from server.workers import cost_event
+
+    src = _source()
+    world.sources = [src]
+
+    async def _turn(source: Any, state: Any, run: Any) -> source_sync.TurnResult:
+        # A source's first turn lists it from its start, which begins its listing.
+        return source_sync.TurnResult(documents_seen=3, changed=3, full=True)
+
+    def _ledger_down(**_: Any) -> None:
+        raise RuntimeError("ledger down")
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda source: _turn)
+    monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", _ledger_down)
+    result = source_sync.PassResult()
+    run = source_sync.Pass(source_sync._budget(), left=5)
+    assert asyncio.run(source_sync._sync_turn(src, run, result)) is None
+    assert result.failed == 1 and _detail(world, src.name)["listing"]["base_done"] == 3
+    [one] = world.passes
+    assert (one.listed, one.written, one.status) == (3, 3, "ok")
+
+
 @pytest.mark.parametrize(
     ("kind", "provider", "status", "expected_failures"),
     [
@@ -4253,7 +4323,7 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
     ]
     # Read off the wall clock, so two turns a second apart differ in them; a prompt turn
     # alone writes `prompt_synced_at` (checked below).
-    times = {"last_synced_at", "full_listed_at", "cut_at", "prompt_synced_at"}
+    times = {"last_synced_at", "full_listed_at", "last_full_at", "cut_at", "prompt_synced_at"}
 
     def _written() -> tuple[Any, ...]:
         docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]
