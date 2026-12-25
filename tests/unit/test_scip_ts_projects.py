@@ -7920,7 +7920,8 @@ def test_a_member_s_import_moves_by_the_version_of_a_package_a_workspace_link_le
     `thirdparty`, which re-exports `g` from its own tracked copy of `@x/lib`. Both are
     `1.0.0`, so the compiler merges them, and the window bumps `packages/lib` to `1.0.1`
     alone: the copy's `other.d.ts` then enters the program (tsc 5.9.3 `--listFiles`), so
-    the bump moves the import, and the filter selects `web`, under Node10."""
+    the bump moves the import, and the filter selects `web`, under Node10. Under the
+    workspace rewrite, whose alias every importer takes, the bump moves nothing."""
     _copies_of_lib(tmp_path)
     lib = {"name": "@x/lib", "types": "./index.d.ts", "version": "1.0.0"}
     _write(
@@ -7952,6 +7953,11 @@ def test_a_member_s_import_moves_by_the_version_of_a_package_a_workspace_link_le
     out = _run("filter", tmp_path, manifest, "--base", base, "--", "apps/web")
     assert out.returncode == 0, out.stderr
     assert [p for p in out.stdout.decode().split("\0") if p] == ["apps/web"]
+    # under the rewrite, `web`'s alias names `packages/lib`'s file, which `thirdparty`'s
+    # import takes too, so no copy of `@x/lib` is read and the bump moves nothing
+    for paths, moved in ((False, True), (True, False)):
+        found = _MOD.sources_moved_for(tmp_path, base, [manifest], [], ["apps/web"], paths=paths)
+        assert found == (moved, frozenset())
 
 
 def test_a_climbing_target_holding_a_lone_surrogate_names_the_path_node_writes(

@@ -2095,7 +2095,7 @@ _ALIAS_FIELDS = ("name", "exports", "types", "typings", "typesVersions", "module
 _SCOPE_FIELDS = ("imports", "type")
 
 # The fields the compiler tells two copies of one package apart by (its package id): a
-# window that changes one of a plain directory's manifest, which a link in a
+# window that changes one of them in a plain directory's manifest, which a link in a
 # `node_modules` leads to, moves a member that reaches that copy and another one, which
 # the compiler merged with it or now does (`sources_moved_for`)
 _IDENTITY_FIELDS = ("name", "version", "peerDependencies")
@@ -2293,8 +2293,9 @@ def sources_moved_for(
     to (`_Links.copied`); `changed` holds a manifest a link names where the window changes
     its file (`manifest_links`). So does one whose `imports` or `type` it changes, or its
     `name`, `version` or `peerDependencies`, which the compiler merges two copies of a
-    package by, where a link a config reads leads to its package (`_SCOPE_FIELDS`,
-    `_IDENTITY_FIELDS`). Any other edit adds or
+    package by, where a link a config reads leads to its package (`_SCOPE_FIELDS`), and
+    for those, where a config resolves the package through the link rather than by an
+    alias the rewrite writes (`_IDENTITY_FIELDS`). Any other edit adds or
     deletes nothing, and a file no resolution reaches, or under the rewrite one it reaches
     after the file it takes, moves no alias. The files of a package also import it by its
     own name, by its `exports`, and a `#` import by its `imports`, with no link and no
@@ -2483,9 +2484,13 @@ def sources_moved_for(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
+    # a package id counts where a config resolves the package through a link: an alias the
+    # rewrite writes names a file, which every importer, a copy's own files among them,
+    # resolves the name to, so no copy is merged or split by it (tsc 5.9.3)
+    ids = {path for path in identity_moved if (root / path).parent in linked}
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        links.leads_into(leading)
+        links.leads_into(scope_moved | ids | manifests)
         or (bool(relinked) and links.passed(relinked))
         or links.copied(touched | manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
@@ -3660,11 +3665,12 @@ class _Links:
 
     def leads_into(self, paths: Iterable[str]) -> bool:
         """Whether one of `paths`, the `package.json` files a window changes in a
-        `node_modules` or a dot-directory, lies at or below what an entry the check reads
-        leads to (`real`), the package of its name or not: the compiler reads the package,
-        or the copy, there by that manifest, as by a plain directory's (`exports_moved`),
-        which reads none in a dot-directory, as `.github/actions/x/package.json`, which no
-        entry leads to, moves no import."""
+        `node_modules` or a dot-directory, or in a plain directory where it moves a field
+        a link's reader takes (`_SCOPE_FIELDS`, `_IDENTITY_FIELDS`), lies at or below what
+        an entry the check reads leads to (`real`), the package of its name or not: the
+        compiler reads the package, or the copy, there by that manifest, as by a plain
+        directory's (`exports_moved`), which reads none in a dot-directory, as
+        `.github/actions/x/package.json`, which no entry leads to, moves no import."""
         ends = set(self.real.values()) if paths else set()
         for path in paths:
             at = os.path.join(self.root, path)
