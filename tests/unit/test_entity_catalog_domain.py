@@ -86,6 +86,7 @@ def _decl(**changes: Any) -> CatalogueDeclaration:
 
 def test_a_declaration_a_catalogue_can_run_has_no_problem() -> None:
     assert _codes() == []
+    assert _codes(state=CatalogState(state="fresh", entity_kind="service")) == []
     # A parameter with a default is no obstacle: the run sends none.
     assert _codes(op=_op(Param(name="limit", type="int", required=False))) == []
 
@@ -104,6 +105,8 @@ def test_a_declaration_a_catalogue_can_run_has_no_problem() -> None:
         ({"credential_mode": "connected"}, "catalogue_needs_service_identity"),
         ({"credential_mode": "obo"}, "catalogue_needs_service_identity"),
         ({"kind": None}, "catalogue_kind_unknown"),
+        # Its records are of another kind, which nothing would retire.
+        ({"state": CatalogState(entity_kind="host")}, "catalogue_kind_changed"),
         ({"op": _op(columns=("id", "title"))}, "catalogue_column_unknown"),
     ],
 )
@@ -323,6 +326,7 @@ def test_every_failure_code_has_a_sentence() -> None:
     codes = {"row_cap", "operation_cap", "too_large", "too_many_partitions", "timeout"}
     codes |= {"rate_limited", "unavailable", "refused", "not_found", "busy", "limit"}
     codes |= {"kind_removed", "failed"}
+    codes.add("kind_changed")
     assert set(ec.ERROR_TEXT) == codes
     assert all(text.endswith(".") for text in ec.ERROR_TEXT.values())
 
@@ -374,11 +378,11 @@ def _accepted() -> CatalogState:
 
 def test_a_failed_run_waits_for_the_next_refresh_and_two_make_it_stale() -> None:
     """Fails when a failing catalogue is run again every pass, or a failure moves a count."""
-    first = ec.after_failure(_accepted(), "timeout", NOW, "d1")
+    first = ec.after_failure(_accepted(), "timeout", NOW, "d1", "service")
     assert (first.state, first.failures, first.last_error) == ("fresh", 1, "timeout")
     assert first.last_attempt_at == iso_utc_ms(NOW)
     assert not ec.is_due(first, "d1", NOW + timedelta(seconds=60), 3600)
-    second = ec.after_failure(first, "row_cap", NOW + timedelta(hours=1), "d1")
+    second = ec.after_failure(first, "row_cap", NOW + timedelta(hours=1), "d1", "service")
     assert (second.state, second.failures, second.last_error) == ("stale", 2, "row_cap")
     assert second.partitions == _accepted().partitions
     assert second.rows == 2
@@ -389,7 +393,9 @@ def test_a_failure_under_a_newly_approved_spec_waits_for_the_next_refresh() -> N
     its runs under the new spec fail."""
     accepted = _accepted()
     assert ec.is_due(accepted, "d2", NOW + timedelta(seconds=60), 3600)
-    failed = ec.after_failure(accepted, "rate_limited", NOW + timedelta(seconds=60), "d2")
+    failed = ec.after_failure(
+        accepted, "rate_limited", NOW + timedelta(seconds=60), "d2", "service"
+    )
     assert failed.spec_digest == "d2"
     assert not ec.is_due(failed, "d2", NOW + timedelta(seconds=120), 3600)
     assert ec.is_due(failed, "d2", NOW + timedelta(seconds=3660), 3600)
@@ -407,7 +413,10 @@ def test_a_run_holds_the_partitions_it_shrank_and_keeps_their_counts() -> None:
     later = NOW + timedelta(hours=1)
     smaller = _project([_row("api", region="south")])
     after = _applied(
-        ec.after_failure(state, "timeout", NOW, "d1"), smaller, later, {"foreign_origin": 2}
+        ec.after_failure(state, "timeout", NOW, "d1", "service"),
+        smaller,
+        later,
+        {"foreign_origin": 2},
     )
     assert after.partitions["north"] == state.partitions["north"]
     assert after.held == {"north": ec.HeldPartition(proposed=0, first_held_at=iso_utc_ms(later))}
@@ -477,13 +486,26 @@ def test_a_removed_catalogue_declared_again_waits_for_its_first_run() -> None:
     again = ec.after_found(missed)
     assert again is not None and (again.state, again.missing_since) == ("fresh", "")
     assert ec.after_found(_accepted()) is None
-    failed = ec.after_failure(removed, "rate_limited", NOW, "d2")
+    failed = ec.after_failure(removed, "rate_limited", NOW, "d2", "service")
     assert (failed.state, failed.failures) == ("first_run", 1)
+
+
+def test_a_removed_catalogue_declared_again_keeps_the_kind_of_records_it_holds() -> None:
+    """Fails when a catalogue found again keeps its removal, or the kind of records that
+    are all gone: its operation could then never carry another kind."""
+    at = iso_utc_ms(NOW)
+    removed = _accepted().model_copy(update={"state": "removed", "removed_at": at})
+    found = ec.after_found(removed)
+    assert found is not None
+    assert (found.entity_kind, found.removed_at, found.purged) == ("service", "", False)
+    purged = ec.after_found(removed.model_copy(update={"purged": True}))
+    assert purged is not None and (purged.entity_kind, purged.purged) == ("", False)
+    assert not ec.kind_changed(purged, "host")
 
 
 def test_a_key_a_later_build_adds_to_the_state_survives_a_rewrite() -> None:
     stored = CatalogState.model_validate_json('{"state": "fresh", "held_until": "x"}')
-    again = ec.after_failure(stored, "timeout", NOW, "d1")
+    again = ec.after_failure(stored, "timeout", NOW, "d1", "service")
     assert '"held_until":"x"' in again.model_dump_json()
 
 

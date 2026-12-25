@@ -4,8 +4,8 @@ and the catalogue worker's pass in this process, with `live_catalogue_stub`'s op
 answering fewer instances than before.
 
 A partition that lost more rows than the keep ratio allows is held with its records live,
-named to an org admin by `ops.incidents` and counted by the held partitions gauge, while a
-partition within it applies and retires the record its snapshot no longer holds; a
+listed to an org admin by `ops.incidents`, which names no partition, and counted by the
+held partitions gauge, while a partition within it applies and retires the record its snapshot no longer holds; a
 namespace admin's dry run changes nothing, and the confirmation it previews is audited and
 lets the next run retire the held partition's records, which still describe and resolve
 inside the history window. A record retired before the window is deleted with every
@@ -113,7 +113,7 @@ async def test_a_partition_that_lost_its_rows_is_held_until_an_admin_confirms_it
     live_catalogue_stub: CatalogueStub, monkeypatch: pytest.MonkeyPatch, mint_test_token: Any
 ) -> None:
     """Fails when a held partition's records retire before a confirmation, the hold is not
-    named to an org admin or counted by the gauge, an accepted partition keeps a record its
+    listed to an org admin or counted by the gauge, an accepted partition keeps a record its
     snapshot no longer holds, the dry run changes anything, a confirmation lands without
     its audit row or leaves the partition's records live, or a retired record stops
     describing or resolving inside the history window."""
@@ -151,8 +151,9 @@ async def test_a_partition_that_lost_its_rows_is_held_until_an_admin_confirms_it
     sources = answered.json()["sources"]
     assert sources["catalogues_held"] == 1
     [incident] = sources["catalogues_held_sample"]
-    named = ("namespace", "source_name", "operation", "partition", "accepted_rows", "status")
-    assert [incident[k] for k in named] == [NS, NAME, OPERATION, "west", 2, "catalogue_held"]
+    named = ("namespace", "source_name", "operation", "accepted_rows", "status")
+    assert [incident[k] for k in named] == [NS, NAME, OPERATION, 2, "catalogue_held"]
+    assert "partition" not in incident  # a value of the upstream's rows
     assert incident["proposed_rows"] == 0 and incident["held_since"]
     # The gauge sums the deployment's holds, other tests' among them.
     [(partitions_held, labels)] = otel_probes._probe_held_catalogues(stub.ch)

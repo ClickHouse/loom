@@ -296,23 +296,40 @@ async def test_a_declaration_missed_twice_a_refresh_apart_is_removed(
     gone = Declarations([], complete=True)
     assert (
         await app.mark_removed(
-            Declarations([], complete=False), dict(states.rows), [], now=NOW, refresh_s=3600
+            Declarations([], complete=False),
+            dict(states.rows),
+            [],
+            now=NOW,
+            refresh_s=3600,
+            stop_at=1e18,
         )
         == 0
     )
     assert states.rows[key].missing_since == ""
-    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 0
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
+        == 0
+    )
     assert states.rows[key].missing_since == iso_utc_ms(NOW)
     soon = NOW + timedelta(seconds=60)
-    assert await app.mark_removed(gone, dict(states.rows), [], now=soon, refresh_s=3600) == 0
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=soon, refresh_s=3600, stop_at=1e18)
+        == 0
+    )
     later = NOW + timedelta(seconds=3600)
-    assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 1
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600, stop_at=1e18)
+        == 1
+    )
     assert (states.rows[key].state, states.rows[key].rows) == ("removed", 0)
     # The records retire at the removal time, which the purge counts the window from.
     assert retired == [("acme", "eng", "service", "catalog:inventory/services", later)]
     assert states.rows[key].removed_at == iso_utc_ms(later)
     # Removed with its records retired: no later pass retires again.
-    assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 0
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600, stop_at=1e18)
+        == 0
+    )
     assert len(retired) == 1
 
 
@@ -329,7 +346,10 @@ async def test_a_catalogue_removed_without_retiring_its_records_retires_them(
         state="removed", entity_kind="service", rows=3, missing_since=missed
     )
     gone = Declarations([], complete=True)
-    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 1
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
+        == 1
+    )
     assert retired == [("acme", "eng", "service", "catalog:inventory/services", NOW)]
     assert (states.rows[key].removed_at, states.rows[key].rows) == (iso_utc_ms(NOW), 0)
 
@@ -357,10 +377,16 @@ async def test_a_removal_whose_records_could_not_retire_is_tried_again(
     missed = iso_utc_ms(NOW - timedelta(hours=2))
     states.rows[key] = CatalogState(state="fresh", entity_kind="service", missing_since=missed)
     gone = Declarations([], complete=True)
-    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 0
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
+        == 0
+    )
     assert states.rows[key].state == "fresh"
     retired = _retiring(monkeypatch)
-    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 1
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
+        == 1
+    )
     assert states.rows[key].state == "removed" and len(retired) == 1
 
 
@@ -371,10 +397,36 @@ async def test_a_declaration_found_again_clears_its_miss(monkeypatch: pytest.Mon
     states.rows[key] = CatalogState(state="fresh", missing_since=iso_utc_ms(NOW))
     states.rows[removed] = CatalogState(state="removed", missing_since=iso_utc_ms(NOW), rows=3)
     back = Declarations([_ref(), _ref(op="hosts")], complete=True)
-    await app.mark_removed(back, dict(states.rows), [], now=NOW, refresh_s=3600)
+    await app.mark_removed(
+        back, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18
+    )
     assert (states.rows[key].state, states.rows[key].missing_since) == ("fresh", "")
     # A catalogue declared again reads as waiting for its first run, not removed.
     assert (states.rows[removed].state, states.rows[removed].rows) == ("first_run", 3)
+
+
+async def test_no_miss_is_noted_past_the_removals_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the removals of a pass run past their bound: each retires every live
+    record of its catalogue, so many at once would starve the purge and the runs. A
+    declaration found again still has its miss cleared, so two misses stay consecutive."""
+    states = States(monkeypatch)
+    retired = _retiring(monkeypatch)
+    missed = iso_utc_ms(NOW - timedelta(hours=2))
+    gone, back = ("acme", "eng", "inventory:gone"), ("acme", "eng", "inventory:services")
+    states.rows[gone] = CatalogState(state="fresh", entity_kind="service", missing_since=missed)
+    states.rows[back] = CatalogState(state="fresh", entity_kind="service", missing_since=missed)
+    decls = Declarations([_ref()], complete=True)
+    assert (
+        await app.mark_removed(decls, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=0.0)
+        == 0
+    )
+    assert (retired, states.rows[gone].state) == ([], "fresh")
+    assert states.rows[back].missing_since == ""
+    assert (
+        await app.mark_removed(decls, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
+        == 1
+    )
+    assert states.rows[gone].state == "removed" and len(retired) == 1
 
 
 async def test_an_org_that_takes_no_work_keeps_its_catalogues(
@@ -386,7 +438,12 @@ async def test_an_org_that_takes_no_work_keeps_its_catalogues(
         state="fresh", missing_since=iso_utc_ms(NOW - timedelta(days=1))
     )
     gone = Declarations([], complete=True)
-    assert await app.mark_removed(gone, dict(states.rows), ["acme"], now=NOW, refresh_s=3600) == 0
+    assert (
+        await app.mark_removed(
+            gone, dict(states.rows), ["acme"], now=NOW, refresh_s=3600, stop_at=1e18
+        )
+        == 0
+    )
     assert states.rows[key].state == "fresh"
 
 
@@ -474,12 +531,13 @@ async def test_a_removed_catalogue_is_purged_only_once_no_retired_record_is_left
     assert states.rows[key].purged
 
 
+@pytest.mark.parametrize(("failures", "shown"), [(1, "first_run"), (2, "stale")])
 async def test_a_catalogue_removed_declared_again_and_failing_is_removed_and_purged_again(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, failures: int, shown: str
 ) -> None:
-    """Fails when a catalogue declared again after its removal, whose runs then failed
-    twice, is never removed again once undeclared, so the records retired by its first
-    removal are never deleted."""
+    """Fails when a catalogue declared again after its removal, whose runs then failed, is
+    never removed again once undeclared: a run that failed part way may have left records
+    live, which nothing would retire, and the purge would mark it done over them."""
     states = States(monkeypatch)
     retired = _retiring(monkeypatch)
     calls = _removals(monkeypatch)
@@ -487,16 +545,16 @@ async def test_a_catalogue_removed_declared_again_and_failing_is_removed_and_pur
     monkeypatch.setattr(settings, "knowledge_entity_catalog_history_days", 180)
     key = ("acme", "eng", "inventory:services")
     states.rows[key] = _removed(30)
-    for _ in range(2):
+    for _ in range(failures):
         await app.record_failure(_ref(), "failed")
-    assert (states.rows[key].state, states.rows[key].removed_at) == (
-        "stale",
-        _removed(30).removed_at,
-    )
+    assert (states.rows[key].state, states.rows[key].removed_at) == (shown, "")
     gone = Declarations([], complete=True)
     later = NOW + timedelta(hours=1)
-    await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600)
-    assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 1
+    await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600, stop_at=1e18)
+    assert (
+        await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600, stop_at=1e18)
+        == 1
+    )
     assert len(retired) == 1
     assert (states.rows[key].state, states.rows[key].removed_at) == ("removed", iso_utc_ms(later))
     due = later + timedelta(days=180)
@@ -553,6 +611,7 @@ class Pass:
         self.ran: list[str] = []
         self.declarations_read = 0
         self.refused: list[str] = []
+        self.removals: list[float] = []
         self.purges: list[float] = []
 
         async def fleet_at(_ch: Any, _migration: int) -> bool:
@@ -568,7 +627,8 @@ class Pass:
         async def read_all() -> tuple[dict[tuple[str, str, str], CatalogState], bool]:
             return dict(self.states), True
 
-        async def mark_removed(*_: Any, **__: Any) -> int:
+        async def mark_removed(*_: Any, **kw: Any) -> int:
+            self.removals.append(kw["stop_at"])
             return 0
 
         async def purge_removed(*_: Any, **kw: Any) -> int:
@@ -641,14 +701,15 @@ async def test_a_pass_runs_the_due_catalogues_never_run_first_then_the_oldest(
     ]
 
 
-async def test_a_pass_purges_removed_catalogues_within_its_bound(
+async def test_a_pass_removes_and_purges_catalogues_each_within_its_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     world = Pass(monkeypatch, [])
     before = worker.time.monotonic()
     await worker.run_pass()
-    (stop,) = world.purges
-    assert before + worker.REMOVE_S <= stop <= worker.time.monotonic() + worker.REMOVE_S
+    (removals,), (purges,) = world.removals, world.purges
+    assert before + worker.REMOVE_S <= removals <= purges
+    assert purges <= worker.time.monotonic() + worker.REMOVE_S
 
 
 async def test_a_catalogue_held_back_waits_for_its_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -981,6 +1042,62 @@ async def test_a_spec_approved_since_the_declarations_read_is_not_run(
     approved[0] = "d2"
     await worker._refresh_one(_ref())
     assert ran == [_ref()]
+
+
+async def test_a_state_row_this_build_cannot_read_holds_the_catalogue_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a catalogue whose state row a later build wrote is tried at every check:
+    the pass reads that row as a first run's, always due, and neither a run nor its
+    failure can be recorded on it."""
+    states = States(monkeypatch)
+    ran: list[CatalogueRef] = []
+
+    async def run(ref: CatalogueRef) -> None:
+        ran.append(ref)
+
+    monkeypatch.setattr(worker, "_run", run)
+    key = ("acme", "eng", "inventory:services")
+    states.unreadable.add(key)
+    await worker._refresh_one(_ref())
+    assert ran == [] and worker._BACKOFF[key] > worker.time.monotonic()
+    # Any other refusal is the pass's to log, and holds nothing back.
+    worker._BACKOFF.clear()
+
+    async def busy(ref: CatalogueRef) -> CatalogState | None:
+        raise OverloadedError("busy", retry_after_s=5)
+
+    monkeypatch.setattr(worker.entity_catalog, "current_state", busy)
+    with pytest.raises(OverloadedError):
+        await worker._refresh_one(_ref())
+    assert worker._BACKOFF == {}
+
+
+async def test_a_catalogue_declared_with_another_kind_than_its_records_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a catalogue whose spec changed its kind runs: a run, a retirement and a
+    removal each read one kind, so its records of the old kind would stay live."""
+    states = States(monkeypatch)
+    ran: list[CatalogueRef] = []
+
+    async def run(ref: CatalogueRef) -> None:
+        ran.append(ref)
+
+    async def still_approved(ref: CatalogueRef) -> bool:
+        return True
+
+    monkeypatch.setattr(worker, "_run", run)
+    monkeypatch.setattr(worker.catalogues, "still_approved", still_approved)
+    key = ("acme", "eng", "inventory:services")
+    states.rows[key] = CatalogState(spec_digest="d0", state="fresh", entity_kind="host", rows=2)
+    await worker._refresh_one(_ref())
+    assert ran == []
+    refused = states.rows[key]
+    assert (refused.last_error, refused.entity_kind, refused.rows) == ("kind_changed", "host", 2)
+    # Recorded as a failure, it waits for the next refresh.
+    await worker._refresh_one(_ref())
+    assert (ran, states.rows[key].failures) == ([], 1)
 
 
 async def test_a_run_its_lease_cut_is_recorded_as_a_timeout(

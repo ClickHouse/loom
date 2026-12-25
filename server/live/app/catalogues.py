@@ -27,6 +27,8 @@ from server.knowledge.domain.entity_catalog import (
     Declarations,
     HeldPartition,
     Problem,
+    catalogue_key,
+    split_key,
     validate_declaration,
 )
 from server.live.api.models_catalogues import (
@@ -76,16 +78,27 @@ async def entity_kinds(org: str, namespace: str) -> Mapping[str, EntitySpec]:
 
 
 def problems(
-    kinds: Mapping[str, EntitySpec], namespace: str, head: SourceRow, parsed: Spec
+    kinds: Mapping[str, EntitySpec],
+    states: Mapping[str, CatalogState],
+    namespace: str,
+    head: SourceRow,
+    parsed: Spec,
 ) -> list[Problem]:
     """Every problem of the catalogues `parsed` declares, for the live source `head` in
     `namespace`: checked against the spec's own operations, each with the credential mode
-    it runs under (`op_mode`), and the namespace's entity kinds (`entity_kinds`)."""
+    it runs under (`op_mode`), the namespace's entity kinds (`entity_kinds`) and the kind
+    each catalogue's records are of, from the namespace's catalogue states `states`
+    (`namespace_states`)."""
     found: list[Problem] = []
     for decl in spec.declarations(parsed):
         op = parsed.operations.get(decl.operation)
         found += validate_declaration(
-            decl, kinds.get(decl.entity_kind), op, op_mode(op, head), namespace
+            decl,
+            kinds.get(decl.entity_kind),
+            op,
+            op_mode(op, head),
+            namespace,
+            states.get(catalogue_key(head.source_name, decl.operation)),
         )
     return found
 
@@ -223,10 +236,10 @@ def card_states(
     (`declared`: the declarations and whether that spec is approved), then each one with
     a state row the spec no longer declares, from `states`, the namespace's state rows by
     `<source_name>:<operation>`."""
-    # source name -> operation -> state: a source name holds no ':'.
+    # source name -> operation -> state
     by_source: dict[str, dict[str, CatalogState]] = defaultdict(dict)
     for key, state in states.items():
-        source, _, operation = key.partition(":")
+        source, operation = split_key(key)
         by_source[source][operation] = state
     out: dict[str, list[LiveCatalogueState]] = {}
     for source, (decls, approved) in declared.items():

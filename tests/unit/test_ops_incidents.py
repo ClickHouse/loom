@@ -782,12 +782,14 @@ async def test_held_catalogue_partitions_are_counted_the_longest_held_first(monk
     assert (out.status, out.incidents) == ("ok", [])
     assert (out.sources.read, out.sources.catalogues_held) == ("read", 6)
     assert [
-        (h.namespace, h.source_name, h.operation, h.partition, h.accepted_rows, h.proposed_rows)
+        (h.namespace, h.source_name, h.operation, h.held_since, h.accepted_rows, h.proposed_rows)
         for h in out.sources.catalogues_held_sample
     ] == [
-        ("ops", "directory", "accounts", "", 10, 3),
-        *(("team", "inventory", "services", f"p{h}", 10, 3) for h in range(10, 14)),
+        ("ops", "directory", "accounts", "2026-12-16T08:00:00.000Z", 10, 3),
+        *(("team", "inventory", "services", hours[f"p{h}"], 10, 3) for h in range(10, 14)),
     ]
+    # A partition is a value of the upstream's rows: only the live source's page names it.
+    assert all("p1" not in h.model_dump_json() for h in out.sources.catalogues_held_sample)
     assert len(out.sources.catalogues_held_sample) == incidents.MAX_SOURCE_SAMPLE
     (read,) = ch.statements(HELD_READ)
     assert read.params["org"] == "acme"  # the caller's org, never another

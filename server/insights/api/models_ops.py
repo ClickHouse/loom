@@ -339,15 +339,14 @@ class OpsNoticeWaiting(BaseModel):
 class OpsHeldCatalogue(BaseModel):
     """An entity catalogue partition the removal guard holds: a refresh returned fewer of
     its rows than `knowledge_entity_catalog_partition_keep_ratio` of its last accepted
-    count, so its previous records stay current. A namespace admin confirms it
-    (`live.catalogue.confirm`)."""
+    count, so its previous records stay current. The partition is a value of the
+    upstream's rows, so it is named only on the live source's page, where a namespace
+    admin confirms it (`live.catalogue.confirm`)."""
 
     namespace: str
     # The live source whose spec declares the catalogue.
     source_name: str
     operation: str
-    # A value of the catalogue's partition column; '' for a catalogue of one partition.
-    partition: Annotated[str, CONTENT]
     # The partition's last accepted count.
     accepted_rows: int
     # The count the refresh that held it returned.

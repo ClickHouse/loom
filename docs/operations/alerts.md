@@ -582,9 +582,9 @@ upstream outage, a narrowed view, a lost grant) does not retire records that sti
 upstream. The other partitions of the catalogue apply as usual.
 
 First step: `ops.incidents` lists the held partitions in `sources.catalogues_held_sample`,
-each with its namespace, live source, operation, partition, last accepted count and
-proposed count. `loom live source list --namespace <namespace>` prints the same under the
-live source, with the dry-run command that reviews the confirmation.
+each with its namespace, live source, operation, last accepted count and proposed count.
+`loom live source list --namespace <namespace>` prints each held partition by name under
+its live source, with the dry-run command that reviews the confirmation.
 
 Causes and remedies:
 

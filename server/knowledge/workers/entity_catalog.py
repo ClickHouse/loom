@@ -6,23 +6,25 @@ run first, then the longest unattempted. A run holds the catalogue's run lease a
 live call (`broker.run_service`, under the registration's service identity and its
 budget, keeping only the declared columns) and its commit, which holds the state lease
 across the state read, the records write and the state write; under the run lease it
-reads the state and the registration again and runs only when the catalogue is still due
-and the spec that declares it is still the approved one. A run that did not read the whole
+reads the state and the registration again and runs only when the catalogue is still due,
+the spec that declares it is still the approved one, and it is declared with the kind its
+records are of (otherwise it fails as `kind_changed`). A run that did not read the whole
 catalogue, a live call or an apply that raised, and a run its lease's block cut are
 failures alike: each is recorded with a fixed code and its time, so the catalogue waits for
 its next refresh, and the second in a row makes it `stale`. A failed live call changes no
 record; a commit that failed part way may leave some of its records written, which the
 next accepted run completes. When the failure cannot be recorded because another holder
-keeps the state lease, this process holds the catalogue back for `refresh_s` instead.
+keeps the state lease, or the state row is one a later build wrote, this process holds the
+catalogue back for `refresh_s` instead.
 
 After a run applied, its records retired before the history window are removed
 (`entity_catalog.expire`), outside the state lease and bounded by `REMOVE_S`; a removal
 that fails or runs out of time is logged, and the run stays a success.
 
-Removals run first in a pass: a catalogue two complete reads of the declarations missed,
-`refresh_s` or more apart, is marked removed and its records retired
-(`entity_catalog.mark_removed`), then the records of removed catalogues past the history
-window are removed (`entity_catalog.purge_removed`), within their own `REMOVE_S` bound.
+Removals run first in a pass, each step within its own `REMOVE_S` bound: a catalogue two
+complete reads of the declarations missed, `refresh_s` or more apart, is marked removed
+and its records retired (`entity_catalog.mark_removed`), then the records of removed
+catalogues past the history window are removed (`entity_catalog.purge_removed`).
 The log names the namespace, the live source and the operation, the outcome and the
 counts, never a key, a name, an attribute value or a partition.
 """
@@ -40,6 +42,7 @@ from server.auth import machines
 from server.core import ch_errors, leases, org_registry
 from server.core.ch import get_client
 from server.core.datetimes import utc_now
+from server.core.errors import OverloadedError
 from server.identity.app.namespace_ontology import entity_kind
 from server.knowledge.app import entity_catalog
 from server.knowledge.domain import entity_catalog as domain
@@ -88,12 +91,17 @@ def _held_back(ref: CatalogueRef, clock: float) -> bool:
     return _BACKOFF.get((ref.org, ref.namespace, ref.key), 0.0) > clock
 
 
+def _hold_back(ref: CatalogueRef) -> None:
+    """Run the catalogue in this process no sooner than `refresh_s` from now."""
+    until = time.monotonic() + settings.knowledge_entity_catalog_refresh_s
+    _BACKOFF[(ref.org, ref.namespace, ref.key)] = until
+
+
 async def _record(ref: CatalogueRef, code: str) -> None:
     """Record a failed run; while the state lease stays busy, hold the catalogue back in
     this process for `refresh_s`, so no run repeats before then."""
     if await entity_catalog.record_failure(ref, code) is None:
-        until = time.monotonic() + settings.knowledge_entity_catalog_refresh_s
-        _BACKOFF[(ref.org, ref.namespace, ref.key)] = until
+        _hold_back(ref)
 
 
 async def _failed(ref: CatalogueRef, step: str, e: Exception) -> None:
@@ -138,8 +146,11 @@ async def run_pass() -> None:
         log.warning("entity catalogue state rows past %d: this pass read the newest", len(states))
     refresh_s = settings.knowledge_entity_catalog_refresh_s
     now = utc_now()
-    # Removals first: runs that fill the pass must not starve them.
-    await entity_catalog.mark_removed(decls, states, refused, now=now, refresh_s=refresh_s)
+    # Removals first, each within its own bound: runs that fill the pass must not starve
+    # them, nor they the runs.
+    await entity_catalog.mark_removed(
+        decls, states, refused, now=now, refresh_s=refresh_s, stop_at=time.monotonic() + REMOVE_S
+    )
     await entity_catalog.purge_removed(
         decls, states, refused, now=now, stop_at=time.monotonic() + REMOVE_S
     )
@@ -179,6 +190,9 @@ async def _refresh_one(ref: CatalogueRef) -> None:
             # reads the new declarations.
             if not await catalogues.still_approved(ref):
                 return
+            if domain.kind_changed(state, ref.decl.entity_kind):
+                await _record(ref, "kind_changed")
+                return
             await _run(ref)
     except leases.ClaimExpired:
         # The block ran out and cancelled the run, past every handler inside it.
@@ -186,6 +200,13 @@ async def _refresh_one(ref: CatalogueRef) -> None:
             "entity catalogue %s/%s/%s: run outlasted its lease", ref.org, ref.namespace, ref.key
         )
         await _record(ref, "timeout")
+    except OverloadedError as e:
+        if e.extra.get("reason") != entity_catalog_state.STATE_UNREADABLE:
+            raise
+        # A later build wrote the state row: neither a run nor its failure can be recorded
+        # on it, and the pass reads it as a first run's, always due.
+        log.warning("entity catalogue %s/%s/%s: state unreadable", ref.org, ref.namespace, ref.key)
+        _hold_back(ref)
 
 
 async def _run(ref: CatalogueRef) -> None:

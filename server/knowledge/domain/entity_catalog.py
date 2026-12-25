@@ -79,12 +79,11 @@ class CatalogueRef:
 
     @property
     def key(self) -> str:
-        return f"{self.source_name}:{self.decl.operation}"
+        return catalogue_key(self.source_name, self.decl.operation)
 
     @property
     def origin(self) -> str:
-        """The origin its records are owned by (`entity_kinds.ORIGIN_RE`)."""
-        return f"catalog:{self.source_name}/{self.decl.operation}"
+        return origin_of(self.key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,10 +110,12 @@ def validate_declaration(
     op: Operation | None,
     credential_mode: str,
     namespace: str,
+    state: CatalogState | None = None,
 ) -> list[Problem]:
     """Every problem of `decl` in a spec whose operation of that name is `op`, which runs
     under `credential_mode` (its own, else its registration's), in `namespace` whose kind
-    of that name is `kind`; [] for a declaration a catalogue can run."""
+    of that name is `kind`, the catalogue's stored state being `state`; [] for a
+    declaration a catalogue can run."""
     name = decl.operation
     found: list[Problem] = []
 
@@ -140,6 +141,13 @@ def validate_declaration(
             "catalogue_needs_service_identity",
             "the operation reads with each caller's credential; a catalogue refreshes "
             "under the registration's service identity",
+        )
+    if kind_changed(state, decl.entity_kind):
+        problem(
+            "catalogue_kind_changed",
+            f"its records are of entity kind {records_kind(state)}, which a catalogue keeps; "
+            f"declare {decl.entity_kind} on another operation, and drop this catalogue so its "
+            "records retire",
         )
     if kind is None:
         problem(
@@ -373,6 +381,11 @@ ERROR_TEXT: Final[Mapping[str, str]] = {
     "limit": (
         "A row passed a record bound (key, value or alias count); fix the operation's columns."
     ),
+    "kind_changed": (
+        "The spec declares another entity kind than the one the catalogue's records are of; "
+        "declare the new kind on another operation, and remove this catalogue from the spec so "
+        "its records retire."
+    ),
     "kind_removed": (
         "The entity kind this catalogue writes is no longer registered; register it again, "
         "or remove the catalogue from the spec."
@@ -462,22 +475,45 @@ def is_due(state: CatalogState | None, spec_digest: str, now: datetime, refresh_
     return last is None or last + timedelta(seconds=refresh_s) <= now
 
 
-def after_failure(state: CatalogState, code: str, now: datetime, spec_digest: str) -> CatalogState:
-    """`state` after a failed run under the spec `spec_digest`: the failure counted, its
-    time and the spec kept, so the catalogue waits for its next refresh; stale from the
-    second failure in a row. No count or partition changes. A run is of a declared
-    catalogue, so one marked removed waits for its first run again."""
+def records_kind(state: CatalogState | None) -> str:
+    """The entity kind the catalogue's records are of; '' when it may hold none: no state,
+    or a removed catalogue whose records are all gone."""
+    if state is None or (state.state == "removed" and state.purged):
+        return ""
+    return state.entity_kind
+
+
+def kind_changed(state: CatalogState | None, entity_kind: str) -> bool:
+    """Whether a catalogue declared with `entity_kind` holds records of another kind. A
+    record's kind is part of its key, and a run, a retirement and a removal each read one
+    kind: a run of the new kind would leave the old records live with nothing to retire
+    them, so it does not run."""
+    return records_kind(state) not in ("", entity_kind)
+
+
+def after_failure(
+    state: CatalogState, code: str, now: datetime, spec_digest: str, entity_kind: str
+) -> CatalogState:
+    """`state` after a failed run under the spec `spec_digest` that declares the catalogue
+    with `entity_kind`: the failure counted, its time and the spec kept, so the catalogue
+    waits for its next refresh; stale from the second failure in a row. No count or
+    partition changes. A write that failed part way may have left records live, so a
+    removed catalogue, declared again since, is a first run that a later removal retires
+    again, and a catalogue without records takes the kind the run wrote."""
     failures = state.failures + 1
-    kept = "first_run" if state.state == "removed" else state.state
+    shown = "first_run" if state.state == "removed" else state.state
     return state.model_copy(
         update={
             "spec_digest": spec_digest,
+            "entity_kind": records_kind(state) or entity_kind,
             "failures": failures,
             "last_error": code,
             "last_attempt_at": iso_utc_ms(now),
             "requested": False,
             "missing_since": "",
-            "state": "stale" if failures >= STALE_AFTER else kept,
+            "state": "stale" if failures >= STALE_AFTER else shown,
+            "removed_at": "",
+            "purged": False,
         }
     )
 
@@ -606,11 +642,18 @@ def after_success(
 def after_found(state: CatalogState) -> CatalogState | None:
     """`state` of a catalogue an approved spec declares, after a pass that found it: a
     miss cleared, so two misses must be consecutive, and one marked removed waits for its
-    first run again, its removal cleared. None when nothing changes."""
+    first run again, its removal cleared and of no kind once its records are all gone
+    (`records_kind`). None when nothing changes."""
     if state.state != "removed":
         return state.model_copy(update={"missing_since": ""}) if state.missing_since else None
     return state.model_copy(
-        update={"missing_since": "", "state": "first_run", "removed_at": "", "purged": False}
+        update={
+            "missing_since": "",
+            "state": "first_run",
+            "entity_kind": records_kind(state),
+            "removed_at": "",
+            "purged": False,
+        }
     )
 
 
@@ -696,11 +739,12 @@ def after_miss(state: CatalogState, now: datetime, refresh_s: int) -> CatalogSta
     """`state` of a catalogue no approved spec declares, after one more pass that found
     it missing: the first miss is noted, and a miss `refresh_s` or more after it marks it
     removed, its records retired: no partition, count or hold is left, so a catalogue
-    declared again starts as a first run. A catalogue is removed while its state is
-    `removed` with `removed_at` set. One removed without it retired nothing, and one
-    declared again may carry `removed_at` into another state, through failed runs or a run
-    of a build that keeps the key: each is removed again. None when nothing changes."""
-    if state.state == "removed" and state.removed_at:
+    declared again starts as a first run. A catalogue stays removed while its state is
+    `removed` with `removed_at` set and no run was attempted since. One removed without
+    it retired nothing, and a run since, even one that failed part way, may have written
+    records: each is removed again. None when nothing changes."""
+    # Both times are iso_utc_ms text, which sorts as the times do.
+    if state.state == "removed" and state.removed_at and state.last_attempt_at <= state.removed_at:
         return None
     since = parse_iso_aware(state.missing_since)
     if since is None:
@@ -728,11 +772,22 @@ def purge_due(state: CatalogState, now: datetime, history_days: int) -> bool:
     )
 
 
-def origin_of(key: str) -> str:
-    """The origin of the records of the catalogue `key` (`<source_name>:<operation>`), as
-    `CatalogueRef.origin` gives it: a live source's and an operation's names hold no
-    `:`."""
+def catalogue_key(source_name: str, operation: str) -> str:
+    """The key of the catalogue of `operation` a live source declares, which names its
+    state row and its leases."""
+    return f"{source_name}:{operation}"
+
+
+def split_key(key: str) -> tuple[str, str]:
+    """The live source and the operation of the catalogue `key`: neither name holds `:`."""
     source_name, _, operation = key.partition(":")
+    return source_name, operation
+
+
+def origin_of(key: str) -> str:
+    """The origin the records of the catalogue `key` are owned by
+    (`entity_kinds.ORIGIN_RE`)."""
+    source_name, operation = split_key(key)
     return f"catalog:{source_name}/{operation}"
 
 

@@ -169,7 +169,9 @@ def test_a_confirmation_lowers_the_baseline_asks_for_a_refresh_and_keeps_the_row
 
 def test_a_stale_catalogue_stays_stale_after_a_confirmation() -> None:
     state = _applied(_state(a=100), ec.guard({"a": 30}, _state(a=100), 0.5, 0, NOW))
-    stale = ec.after_failure(ec.after_failure(state, "timeout", NOW, "d1"), "timeout", NOW, "d1")
+    stale = ec.after_failure(
+        ec.after_failure(state, "timeout", NOW, "d1", "service"), "timeout", NOW, "d1", "service"
+    )
     assert ec.confirmed(stale, "a", LATER, "").state == "stale"
 
 
@@ -242,11 +244,11 @@ def test_a_removal_that_retired_nothing_is_made_again() -> None:
     assert ec.after_miss(again, LATER + timedelta(days=1), 3600) is None
 
 
-@pytest.mark.parametrize("state", ["stale", "fresh"], ids=["failed-twice", "run-by-an-older-build"])
+@pytest.mark.parametrize("state", ["stale", "fresh"], ids=["failed", "applied"])
 def test_a_removal_time_kept_into_another_state_is_removed_again(state: str) -> None:
     """Fails when a catalogue declared again after its removal keeps its old `removed_at`
-    into another state, by two failed runs or a run of a build that keeps the key, and is
-    then never removed again once undeclared: its records stay live, or retired and never
+    into another state, as the runs of a build that keeps the key leave it, and is then
+    never removed again once undeclared: its records stay live, or retired and never
     deleted, since only a removed state is purged."""
     kept = CatalogState(state=state, entity_kind="service", removed_at=iso_utc_ms(NOW))
     first = ec.after_miss(kept, LATER, 3600)
@@ -258,6 +260,65 @@ def test_a_removal_time_kept_into_another_state_is_removed_again(state: str) -> 
         iso_utc_ms(LATER + timedelta(hours=1)),
     )
     assert ec.purge_due(removed, LATER + timedelta(days=181), 180)
+
+
+def _removed(**update: Any) -> CatalogState:
+    """A catalogue removed at NOW, its records retired, after a run before it."""
+    return CatalogState(
+        state="removed",
+        entity_kind="service",
+        last_attempt_at=iso_utc_ms(NOW - timedelta(hours=1)),
+        removed_at=iso_utc_ms(NOW),
+    ).model_copy(update=update)
+
+
+def test_a_removed_catalogue_that_fails_a_run_is_a_first_run_removed_again() -> None:
+    """Fails when a removed catalogue, declared again, keeps `removed` after one failed run:
+    the run may have written records part way, and once undeclared again the catalogue
+    would count as removed already, so they would stay live and its purge would mark it
+    done over them."""
+    failed = ec.after_failure(_removed(), "timeout", LATER, "d2", "service")
+    assert (failed.state, failed.removed_at, failed.purged) == ("first_run", "", False)
+    first = ec.after_miss(failed, LATER, 3600)
+    assert first is not None
+    removed = ec.after_miss(first, LATER + timedelta(hours=1), 3600)
+    assert removed is not None
+    assert (removed.state, removed.removed_at) == (
+        "removed",
+        iso_utc_ms(LATER + timedelta(hours=1)),
+    )
+
+
+def test_a_removed_catalogue_run_by_a_build_that_keeps_removed_is_removed_again() -> None:
+    """A rolling upgrade: a build whose failed run keeps the state `removed` still stamps
+    its attempt, which a removal reads as a run since."""
+    assert ec.after_miss(_removed(), LATER, 3600) is None
+    ran = _removed(last_attempt_at=iso_utc_ms(LATER), failures=1)
+    first = ec.after_miss(ran, LATER, 3600)
+    assert first is not None and first.missing_since == iso_utc_ms(LATER)
+    again = ec.after_miss(first, LATER + timedelta(hours=1), 3600)
+    assert again is not None and again.removed_at == iso_utc_ms(LATER + timedelta(hours=1))
+
+
+def test_a_catalogue_keeps_the_kind_its_records_are_of() -> None:
+    """Fails when a catalogue declared with another kind runs while records of its old
+    kind remain: a run, a retirement and a removal each read one kind, so nothing would
+    retire the old records."""
+    fresh = _state(a=10).model_copy(update={"entity_kind": "service"})
+    assert not ec.kind_changed(None, "host")
+    assert not ec.kind_changed(fresh, "service")
+    assert ec.kind_changed(fresh, "host")
+    # Removed, its records retired and waiting out the window: still of its kind.
+    assert ec.kind_changed(_removed(), "host")
+    purged = _removed(purged=True)
+    assert ec.records_kind(purged) == "" and not ec.kind_changed(purged, "host")
+    # A refused run keeps the kind its records are of; a run of a catalogue with none
+    # takes the declared kind, which a write cut part way may have stored.
+    refused = ec.after_failure(fresh, "kind_changed", LATER, "d2", "host")
+    assert refused.entity_kind == "service"
+    failed = ec.after_failure(purged, "timeout", LATER, "d2", "host")
+    assert failed.entity_kind == "host" and not ec.kind_changed(failed, "host")
+    assert ec.after_failure(CatalogState(), "timeout", LATER, "d1", "host").entity_kind == "host"
 
 
 def test_a_state_a_build_without_the_guard_rewrites_keeps_its_holds() -> None:
@@ -292,4 +353,7 @@ def test_a_state_a_build_without_the_guard_rewrites_keeps_its_holds() -> None:
 
 
 def test_the_origin_of_a_state_key_is_the_one_its_records_are_owned_by() -> None:
-    assert ec.origin_of("directory:accounts") == "catalog:directory/accounts"
+    key = ec.catalogue_key("directory", "accounts")
+    assert key == "directory:accounts"
+    assert ec.split_key(key) == ("directory", "accounts")
+    assert ec.origin_of(key) == "catalog:directory/accounts"

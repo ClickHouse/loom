@@ -22,12 +22,11 @@ the commit. This module reads no live plane: the worker hands it the rows.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import logging
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -278,8 +277,8 @@ async def record_failure(ref: CatalogueRef, code: str) -> CatalogState | None:
         ref.org,
         ref.namespace,
         ref.key,
-        lambda s: domain.after_failure(s, code, utc_now(), ref.spec_digest),
-        first=CatalogState(entity_kind=ref.decl.entity_kind),
+        lambda s: domain.after_failure(s, code, utc_now(), ref.spec_digest, ref.decl.entity_kind),
+        first=CatalogState(),
     )
 
 
@@ -309,13 +308,16 @@ async def mark_removed(
     *,
     now: datetime,
     refresh_s: int,
+    stop_at: float,
 ) -> int:
     """Mark removed each catalogue of an org that takes work that two complete reads of
     the declarations, `refresh_s` or more apart, both missed, retiring every live record
     of its origin first; a declared catalogue that carries a miss or is marked removed is
     found again (`after_found`), so the two misses are consecutive. Nothing when `decls`
-    is not complete. One catalogue's failure is logged and retried by the next pass.
-    Answers the catalogues marked removed."""
+    is not complete. No miss is noted after `stop_at` (time.monotonic()): a retirement
+    reads every record of its origin, so the rest wait for the next pass, which retires
+    only what is still live. One catalogue's failure is logged and retried by the next
+    pass. Answers the catalogues marked removed."""
     if not decls.complete:
         return 0
     declared = {(r.org, r.namespace, r.key) for r in decls.refs}
@@ -327,7 +329,7 @@ async def mark_removed(
             if domain.after_found(state) is not None:
                 await _rewrite(org, ns, key, domain.after_found)
             continue
-        if domain.after_miss(state, now, refresh_s) is None:
+        if domain.after_miss(state, now, refresh_s) is None or time.monotonic() > stop_at:
             continue
         try:
             removed += await _missed(org, ns, key, now, refresh_s)
@@ -395,7 +397,7 @@ async def confirm(
     baseline; OverloadedError while a refresh writes the state, or for a state row this
     build cannot read; BackendUnavailableError when the audit row is not written, nothing
     confirmed."""
-    key = f"{source_name}:{operation}"
+    key = domain.catalogue_key(source_name, operation)
     async with _state_lease(org, namespace, key) as held:
         if not held:
             raise OverloadedError(
@@ -417,7 +419,7 @@ async def confirm(
                 f"preview: it now proposes {plan.proposed_rows} of {plan.accepted_rows} rows; "
                 "review it and confirm again",
                 reason="preview_changed",
-                preview=dataclasses.asdict(plan),
+                preview=asdict(plan),
             )
         try:
             await audit.emit_strict(
@@ -450,12 +452,12 @@ async def held_catalogues(
     """How many catalogue partitions of the org the removal guard holds, in the
     namespaces `scope` admits (`failing_sources`' fragment and its parameters), and
     `sample` of them, the longest held first: {namespace, source_name, operation,
-    partition, accepted_rows, proposed_rows, held_since}. The caller decides who may read
-    them."""
+    accepted_rows, proposed_rows, held_since}, never the partition, a value of the
+    upstream's rows. The caller decides who may read them."""
     found: list[dict[str, Any]] = []
     rows = await store.held_catalogues(org, scope=scope, scope_params=scope_params)
     for (namespace, key), state in rows.items():
-        source_name, _, operation = key.partition(":")
+        source_name, operation = domain.split_key(key)
         for partition, h in state.held.items():
             base = state.partitions.get(partition)
             found.append(
@@ -463,7 +465,6 @@ async def held_catalogues(
                     "namespace": namespace,
                     "source_name": source_name,
                     "operation": operation,
-                    "partition": partition,
                     "accepted_rows": base.baseline if base is not None else 0,
                     "proposed_rows": h.proposed,
                     "held_since": h.first_held_at,

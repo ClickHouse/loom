@@ -22031,7 +22031,7 @@ def test_a_failing_source_s_unreadable_repositories_reach_only_a_reader_of_the_w
 def test_a_held_catalogue_partition_reaches_only_a_reader_of_the_whole_org(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
-    """`ops.incidents` names an entity catalogue partition the removal guard holds, with its
+    """`ops.incidents` lists an entity catalogue partition the removal guard holds, by its
     namespace, live source and operation, only to a caller that reads the whole org, and
     never one in a collection the caller holds no grant on: an org admin is shown the
     ordinary namespace's hold alone, and a token scoped to that namespace, whatever its
@@ -22063,9 +22063,8 @@ def test_a_held_catalogue_partition_reaches_only_a_reader_of_the_whole_org(
     shown = _post(control_plane_url, lead, "ops.incidents", {"org": org})
     assert shown.status_code == 200, shown.text[:300]
     sample = shown.json()["sources"]["catalogues_held_sample"]
-    assert [(s["namespace"], s["source_name"], s["partition"]) for s in sample] == [
-        (ns, sources[ns], "west")
-    ], sample
+    assert [(s["namespace"], s["source_name"]) for s in sample] == [(ns, sources[ns])], sample
+    assert all("partition" not in s for s in sample)
     assert shown.json()["sources"]["catalogues_held"] == 1
     assert collection not in shown.text and sources[collection] not in shown.text
 

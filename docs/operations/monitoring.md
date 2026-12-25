@@ -420,11 +420,11 @@ describes.
 `catalogues_held` counts the partitions of the org's
 [entity catalogues](../features/knowledge.md#a-held-partition) that the removal guard
 holds, in the namespaces and collections the caller reads, and `catalogues_held_sample`
-names at most 5 of them, the longest held first (`{namespace, source_name, operation,
-partition, accepted_rows, proposed_rows, held_since, status}`, `status`
-`catalogue_held`). Like a failing source, a held partition is never an incident: a
-namespace admin confirms it on the source's live page, and it leaves the count with the
-confirmation.
+lists at most 5 of them, the longest held first (`{namespace, source_name, operation,
+accepted_rows, proposed_rows, held_since, status}`, `status` `catalogue_held`). A
+partition is a value of the upstream's rows, so only the source's live page names it.
+Like a failing source, a held partition is never an incident: a namespace admin confirms
+it on that page, and it leaves the count with the confirmation.
 
 On a ClickHouse-only deployment, a server or Lite, the answer also carries `objectives` when
 `requests` is `read`, judged by the chart's burn-rate thresholds and windows for the org:

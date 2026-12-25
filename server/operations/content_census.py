@@ -1434,6 +1434,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.live.api.models_catalogues:LiveCatalogueChange.fields": "enum",
     "server.live.api.models_catalogues:LiveCatalogueChange.operation": "config",
     "server.live.api.models_catalogues:LiveCatalogueConfirmOutput.operation": "config",
+    "server.live.api.models_catalogues:LiveCatalogueConfirmOutput.partition": "not_content:the request's partition, echoed",
     "server.live.api.models_catalogues:LiveCatalogueState.dropped": "count",
     "server.live.api.models_catalogues:LiveCatalogueState.last_error": "enum",
     "server.live.api.models_catalogues:LiveCatalogueState.last_error_text": "server_text",

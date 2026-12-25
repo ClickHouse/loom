@@ -123,8 +123,8 @@ class LiveCatalogueConfirmOutput(BaseModel):
     source_name: str
     # The catalogue's operation in that spec.
     operation: str
-    # The confirmed partition, a value of the catalogue's partition column.
-    partition: Annotated[str, CONTENT]
+    # The request's partition, echoed.
+    partition: str
     # The partition's last accepted count, before the confirmation.
     accepted_rows: int
     # The held count the confirmation accepts.

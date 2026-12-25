@@ -27,7 +27,7 @@ Confirm a held partition of a live source's entity catalogue.
 | --- | --- | --- |
 | `source_name` | `str` | The live source whose spec declares the catalogue. |
 | `operation` | `str` | The catalogue's operation in that spec. |
-| `partition` | `str` | The confirmed partition, a value of the catalogue's partition column. |
+| `partition` | `str` | The request's partition, echoed. |
 | `accepted_rows` | `int` | The partition's last accepted count, before the confirmation. |
 | `proposed_rows` | `int` | The held count the confirmation accepts. |
 | `would_retire` | `int` | An estimate of the records the next refresh retires; that refresh decides. |

@@ -22938,7 +22938,6 @@ type OpsHeldCatalogue struct {
 	Namespace    string  `json:"namespace"`
 	SourceName   string  `json:"source_name"`
 	Operation    string  `json:"operation"`
-	Partition    string  `json:"partition"`
 	AcceptedRows int64   `json:"accepted_rows"`
 	ProposedRows int64   `json:"proposed_rows"`
 	HeldSince    string  `json:"held_since"`

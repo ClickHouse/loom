@@ -9347,7 +9347,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.suites.get": {"audience": "audience"},
     "learnings.list": {"reply_offset": "", "audience": "audience"},
     "learnings.quality": {"reply_offset": ""},
-    "live.catalogue.confirm": {"audience": "audience"},
     "live.query": {"audience": "audience"},
     "live.source.approve": {"audience": "audience"},
     "live.source.check": {"audience": "audience"},
@@ -9425,7 +9424,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.try_ontology": {"reply_offset": "", "audience": "audience"},
     "namespace.validate": {"reply_offset": "", "audience": "audience"},
     "observe.record": {"audience": "audience"},
-    "ops.incidents": {"reply_offset": "", "audience": "audience"},
+    "ops.incidents": {"reply_offset": ""},
     "ops.projection_failures.list": {"audience": "audience"},
     "org.model_calls": {"audience": "audience"},
     "org.set_model_calls": {"audience": "audience"},
@@ -43051,7 +43050,6 @@ class OpsHeldCatalogue(TypedDict, total=False):
     namespace: Required[str]
     source_name: Required[str]
     operation: Required[str]
-    partition: Required[str]
     accepted_rows: Required[int]
     proposed_rows: Required[int]
     held_since: Required[str]

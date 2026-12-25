@@ -6026,6 +6026,7 @@ namespace, answering 422 with the first problem's code as `reason`, every proble
 | `catalogue_operation_parameters`   | names an operation with a parameter that has no default.                                     |
 | `catalogue_operation_audience`     | names an operation with an `audience`; every reader of the namespace reads its records.      |
 | `catalogue_needs_service_identity` | names an operation that runs as `connected` or `obo`, by its own mode or its registration's. |
+| `catalogue_kind_changed`           | names a kind other than its records' kind; declare that kind on another operation.           |
 | `catalogue_kind_unknown`           | names a kind with no entity spec in the namespace.                                           |
 | `catalogue_attribute_not_identity` | stores an attribute that is not one of the kind's `identity_attributes` or `context`.        |
 | `catalogue_attribute_unmapped`     | lists different attributes in `identity_attributes` and `columns.attributes`.                |
@@ -6061,12 +6062,13 @@ of it by a bound of the operation's own, such as a mapped operation's `max_rows`
 [removal guard](#a-held-partition) holds (`too_many_partitions`), an upstream refusal or a row
 estimate past the operation's `estimate_max_rows` (`refused`), an operation the upstream no
 longer has (`not_found`), a budget refusal (`rate_limited`), no answer (`unavailable`,
-`timeout`), a kind no longer registered (`kind_removed`), a record past a bound (`limit`) or a
-write held back by another write, a person erasure in the namespace or the rollout (`busy`). A
-run whose live call failed, or did not read the whole catalogue, changes no record. The records
-are written in chunks, so a write that fails part way may leave some new or changed records
-written while the counts stay as they were; the next accepted run writes the rest. A failed run
-waits for the next refresh like a successful one, and the second failure in a row makes the
+`timeout`), a kind no longer registered (`kind_removed`), a kind other than the one its records
+are of (`kind_changed`, which makes no call), a record past a bound (`limit`) or a write held
+back by another write, a person erasure in the namespace or the rollout (`busy`). A run whose
+live call failed, or did not read the whole catalogue, changes no record. The records are
+written in chunks, so a write that fails part way may leave some new or changed records written
+while the counts stay as they were; the next accepted run writes the rest. A failed run waits
+for the next refresh like a successful one, and the second failure in a row makes the
 catalogue `stale`.
 
 A run that read the whole catalogue is a snapshot: each partition it applies is written in

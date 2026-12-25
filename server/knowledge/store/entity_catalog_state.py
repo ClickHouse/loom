@@ -26,6 +26,8 @@ from server.knowledge.store.source_governance import STATE_TABLE
 STATE_SCAN_MAX: Final = 100_000
 # not a setting: the catalogues with a held partition one org's incident read takes
 HELD_SCAN_MAX: Final = 1_000
+# The reason of the OverloadedError `read_state` raises for a row this build cannot read.
+STATE_UNREADABLE: Final = "state_unreadable"
 
 
 def state_key_of(key: str) -> str:
@@ -70,7 +72,7 @@ async def read_state(
         raise OverloadedError(
             "this catalogue's state was written in a form this server cannot read; retry shortly",
             retry_after_s=30,
-            reason="state_unreadable",
+            reason=STATE_UNREADABLE,
         )
     return state
 
