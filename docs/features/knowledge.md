@@ -7979,6 +7979,10 @@ false` and no retry hint; nothing is written. Until every replica screens, the o
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
 every replica runs the build whose purge of older versions keeps a decision: an older
 build's purge deletes it.
+Where a [field class](../architecture/sharing.md#field-classes) of the namespace is
+hidden from the request, the list and a release or a purge without its `confirm` are
+refused 403 `field_class_not_granted`, as they mask no title and no preview; one sent
+with its `confirm` is not refused this way.
 
 Each confirmed release and purge writes one `knowledge.source.held` audit row with the
 source, the action, the item id, the state and the revision once its decision is stored,
@@ -9309,6 +9313,8 @@ already lives under another URI. The caller decides whether to keep both.
 supersedes one side (`keep_canonical` supersedes the duplicate, `swap` the canonical);
 it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dropdown
 cannot supersede the wrong document.
+The list masks no title: it is refused 403 `field_class_not_granted` to a request a
+[field class](../architecture/sharing.md#field-classes) of the namespace is hidden from.
 
 Where a [required regression suite](regression-suites.md#a-document) covers a
 document's address, a write of a new title or text is held until the suite has passing
