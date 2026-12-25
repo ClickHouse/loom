@@ -4,7 +4,8 @@ The evaluator asks a coding agent to fix a public issue in its ordinary checkout
 Harbor runs its built-in Claude Code agent, collects its native trajectory and
 passes the resulting implementation to a separate hidden verifier. The evaluator
 provides no custom coding loop, source tools, hooks, forced retrieval or completion
-review. Claude chooses its reads, edits, commands, retrieval and stopping point.
+review. Claude chooses its reads, edits, commands, retrieval and stopping point, unless
+a per-attempt budget cap ends the session first.
 
 ## Shared execution and project profiles
 

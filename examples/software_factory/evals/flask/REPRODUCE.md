@@ -97,7 +97,7 @@ Harbor uses its built-in `claude-code` agent, pinned by
 issue and the same submission note in an ordinary shallow checkout at its buggy
 base. The note scopes changes to the implementation and its tests. Claude
 chooses its reads, edits, commands, retrieval, subagents and
-stopping point. There is no
+stopping point, unless a per-attempt budget cap ends the session first. There is no
 factory coding loop, injected source context, forced Loom call or final review turn.
 
 All four Loom arms receive the same [retrieval guidance](../../harbor/project-guidance.md)

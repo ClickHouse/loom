@@ -11,10 +11,12 @@ python3 -m examples.software_factory plan --pilot-task pallets__flask-4230
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --pilot-task pallets__flask-4230 --output ./factory-pilot
 ```
 
-Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows shared project instructions and chooses
-its tool calls, edits, test commands and stopping point. The evaluator supplies the
-original issue, a shared submission note, and the environment, then grades
-the submitted implementation in a separate container. It adds no coding loop, custom source tools, retrieval hooks or completion review.
+Harbor runs its built-in Claude Code agent in a normal checkout. Claude follows
+shared project instructions and chooses its tool calls, edits, test commands and
+stopping point, unless a per-attempt budget cap ends the session first. The
+evaluator supplies the original issue, a shared submission note, and the
+environment, then grades the submitted implementation in a separate container. It
+adds no coding loop, custom source tools, retrieval hooks or completion review.
 
 The comparison has five arms:
 
