@@ -43,9 +43,8 @@ log = logging.getLogger(__name__)
 RELATION_REGISTRY_MIGRATION: Final = 283
 
 # not a setting: the stored registry's bound, in characters, on a relation's name, inverse
-# or alias and an attribute's name
+# or alias and an attribute's name, each of which NAME_RE takes
 NAME_CHARS: Final = 64
-# A relation's name, inverse or alias, and an attribute's name.
 NAME_RE: Final = re.compile(rf"[a-z][a-z0-9_]{{0,{NAME_CHARS - 1}}}")
 # An endpoint type: item, item:<kind>, entity or entity:<kind>.
 ENDPOINT_RE: Final = re.compile(r"(item|entity)(:[a-z][a-z0-9_]{0,63})?")
@@ -55,7 +54,7 @@ TYPES_MAX: Final = 16
 ALIASES_MAX: Final = 16
 # not a setting: the wire contract of inverse, a relation name, and of direction, two
 # endpoint types joined by '->'
-INVERSE_CHARS: Final = 64
+INVERSE_CHARS: Final = NAME_CHARS
 DIRECTION_CHARS: Final = 150
 # not a setting: the wire contract of an enum attribute's values
 ENUM_VALUES_MAX: Final = 32

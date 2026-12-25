@@ -4894,6 +4894,7 @@ type CodeSymbolInput struct {
 	Name                *string            `json:"name,omitempty"`
 	SymbolID            *string            `json:"symbol_id,omitempty"`
 	IncludeBody         *bool              `json:"include_body,omitempty"`
+	SourceMode          *string            `json:"source_mode,omitempty"`
 	IncludeHistory      *bool              `json:"include_history,omitempty"`
 	IncludeExamples     *bool              `json:"include_examples,omitempty"`
 	TestExamplesOnly    *bool              `json:"test_examples_only,omitempty"`
