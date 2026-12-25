@@ -1911,9 +1911,7 @@ async def _mailboxes_reported(
     last commit reports (`mail_guard.reported`); {} for another commit or source. A card
     a later build wrote answers 503 `rollout_incomplete`, so `_commit` reads it before
     any write: the refused commit leaves the turn, its lease and its copies as they
-    were. `_commit` reads none for a last commit that reports revoked access, whose
-    copies go whatever its mailboxes: it lands, and the stored entries stay until a turn
-    after the source is written again reports evidence."""
+    were."""
     if not input.done or input.mailbox_evidence is None:
         return {}
     entries = await mail_guard.reported(src, detail, input.mailbox_evidence)

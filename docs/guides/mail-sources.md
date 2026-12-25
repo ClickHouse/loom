@@ -35,7 +35,7 @@ The preview, `knowledge.source.worker_assign_preview`, answers each mailbox's ve
 writes nothing. The assignment and the update answer `mailboxes` with each mailbox's
 verdict decided at the call; only a pass's last commit stores one. `knowledge.source.list`
 and `knowledge.source.inspect` show the mailboxes to a namespace admin, decided on the
-worker's last report.
+evidence the server holds.
 
 ## The rules
 
@@ -120,7 +120,8 @@ of them, so each is `mailbox_unmapped`; a reader that reads no mailbox evidence,
 table or push profile, sends none, and each mailbox stays `mailbox_pending`. An evidence
 read that fails for every mailbox at once (a timeout, a rate limit, a tool whose
 definition changed) ends the turn with its error before any document is read, and the
-server keeps the evidence it holds. A mailbox the report leaves out is
+server keeps the evidence it holds; so does a turn that ends `access_revoked`, whose
+evidence is not stored. A mailbox the report leaves out is
 `mailbox_unmapped`; one whose read failed (`failed`) keeps the evidence the server holds.
 A mailbox's evidence and verdict are kept in the source's sync state, never a person's
 address. When that commit could not read every person store, the state says so, and list
