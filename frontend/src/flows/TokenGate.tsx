@@ -216,9 +216,15 @@ function GateShell({ title, description, children }: { title: string; descriptio
   );
 }
 
-/** An invitation link whose sign-up the server refused: its maker adds no account to the org. */
-const NO_NEW_ACCOUNT =
-  "This invitation adds no new account. Sign in with an existing account to accept it, or ask an org admin to invite you.";
+/** An invitation link whose sign-up the server refused, and who can add the person: an org
+ *  admin where org admin rows are kept, else only self-signup's settings. */
+function noNewAccount(): string {
+  const ask =
+    window.__LOOM_ORG_ADMINS !== false
+      ? "ask an org admin to invite you"
+      : "ask the operator to open self-signup to this org";
+  return `This invitation adds no new account. Sign in with an existing account to accept it, or ${ask}.`;
+}
 
 function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
@@ -308,7 +314,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
       if (invite && e instanceof ApiError && e.code === "SELF_SIGNUP_DISABLED") {
         // The link is for an account that exists: it stays in the address to accept.
         setMode("signin");
-        setErr(NO_NEW_ACCOUNT);
+        setErr(noNewAccount());
         return;
       }
       setErr(humanizeError(e));

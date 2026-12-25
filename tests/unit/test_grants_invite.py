@@ -2384,6 +2384,24 @@ async def test_a_namespace_admins_link_admits_a_sign_up_only_where_self_signup_d
 
 
 @pytest.mark.asyncio
+async def test_where_no_org_admin_rows_are_kept_the_refusal_names_self_signup(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Postgres deployment with no router: self-signup's settings decide every link, so
+    the refusal sends nobody to an org admin."""
+    from server.core import org_admins
+
+    monkeypatch.setattr(org_admins, "kept", lambda: False)
+    world.org_admins.clear()
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
+    assert "self-signup makes no account in this org" in refused["message"]
+    assert "org admin" not in refused["message"]
+    assert world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
 async def test_on_an_org_host_a_link_signs_up_in_the_hosts_org_only(
     world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:

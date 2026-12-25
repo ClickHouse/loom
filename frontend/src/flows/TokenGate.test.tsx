@@ -108,7 +108,8 @@ describe("TokenGate", () => {
       await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
       await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
       expect(await screen.findByRole("alert")).toHaveTextContent(
-        "This invitation adds no new account. Sign in with an existing account to accept it",
+        "This invitation adds no new account. Sign in with an existing account to accept it, " +
+          "or ask an org admin to invite you.",
       );
       expect(screen.getByRole("alert")).not.toHaveTextContent("ask your operator");
       expect(screen.getByRole("tab", { name: "Sign in" })).toHaveAttribute("aria-selected", "true");
@@ -122,6 +123,28 @@ describe("TokenGate", () => {
       expect(loginWithPassword).toHaveBeenLastCalledWith("jo@example.com", "a-password", "acme");
     } finally {
       delete window.__LOOM_SELF_SIGNUP;
+      history.replaceState(null, "", "/");
+    }
+  });
+
+  it("sends nobody to an org admin where the deployment keeps no org admin rows", async () => {
+    window.__LOOM_ORG_ADMINS = false;
+    history.replaceState(null, "", "/spaces#invite=s3cret&org=acme&namespace=alerts");
+    vi.mocked(selfSignup).mockRejectedValueOnce(
+      new ApiError({ status: 404, code: "SELF_SIGNUP_DISABLED", message: "self-signup makes no account" }),
+    );
+    try {
+      render(<TokenGate onLogin={() => undefined} />);
+      await userEvent.click(screen.getByRole("tab", { name: "Sign up" }));
+      await userEvent.type(screen.getByLabelText("Pick a name"), "jo");
+      await userEvent.type(screen.getByLabelText("Password"), "a-long-password");
+      await userEvent.click(screen.getByRole("button", { name: "Sign up" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "Sign in with an existing account to accept it, or ask the operator to open self-signup to this org.",
+      );
+      expect(screen.getByRole("alert")).not.toHaveTextContent("org admin");
+    } finally {
+      delete window.__LOOM_ORG_ADMINS;
       history.replaceState(null, "", "/");
     }
   });

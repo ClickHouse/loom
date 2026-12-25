@@ -265,6 +265,16 @@ def test_the_page_says_whether_the_assistant_chat_is_set_up(client, monkeypatch,
     assert f"window.__LOOM_ASSISTANT = {'true' if on else 'false'};" in r.text
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_page_says_whether_org_admin_rows_are_kept(client, monkeypatch, kept) -> None:
+    """Where none are, the dashboard sends nobody to an org admin for a sign-up link."""
+    from server.core import org_admins
+
+    monkeypatch.setattr(org_admins, "kept", lambda: kept)
+    r = client.get("/memories")
+    assert f"window.__LOOM_ORG_ADMINS = {'true' if kept else 'false'};" in r.text
+
+
 def test_a_signed_in_page_names_no_single_user(client) -> None:
     r = client.get("/memories")
     assert "__LOOM_AUTH_OFF_SUBJECT" not in r.text

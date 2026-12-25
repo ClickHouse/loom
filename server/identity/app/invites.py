@@ -578,6 +578,21 @@ async def _signs_up(org: str, maker: str) -> bool:
         return await org_admins.is_admin(org, maker)
 
 
+def _no_new_account() -> str:
+    """Why a link admits no sign-up, and who can add the person: an org admin's link where
+    org admin rows are kept, else only self-signup (`_signs_up`)."""
+    if org_admins.kept():
+        why = "this invitation's maker is no org admin of this org"
+        ask = "ask an org admin to invite you"
+    else:
+        why = "self-signup makes no account in this org"
+        ask = "ask the operator to open self-signup to it"
+    return (
+        f"{why}, so the link adds no new account: sign in with an existing account to "
+        f"accept it, or {ask}"
+    )
+
+
 async def _refuse_unless_open(invite: domain.Invite) -> None:
     """Gone unless the link is open and its maker still stands behind it."""
     if not invite.is_open(int(time.time())):
@@ -606,11 +621,7 @@ async def signup_through(
             invite, role, _ = await _live(org, namespace, invite_id)
             await _refuse_unless_open(invite)
             if not await _signs_up(org, invite.created_by):
-                raise self_signup.signup_disabled(
-                    "this invitation's maker is no org admin of this org, so the link adds no "
-                    "new account: sign in with an existing account to accept it, or ask an "
-                    "org admin to invite you"
-                )
+                raise self_signup.signup_disabled(_no_new_account())
             spent = invite
             await invites_repo.put(invite.accepted(subject))
     except BaseException:
