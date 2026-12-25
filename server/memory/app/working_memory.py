@@ -13,10 +13,9 @@ scope admits (docs/architecture/labels.md, "Working memory").
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -257,10 +256,29 @@ class _CompactionRecord:
     pointer: str
 
 
+@dataclass(frozen=True)
+class _OffloadPlan:
+    archived_slice: str
+    summary: str
+    ttl_seconds: int
+    rebuild: Callable[[str], str]
+    char_limit: int
+
+
+class _NeedsOffload(Exception):
+    """Raised from a synchronous write decision when a slice must be offloaded outside
+    the Postgres transaction / block lease before committing."""
+
+    def __init__(self, plan: _OffloadPlan) -> None:
+        self.plan = plan
+
+
+_COMPACT_MAX_ATTEMPTS: Final = 5
+
 # A write's change: the new content and char_limit from the served head (None for a
-# missing or deleted block), raising to write nothing. May be async when the write
-# archives displaced text to `context.offload` under the block's lease or row lock.
-_Change = Callable[[dict[str, Any] | None], tuple[str, int] | Awaitable[tuple[str, int]]]
+# missing or deleted block), raising to write nothing.
+_Change = Callable[[dict[str, Any] | None], tuple[str, int]]
+_OffloadAwareChange = Callable[[dict[str, Any] | None], tuple[str, int] | _OffloadPlan]
 
 # The answer to a write whose send or commit may have landed.
 _MAY_HAVE_LANDED = "the working-memory write may have landed; read the block before resending"
@@ -292,7 +310,7 @@ def _version_over(rows: Sequence[dict[str, Any]]) -> int:
     return version_over(max(int(r["version"]) for r in rows)) if rows else next_version()
 
 
-async def _new_row(
+def _new_row(
     input: Any,
     pair: Pair[dict[str, Any]],
     change: _Change,
@@ -307,8 +325,7 @@ async def _new_row(
     where the store stamps it."""
     head = _live(pair.served)
     stored = _stored_label(head, label, keeps_text=keeps_text)
-    changed = change(head)
-    content, char_limit = await changed if inspect.isawaitable(changed) else changed
+    content, char_limit = change(head)
     row = {
         **_row_identity(input),
         "namespace": labels.store_namespace(input.namespace, stored),
@@ -363,7 +380,7 @@ async def _write_block(
             rows = await _block_rows(input)
         pair = _pair(rows, scope)
         now = _now()
-        row, stored, new_set = await _new_row(
+        row, stored, new_set = _new_row(
             input, pair, change, label, keeps_text=keeps_text, now=now
         )
         if new_set:
@@ -464,9 +481,9 @@ async def _write_pg(
     scope = await _scope(input)
     new_sets: list[bool] = []
 
-    async def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
+    def decide(rows: list[dict[str, Any]]) -> pg_working_memory.Decided[LabelSet]:
         pair = _pair(rows, scope)
-        row, stored, new_set = await _new_row(
+        row, stored, new_set = _new_row(
             input, pair, change, label, keeps_text=keeps_text, now=None
         )
         new_sets.append(new_set)
@@ -675,6 +692,53 @@ async def _offload_slice(
     )
 
 
+async def _write_block_with_offload(
+    input: Any,
+    plan_fn: _OffloadAwareChange,
+    label: LabelSet,
+    *,
+    keeps_text: bool,
+) -> tuple[dict[str, Any], LabelSet, _CompactionRecord | None]:
+    """Run a working-memory mutation that may archive a slice via `context.offload`.
+
+    `context.offload` is never invoked while holding the Postgres `FOR UPDATE` transaction
+    or ClickHouse block lease, avoiding nested connection-pool acquisition and long-held
+    locks across external I/O. Instead, the write validates under the lock, exits to
+    offload the content-addressed slice when needed, and re-enters the lock to verify and
+    commit atomically (retrying if a concurrent writer modified the block in between)."""
+    offloaded: dict[tuple[str, str], _CompactionRecord] = {}
+    used: list[_CompactionRecord] = []
+
+    def change(head: dict[str, Any] | None) -> tuple[str, int]:
+        result = plan_fn(head)
+        if not isinstance(result, _OffloadPlan):
+            return result
+        key = (result.archived_slice, result.summary)
+        rec = offloaded.get(key)
+        if rec is None:
+            raise _NeedsOffload(result)
+        compacted = result.rebuild(rec.pointer)
+        _trim_to_limit(compacted, result.char_limit)
+        used.append(rec)
+        return compacted, result.char_limit
+
+    for _ in range(_COMPACT_MAX_ATTEMPTS):
+        used.clear()
+        try:
+            row, stored = await _write_block(input, change, label, keeps_text=keeps_text)
+            return row, stored, (used[-1] if used else None)
+        except _NeedsOffload as need:
+            plan = need.plan
+            rec = await _offload_slice(input, plan.archived_slice, plan.summary, plan.ttl_seconds)
+            offloaded[(plan.archived_slice, plan.summary)] = rec
+
+    raise BackendUnavailableError(
+        "working-memory block changed concurrently during compaction; retry",
+        operation="working_memory",
+        retryable=True,
+    )
+
+
 def _char_limit(head: dict[str, Any]) -> int:
     return int(head.get("char_limit") or DEFAULT_CHAR_LIMIT)
 
@@ -761,9 +825,7 @@ async def handle_working_memory_append(
         if input.compact_summary
         else ""
     )
-    compaction: list[_CompactionRecord] = []
-
-    async def change(head: dict[str, Any] | None) -> tuple[str, int]:
+    def plan(head: dict[str, Any] | None) -> tuple[str, int] | _OffloadPlan:
         if head is None:
             content, char_limit = kept, DEFAULT_CHAR_LIMIT
             _trim_to_limit(content, char_limit)
@@ -779,15 +841,21 @@ async def handle_working_memory_append(
         archived_slice, tail, eff_summary = _plan_overflow_compaction(
             existing, kept, input.separator, char_limit, kept_summary
         )
-        rec = await _offload_slice(input, archived_slice, eff_summary, input.ttl_seconds)
-        prefix_block = _join_pointer_and_tail(rec.pointer, tail)
-        compacted = input.separator.join(p for p in (prefix_block, kept) if p)
-        _trim_to_limit(compacted, char_limit)
-        compaction.append(rec)
-        return compacted, char_limit
 
-    row, stored = await _write_block(input, change, label, keeps_text=True)
-    return _mutation_output(row, stored, compaction=compaction[-1] if compaction else None)
+        def rebuild(ptr: str) -> str:
+            prefix_block = _join_pointer_and_tail(ptr, tail)
+            return input.separator.join(p for p in (prefix_block, kept) if p)
+
+        return _OffloadPlan(
+            archived_slice=archived_slice,
+            summary=eff_summary,
+            ttl_seconds=input.ttl_seconds,
+            rebuild=rebuild,
+            char_limit=char_limit,
+        )
+
+    row, stored, rec = await _write_block_with_offload(input, plan, label, keeps_text=True)
+    return _mutation_output(row, stored, compaction=rec)
 
 
 async def handle_working_memory_replace_op(
@@ -857,9 +925,7 @@ async def handle_working_memory_compact(
         if input.summary
         else ""
     )
-    compaction: list[_CompactionRecord] = []
-
-    async def change(head: dict[str, Any] | None) -> tuple[str, int]:
+    def plan(head: dict[str, Any] | None) -> tuple[str, int] | _OffloadPlan:
         if head is None:
             raise HTTPException(
                 status_code=404,
@@ -936,14 +1002,16 @@ async def handle_working_memory_compact(
         preview = rebuild(_preview_pointer(archived_slice, eff_summary))
         _trim_to_limit(preview, char_limit)
 
-        rec = await _offload_slice(input, archived_slice, eff_summary, input.ttl_seconds)
-        compacted = rebuild(rec.pointer)
-        _trim_to_limit(compacted, char_limit)
-        compaction.append(rec)
-        return compacted, char_limit
+        return _OffloadPlan(
+            archived_slice=archived_slice,
+            summary=eff_summary,
+            ttl_seconds=input.ttl_seconds,
+            rebuild=rebuild,
+            char_limit=char_limit,
+        )
 
     try:
-        row, stored = await _write_block(input, change, label, keeps_text=True)
+        row, stored, rec = await _write_block_with_offload(input, plan, label, keeps_text=True)
     except _NoOpCompact as noop:
         content = str(noop.head.get("content") or "")
         char_limit = _char_limit(noop.head)
@@ -959,7 +1027,7 @@ async def handle_working_memory_compact(
             **labels.reply_fields(noop.stored, stored=False),
         )
 
-    rec = compaction[-1]
+    assert rec is not None
     content, char_limit = row["content"], row["char_limit"]
     return WorkingMemoryCompactOutput(
         block_key=row["block_key"],

@@ -35,7 +35,7 @@ class StubCH:
     async def query_all(self, sql: str, params: dict[str, Any] | None = None):
         if "{names:Array(String)}" in sql:
             self.events.append("wm_read")
-            return self.block_rows.pop(0) if self.block_rows else []
+            return self.block_rows.pop(0) if len(self.block_rows) > 1 else (self.block_rows[0] if self.block_rows else [])
         return []
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
@@ -229,7 +229,7 @@ async def test_compact_missing_block_and_missing_target_and_empty_block(monkeypa
     assert ch.insert_calls == []
 
     # Empty block with replace_prefix_chars -> 422 WORKING_MEMORY_EMPTY
-    ch.block_rows.append([_head_row("")])
+    ch.block_rows = [[_head_row("")]]
     with pytest.raises(HTTPException) as exc3:
         await wm_handlers.handle_working_memory_compact(
             WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=5),
@@ -244,7 +244,7 @@ async def test_compact_missing_block_and_missing_target_and_empty_block(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_compact_runs_offload_inside_block_lease(monkeypatch) -> None:
+async def test_compact_offloads_outside_lease_and_commits_under_lease(monkeypatch) -> None:
     ch = StubCH()
     ch.block_rows.append([_head_row("a" * 300, char_limit=500)])
     _patch_ch(monkeypatch, ch)
@@ -264,7 +264,16 @@ async def test_compact_runs_offload_inside_block_lease(monkeypatch) -> None:
         label=UNLABELLED,
     )
 
-    assert ch.events == ["lease_enter", "wm_read", "offload_insert", "wm_insert", "lease_exit"]
+    assert ch.events == [
+        "lease_enter",
+        "wm_read",
+        "lease_exit",
+        "offload_insert",
+        "lease_enter",
+        "wm_read",
+        "wm_insert",
+        "lease_exit",
+    ]
 
 
 @pytest.mark.asyncio
@@ -424,16 +433,24 @@ async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
 
     stored_rows: list[dict[str, Any]] = []
     offloaded: list[dict[str, Any]] = []
+    in_tx = False
+    offload_saw_tx: list[bool] = []
 
     async def fake_offload(identity, **kwargs: Any) -> None:
+        offload_saw_tx.append(in_tx)
         offloaded.append({"identity": identity, **kwargs})
 
     async def fake_pg_write(identity, block_key, decide, *, actor=""):
-        rows = [_head_row("part1\npart2\npart3", char_limit=500, version=5)]
-        decided = await decide(rows)
-        if decided.row is not None:
-            stored_rows.append(decided.row)
-        return decided
+        nonlocal in_tx
+        in_tx = True
+        try:
+            rows = [_head_row("part1\npart2\npart3", char_limit=500, version=5)]
+            decided = decide(rows)
+            if decided.row is not None:
+                stored_rows.append(decided.row)
+            return decided
+        finally:
+            in_tx = False
 
     monkeypatch.setattr(offload_heads, "offload", fake_offload)
     monkeypatch.setattr(pg_working_memory, "write", fake_pg_write)
@@ -444,11 +461,51 @@ async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
     )
 
     assert out.archived_chars == 6
+    assert offload_saw_tx == [False]
     assert len(offloaded) == 1
     assert offloaded[0]["text"] == "part1\n"
     assert offloaded[0]["blob_key"] == out.archived_blob_key
     assert len(stored_rows) == 1
     assert stored_rows[0]["content"] == f"{out.pointer}\npart2\npart3"
+
+
+@pytest.mark.asyncio
+async def test_compact_retries_when_block_changes_between_offload_and_commit(monkeypatch) -> None:
+    from server.memory.app import offload_heads
+
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
+
+    heads = [
+        [_head_row("old1\nold2\nkeep", char_limit=500, version=5)],
+        [_head_row("new1\nold2\nkeep", char_limit=500, version=6)],
+        [_head_row("new1\nold2\nkeep", char_limit=500, version=6)],
+    ]
+    stored_rows: list[dict[str, Any]] = []
+    offloaded_texts: list[str] = []
+
+    async def fake_offload(identity, **kwargs: Any) -> None:
+        offloaded_texts.append(kwargs["text"])
+
+    async def fake_pg_write(identity, block_key, decide, *, actor=""):
+        rows = heads.pop(0)
+        decided = decide(rows)
+        if decided.row is not None:
+            stored_rows.append(decided.row)
+        return decided
+
+    monkeypatch.setattr(offload_heads, "offload", fake_offload)
+    monkeypatch.setattr(pg_working_memory, "write", fake_pg_write)
+
+    out = await wm_handlers.handle_working_memory_compact(
+        WorkingMemoryCompactInput(**_ident(), replace_prefix_chars=5, summary="first line"),
+        label=UNLABELLED,
+    )
+
+    assert offloaded_texts == ["old1\n", "new1\n"]
+    assert len(stored_rows) == 1
+    assert stored_rows[0]["content"] == f"{out.pointer}\nold2\nkeep"
 
 
 @pytest.mark.asyncio

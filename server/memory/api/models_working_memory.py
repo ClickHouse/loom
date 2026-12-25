@@ -160,7 +160,7 @@ class WorkingMemoryMutationOutput(LabelReply):
     # When overflow compaction ran, how many characters were archived.
     archived_chars: int = 0
     # When overflow compaction ran, the deterministic pointer line inserted into the block.
-    pointer: Annotated[str | None, CONTENT] = None
+    pointer: str | None = None
 
 
 class WorkingMemoryCompactOutput(WorkingMemoryMutationOutput):
@@ -169,7 +169,7 @@ class WorkingMemoryCompactOutput(WorkingMemoryMutationOutput):
     # Number of characters archived to `context.offload` (0 when no-op).
     archived_chars: int = 0
     # Deterministic one-line bookmark inserted into the block (ready for `context.fetch`).
-    pointer: Annotated[str, CONTENT] = ""
+    pointer: str = ""
 
 
 class WorkingMemoryDeleteOutput(BaseModel):
