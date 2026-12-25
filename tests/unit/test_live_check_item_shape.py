@@ -13,6 +13,8 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
+from server.knowledge.domain.catalogue_declaration import CatalogueColumns
+from server.live.api import models_catalogues as cat
 from server.live.api import models_sources as m
 from server.live.domain import model
 from server.live.domain.spec import LiveColumnIn
@@ -36,6 +38,12 @@ PAIRS: dict[str, type[BaseModel]] = {
     "LiveLimits": m.LiveLimits,
     "PromqlOptions": m.PromqlOptions,
     "LiveMatcher": m.Matcher,
+    "LiveCatalogueState": cat.LiveCatalogueState,
+    "LiveCataloguePartition": cat.LiveCataloguePartition,
+    "LiveCatalogueChange": cat.LiveCatalogueChange,
+    "HeldView": cat.HeldView,
+    "LiveCatalogueConfirmAnswer": cat.LiveCatalogueConfirmOutput,
+    "CatalogueColumns": CatalogueColumns,
 }
 
 

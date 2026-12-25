@@ -4765,6 +4765,22 @@ settings:
   # retired longer ago reads as absent. [live]
   # knowledge_entity_catalog_history_days: 180
 
+  # Seconds between refreshes of each entity catalogue a live source's approved spec
+  # declares, 300 to 86,400. The worker checks every minute which catalogues are due, so
+  # a change applies at the next check; a failed run also waits this long. [live]
+  # knowledge_entity_catalog_refresh_s: 3600
+
+  # A catalogue partition whose refreshed row count falls below this share of its last
+  # accepted count is held: its previous records stay current until a namespace admin
+  # confirms the new count (`live.catalogue.confirm`) or agreeing runs do. 0 never
+  # holds. [live]
+  # knowledge_entity_catalog_partition_keep_ratio: 0.5
+
+  # Later refreshes that agree with a held partition's proposed count (within 1% or one
+  # row) and confirm it without an admin, 0 to 10. 0: only a namespace admin confirms.
+  # [live]
+  # knowledge_entity_catalog_auto_confirm_runs: 0
+
   # Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest
   # open suggestion is dropped and counted. [live]
   # knowledge_entity_suggestions_max: 10000
@@ -5215,6 +5231,12 @@ settings:
   # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
   # [live]
   # memory_conflict_candidates_max: 50
+
+  # How many writes of new keys a process may have answered, or be storing, before their
+  # verdict under ClickHouse alone: each counts from before its insert until its check
+  # ends. A write past it waits for its verdict, so a writer faster than the checks is
+  # slowed. 0: every write waits. [live]
+  # memory_set_verdict_steps_max: 64
 
   # The conflict resolver: a leader-only worker that judges each write marked for it (a
   # live peer of its type at cosine >= memory_conflict_resolver_min_similarity, or
@@ -6047,7 +6069,8 @@ settings:
   # memory_entity_extract_parse_fail_max: 3
 
   # Seconds facts.traverse waits, when it starts, for the graph projections of its
-  # namespace still in flight in this process and the others. [live]
+  # namespace still in flight in this process and the others, and for the conflict
+  # verdicts this process reaches after its memory.set answers. [live]
   # memory_facts_projection_wait_s: 3.0
 
   # Seconds after which a failed namespace-health lookup is retried (never later than
@@ -7483,11 +7506,11 @@ settings:
   # /v1/health. Empty in a source run. [restart]
   # build_commit: ""
 
-  # This deployment's environment tier. A document source of another tier needs a
-  # namespace admin's override reason to be added, and does not sync while its tier and
-  # this one differ without an override for the pair. '' runs no check, which each
-  # source's tier_check reports (docs/architecture/security.md#environment-tiers).
-  # [live]
+  # This deployment's environment tier. A document source or a live source of another
+  # tier needs a namespace admin's override reason to be added; a document source does
+  # not sync, and a live source serves no call, while its tier and this one differ
+  # without an override for the pair. '' runs no check, which each source's tier_check
+  # reports (docs/architecture/security.md#environment-tiers). [live]
   # environment_tier: ""
 
   # Flush cadence of the loom.events queue (budget violations); also the visibility

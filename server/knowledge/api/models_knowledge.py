@@ -563,7 +563,8 @@ class _SearchHit(Evidence):
     alternates: list[Alternate] = Field(default_factory=list)
     # The document's provenance: the agent and session that wrote it ('-' for
     # none) and its class (`asserted` for a writer's own content; `derived`,
-    # `external` or `imported` as the writer declared; '' before it was kept).
+    # `external` or `imported` as the writer declared; `imported` for a document
+    # that stores none or one Loom does not know).
     agent: str = "-"
     session_id: str = "-"
     source_class: str = ""
@@ -896,8 +897,9 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         default_factory=list, max_length=64
     )
-    # Only chunks of these classes, e.g. ["asserted"] for what people and their
-    # agents wrote as their own, without what an agent derived or fetched.
+    # Only chunks of documents that store one of these classes, e.g. ["asserted"] for
+    # what people and their agents wrote as their own, not what an agent derived or
+    # fetched; one that stores no class matches none, though its hits name `imported`.
     # Empty = every class.
     source_classes: list[str] = Field(default_factory=list, max_length=8)
     # Only chunks of documents in these formats: an ingested file's `format` (`sql`,
@@ -1984,7 +1986,8 @@ class DocumentAnswer(FetchEvidence):
     # The source's revision (1, 2, ... per source_uri); 0 for a document no write numbered.
     revision: int | None = None
     # Where the text came from: `asserted` (a writer's own), `derived`, `external` (read
-    # from an upstream) or `imported` (copied from a source); '' before it was kept.
+    # from an upstream) or `imported` (copied from a source, and the class of a document
+    # that stores none or one Loom does not know).
     source_class: str | None = None
     # Who wrote the text: `person`, `bot` or `agent`; '' when unknown.
     author_kind: str | None = None

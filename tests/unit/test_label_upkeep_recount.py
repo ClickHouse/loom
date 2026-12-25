@@ -25,6 +25,7 @@ import pytest
 
 from server.auth import namespace_labels
 from server.core import grant_cache, label_scope, pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import SummaryEntry
 from server.core.naming import shadow_of
@@ -39,7 +40,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.schema_ddl import column_names, engine, tables
 
 ORG = "acme"
-WAITED = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+WAITED = sequential_quorum_insert_settings()
 
 
 @dataclass

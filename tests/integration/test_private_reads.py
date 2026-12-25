@@ -69,6 +69,7 @@ async def _rule(team: _Team, **more: Any) -> None:
         value=RULE,
         memory_type="semantic",
         files=[FILE],
+        wait_for_verdict=True,
         **more,
     )
     await team.landed(TEAM)
@@ -237,6 +238,7 @@ async def test_the_teams_paging_and_totals_do_not_move(team: _Team) -> None:
             memory_key=f"rule/{i}",
             value=f"Rule number {i} of the payment service",
             memory_type="semantic",
+            wait_for_verdict=True,
         )
     ask = {"agent": "*", "limit": 2}
     before = await team.ok("ann", "memory.list", **ask)
@@ -334,6 +336,7 @@ async def test_the_teams_ledger_shows_no_difference_of_a_cut_reply(team: _Team, 
     op, asked = READS[name]
     for job in ("refund", "payout", "invoice", "ledger", "export", "report"):
         rule = {"memory_key": f"rule/{job}", "value": f"{RULE} in the {job} job"}
+        rule["wait_for_verdict"] = True
         await team.ok("bob", "memory.set", agent="helper", memory_type="semantic", **rule)
     whole = len(json.dumps(await team.ok("bob", op, **asked), separators=(",", ":")))
     asked = {**asked, "reply_chars": whole - 1_000}

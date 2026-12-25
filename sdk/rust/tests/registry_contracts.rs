@@ -2426,6 +2426,11 @@ fn memory_touch() {
         "memory.touch:version"
     );
     assert_eq!(
+        encoded["version_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.touch:version_text"
+    );
+    assert_eq!(
         encoded["expires_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.touch:expires_at"
@@ -2654,6 +2659,16 @@ fn memory_get_by_id() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["version"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:version"
+    );
+    assert_eq!(
+        encoded["version_text"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:version_text"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:audience"
@@ -2792,11 +2807,6 @@ fn memory_get_by_id() {
         encoded["confidence"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:confidence"
-    );
-    assert_eq!(
-        encoded["version"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "memory.get_by_id:version"
     );
     assert_eq!(
         encoded["created_at"],
@@ -9639,6 +9649,11 @@ fn live_source_set_spec() {
         "live.source.set_spec:header"
     );
     assert_eq!(
+        encoded["catalogue_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:catalogue_changes"
+    );
+    assert_eq!(
         encoded["hosts_added"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "live.source.set_spec:hosts_added"
@@ -9653,6 +9668,15 @@ fn live_source_approve() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::LiveSourceRow = serde_json::from_str("{\"name\":\"sample\",\"source_id\":\"sample\",\"engine\":\"sample\",\"credential_mode\":\"sample\",\"generation\":1,\"check_state\":\"pending\",\"serving\":\"ready\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
+fn live_catalogue_confirm() {
+    let value: clickhouse_loom::LiveCatalogueConfirmInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"source_name\":\"sample\",\"operation\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::LiveCatalogueConfirmOutput = serde_json::from_str("{\"source_name\":\"sample\",\"operation\":\"sample\",\"partition\":\"sample\",\"accepted_rows\":1,\"proposed_rows\":1,\"would_retire\":1,\"preview_sha256\":\"sample\",\"confirmed\":false,\"refresh_requested\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
@@ -14385,7 +14409,7 @@ fn ops_incidents() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.incidents:incidents"
     );
-    assert_eq!(encoded["sources"], serde_json::from_str::<serde_json::Value>("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"read\":\"unread\"}").unwrap(), "ops.incidents:sources");
+    assert_eq!(encoded["sources"], serde_json::from_str::<serde_json::Value>("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"catalogues_held\":0,\"catalogues_held_sample\":[],\"read\":\"unread\"}").unwrap(), "ops.incidents:sources");
     assert_eq!(
         encoded["objectives"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -14448,9 +14472,22 @@ fn grants_create() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\",\"granted_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\"}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["granted"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "grants.create:granted"
+    );
+    assert_eq!(
+        encoded["granted_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:granted_at"
+    );
     assert_eq!(
         encoded["field_classes"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -14460,6 +14497,21 @@ fn grants_create() {
         encoded["expires_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "grants.create:expires_at"
+    );
+    assert_eq!(
+        encoded["preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:preview"
+    );
+    assert_eq!(
+        encoded["previewed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:previewed"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:applied"
     );
 }
 #[test]

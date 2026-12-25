@@ -366,6 +366,7 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.catalogue.confirm",
     "live.query",
     "live.source.add",
     "live.source.approve",
@@ -979,6 +980,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.catalogue.confirm",
     "live.query",
     "live.source.add",
     "live.source.approve",
@@ -5009,6 +5011,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         150,
         True,
+        False,
+    ),
+    "live.catalogue.confirm": OpSpec(
+        "live.catalogue.confirm",
+        "LiveCatalogueConfirmInput",
+        "LiveCatalogueConfirmBody",
+        "LiveCatalogueConfirmOutput",
+        False,
+        "admin",
+        "experimental",
+        300,
+        False,
         False,
     ),
     "live.query": OpSpec(
@@ -9061,6 +9075,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
     "knowledge.vector_search_status": {"vector_class": "", "reply_offset": ""},
+    "live.source.add": {
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
+        "audience": "audience",
+    },
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
@@ -9329,7 +9348,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "learnings.list": {"reply_offset": "", "audience": "audience"},
     "learnings.quality": {"reply_offset": ""},
     "live.query": {"audience": "audience"},
-    "live.source.add": {"audience": "audience"},
     "live.source.approve": {"audience": "audience"},
     "live.source.check": {"audience": "audience"},
     "live.source.list": {"reply_offset": "", "audience": "audience"},
@@ -14629,6 +14647,7 @@ class WithheldTarget(TypedDict, total=False):
     namespace: Required[str]
     rows: Required[int]
     counted: NotRequired[bool]
+    by_rule: NotRequired[dict[str, int]]
 
 
 class RepoAudienceCounts(TypedDict, total=False):
@@ -17012,6 +17031,7 @@ class ContextPackInput(TypedDict, total=False):
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
+    startup_pins_only: NotRequired[bool]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
     history_cue: NotRequired[bool]
@@ -17073,6 +17093,7 @@ class ContextPackBody(TypedDict, total=False):
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
+    startup_pins_only: NotRequired[bool]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
     history_cue: NotRequired[bool]
@@ -21173,6 +21194,8 @@ class GrantsCreateInput(TypedDict, total=False):
     field_classes: NotRequired[Optional[list[str]]]
     expires_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsCreateBody(TypedDict, total=False):
@@ -21185,6 +21208,8 @@ class GrantsCreateBody(TypedDict, total=False):
     field_classes: NotRequired[Optional[list[str]]]
     expires_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsCreateOutput(TypedDict, total=False):
@@ -21192,9 +21217,55 @@ class GrantsCreateOutput(TypedDict, total=False):
     namespace: Required[str]
     subject: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
-    granted_at: Required[str]  # date-time as ISO-8601 text
+    granted: NotRequired[bool]
+    granted_at: NotRequired[Optional[str]]
     field_classes: NotRequired[list[str]]
     expires_at: NotRequired[Optional[str]]
+    preview: NotRequired[Optional["PublicGrantPreview"]]
+    previewed: NotRequired[Optional["PublicGrantOpened"]]
+    applied: NotRequired[Optional["PublicGrantCounts"]]
+
+
+class PublicGrantPreview(TypedDict, total=False):
+    items_without_removals: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
+    items_readable: Required[int]
+    rows_readable: Required[int]
+    lapsed_withheld: NotRequired[list["WithheldTarget"]]
+    lapsed_withheld_truncated: NotRequired[bool]
+    shadow_rows_withheld: Required[int]
+    preview_sha256: Required[str]
+
+
+class FeedingSource(TypedDict, total=False):
+    "A document source that writes into the collection."
+
+    name: Required[str]
+    kind: Required[str]
+    sync_status: Required[str]
+    last_synced_at: NotRequired[Optional[str]]
+
+
+class PublicGrantOpened(TypedDict, total=False):
+    "What a grant of a collection to `public` opens, as any reader of it may be told."
+
+    items_without_removals: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
+
+
+class PublicGrantCounts(TypedDict, total=False):
+    "What a grant of a collection to `public` opens, and what stays withheld from it."
+
+    items_without_removals: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
+    items_readable: Required[int]
+    rows_readable: Required[int]
+    lapsed_withheld: NotRequired[list["WithheldTarget"]]
+    lapsed_withheld_truncated: NotRequired[bool]
+    shadow_rows_withheld: Required[int]
 
 
 class GrantsInviteInput(TypedDict, total=False):
@@ -29282,6 +29353,10 @@ class OrgSourceRow(TypedDict, total=False):
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     probe: NotRequired[Optional["ProbeOut"]]
     last_success_age_s: NotRequired[Optional[int]]
+    first_full_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -32182,6 +32257,40 @@ class LearningsReviewOutput(TypedDict, total=False):
     report_id: NotRequired[str]
 
 
+class LiveCatalogueConfirmInput(TypedDict, total=False):
+    "Confirm a held partition of a live source's entity catalogue."
+
+    org: Required[str]
+    namespace: Required[str]
+    source_name: Required[str]
+    operation: Required[str]
+    partition: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class LiveCatalogueConfirmBody(TypedDict, total=False):
+    "Confirm a held partition of a live source's entity catalogue."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    source_name: Required[str]
+    operation: Required[str]
+    partition: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class LiveCatalogueConfirmOutput(TypedDict, total=False):
+    source_name: Required[str]
+    operation: Required[str]
+    partition: Required[str]
+    accepted_rows: Required[int]
+    proposed_rows: Required[int]
+    would_retire: Required[int]
+    preview_sha256: Required[str]
+    confirmed: Required[bool]
+    refresh_requested: Required[bool]
+
+
 class LiveQueryInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -32390,6 +32499,8 @@ class LiveSourceAddInput(TypedDict, total=False):
     profile_digest: NotRequired[Optional[str]]
     account_profile_digest: NotRequired[Optional[str]]
     placement_values: NotRequired[Optional[list[str]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32452,6 +32563,8 @@ class LiveSourceAddBody(TypedDict, total=False):
     profile_digest: NotRequired[Optional[str]]
     account_profile_digest: NotRequired[Optional[str]]
     placement_values: NotRequired[Optional[list[str]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32473,6 +32586,8 @@ class LiveSourceRow(TypedDict, total=False):
     pending_spec: NotRequired[str]
     operations: NotRequired[list["LiveOperationCard"]]
     ad_hoc_sql: NotRequired[bool]
+    tier: NotRequired[Optional[str]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
     checks: NotRequired[Optional[list["LiveCheckItem"]]]
     host: NotRequired[Optional[str]]
     login: NotRequired[Optional[str]]
@@ -32499,6 +32614,7 @@ class LiveSourceRow(TypedDict, total=False):
     outcomes_24h: NotRequired[Optional[dict[str, int]]]
     org_cap: NotRequired[Optional[int]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    catalogues: NotRequired[list["LiveCatalogueState"]]
 
 
 class LiveOperationCard(TypedDict, total=False):
@@ -32585,6 +32701,7 @@ class LiveSpecDiff(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    catalogue_changes: NotRequired[list["LiveCatalogueChange"]]
 
 
 class LiveOpChange(TypedDict, total=False):
@@ -32604,6 +32721,62 @@ class LiveHeaderChange(TypedDict, total=False):
     fields: NotRequired[list[str]]
     before: NotRequired[dict[str, Any]]
     after: NotRequired[dict[str, Any]]
+
+
+class LiveCatalogueChange(TypedDict, total=False):
+    "One catalogue a spec declares differently from the active spec."
+
+    operation: Required[str]
+    change: Required[Literal["added", "changed", "removed"]]
+    fields: NotRequired[list[str]]
+    before: NotRequired[Optional[dict[str, Any]]]
+    after: NotRequired[Optional[dict[str, Any]]]
+
+
+class LiveCatalogueState(TypedDict, total=False):
+    "One entity catalogue of a live source. The fields after `failures` are a namespace"
+
+    operation: Required[str]
+    entity_kind: Required[str]
+    state: NotRequired[str]
+    rows: NotRequired[int]
+    last_accepted_at: NotRequired[str]
+    last_run_at: NotRequired[str]
+    failures: NotRequired[int]
+    partitions: NotRequired[list["LiveCataloguePartition"]]
+    last_error: NotRequired[str]
+    last_error_text: NotRequired[str]
+    dropped: NotRequired[dict[str, int]]
+    columns: NotRequired[Optional["CatalogueColumns"]]
+    partition_column: NotRequired[str]
+
+
+class LiveCataloguePartition(TypedDict, total=False):
+    "One partition's count the last accepted run left."
+
+    name: Required[str]
+    rows: Required[int]
+    accepted_at: Required[str]
+    held: NotRequired[Optional["HeldView"]]
+
+
+class HeldView(TypedDict, total=False):
+    "A partition the removal guard holds: a refresh returned fewer of its rows than"
+
+    accepted: Required[int]
+    proposed: Required[int]
+    first_held_at: Required[str]
+    agreeing_runs: Required[int]
+
+
+class CatalogueColumns(TypedDict, total=False):
+    "Which column of the operation's answer holds each part of a record."
+
+    key: Required[str]
+    names: NotRequired[list[str]]
+    aliases: NotRequired[list[str]]
+    match_keys: NotRequired[dict[str, Any]]
+    attributes: NotRequired[dict[str, Any]]
 
 
 class LiveSourceApproveInput(TypedDict, total=False):
@@ -32764,6 +32937,7 @@ class LiveSourceSetSpecOutput(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    catalogue_changes: NotRequired[list["LiveCatalogueChange"]]
     hosts_added: NotRequired[list[str]]
 
 
@@ -35931,6 +36105,8 @@ class MemoryGetByIdBody(TypedDict, total=False):
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
+    version: NotRequired[Optional[int]]
+    version_text: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
@@ -35974,7 +36150,6 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     memory_type: NotRequired[Optional[str]]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     confidence: NotRequired[Optional[float]]
-    version: NotRequired[Optional[int]]
     created_at: NotRequired[Optional[str]]
     expires_at: NotRequired[Optional[str]]
     valid_at: NotRequired[Optional[str]]
@@ -37544,6 +37719,7 @@ class MemorySetInput(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
+    wait_for_verdict: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
     derived_from: NotRequired[Optional[list[str]]]
@@ -37588,6 +37764,7 @@ class MemorySetBody(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
+    wait_for_verdict: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
     derived_from: NotRequired[Optional[list[str]]]
@@ -37670,7 +37847,14 @@ class MemoryProposalDecideInput(TypedDict, total=False):
     memory_keys: Required[list[str]]
     decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
+    approved_rows: NotRequired[dict[str, "ReviewedProposal"]]
     reason: NotRequired[str]
+
+
+class ReviewedProposal(TypedDict, total=False):
+    memory_id: Required[str]
+    version: Required[Union[int, str]]
+    content_sha256: Required[str]
 
 
 class MemoryProposalDecideBody(TypedDict, total=False):
@@ -37679,6 +37863,7 @@ class MemoryProposalDecideBody(TypedDict, total=False):
     memory_keys: Required[list[str]]
     decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
+    approved_rows: NotRequired[dict[str, "ReviewedProposal"]]
     reason: NotRequired[str]
 
 
@@ -37694,6 +37879,7 @@ class MemoryProposalDecision(TypedDict, total=False):
     reason: NotRequired[str]
     code: NotRequired[str]
     memory_id: NotRequired[str]
+    version_text: NotRequired[str]
     self_accepted: NotRequired[bool]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
 
@@ -37775,6 +37961,7 @@ class MemoryProposalsOutput(TypedDict, total=False):
 class MemoryProposal(TypedDict, total=False):
     memory_key: Required[str]
     memory_id: Required[str]
+    version_text: NotRequired[str]
     content_sha256: NotRequired[str]
     agent: NotRequired[str]
     actor: NotRequired[str]
@@ -39595,6 +39782,7 @@ class MemoryTouchInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
+    clear_expiry_at_version: NotRequired[Union[int, str, None]]
     on_expire: NotRequired[Literal["", "tombstone", "demote", "anonymize"]]
     expire_reason: NotRequired[str]
 
@@ -39612,13 +39800,15 @@ class MemoryTouchBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
+    clear_expiry_at_version: NotRequired[Union[int, str, None]]
     on_expire: NotRequired[Literal["", "tombstone", "demote", "anonymize"]]
     expire_reason: NotRequired[str]
 
 
 class MemoryTouchOutput(TypedDict, total=False):
-    touched: Required[bool]
     version: NotRequired[Optional[int]]
+    version_text: NotRequired[Optional[str]]
+    touched: Required[bool]
     expires_at: NotRequired[Optional[str]]
     results: NotRequired[list["MemoryTouchResult"]]
     touched_count: NotRequired[int]
@@ -39626,9 +39816,10 @@ class MemoryTouchOutput(TypedDict, total=False):
 
 
 class MemoryTouchResult(TypedDict, total=False):
+    version: NotRequired[Optional[int]]
+    version_text: NotRequired[Optional[str]]
     memory_key: Required[str]
     touched: Required[bool]
-    version: NotRequired[Optional[int]]
     expires_at: NotRequired[Optional[str]]
 
 
@@ -41246,6 +41437,7 @@ class EntitySpec(TypedDict, total=False):
     tie_rule: NotRequired["TieRule"]
     suggest_min_score: NotRequired[float]
     person: NotRequired[bool]
+    live: NotRequired[Optional["LiveBinding"]]
 
 
 class MatchKeySpec(TypedDict, total=False):
@@ -41256,6 +41448,14 @@ class MatchKeySpec(TypedDict, total=False):
 class TieRule(TypedDict, total=False):
     context: NotRequired[Optional[str]]
     window_s: NotRequired[int]
+
+
+class LiveBinding(TypedDict, total=False):
+    "The approved live operation that reads a record's current state, called with the"
+
+    registration: Required[str]
+    operation: Required[str]
+    key_param: Required[str]
 
 
 class OntologyDerivedRule(TypedDict, total=False):
@@ -42872,6 +43072,8 @@ class OpsIncidentSources(TypedDict, total=False):
     sample: NotRequired[list["OpsFailingSource"]]
     notice_waiting: NotRequired[int]
     notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
+    catalogues_held: NotRequired[int]
+    catalogues_held_sample: NotRequired[list["OpsHeldCatalogue"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -42891,6 +43093,18 @@ class OpsNoticeWaiting(TypedDict, total=False):
     channel_name: Required[str]
     waiting_since: Required[str]
     status: NotRequired[Literal["source_notice_waiting"]]
+
+
+class OpsHeldCatalogue(TypedDict, total=False):
+    "An entity catalogue partition the removal guard holds: a refresh returned fewer of"
+
+    namespace: Required[str]
+    source_name: Required[str]
+    operation: Required[str]
+    accepted_rows: Required[int]
+    proposed_rows: Required[int]
+    held_since: Required[str]
+    status: NotRequired[Literal["catalogue_held"]]
 
 
 class OpsObjective(TypedDict, total=False):

@@ -51,6 +51,7 @@ from server.knowledge.domain.citations import (
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import documents as documents_repo
+from server.memory.domain.provenance import fenced_class
 from server.observability.budget_shape import note_budget_shape
 
 if TYPE_CHECKING:
@@ -382,7 +383,7 @@ async def _compared(
                         # the text, whichever revision holds it.
                         answer._doc_revision = row.revision
                         answer._doc_actor = row.actor
-                        answer._doc_source_class = row.source_class
+                        answer._doc_source_class = fenced_class(row.source_class)
                         answer._doc_ingested_at = row.ingested_at
                 answers.update(compared)
 

@@ -289,7 +289,13 @@ def test_a_collection_of_the_same_name_in_another_org_reads_that_orgs_label(
     twin.ok("knowledge.upsert", {"namespace": world.k, "source_uri": "doc/twin", "content": text})
     twin.ok(
         "memory.set",
-        {"namespace": world.k, "agent": "a", "memory_key": f"twin-{world.tag}", "value": text},
+        {
+            "namespace": world.k,
+            "agent": "a",
+            "memory_key": f"twin-{world.tag}",
+            "value": text,
+            "wait_for_verdict": True,
+        },
     )
     body = {"namespace": world.k, "query": PHRASE}
     theirs, ours = twin.ok("search.query", body), world.ok("search.query", body)

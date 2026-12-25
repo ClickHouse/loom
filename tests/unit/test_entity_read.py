@@ -34,7 +34,14 @@ from server.knowledge.domain.addresses import canonical, key
 from server.knowledge.domain.item_links import AliasReason
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_read
-from server.memory.domain.entity_kinds import EntityRecord, EntitySpec, TieRule, pair_ends
+from server.memory.domain.entity_kinds import (
+    EntityRecord,
+    EntitySpec,
+    LiveBinding,
+    LiveCall,
+    TieRule,
+    pair_ends,
+)
 from server.memory.domain.entity_suggest import PairEvidence, PairRow
 from server.memory.store import entity_pairs as pairs_store
 from server.memory.store import entity_records as store
@@ -154,6 +161,9 @@ class World:
         async def load_entity_kinds(org: str, ns: str) -> dict[str, EntitySpec]:
             return self.specs.get(ns, {"service": SERVICE})
 
+        async def entity_kind(org: str, ns: str, kind: str) -> EntitySpec | None:
+            return (await load_entity_kinds(org, ns)).get(kind)
+
         async def decisions_among(
             org: str, kind: str, groups: Sequence[tuple[str, Sequence[str]]], **kw: Any
         ) -> list[PairRow]:
@@ -217,6 +227,7 @@ class World:
         monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(entity_read, "load_entity_kinds", load_entity_kinds)
+        monkeypatch.setattr(entity_read, "entity_kind", entity_kind)
         monkeypatch.setattr(entity_read, "context_facets", context_facets)
         monkeypatch.setattr(entity_read.entity_key, "ensure", ensure)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)
@@ -389,6 +400,20 @@ async def test_no_caller_bound_with_sign_in_on_reads_nothing(
     assert set(got.values()) == {entity_read.UNRESOLVED}
     assert world.alias_reads == [[]]
     assert all(nss == [] for nss, _kind, _keys in world.key_reads)
+
+
+async def test_a_record_carries_its_kinds_live_binding_as_a_call_to_make(world: World) -> None:
+    """Fails when a fetched record loses its kind's live binding, or the binding is the
+    kind of another namespace's."""
+    bound = SERVICE.model_copy(
+        update={"live": LiveBinding(registration="inventory", operation="service", key_param="id")}
+    )
+    world.specs["eng"] = {"service": bound}
+    world.records += [_record("eng", "billing", seen=5), _record("ops", "billing", seen=1)]
+    view = await entity_read.describe("acme", "entity:service/billing")
+    assert view is not None and view.live == LiveCall("inventory", "service", {"id": "billing"})
+    other = await entity_read.describe("acme", "entity:service/billing", namespace="ops")
+    assert other is not None and other.live is None
 
 
 async def test_a_resolve_past_its_bound_is_refused(world: World) -> None:

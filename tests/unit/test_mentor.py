@@ -83,6 +83,7 @@ M_USAGE = "GROUP BY operation ORDER BY n DESC LIMIT 400"
 M_SESS = "uniqExact(session_id) AS sessions"
 M_FIRST = "AS first_op"
 M_OUT = "AS dup_sets"
+M_LATE_DUP = "AS late_dup_sets"
 M_HOT = "maxIf(n, op_class = 'set')"
 M_PREFIX = "AS top_prefix_sets"
 M_NSLEDGER = "AS conflict_ops"
@@ -115,6 +116,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
     f = {
         "pack_first": 0,
         "dup_sets": 0,
+        "late_dup_sets": 0,
         "abstains": 0,
         "large_sets": 0,
         "huge_sets": 0,
@@ -166,6 +168,7 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
                 )
             }
         ],
+        M_LATE_DUP: [{"late_dup_sets": f["late_dup_sets"]}],
         M_HOT: [
             {
                 k: f[k]
@@ -394,6 +397,15 @@ def test_duplicates_need_five_and_a_tenth_of_the_writes(monkeypatch: pytest.Monk
     assert "duplicates_written" not in _codes(_profile())
 
 
+def test_duplicates_count_the_writes_marked_after_their_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A new key answers `pending` and its check marks it a duplicate after the answer: the
+    # ledger holds no `duplicate_of` for it, the row's status says it.
+    _wire(monkeypatch, _store(_usage(memory__set=100), 4, dup_sets=3, late_dup_sets=27))
+    assert "duplicates_written" in _codes(_profile())
+
+
 def test_every_other_rule_fires_on_its_fact_and_the_profile_keeps_eight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -554,13 +566,13 @@ def _ledger_call(operation: str, key: str = "", *, session: str = "-", **args: s
 
 class _LocalLedger:
     """A client that runs each statement by clickhouse-local over the ledger's two tables
-    holding these calls (inserts)."""
+    and `loom.memory`, holding these calls and rows (inserts)."""
 
     def __init__(self, rows: list[str]) -> None:
         self.rows = rows
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-        tables = [ddl("agent_events"), ddl("agent_events_private")]
+        tables = [ddl("agent_events"), ddl("agent_events_private"), ddl("memory")]
         return run([*tables, *self.rows], sql, params)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -581,6 +593,42 @@ def _ledger_reads(rows: list[str], sets: tuple[str, ...] = ()) -> Any:
         limits=dict.fromkeys(("ttl", "large", "huge", "advisory", "clip", "episodic_chars"), 1),
         ch=_LocalLedger(rows),
     )
+
+
+def _memory_row(
+    key: str, status: str, *, agent: str = "claude-code", created_at: str = "now()"
+) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, session_id, memory_key, memory_id, "
+        f"version, status, created_at) VALUES ('o', 'ns', '{agent}', '-', '{key}', "
+        f"generateUUIDv4(), 1, '{status}', {created_at})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
+    """Fails when a write answered `pending` and marked a duplicate after its answer is not
+    counted, or when one left active, one answered `duplicate` on the request (the ledger's
+    `duplicate_of` counts it), another agent's row under the key, a row of another session,
+    a row written before the window, or a key a later write answered `duplicate` counts."""
+    call = _ledger_call
+    rows = [
+        call("memory.set", "team/late", out_conflict_verdict="pending"),
+        call("memory.set", "team/kept", out_conflict_verdict="pending"),
+        call("memory.set", "team/answered", out_conflict_verdict="duplicate"),
+        call("memory.set", "team/revised", out_conflict_verdict="pending"),
+        call("memory.set", "team/revised", out_duplicate_of="m-1"),
+        call("memory.set", "team/old", out_conflict_verdict="pending"),
+        call("memory.set", "team/elsewhere", session="s-1", out_conflict_verdict="pending"),
+        _memory_row("team/late", "duplicate"),
+        _memory_row("team/late", "duplicate", agent="another"),
+        _memory_row("team/kept", "active"),
+        _memory_row("team/answered", "duplicate"),
+        _memory_row("team/revised", "duplicate"),
+        _memory_row("team/old", "duplicate", created_at="now() - INTERVAL 30 DAY"),
+        _memory_row("team/elsewhere", "duplicate"),
+    ]
+    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 1
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

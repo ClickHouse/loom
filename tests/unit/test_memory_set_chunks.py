@@ -750,7 +750,9 @@ async def test_memory_set_announces_its_row_when_the_embedding_insert_fails(
 
     monkeypatch.setattr("server.memory.app.webhooks.announce", _announce)
     with pytest.raises(RuntimeError, match="memory_embeddings"):
-        await write_mod.handle_memory_set(_input("Deploys happen on Thursday"))
+        await write_mod.handle_memory_set(
+            _input("Deploys happen on Thursday", wait_for_verdict=True)
+        )
     assert len(ch.rows_for("loom.memory")) == 1
     [(event, row)] = announced
     assert event == "memory.written" and row["memory_key"] == _KEY

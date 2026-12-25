@@ -3476,12 +3476,16 @@ tab scrolled to it, and `?tab=repairs` also unfolds the repairs.
 **Sources** (`?tab=sources`) shows to an org or platform admin and to anyone who
 administers a namespace; for anyone else `?tab=sources` opens the page's home tab, **Is it
 good**. It holds two tables. **Synced sources** lists each document source with its
-namespace, name, kind, state, last sync, **Success age / bound** (the time since its last
-successful sync against the age its copies may reach before it reads as behind:
-"2h 0m / 3h 0m"; a failing source keeps ageing), upstream rate in a namespace you
-administer, **Failures** (its failed items by class: "3 failed (item) · 5 queued", or
-"none") and **Probe** (how its last probe ended, why, and when: "Failed ×3: credential
-refused"), with the last error under the state. A line above the table totals the sources
+namespace, name, kind, state, last sync, **First complete** (when its first complete
+listing ended; "—" until its first complete listing, and for a source whose sync you are
+not shown), **Progress** (how far its current listing has come, in the words the Library's
+Progress column gives a listing: "40 of ~120,000 documents, 2 pages so far · 1,210/h"; a
+re-derivation's progress, which that column shows while no listing is counted, is not
+shown here), **Success age / bound** (the time since its last successful sync against the
+age its copies may reach before it reads as behind: "2h 0m / 3h 0m"; a failing source keeps
+ageing), upstream rate in a namespace you administer, **Failures** (its failed items by
+class: "3 failed (item) · 5 queued", or "none") and **Probe** (how its last probe ended,
+why, and when: "Failed ×3: credential refused"), with the last error under the state. A line above the table totals the sources
 and the failing ones among them ("7 sources · 2 failing"). **Live sources** lists live
 sources with their engine, breaker and outcomes of the last 24 hours, the three largest
 first. For an org or platform admin a line above the
@@ -3503,7 +3507,10 @@ last 7 days.
 A namespace admin reads the namespaces they administer five at a time, with **Show more**,
 from each namespace's own lists, and the totals line counts the rows loaded. Those lists
 give a source's state, success age and bound only when it is shown to every reader of its
-namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. The
+namespace, so a mirrored, connected, crawl or worker's source reads "—" in those cells. Both
+paths show the first complete listing and the progress that the source's
+`knowledge.source.list` entry answers the caller; a server that does not report them shows
+"—". The
 live table lists the live sources registered in those namespaces, up to 1,000 of each: a
 line above the table names a namespace that answered 1,000. The tab reads the rows shown
 again every 30 seconds, only the first five namespaces on a namespace admin's tab, and a

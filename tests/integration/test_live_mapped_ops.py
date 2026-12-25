@@ -20,7 +20,10 @@ ClickHouse and Postgres, run by the source worker's own live operation route
 - another org, or a viewer of another namespace, reads the address as one that names
   nothing;
 - a build without the mapped engine reads `unavailable: registration_refused`, sends
-  nothing, and its check worker skips the source."""
+  nothing, and its check worker skips the source;
+- an entity catalogue a mapped spec declares enters its diff and its digest, and once
+  approved the catalogue worker's read finds it and the source's list shows it awaiting
+  its first run."""
 
 from __future__ import annotations
 
@@ -191,15 +194,26 @@ class Scene:
         )
         return str(row["profile_digest"])
 
-    async def set_spec(self, live_ops: list[dict[str, Any]]) -> dict[str, Any]:
+    async def set_spec(
+        self, live_ops: list[dict[str, Any]], *, catalogues: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        sent: dict[str, Any] = {"live_ops": live_ops}
+        if catalogues:
+            sent["catalogues"] = catalogues
         set_ = await post(
-            self.served,
-            self.admin,
-            "live.source.set_spec",
-            {**self.where, "spec": {"live_ops": live_ops}},
+            self.served, self.admin, "live.source.set_spec", {**self.where, "spec": sent}
         )
         assert set_.status_code == 200, set_.text[:800]
         return dict(set_.json())
+
+    async def source(self) -> dict[str, Any]:
+        """The admin's `live.source.list` row of the source."""
+        listed = await post(
+            self.served, self.admin, "live.source.list", {"org": self.org, "namespace": NS}
+        )
+        assert listed.status_code == 200, listed.text[:800]
+        [row] = [r for r in listed.json()["sources"] if r["name"] == NAME]
+        return dict(row)
 
     async def respec(self, live_ops: list[dict[str, Any]]) -> None:
         digest = (await self.set_spec(live_ops))["digest"]
@@ -311,6 +325,63 @@ async def test_a_mapped_spec_adds_no_outbound_host(scene: Scene) -> None:
     set_ = await scene.set_spec([CURRENT_STATE])
     # The worker alone reaches the profile's origin: Loom lists no host to send to.
     assert set_["hosts_added"] == []
+
+
+# The entity catalogue of `current_state`: each component's record, keyed by its name.
+COMPONENTS: dict[str, Any] = {
+    "operation": "current_state",
+    "entity_kind": "component",
+    "columns": {"key": "name"},
+}
+
+
+async def test_a_mapped_spec_carries_its_catalogue_through_approval(
+    scene: Scene, ch_client: Any
+) -> None:
+    """Fails when a mapped spec drops the catalogue it declares: the set would show no
+    catalogue line and keep its digest, so an approval would never name the scheduled
+    read, and the catalogue worker would find nothing to run."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration
+    from server.live.store import specs
+    from server.memory.domain.entity_kinds import EntitySpec
+
+    scene.worker.http["/v1/status"] = {"components": [{"name": "api", "state": "operational"}]}
+    kind = EntitySpec(key_pattern="[a-z][a-z0-9-]{1,62}")
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [[scene.org, NS, "entity_type", "component", "accepted", kind.model_dump_json()]],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+    await scene.approved([CURRENT_STATE])
+    bare = (await scene.source())["active_spec"]
+    declared = await scene.set_spec([CURRENT_STATE], catalogues=[COMPONENTS])
+    assert (declared["state"], declared["changed"], declared["changes"]) == ("pending", [], [])
+    [change] = declared["catalogue_changes"]
+    assert (change["operation"], change["change"]) == ("current_state", "added")
+    assert declared["digest"] != bare
+
+    approved = await post(
+        scene.served,
+        scene.admin,
+        "live.source.approve",
+        {**scene.where, "digest": declared["digest"]},
+    )
+    assert approved.status_code == 200, approved.text[:800]
+    assert approved.json()["check_state"] == "ready"
+    with own_write_reads():
+        found, _ = await specs.approved_catalogues()
+    [mine] = [a for a in found if a.org == scene.org]
+    assert (mine.namespace, mine.source_name, mine.spec_digest) == (NS, NAME, declared["digest"])
+    assert [CatalogueDeclaration.model_validate(c) for c in mine.catalogues] == [
+        CatalogueDeclaration.model_validate(COMPONENTS)
+    ]
+    [card] = (await scene.source())["catalogues"]
+    assert (card["operation"], card["entity_kind"], card["state"]) == (
+        "current_state",
+        "component",
+        "first_run",
+    )
 
 
 async def test_the_clickhouse_authority_refuses_a_mapped_registration(

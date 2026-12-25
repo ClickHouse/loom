@@ -138,6 +138,9 @@ def seed(ch: Any, org: str, namespace: str, model: str, dim: int) -> None:
         f" {value}, {{model:String}}, {dim}, {vector}, arrayWithConstant({dim}, 0), 1"
         f" FROM numbers({ROWS})",
         parameters={"org": org, "ns": namespace, "model": model},
+        # A single arrayMap over all 50,000 vectors at 3,072 dimensions can
+        # exhaust the server before the first search. Bound only the fixture write.
+        settings={"max_block_size": 1024, "max_threads": 1},
     )
 
 

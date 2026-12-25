@@ -332,6 +332,7 @@ adding its row.
 | `doc_decision_links` | Decision links: marks every document resting on a decision that changed since the document was written or confirmed, within a minute of the change; a namespace whose memory and record writes, edges… | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_DECISION_LINKS_INTERVAL_SECONDS` | 20 |
 | `document_blob_gc` | Document-original sweep: `loom.document_blobs` rows no live document names, and bucket objects no row names. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `embedding_worker` | Embedding recovery worker. | `LOOM_EMBEDDING_WORKER_ENABLED` | True | `LOOM_EMBEDDING_WORKER_INTERVAL_SECONDS` | 5 |
+| `entity_catalog` | Refresh each entity catalogue an approved live source spec declares, every `knowledge_entity_catalog_refresh_s` (docs/features/knowledge.md#entity-catalogues). | always on |  | fixed | 60 |
 | `entity_communities` | Entity-communities worker (default-off). | `LOOM_ENTITY_COMMUNITIES_ENABLED` | False | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | 21600 |
 | `entity_extractor` | Entity extraction worker. | `LOOM_ENTITY_EXTRACT_ENABLED` | True | `LOOM_ENTITY_EXTRACT_INTERVAL_SECONDS` | 60 |
 | `entity_redecide` | The one-time identity pass (`server.memory.app.entity_redecide`): keys every stored name, repairs graph rows written under joins the map no longer agrees with, then flattens the map, heals the joins… | always on |  | fixed | 60 |

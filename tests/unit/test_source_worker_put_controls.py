@@ -23,7 +23,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app.document_removals import RemoveResult
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import assigned_uri
-from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
 from server.knowledge.store import documents as documents_repo
 from tests.unit import test_source_worker_ops as ops
@@ -245,6 +245,60 @@ def test_a_copy_reported_gone_past_retention_is_removed_for_good(
     assert (call["namespace"], call["uris"], call["cause"]) == (ops.HOME, ["old"], "retention")
     assert call["decided"].mechanism == "retention"
     assert _retired(src, "kept", "new") == ["kept", "new"] and len(removed) == 1
+
+
+@pytest.mark.parametrize("holds", ["read", "unread"])
+def test_a_revoked_commit_removes_a_reported_copy_past_retention_for_good(
+    world: ops._World,
+    library: ops._Library,
+    controls: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    holds: str,
+) -> None:
+    """Fails when a last commit that reports revoked access retires a copy it reports
+    gone, already past retention, restorably under the revocation: the retention funnel
+    removes it for good first, as on any other commit, and the revocation retires the
+    rest. Fails too when legal holds that cannot be read refuse that commit, or when the
+    funnel removes a copy then: the revocation keeps every copy the holds might cover."""
+    src = _assigned(world)
+    claim = ops._claim().claim
+    controls["now"] = Controls(src.source_id, 30, "all")
+    old, new = (library.seed(src.source_id, d) for d in ("old", "new"))
+    heads = {old: _head(40), new: _head(5)}
+    removed: list[tuple[list[str], str]] = []
+
+    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, HeadFacts]:
+        return {u: heads[u] for u in uris if u in heads}
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        if holds == "unread":
+            raise HoldsUnreadable("the holds did not answer")
+        return HeldSet({}, {})
+
+    async def held_documents(org: str, namespace: str, uris: Any) -> dict[str, tuple[int, ...]]:
+        if holds == "unread":
+            raise HoldsUnreadable("the holds did not answer")
+        return {}
+
+    async def privacy_remove(org: str, namespace: str, uris: Any, **kw: Any) -> RemoveResult:
+        removed.append((list(uris), kw["cause"]))
+        for uri in uris:
+            library.docs.pop(uri)
+        return RemoveResult(removed=list(uris))
+
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    monkeypatch.setattr(turns.document_removals, "privacy_remove", privacy_remove)
+    gone = [{"document_id": d, "kind": "gone"} for d in ("old", "new")]
+    answer = ops._done(claim, error="access_revoked", listing="partial", observations=gone)
+    assert answer.status == "ok" and world.detail()["status"] == "revoked"
+    if holds == "read":
+        assert removed == [([old], "retention")] and library.deletes == [[new]]
+        assert answer.retired == 2 and library.copies(src.source_id) == []
+    else:
+        assert removed == [] and library.deletes == [] and answer.retired == 0
+        assert sorted(library.copies(src.source_id)) == sorted([old, new])
 
 
 def test_every_reported_copy_retires_as_reported_without_retention_or_a_read(

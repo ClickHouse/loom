@@ -8,14 +8,18 @@ holds what its labelled writes stored before the move in ClickHouse's `loom.labe
 move would be served to no one, since its label set is not found, and a row that carries a
 removal entry the summary lacks would reach the readers the removal keeps it from. Each step
 copies its table a page at a time in its key order (`boot_copies.walk`), every row as it is,
-a removed set and a cleared entry too, so an entry stored again keeps its estimate.
+a removed set and a cleared entry too, so an entry stored again keeps its estimate. A page of
+label sets brings the rows of the item sets its sets carry (`loom.label_item_sets`) in the
+same transaction: a set copied without them would load short and be read by no one.
 
 A row of a namespace an unfinished erasure will erase is left out: a namespace erasure
 names each target's shadow too, so a label set goes by its shadow's target. So is a label
-set that holds the person entry of a user an unfinished erasure will erase. A row whose key
-or entries Postgres cannot store is left out, since no request under the Postgres authority
-can address it; an actor it cannot store is copied with U+FFFD in its place. Both are
-counted in the log.
+set that holds the person entry of a user an unfinished erasure will erase, and an item of
+a mirror an unfinished erasure will erase (an item belongs to its mirror's namespace). A
+row whose key or entries Postgres cannot store is left out, since no request under the
+Postgres authority can address it; an actor it cannot store is copied with U+FFFD in its
+place. Both are counted in the log. A set left without an item either way loads short and
+is read by no one.
 
 The steps clear nothing: the ClickHouse rows stay, and the sagas' ClickHouse steps
 (`server/erasure/store/steps_labels.py`) and an org's deletion still delete them there. A
@@ -30,7 +34,7 @@ from typing import Any
 
 from server.core import boot_copies, label_scope, mode_steps, naming, pg
 from server.erasure.domain.scopes import Unfinished
-from server.memory.store import label_sets_pg
+from server.memory.store import label_item_sets, label_item_sets_pg, label_sets_pg
 
 log = logging.getLogger("loom.memory.label_state_boot")
 
@@ -59,12 +63,13 @@ def _step(
     columns: Sequence[str],
     erased: Callable[[Mapping[str, Any]], bool],
     copy: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+    items: Callable[[list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> mode_steps.Step:
     """The step that copies `table`'s rows that no unfinished erasure reaches (`erased`)
-    and whose key's text columns (`texts`) and entries Postgres can store, by `copy`.
-    Refused by `Unfinished.refuse_unread` while the ledger holds a scope it cannot read:
-    left out, that org's rows would be lost for good. A session scope reaches no row, nor
-    does a speaker scope (`Unfinished`)."""
+    and whose key's text columns (`texts`) and entries Postgres can store, by `copy`, after
+    the item set rows `items` reads for them. Refused by `Unfinished.refuse_unread` while
+    the ledger holds a scope it cannot read: left out, that org's rows would be lost for
+    good. A session scope reaches no row, nor does a speaker scope (`Unfinished`)."""
     unfinished.refuse_unread()
 
     async def page(after: Any) -> mode_steps.Page:
@@ -89,8 +94,10 @@ def _step(
                 replaced,
             )
         copied = [{**r, "actor": boot_copies.storable_text(str(r["actor"]))} for r in storable]
+        carried = await items(copied) if items is not None else []
 
         async def insert(conn: Any) -> int:
+            await label_item_sets_pg.copy_rows(conn, carried)
             return await copy(conn, copied)
 
         return mode_steps.Page(insert, last)
@@ -98,8 +105,27 @@ def _step(
     return mode_steps.Step(page)
 
 
+async def _carried_items(
+    ch: Any, unfinished: Unfinished, sets: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The rows of the item sets `sets` carry that no unfinished erasure reaches and whose
+    texts Postgres can store."""
+    wanted = {(str(r["org"]), int(r["item_set_id"])) for r in sets if int(r["item_set_id"])}
+    if not wanted:
+        return []
+    rows = await label_item_sets.rows_of(ch, wanted)
+    kept = [r for r in rows if not unfinished.covers(r["org"], r["mirror"], "-")]
+    storable = [r for r in kept if not pg.unstorable([str(r["mirror"]), str(r["source_uri"])])]
+    if len(storable) < len(kept):
+        log.warning(
+            "loom.label_item_sets copy: %d item(s) Postgres cannot store left out",
+            len(kept) - len(storable),
+        )
+    return storable
+
+
 def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
-    """`heads_copied:label_sets`."""
+    """`heads_copied:label_sets`, with the item sets the copied sets carry."""
     return _step(
         ch,
         unfinished,
@@ -109,6 +135,7 @@ def sets_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
         label_sets_pg.SET_COLUMNS,
         lambda row: _erased_set(unfinished, row),
         label_sets_pg.copy_sets,
+        lambda sets: _carried_items(ch, unfinished, sets),
     )
 
 

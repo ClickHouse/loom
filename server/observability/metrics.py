@@ -167,6 +167,8 @@ _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
 _labels_derivation_skipped: Any = None
+_labels_per_item_checks: Any = None
+_labels_per_item_check_capped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _op_cost: Any = None
@@ -223,6 +225,7 @@ _live_cache: Any = None
 _live_check_failures: Any = None
 _live_handle_refusals: Any = None
 _live_registrations_unsafe: Any = None
+_live_registrations_tier_held: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
 _fetch_fresh: Any = None
@@ -1201,7 +1204,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
-    global _labels_derivation_skipped
+    global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1316,6 +1319,21 @@ def _init_run_instruments(meter: Any) -> None:
     _labels_derivation_skipped = meter.create_counter(
         name="loom.labels.derivation_skipped",
         description="Rows a derivation left out as labelled or carrying removals, by worker",
+        unit="1",
+    )
+    # Items whose access list a read checked for a label set that carries them, by result:
+    # `admitted`, `refused`, or `unverified` when the check could not run or verify.
+    _labels_per_item_checks = meter.create_counter(
+        name="loom.labels.per_item_checks",
+        description="Items of per-item label sets checked against their lists, by result",
+        unit="1",
+    )
+    # Per-item label sets a read refused unchecked: their items no longer fit the item rows
+    # one request loads, or the shadow already lets in as many such sets as its read binds.
+    # Counted per build of a read condition, so a set refused in two builds counts twice.
+    _labels_per_item_check_capped = meter.create_counter(
+        name="loom.labels.per_item_check_capped",
+        description="Per-item label sets a read condition refused past its item or set bound",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -1832,7 +1850,8 @@ def _init_live_instruments(meter: Any) -> None:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
-    global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_check_failures, _live_registrations_unsafe, _live_registrations_tier_held
+    global _live_owner_notices
     global _live_verifies, _live_cancels, _live_handle_refusals, _fetch_fresh
     _live_legs = meter.create_counter(
         name="loom.live.legs",
@@ -1876,6 +1895,13 @@ def _init_live_instruments(meter: Any) -> None:
         name="loom.live.registrations_unsafe",
         description="Live sources that do not serve: refused by their last checklist run, or "
         "ready with no passing run within live_registration_check_max_age_s",
+        unit="{registration}",
+    )
+    # Set beside it: a changed deployment tier stops every source of another tier at once.
+    _live_registrations_tier_held = meter.create_gauge(
+        name="loom.live.registrations_tier_held",
+        description="Live sources whose environment tier differs from the deployment's with "
+        "no override for the pair, so they serve no call",
         unit="{registration}",
     )
     _live_owner_notices = meter.create_counter(
@@ -3041,10 +3067,23 @@ def set_live_registrations_unsafe(count: int) -> None:
         pass
 
 
-def clear_live_registrations_unsafe() -> None:
-    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
-    a gauge keeps exporting its last value. Never raises."""
+def set_live_registrations_tier_held(count: int) -> None:
+    """`loom.live.registrations_tier_held`, as the check worker's pass counted it. Never
+    raises."""
+    if _live_registrations_tier_held is None:
+        return
+    try:
+        _live_registrations_tier_held.set(int(count))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_live_registration_gauges() -> None:
+    """`loom.live.registrations_unsafe` and `loom.live.registrations_tier_held` at 0: this
+    process runs no more check passes, and a gauge keeps exporting its last value. Never
+    raises."""
     set_live_registrations_unsafe(0)
+    set_live_registrations_tier_held(0)
 
 
 def record_live_owner_notice(*, kind: str) -> None:
@@ -4052,6 +4091,28 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_checks(result: str, n: int) -> None:
+    """Count `n` items checked for a per-item label set, by result."""
+    if _labels_per_item_checks is None or n <= 0:
+        return
+    try:
+        _labels_per_item_checks.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_check_capped(n: int) -> None:
+    """Count `n` per-item label sets a read condition refused past its item or set bound."""
+    if _labels_per_item_check_capped is None or n <= 0:
+        return
+    try:
+        _labels_per_item_check_capped.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

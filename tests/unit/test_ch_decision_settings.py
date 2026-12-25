@@ -87,6 +87,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION
+from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -131,12 +132,17 @@ from server.erasure.store.speaker_items import (
     key_text,
 )
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification, namespace_kinds
+from server.identity.app import (
+    direct_roles,
+    namespace_classification,
+    namespace_kinds,
+    public_grant,
+)
 from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers, namespace_census
+from server.identity.store import instance_transfers, namespace_census, public_previews
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -147,6 +153,7 @@ from server.knowledge.app import (
     assigned_sources,
     copy_freshness,
     findings,
+    item_check,
     item_links_write,
     recording_summaries,
     restore_reconcile,
@@ -175,8 +182,10 @@ from server.knowledge.store import (
     catalog,
     discussion_turns,
     document_facets,
+    document_purge,
     document_removals,
     documents,
+    entity_catalog_state,
     held_items,
     ingestions,
     item_links,
@@ -241,6 +250,7 @@ from server.memory.store import (
     entity_records,
     history,
     label_heads_by_keys,
+    label_item_sets,
     label_sets,
     review_gate,
 )
@@ -1855,6 +1865,9 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
         )
 
 
+_LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -2594,6 +2607,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("team", "events", _SPEC)],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which entity catalogues run, and which ones no approved spec declares any more.
+    "live approved catalogues": lambda c: live_specs.approved_catalogues(ch=c),  # type: ignore[arg-type]
+    # The state an entity catalogue's commit, failure or removal rewrites.
+    "entity catalogue state": lambda c: entity_catalog_state.read_state(
+        "acme", "team", "events:services", ch=c
+    ),  # type: ignore[arg-type]
     # Which stored pages of a cut live result a caller is served, and whether the org may
     # store another.
     "live handle pages": lambda c: live_handles.pages("acme", _HANDLE, "p" * 64, 0, 1000, ch=c),  # type: ignore[arg-type]
@@ -2744,6 +2763,43 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "team",
         "service",
         ["billing"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A key-ordered page of an origin's live records decides what a catalogue's snapshot
+    # retires; the whole rows of the keys it retires decide what each retired version
+    # copies; the keys retired before the history window decide what is deleted; and
+    # whether any retired record is left decides that a removed catalogue is done.
+    "entity records of an origin": lambda c: entity_records.live_of_origin(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired": lambda c: entity_records.retire(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        ["billing"],
+        datetime(2026, 1, 1),
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records expired": lambda c: entity_records.expired(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
+        history_days=180,
+        limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "entity records retired left": lambda c: entity_records.retired_left(
+        "acme",
+        "team",
+        "service",
+        "catalog:directory/services",
         ch=c,  # type: ignore[arg-type]
     ),
     # The gate's label step decides every request on the first; a label check on the second.
@@ -3024,6 +3080,37 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "tracker feed retirement": _feed_retirement,
     # A source's card says whether an entry that declares nothing is refused or labelled.
     "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
+    # A label's items, which decide whether a row whose label carries them is served, the
+    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    "label item sets holding an item": lambda c: label_item_sets.sets_holding(
+        "acme", [_LABEL_ITEM]
+    ),
+    # Whether a purge retired a set, which decides the id a write stores its items under.
+    "label item set retired": lambda c: label_item_sets.retired("acme", 7),
+    # The sets a whole purge of a document retires, which no reader reads again.
+    "purge retires item sets": lambda c: document_purge._retire_item_sets(
+        document_purge._ITEM_SCOPE,
+        {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
+    # The shadow's label sets that carry no items: an export leaves every other row behind.
+    "export plain label sets": lambda c: instance_export._plain_label_sets(
+        c, "acme", "docs~derived"
+    ),
+    # A grant of a collection to the public confirms only its caller's own dry run, and
+    # never a collection whose directory row says restricted.
+    "public grant dry run": lambda c: public_previews.recorded(
+        "acme",
+        "col-launch",
+        "a" * 64,
+        "human:ana",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
+    # The confirm's hash: the collection's grants, label settings and lapsing removals.
+    "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
 }
 
 

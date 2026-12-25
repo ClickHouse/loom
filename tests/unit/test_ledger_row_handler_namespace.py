@@ -1790,6 +1790,8 @@ _FILED_UNDER_NO_NAMESPACE = {
     "code.repo_group.delete": _GROUP_MEMBERS,
     "code.repo_group.list": _GROUP_MEMBERS,
     "code.repo_group.set": _GROUP_MEMBERS,
+    "knowledge.source.worker.claim": "a claim weighs every source assigned to the caller, in "
+    "each namespace that holds one, and a `namespace` sent with `name` only narrows the offers",
     "session.list": "the handler reads every namespace of the caller's sessions, not one",
     "tracker.source.set_audience": "the call writes the named tracker source's one "
     "registry row, which holds every namespace the source serves",

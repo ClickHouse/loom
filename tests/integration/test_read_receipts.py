@@ -315,7 +315,8 @@ async def test_a_row_read_through_both_tables_records_its_stored_hash(
 
     ns = _ns("lock")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
-        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        # Its search document is older than the row the lock writes.
+        await a.memory.set("backup_window", FIRST, memory_type="semantic", wait_for_verdict=True)
         await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
 
         async def packed() -> str:
@@ -439,7 +440,8 @@ async def test_a_whole_body_names_the_row_it_was_read_from(
 
     ns = _ns("body")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
-        await a.memory.set("backup_window", FIRST, memory_type="semantic")
+        # Its search document is older than the row the lock writes.
+        await a.memory.set("backup_window", FIRST, memory_type="semantic", wait_for_verdict=True)
         written = await _stored(ch_client, ns, "backup_window")
         await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
 

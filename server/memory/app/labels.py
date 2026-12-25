@@ -61,7 +61,9 @@ from server.core.errors import (
 )
 from server.core.label_scope import PERSON_ENTRY_PREFIX, RemovalRule, entry_namespace
 from server.core.logging_config import log_value
+from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
+from server.identity.app.request_scope import request_scope
 from server.memory.api.models_labels import LABELS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -77,8 +79,9 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.run_reads import READS_MAX, RunReads, ServedEntry, entry_text
-from server.memory.store import label_sets, label_sets_pg
+from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
+from server.memory.store.reads import shadow_set_rows
 from server.observability import metrics, run_context
 from server.observability.invocation import call_transport
 from server.operations.base import Role
@@ -792,7 +795,6 @@ async def _items(
     try:
         if kind == "memory":
             import server.memory.store as memory_repo
-            from server.identity.app.request_scope import request_scope
 
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(
@@ -859,6 +861,49 @@ async def _target_facts(
         personal_collection=await _personal_collection(org, person, names),
         label_person_writes=person_reads,
     )
+
+
+async def shadow_rows_withheld(org: str, namespace: str) -> int:
+    """The rows of `namespace`'s derived shadow that stay withheld from the public once
+    `namespace` is granted to it: those whose label set carries items, which a read for an
+    audience never admits, or names a person or a namespace the public does not reach
+    then. Only the label sets the request's label scope admits, the rows its removal
+    entries do not leave out and the memory rows inside its read scope are counted, so no
+    row the caller cannot read is; past the label sets one read loads
+    (`namespace_labels.SETS_READ_MAX`), the rest are not, and the count is a lower bound.
+    Raises `LabelStateUnavailable` when the scope could not read the shadow's sets whole
+    (`shadows_unread`), rather than answer a count short of them."""
+    shadow = naming.shadow_of(namespace)
+    label = await label_scope.scope(org, [namespace])
+    if label.shadows_unread:
+        raise LabelStateUnavailable()
+    admitted = set(label.shadows.get(shadow, ()))
+    if not admitted:
+        return 0
+    held = (await namespace_labels.shadow_sets(org, [shadow])).get(shadow)
+    sets = [
+        (s.label_set_id, s.item_set_id, {label_scope.entry_namespace(e) for e in s.entries})
+        for s in (held.sets if held else ())
+        if s.label_set_id in admitted
+    ]
+    # A set that carries items is withheld whatever it names, so only the others' grants
+    # are read.
+    named = set().union(*(names for _, items, names in sets if not items))
+    public = label_scope.public_reach(
+        label_scope.with_change(
+            await namespace_labels.primitives(org, named),
+            label_scope.GrantChange("grant", namespace, subject=PUBLIC),
+        )
+    )
+    withheld = {i for i, items, names in sets if items or not names <= public}
+    if not withheld:
+        return 0
+    # One read of the shadow, counted by label set: it binds no id, and stops at the first
+    # `SETS_READ_MAX` ids, as one read of the sets does.
+    rows = await shadow_set_rows(
+        org, shadow, scope=request_scope(), label=label, limit=namespace_labels.SETS_READ_MAX
+    )
+    return sum(n for i, n in rows.items() if i in withheld)
 
 
 async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext | str) -> LabelSet:
@@ -1154,6 +1199,31 @@ async def set_stored(org: str, target: str) -> None:
     except Exception as e:  # noqa: BLE001 — the row landed; the TTL bounds the sets elsewhere
         log.warning("label sets: watermark for org %s not moved: %s", log_value(org), log_value(e))
     namespace_labels.drop_shadow_sets(org, naming.shadow_of(target))
+
+
+async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:
+    """Store the item set of `items` and answer its id (0 for none), the one a label that
+    carries them names, before that label set and before any row that carries it, by a
+    waited insert (Postgres under its authority). A set a whole purge retired is never
+    stored again: the items go under the first generation's id no purge retired
+    (`label_scope.item_set_id`), so a label that carried the retired set stays unreadable.
+    No process remembers a set as stored, since a purge in any process can retire it.
+    Raises `DerivationPendingError` when a read or the write fails: the caller stores
+    neither, and retries; ValueError, before any read, for an item `label_scope.item_key`
+    refuses."""
+    set_id = label_scope.item_set_id(items)
+    if not set_id:
+        return 0
+    store = label_item_sets_pg if pg.enabled() else label_item_sets
+    try:
+        generation = 0
+        while await store.retired(org, set_id):
+            generation += 1
+            set_id = label_scope.item_set_id(items, generation)
+        await store.insert_set(org, set_id, items)
+    except Exception as e:  # any failure: a set not stored names no row, the caller retries
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    return set_id
 
 
 async def _write_set(org: str, shadow: str, label: LabelSet, actor: str) -> bool:

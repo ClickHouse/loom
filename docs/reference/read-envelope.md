@@ -157,6 +157,7 @@ not in memory does, else `warm`; it is absent when no vector read ran or none wa
 | `budget`                  | The org ran too many live legs at once.                                         | no      |
 | `source_limit`            | The live source is past the limit of sources one search reads.                  | no      |
 | `registration_refused`    | The live registration failed its checks.                                        | no      |
+| `tier_mismatch`           | The live source's environment tier does not match this deployment.              | no      |
 | `reach_unverified`        | The caller's access to the live source could not be verified.                   | no      |
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
@@ -470,7 +471,7 @@ stored epoch, reads `null`.
 | `next`              | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). On a cut hit (`snippet_truncated`) whose `text_range` is known, the `knowledge.get` that reads its whole passage by `chars`. |
 | `audience_label`    | string          | The audience the namespace that stores the item declares: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access`, `labelled`, or `unknown` when it could not be read ([result labels](../architecture/security.md#result-labels)).                                                        |
 | `machine_authored`  | boolean         | True when the passage's stored author kind (`author_kind`) is `bot` or `agent`, or a program wrote a turn the hit cites, as its meeting's or chat's turn map stores the author.                                                                                                                                         |
-| `source_class`      | string          | How the writer came by the text: `asserted`, `derived`, `external` or `imported`; `""` for a row stored before its class was kept.                                                                                                                                                                                      |
+| `source_class`      | string          | How the writer came by the text: `asserted`, `derived`, `external` or `imported`, which a document that stores no class, or one Loom does not know, also names.                                                                                                                                                         |
 | `_meta`             | object          | `{ifc: {source_class, audience_label, machine_authored}}`, the hit's information-flow label, `source_class` `unknown` when empty.                                                                                                                                                                                       |
 
 A search about another time (`known_as_of`) serves what its hits' documents say today

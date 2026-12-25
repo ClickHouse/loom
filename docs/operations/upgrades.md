@@ -1042,20 +1042,21 @@ Loom's database is involved. Upgrade in this order:
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
-written under it, no Loom token or `X-Loom-On-Behalf-Of` header carries it as its subject,
-and no self-signup, org claim or `namespace.register` gives a new account that login
-handle (422 `VALIDATION_FAILED`, reason `public_reserved`). An account whose login handle
-is already `public` signs in to nothing: a password sign-in answers 403
-`AUTH_INSUFFICIENT`, reason `public_reserved`, an SSO or device sign-in shows a denied
-page, an OAuth token or refresh request answers `invalid_grant`, and its tokens, and the
-tokens delegated from them, are refused as a token for `everyone` is. Its subject stays
-revocable by name in each org (`loom revoke-token --subject public --org <org>`,
-`POST /v1/admin/revoke_subject`), which ends the tokens a replica of the previous release
-still serves. A new grant to its
-verified email is refused, since it would be written under the handle, and so is that
-person's `namespace.join` where it would write over a row the handle holds; the grants it
-holds keep serving its email, read through the directory as before. An instance import and
-a snapshot restore leave out a grant they would write under `public` and count it as
+written under it but a collection's confirmed public grant ([public
+grants](../features/namespaces-and-sharing.md#public-grants)), no Loom token or
+`X-Loom-On-Behalf-Of` header carries it as its subject, and no self-signup, org claim or
+`namespace.register` gives a new account that login handle (422 `VALIDATION_FAILED`,
+reason `public_reserved`). An account whose login handle is already `public` signs in to
+nothing: a password sign-in answers 403 `AUTH_INSUFFICIENT`, reason `public_reserved`, an
+SSO or device sign-in shows a denied page, an OAuth token or refresh request answers
+`invalid_grant`, and its tokens, and the tokens delegated from them, are refused as a
+token for `everyone` is. Its subject stays revocable by name in each org (`loom
+revoke-token --subject public --org <org>`, `POST /v1/admin/revoke_subject`), which ends
+the tokens a replica of the previous release still serves. A new grant to its verified
+email is refused, since it would be written under the handle, and so is that person's
+`namespace.join` where it would write over a row the handle holds; the grants it holds
+keep serving its email, read through the directory as before. An instance import and a
+snapshot restore leave out a grant they would write under `public` and count it as
 `grants_public_reserved`. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
@@ -1086,6 +1087,16 @@ login handle is `public`, and would otherwise open its collection to every calle
 the listing statements in [the reserved subject `public`](#the-reserved-subject-public)
 first, and give each such person an account under another handle with the grants the
 rows held. A rollback does not restore the revoked rows.
+
+A collection's confirmed public grant is stored under `public` too, and a build before
+migration 347 reads it as the grant of an account whose login handle is `public`, not as
+the public's. Before rolling back to such a build, list the live rows under `public` with
+the second statement in [the reserved subject `public`](#the-reserved-subject-public),
+and revoke each collection's grant:
+
+```bash
+loom call grants.revoke org=<org> namespace=<collection> subject=public
+```
 
 The ledger's `bot` column now names the bot each request ran as, and a bot's
 `daily_cost_usd` quota counts its spend from those rows. Until this release no row named
@@ -3799,16 +3810,19 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Four releases are named by their migrations: the release that reads labels (migration
+Five releases are named by their migrations: the release that reads labels (migration
 350), the release that writes them (migration 394), the release that reads a
-working-memory block in a shadow (migration 408) and the release whose derived rows carry
-removals (migration 420). A build below the derived release serves a thread title, a
-link, a facet or a derivation record that carries removals to every reader of its
-namespace; a build below the block release reads a block under its namespace alone; a
-build below the writing release stores a bot's write without the label its reads call
-for; a build below the reading release serves labelled rows to every reader of the
-namespace. Before any rollback, run the check on the build you roll back from, with the
-target build's schema version (its `loom doctor --json` prints `schema_version`):
+working-memory block in a shadow (migration 408), the release whose derived rows carry
+removals (migration 420) and the release that checks a label's per-item entries
+(migration 427). A build below the per-item release serves a row whose label carries
+items to every reader its other entries admit; a build below the derived release serves a
+thread title, a link, a facet or a derivation record that carries removals to every
+reader of its namespace; a build below the block release reads a block under its
+namespace alone; a build below the writing release stores a bot's write without the label
+its reads call for; a build below the reading release serves labelled rows to every
+reader of the namespace. Before any rollback, run the check on the build you roll back
+from, with the target build's schema version (its `loom doctor --json` prints
+`schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -3851,6 +3865,11 @@ Follow its lines:
   those threads again with `conversation.update`, which stores a title with no removals,
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
+  set carries per-item entries. Under the Postgres memory authority it fails while any
+  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
+  Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
+  too. Erase those rows first, or roll forward instead.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.

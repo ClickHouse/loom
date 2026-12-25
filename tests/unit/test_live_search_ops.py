@@ -136,8 +136,9 @@ class _Sources:
         monkeypatch.setattr(registrations, "active_spec", active_spec)
         monkeypatch.setattr(search_ops, "_runner", lambda _engine: upstream)
 
-    def add(self, name: str, *ops: Operation, namespace: str = "team") -> None:
+    def add(self, name: str, *ops: Operation, namespace: str = "team", tier: str = "") -> None:
         reg = clickhouse_registration(name, namespace=namespace, active_spec=f"spec-{name}")
+        reg = replace(reg, tier=tier)
         self.regs.append(reg)
         self.specs[(namespace, name)] = Spec(
             digest=reg.active_spec,
@@ -329,6 +330,27 @@ async def test_the_legs_run_together_capped_and_fill_the_budget_by_rank(
     # The rows' bytes were held while the legs ran, and every one is given back.
     assert min(upstream.held) > 0
     assert broker._RESULTS.reserved == 0
+
+
+async def test_a_source_held_for_its_tier_leaves_the_cap_and_the_budget_to_the_others(
+    sources: _Sources, upstream: _Upstream, caller: ScriptedReach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the leg of a source held for its environment tier, which serves nothing,
+    takes a place under the source cap or a share of the row budget, or runs."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    monkeypatch.setattr(settings, "knowledge_live_search_max_sources", 1)
+    monkeypatch.setattr(settings, "knowledge_live_search_max_hits", 100)
+    # Ranked first by name, and held: a production source on a staging deployment.
+    sources.add("alpha", _op("find"), tier="production")
+    sources.add("beta", _op("find"))
+    upstream.rows = {name: [_row(n) for n in range(12)] for name in ("alpha", "beta")}
+    rows, legs = await search_ops.search("acme", ["team"], "timeout", top_k=10)
+    assert [(leg.registration.source_name, leg.max_rows) for leg in upstream.legs] == [("beta", 10)]
+    assert [(r.source_name, r.state, r.reason, r.rows) for r in legs] == [
+        ("beta", "searched", None, 10),
+        ("alpha", "unavailable", "tier_mismatch", 0),
+    ]
+    assert {r.source for r in rows} == {"beta"} and len(rows) == 10
 
 
 async def test_one_window_bounds_choosing_the_legs_and_running_them(

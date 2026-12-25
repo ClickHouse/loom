@@ -10,10 +10,12 @@ be read. The legs run at once through the broker, best ranked first, at most
 `knowledge_live_search_max_sources` of them; the rest are not run and read `skipped:
 source_limit`. Each leg reads at most its share of the search's row budget, the smaller of
 `top_k` and `knowledge_live_search_max_hits`, and the rows fill the budget leg by leg;
-the connected sources' search has its own cap and budget. One window, taken before the
-live sources are read, bounds the whole search. The words are every searcher's, so an
-error the target answers with, a code or a SQLSTATE, is that search's own and never opens
-the breaker that the source's operations share.
+the connected sources' search has its own cap and budget. The leg of a source held for its
+environment tier (`registration_tiers.held`) is not run either and reads `unavailable:
+tier_mismatch`: it takes no place under the cap and no share of the budget. One window,
+taken before the live sources are read, bounds the whole search. The words are every
+searcher's, so an error the target answers with, a code or a SQLSTATE, is that search's
+own and never opens the breaker that the source's operations share.
 
 A row is served only with an id and an http or https URL, within the hit bounds of
 `cards`; any other is dropped and counted in the leg's `withheld.unplaceable`, so no
@@ -40,7 +42,7 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.read_envelope import SERVED_STATES
-from server.live.app import broker, engines, registrations
+from server.live.app import broker, engines, registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards
 from server.live.domain.jsonrows import value_text
@@ -158,10 +160,11 @@ async def search(
     bodies: bool = True,
 ) -> tuple[list[LiveRowHit], list[LegResult]]:
     """The rows the live sources of `namespaces` answer `query` with, at most `top_k` and
-    `knowledge_live_search_max_hits`, and each leg as served, best ranked first; ([], [])
-    when the caller reaches no search operation. Choosing the legs and running them share
-    one window, `deadline_s` (default `knowledge_live_search_timeout_s`): `TimeoutError`
-    when it ends before the legs are chosen. Without `bodies` no excerpt is read."""
+    `knowledge_live_search_max_hits`, and each leg as served: those run and those past the
+    source cap, best ranked first, then those held for their tier; ([], []) when the caller
+    reaches no search operation. Choosing the legs and running them share one window,
+    `deadline_s` (default `knowledge_live_search_timeout_s`): `TimeoutError` when it ends
+    before the legs are chosen. Without `bodies` no excerpt is read."""
     reach = broker.request_reach(current_auth())
     if reach.unreadable or reach.org != org:
         return [], []
@@ -172,12 +175,22 @@ async def search(
         legs = await search_legs(org, namespaces, query, reach, bodies=bodies)
     if not legs:
         return [], []
+    # A source held for its tier serves nothing, so it leaves the cap and the budget to
+    # those that serve.
+    held: list[LegResult] = []
+    serving: list[Leg] = []
+    for leg in legs:
+        if registration_tiers.held(leg.registration):
+            held.append(broker.not_run(leg, "unavailable", "tier_mismatch"))
+        else:
+            serving.append(leg)
     limit = settings.knowledge_live_search_max_sources
     budget = min(top_k, settings.knowledge_live_search_max_hits)
-    share = math.ceil(budget / min(len(legs), limit))
-    legs = [replace(leg, max_rows=share) for leg in legs]
-    results = await broker.run(legs[:limit], deadline, reach)
-    results.extend(broker.not_run(leg, "skipped", "source_limit") for leg in legs[limit:])
+    share = math.ceil(budget / max(1, min(len(serving), limit)))
+    serving = [replace(leg, max_rows=share) for leg in serving]
+    results = await broker.run(serving[:limit], deadline, reach) if serving else []
+    results.extend(broker.not_run(leg, "skipped", "source_limit") for leg in serving[limit:])
+    results.extend(held)
     return _fill(results, budget)
 
 

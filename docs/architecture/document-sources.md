@@ -621,13 +621,13 @@ copy addresses alone, as they always do.
 ### A paused source
 
 A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
-for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe or
-live read of the source, except for the calls named after the list below, and the copies
-already written are served as their clocks allow. The flag is one key of the row's
-`options_json` (`sources.PAUSED`), written only as true, beside a crawl source's
-selectors as the discovery switch is, so every process reads it from the registry read
-it already makes: the sync pass's work list, a prompt turn's fresh read and a read's
-coverage projection. No statement is added per turn.
+for a rollback or an incident: while the flag holds, Loom starts no sync turn, probe,
+live read or source media job run of the source, except for the calls named after the
+list below, and the copies already written are served as their clocks allow. The flag is
+one key of the row's `options_json` (`sources.PAUSED`), written only as true, beside a
+crawl source's selectors as the discovery switch is, so every process reads it from the
+registry read it already makes: the sync pass's work list, a prompt turn's fresh read and
+a read's coverage projection. No statement is added per turn.
 
 - **Turns.** The sync pass leaves a paused source out of the sources it turns
   (`source_sync._usable`), and a turn whose fresh read under the sources lease finds the
@@ -644,6 +644,10 @@ coverage projection. No statement is added per turn.
   source out of their candidates, and the change-notification renewal skips its
   channels, which lapse and are watched again by the first renewal after the resume. A
   pass that read its candidates before the pause landed may still ask the source once.
+- **Media jobs.** A source media job reads no media and writes no copy while the source
+  is paused: each run waits `source_busy` with no attempt spent, and the first run after
+  the resume goes on ([source media jobs](#source-media-jobs)). A run that opened its
+  media before the pause streams it to its end, and its copy waits for the resume.
 - **Live legs.** A live search leaves a paused connected source out and answers it
   `unavailable` when the request names it; a fresh read answers `unavailable`
   (`fresh._reread`, after every refusal of the read and after the source's exclusion
@@ -689,9 +693,11 @@ A source may carry an environment tier (`tier`: `production`, `staging` or
 source whose tier differs from the deployment's with no override for the pair is held
 ([environment tiers](security.md#environment-tiers)): every sync turn of it ends
 `blocked` with `tier_mismatch` before it reads anything, a connected source's credential
-refresh included (`source_tiers.hold`, the first step of `_kind_turn`); the
-change-notification renewal skips its channels, which lapse as a paused source's do and
-are watched again by the first renewal once the tiers agree; a worker's claim skips it and
+refresh included (`source_tiers.hold`, the first step of `_kind_turn`); each run of its
+source media jobs waits `source_busy` before it reads the media or writes the copy
+([source media jobs](#source-media-jobs)); the change-notification renewal skips its
+channels, which lapse as a paused source's do and are watched again by the first
+renewal once the tiers agree; a worker's claim skips it and
 names it in `attention` with `blocked` and `tier_mismatch`, taking no lease; and when the
 deployment's tier changes, an upload or commit on a claim taken before releases the turn's
 lease and answers `CLAIM_LOST` with `reason: tier_mismatch`. A `knowledge.source.update`
@@ -773,8 +779,11 @@ draw scope of the source's upstream budget. It streams the bytes from the store'
 hosts (`_vendor.stream_capped`: every redirect checked against those hosts, the bearer
 sent only to the first origin, cut at the media bound) to the transcriber, and stores none
 of them. A job whose source no longer transcribes its media (`transcribe` turned off, its
-kind removed from a Drive `include`) ends before any read. The write runs under the
-source's turn lease and its governance gate, opened before anything else is read: it
+kind removed from a Drive `include`) ends before any read. A job whose source is paused,
+or held by its environment tier, waits `source_busy` before either step reads anything:
+both read the source's row again (`media_sources._source_of`), so neither the media read
+nor the write calls the store or writes a copy. The write runs under the source's turn
+lease and its governance gate, opened before anything else is read: it
 reads the item's head in `home(src)` and leaves a store transcript in place
 (`superseded`); for a new copy it asks the org's room; only then does it read the stored
 transcript and the item's title, time and access from the store, and write the
@@ -997,10 +1006,10 @@ without it as it refuses any namespace the caller cannot write; past that gate e
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
 commit, and nobody claims a source assigned to another subject. `stored`, `put`,
-`put_identities` and `renew` are answered as a commit is: the writer role on the
-namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST` for
-anything else, with nothing written. A token with a narrowed read scope is refused all
-six ops.
+`put_batch`, `put_identities` and `renew` are answered as a commit is: the writer role on
+the namespace they name, then the assignment and a current claim, and 409 `CLAIM_LOST`
+for anything else, with nothing written. A token with a narrowed read scope is refused
+all seven ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -1292,17 +1301,17 @@ came back empty retires no copy. A commit carries at most
 `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` observations and never more than 500,
 the bound of one bulk delete. A document the source holds no copy of is ignored; under
 the Postgres authority a copy whose newest commit still waits on its publication counts as
-held. The copies are retired in one bulk delete under the turn's
-lease, with one `knowledge.delete` audit row that carries the source id, the count and
-the reason `reported`, before the checkpoint is written: a checkpoint never moves past a
-removal that was not applied. A copy a legal hold covers is kept, with a deferral the
-hold's release runs. A reported copy has no retirement queue entry, so when the holds
-cannot be read, or a hold placed since the read refuses the delete, the commit is
-refused with 503 `HOLDS_UNREADABLE` before its checkpoint is written, and the next turn
-reads again from the checkpoint before it. A copy past the source's retention that the
-retention funnel already removed stays removed, and the retry no longer counts it. The
-answer's `retired` is the number of copies retired, and the source's `sync.removed` is
-the total its turn's commits retired.
+held. Except on a last commit that reports revoked access (below), the copies are
+retired in one bulk delete under the turn's lease, with one `knowledge.delete` audit row
+that carries the source id, the count and the reason `reported`, before the checkpoint
+is written: a checkpoint never moves past a removal that was not applied. A copy a legal
+hold covers is kept, with a deferral the hold's release runs. A reported copy has no
+retirement queue entry, so when the holds cannot be read, or a hold placed since the
+read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE` before its
+checkpoint is written, and the next turn reads again from the checkpoint before it. A
+copy past the source's retention that the retention funnel already removed stays
+removed, and the retry no longer counts it. The answer's `retired` is the number of
+copies retired, and the source's `sync.removed` is the total its turn's commits retired.
 A worker reader whose upstream marks each document it deletes sends no `absent`
 observation at all, so a copy its listing no longer names stays: a table profile with
 `deletion_mode: column` ([the table reader](source-mapping.md#the-table-reader)). One
@@ -1419,7 +1428,13 @@ status `revoked`. Outside that lease, so that no other write of the namespace's 
 waits for it, it then retires the source's copies for at most 10 seconds under the
 turn's lease and releases the lease. A retry of that commit is answered and leaves the
 lease to the request that retires. The `knowledge_source_retire` worker retires what is
-left, as for a removal. `sync.removed` counts every copy the source held when the entry
+left, as for a removal. The copies such a commit's `observations` report go with the
+rest, once the status is written, so legal holds that cannot be read do not refuse it.
+Before the rest, the request removes those of them past the source's retention that no
+hold keeps through the retention funnel for good, as any other commit does. A copy a
+hold covers stays, and the entry stays queued until the copy is gone: the request's own
+pass records a deferral for it, while on a mirrored source the worker's later passes
+record it `cancelled`. `sync.removed` counts every copy the source held when the entry
 was queued, counted as `documents_pending` is. The row stays active and keeps its name;
 `reconnect_required` retires nothing.
 
@@ -1501,7 +1516,8 @@ stamped then, in its place, or, while a turn that started with the plain request
 beside it as `full_again`, as an exclusion's request is recorded
 ([a source's exclusion list](#a-sources-exclusion-list)). A paused source is not claimed
 and refuses `sync_now` by name: `SOURCE_PAUSED` (409), with a message that names the
-resume.
+resume. Its open transcriptions of the worker's originals wait `source_busy`, reading and
+writing nothing, until the resume ([source media jobs](#source-media-jobs)).
 
 The subject that assigned the source pauses and resumes it with
 `knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
@@ -1517,16 +1533,17 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The six ops have their own rate classes, apart from the knowledge buckets a reader draws
-from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put` and
-`put_identities` (40 burst, one per two seconds per namespace; 200 and 20 per org), so a
-fleet of agents that each poll one namespace is bounded by the org and never by one
-agent's readers. A claim names no namespace, so its handler draws the poll's buckets
-before it reads anything. An agent's claim draws the namespace bucket on the agent's own
-namespace. The claim of a subject that is no agent's draws a slot of the caller's own in
-its place, keyed on the token's org and subject, so one worker's polls spend no other's.
-The other five ops are drawn by the transport, as for any op that names a namespace.
+The seven ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit`, `put`,
+`put_batch` and `put_identities` (40 burst, one per two seconds per namespace; 200 and 20
+per org), so a fleet of agents that each poll one namespace is bounded by the org and
+never by one agent's readers. A claim skips the gate's namespace check, so its handler
+draws the poll's buckets before it reads anything. An agent's claim draws the namespace
+bucket on the agent's own namespace. The claim of a subject that is no agent's draws a
+slot of the caller's own in its place, keyed on the token's org and subject, so one
+worker's polls spend no other's. The other six ops are drawn by the transport, as for any
+op that names a namespace.
 
 ### Removing an assigned source
 
