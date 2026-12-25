@@ -382,3 +382,6 @@ async def test_the_sample_of_a_source_draws_only_the_copies_the_label_scope_admi
     # and names the sampled namespace alone
     with pytest.raises(ValueError, match="its namespace alone"):
         await store.sample_source_uris("org-a", "b", "source:plans", 2, labels=every, ch=ch)
+    for wider in (label_scope.every_row("a", "b"), LabelScope(targets=None)):
+        with pytest.raises(ValueError, match="its namespace alone"):
+            await store.sample_source_uris("org-a", "a", "source:plans", 2, labels=wider, ch=ch)

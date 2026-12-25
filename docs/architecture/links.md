@@ -1037,10 +1037,11 @@ gives no match, link, key, facet value or count in either, and every span is an 
 into the text a read serves. A match across the place a passage was cut gives the dry
 run the link or key it gives the write. The write reads machine blocks over the stored
 text, so a block written as an HTML comment gives the write links and facet values the
-dry run does not list. A range check reads the highest number among the drawn items that
-pass these checks, never the stored highest, which would count the items hidden from the
-caller. The answer carries the titles and match context of the items it lists, so the
-dry run is receipted as a read of each listed item at the revision it read
+dry run does not list. A range check reads the highest number among the drawn items the
+visibility check admits and, for a mirrored copy, search and listing show the caller,
+never the stored highest, which would count the items hidden from the caller. The answer
+carries the titles and match context of the items it lists, so the dry run is receipted
+as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the

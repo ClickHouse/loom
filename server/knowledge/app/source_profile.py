@@ -1629,8 +1629,8 @@ async def preview(src: KnowledgeSource, sent: SourceProfile) -> ProfilePreview:
         entries = profiles.strip_entries(candidate)
         namespace = await item_links_write.home_of(src)
         checked = await _readable(src, namespace) if namespace else {}
-        # A range check reads the highest number of the items the caller may read, never
-        # the store's, which counts the items hidden from them.
+        # A range check reads the highest number of the items `_readable` keeps, never
+        # the store's, which counts the items hidden from the caller.
         known = (
             extraction.highest_numbers(
                 loaded.container, map(item_links_write.owner_address, checked)
