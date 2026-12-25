@@ -768,6 +768,7 @@ _MIRRORED_COUNTS = (
     "unconverted_reasons",
     "absent_held",
     "copies",
+    "held_partitions",
     "reader_stats",
     "fields",
 )
@@ -1345,6 +1346,19 @@ async def failing_sources(
     failure first. A mirrored source is not counted. The caller decides who may read
     them: they span every namespace of the org."""
     return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
+
+
+async def held_partition_sources(
+    org: str, *, sample: int, scope: str, scope_params: dict[str, Any]
+) -> tuple[int, list[dict[str, Any]]]:
+    """How many partitions the share guard holds across the org's sources assigned to a
+    worker subject that every reader of their namespace sees, and `sample` of them
+    ({namespace, name, partition, absent, copies}), the latest turn first. A mirrored
+    source is not counted. The caller decides who may read them: they span every
+    namespace of the org."""
+    return await store.held_partition_sources(
+        org, sample=sample, scope=scope, scope_params=scope_params
+    )
 
 
 async def notice_waiting_sources(
@@ -4137,6 +4151,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "held_partition_sources",
     "notice_waiting_sources",
     "retire_sources_of",
     "request_full_sync",

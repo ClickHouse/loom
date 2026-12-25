@@ -257,9 +257,10 @@ SITES = {
     "server/knowledge/store/conversations.py::session_reach_rows": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/conversations.py::titler_candidates": "skip: waits for a later pass; beside conversations and conversation_threads",
     "server/knowledge/store/legal_holds.py::namespace_retention_days": "ch_only: the head's writer or reader under Postgres",
-    "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources' and notice_waiting_sources' join of the head",
+    "server/knowledge/store/pg_sources.py::_served": "pg: failing_sources', notice_waiting_sources' and held_partition_sources' join of the head",
     "server/knowledge/store/sources.py::_failing_sources_sql": "ch_only: _pg_failing_sources under Postgres",
     "server/knowledge/store/sources.py::_notice_waiting_sql": "ch_only: pg_sources.notice_waiting_sources under Postgres",
+    "server/knowledge/store/sources.py::_held_partitions_sql": "ch_only: pg_sources.held_partition_sources under Postgres",
     "server/knowledge/store/sources.py::directory_row": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::inactive_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/knowledge/store/sources.py::is_agent_home": "ch_only: the head's writer or reader under Postgres",
@@ -557,6 +558,9 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     ),
     "server/knowledge/store/sources.py::_notice_waiting_sql": (
         "server/knowledge/store/sources.py::notice_waiting_sources",
+    ),
+    "server/knowledge/store/sources.py::_held_partitions_sql": (
+        "server/knowledge/store/sources.py::held_partition_sources",
     ),
     "server/observability/budget.py::spend_sql": ("server/observability/budget.py::_read",),
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (

@@ -13027,6 +13027,32 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
 
+597. **The absent share is judged per partition once every replica runs N** (`partitions`
+     in the `server_features` of every `knowledge.source.worker.claim` answer; `partition`
+     on `knowledge.source.worker.put` and in the `stored` items; `counts.absent_by_partition`
+     on `knowledge.source.worker.commit` and `held_partitions` in its answer and in a
+     source's `sync`; the metadata key `source_partition`; the sync state keys
+     `absent_groups`, `absent_groups_turn`, `absent_seen_by` and `held_partitions`; no
+     migration). A worker of N sends `partition` and `counts.absent_by_partition` only
+     after a claim answer that lists `partitions`, so it sends neither to N-1, which
+     judges the source whole as before. A put an N claim led to that an N-1 replica
+     serves is stored without its partition, as is every copy N-1 writes: such a copy is
+     pooled, the rule for a copy of no partition, and the worker puts it again under its
+     partition in the next turn an N replica claims, a row-only rewrite answered
+     `unchanged`. One turn's commits can land on both builds. N reads the groups only
+     when they are stamped with the turn that wrote last (`absent_groups_turn`); a commit
+     N-1 answered stamps none, so N's next commit measures the groups again from the
+     copies left, and counts the observations it has no group for in the pooled group:
+     that can only hold more, never retire more. While N-1 measures a source that an N
+     turn held by partition, the source's `sync.held_partitions` and `ops.incidents` show
+     the partitions that turn held until an N turn measures or clears the source again.
+     A worker of N-1 reads no `partitions` and sends the puts and commits it sent before.
+     A rollback leaves `source_partition` in the copies' metadata and the new state keys,
+     which N-1 neither reads nor clears. `source_worker/tests/test_sync_engine.py` checks
+     that a worker sends the fields only with the word,
+     `tests/unit/test_absent_share_guard.py` that a commit after another turn's groups
+     measures them again, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

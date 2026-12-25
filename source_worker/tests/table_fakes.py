@@ -49,6 +49,7 @@ OPTIONAL = {
     "private": "is_private",
     "fresh_until": "fresh_until",
     "container": "repository",
+    "partition": "region",
 }
 # A column a field profile keeps, as the body statement reads it: `name` AS kept_<n>.
 _KEPT = re.compile(r"`(\w+)`\)? AS (kept_\d+)")
@@ -110,6 +111,7 @@ class Row:
     deleted: int = 0
     private: int | None = 0
     container: str = ""
+    partition: str | None = ""
     # The row's other columns, by name: only a field profile reads them.
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -221,6 +223,8 @@ class Table(httpx.AsyncBaseTransport):
             marks["deleted"] = row.deleted
         if " AS private" in statement:
             marks["private"] = row.private
+        if " AS partition" in statement:
+            marks["partition"] = row.partition
         return marks
 
     def _listing(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:

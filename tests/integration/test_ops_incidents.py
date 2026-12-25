@@ -83,6 +83,8 @@ def test_the_answer_lists_the_callers_failing_sources_only(
                 "status": "source_notice_waiting",
             }
         ],
+        "held": 0,
+        "held_sample": [],
         "read": "read",
     }
 
@@ -106,6 +108,8 @@ def test_a_member_reads_none_and_an_ungranted_collection_is_left_out(
         "sample": [{"namespace": NS, "name": "wiki", "status": "failed"}],
         "notice_waiting": 0,
         "notice_waiting_sample": [],
+        "held": 0,
+        "held_sample": [],
         "read": "read",
     }
     assert _sources(control_plane_url, org, member) == {
@@ -113,6 +117,8 @@ def test_a_member_reads_none_and_an_ungranted_collection_is_left_out(
         "sample": [],
         "notice_waiting": 0,
         "notice_waiting_sample": [],
+        "held": 0,
+        "held_sample": [],
         "read": "not_permitted",
     }
 

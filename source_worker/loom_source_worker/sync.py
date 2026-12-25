@@ -45,6 +45,14 @@ a lost claim) ends it once the report is made, and no live check after it calls 
 upstream. The turn's last commit carries the report as `qualification`. A harness that
 fails costs the turn nothing: the report says so.
 
+A put carries a document's `partition`, the container or region its reader names, only to
+a server that judges the absent share per partition, one whose claim answer lists
+`partitions`; to such a server a copy put with another partition than the one listed is
+changed, and is put again. The commits that report a complete listing's absent copies
+declare how many each partition lost (`counts.absent_by_partition`). The server reads each
+observation's partition from the copy and holds the partitions over their share by name:
+the turn sends no further observation of a held partition, and goes on with the others.
+
 A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
 document it built through another profile, or none, is not uploaded, and neither is one
 whose record the profile could not be applied to: each counts `profile_refused`. Every
@@ -61,6 +69,7 @@ import contextlib
 import dataclasses
 import gzip
 import hashlib
+import itertools
 import json
 import logging
 import random
@@ -114,6 +123,12 @@ ACCESS_LISTS = "access_lists"
 CONTRACT_V2 = "contract_v2"
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES = "put_dates"
+# The word that says a put takes `partition`, a stored copy answers it, a commit takes
+# `counts.absent_by_partition`, and the absent share is judged per partition.
+PARTITIONS = "partitions"
+# The put op's bound on a partition, in characters, and the partitions a commit's
+# `counts.absent_by_partition` names at most.
+_PARTITION_CHARS, _PARTITIONS_MAX = 128, 256
 
 _COUNTS = (
     "listed",
@@ -318,11 +333,32 @@ class _LiveOperation:
 
 class _Copy(NamedTuple):
     """One copy the source holds: the revision it was uploaded at, whether it can be
-    searched, and when its access list was read upstream ('' for none)."""
+    searched, when its access list was read upstream ('' for none), and the partition it
+    was put with ('' for none, and from a server that answers none)."""
 
     revision: str
     searchable: bool
     access_checked_at: str
+    partition: str = ""
+
+
+def _partition(partition: str) -> str:
+    """A partition as a put sends it: at most _PARTITION_CHARS characters, and '' for one
+    that holds a control character, which the op refuses."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in partition):
+        return ""
+    return partition[:_PARTITION_CHARS]
+
+
+def _absent_by_partition(partitions: list[str]) -> dict[str, int]:
+    """The absent count of each partition of `partitions`, one an absent copy: the
+    _PARTITIONS_MAX largest, a copy of no partition left out."""
+    counts: dict[str, int] = {}
+    for partition in partitions:
+        if partition:
+            counts[partition] = counts.get(partition, 0) + 1
+    largest = sorted(counts.items(), key=lambda counted: (-counted[1], counted[0]))
+    return dict(largest[:_PARTITIONS_MAX])
 
 
 def _read(answer: dict[str, Any], key: str, kind: type) -> Any:
@@ -470,8 +506,12 @@ class _Turn:
         # `over_budget`, no put.
         self._at_cap = self._over_budget = False
         # Whether the server holds the turn's `absent` observations: it retires none of
-        # them, so no further one is sent.
+        # them, so no further one is sent. Against a server that judges partitions, the
+        # partitions it holds by name instead, whose copies get no further observation.
         self._absent_held = False
+        self._held_partitions: set[str] = set()
+        # The absent count by partition, declared once the absence check counted it.
+        self._absent_by_partition: dict[str, int] = {}
         # Whether the turn's deadline cut the absence check of a listing that completed:
         # the last commit says so, and the server reads that listing as no evidence
         # about the copies it did not name.
@@ -508,6 +548,8 @@ class _Turn:
         self._lists = ACCESS_LISTS in features
         # Whether the server stores a put's creation time and author.
         self._dates = PUT_DATES in features
+        # Whether the server stores a put's partition and judges the absent share by it.
+        self._partitions = PARTITIONS in features
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
@@ -522,9 +564,12 @@ class _Turn:
         self.pacer = pacer
         pacer.take(claimed, features=features)
 
-    def _counted(self) -> dict[str, int]:
-        """The turn's counts, with what a reader's field profile did."""
-        counts = dict(self._counts)
+    def _counted(self) -> dict[str, Any]:
+        """The turn's counts, with what a reader's field profile did and the absent count
+        by partition."""
+        counts: dict[str, Any] = dict(self._counts)
+        if self._absent_by_partition:
+            counts["absent_by_partition"] = dict(self._absent_by_partition)
         if self._profiled is not None:
             done = self._profiled.field_counts
             counts.update(
@@ -742,7 +787,23 @@ class _Turn:
         if type(retired) is int:
             self._retired += retired
         held = answer.get("absent_held")
-        self._absent_held = self._absent_held or (type(held) is int and held > 0)
+        if type(held) is int and held > 0:
+            named = self._named_held(answer.get("held_partitions"))
+            if named:
+                self._held_partitions |= named
+            else:
+                self._absent_held = True
+
+    def _named_held(self, held: object) -> set[str]:
+        """The partitions a commit's answer holds, by name; none from a server that judges
+        no partition, or that holds the source whole."""
+        if not self._partitions or not isinstance(held, list):
+            return set()
+        return {
+            entry["partition"]
+            for entry in held
+            if isinstance(entry, dict) and isinstance(entry.get("partition"), str)
+        }
 
     async def _page(self, observations: list[tuple[str, str]], checkpoint: str) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
@@ -779,6 +840,7 @@ class _Turn:
                     _read(item, "revision", str),
                     _read(item, "searchable", bool),
                     _read(item, "access_checked_at", str),
+                    _read(item, "partition", str),
                 )
             if ids is not None and not copies.keys() <= asked:
                 return await self._stored()
@@ -892,17 +954,24 @@ class _Turn:
                 # a turn due at once would be cut at the same place; a held retirement stays.
                 self._absence_cut = True
                 return "complete"
-            absent = [(held, "absent") for held in sorted(unnamed)]
+            absent = sorted(unnamed)
             # Declared on every commit from here on, the last one included: one commit
             # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
             self._counts["absent"] = len(absent)
-            for start in range(0, len(absent), OBSERVATIONS_PER_COMMIT):
-                if self._absent_held:
-                    break  # the server retires none of them until a person accepts
+            if self._partitions:
+                self._absent_by_partition = _absent_by_partition(
+                    [copies[one].partition for one in absent]
+                )
+            # The server retires none of a held partition's until a person accepts: each
+            # copy is judged as its page is taken, after the commits before it answered.
+            reported = (one for one in absent if copies[one].partition not in self._held_partitions)
+            while not self._absent_held and (
+                batch := list(itertools.islice(reported, OBSERVATIONS_PER_COMMIT))
+            ):
                 if self._now() >= self._deadline:
                     return "partial"
                 await self._commit(
-                    listing="complete", observations=absent[start : start + OBSERVATIONS_PER_COMMIT]
+                    listing="complete", observations=[(one, "absent") for one in batch]
                 )
             # Each copy the listing did not name is reported, or its retirement held.
             self._absence_checked = True
@@ -951,17 +1020,23 @@ class _Turn:
                 raise _Spent from e
             raise
 
-    def _current(self, held: _Copy | None, revision: str) -> bool:
+    def _current(self, held: _Copy | None, revision: str, partition: str) -> bool:
         """Whether the copy `held` is the document at `revision` and can be searched,
-        with an access list read recently enough on a mirrored turn: the document is not
-        sent again."""
+        with an access list read recently enough on a mirrored turn, and put with
+        `partition` to a server that judges partitions: the document is not sent again."""
         return bool(
             held
             and held.searchable
             and revision
             and held.revision == revision
             and not self._list_due(held)
+            and not self._moved(held, partition)
         )
+
+    def _moved(self, held: _Copy, partition: str) -> bool:
+        """Whether the copy `held` was put with another partition than `partition`, to a
+        server that judges partitions."""
+        return self._partitions and held.partition != _partition(partition)
 
     def _list_due(self, held: _Copy) -> bool:
         """Whether a mirrored turn reads the list of the copy `held` again: it is older
@@ -992,7 +1067,7 @@ class _Turn:
         observation the copy earned (`gone`, `denied` or '' for none) and the id the
         reader found the document moved to, else ''."""
         counts = self._counts
-        if self._current(held, self._revision(item.revision)):
+        if self._current(held, self._revision(item.revision), item.partition):
             counts["unchanged"] += 1
             return "", ""
         if held is None and (unsent := self._count_unsent(None)):
@@ -1059,7 +1134,7 @@ class _Turn:
         or the turn sends no such put. The answer says whether the source holds the
         document at its revision now."""
         counts = self._counts
-        if self._current(held, document.revision):
+        if self._current(held, document.revision, document.partition):
             counts["unchanged"] += 1
             return True
         if document.access is not None and not self._lists:
@@ -1071,7 +1146,10 @@ class _Turn:
             arguments = {
                 **self._scope(),
                 **upload(
-                    document, with_access=self._mirrored and self._lists, with_dates=self._dates
+                    document,
+                    with_access=self._mirrored and self._lists,
+                    with_dates=self._dates,
+                    with_partition=self._partitions,
                 ),
             }
         except UnicodeError:  # text that is not UTF-8 is no document
@@ -1105,17 +1183,22 @@ class _Turn:
             self._over_budget = self._over_budget or status == "over_budget"
         else:
             raise LoomError("UNREADABLE")
-        if status == "unchanged" and self._mirrored:
-            # A mirrored turn sends each document whose list is due: the turn's deadline
-            # bounds those, and its uploads count only what changed.
+        if status == "unchanged" and (
+            self._mirrored or (held is not None and self._moved(held, document.partition))
+        ):
+            # A mirrored turn sends each document whose list is due, and a turn each
+            # document whose partition moved: the turn's deadline bounds those, and its
+            # uploads count only what changed.
             self._puts -= 1
         return status in _PUT_HELD
 
 
-def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> dict[str, Any]:
+def upload(
+    document: SyncDocument, *, with_access: bool, with_dates: bool, with_partition: bool = False
+) -> dict[str, Any]:
     """The put op's arguments for `document`, less the turn's own; with `with_access`,
-    its access list when it has one, and with `with_dates` its creation time and author
-    when it has them."""
+    its access list when it has one, with `with_dates` its creation time and author when
+    it has them, and with `with_partition` its partition when it names one."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
@@ -1138,6 +1221,8 @@ def upload(document: SyncDocument, *, with_access: bool, with_dates: bool) -> di
         arguments["created_at"] = document.created_at
     if with_dates and document.author:
         arguments["source_author"] = document.author[:_AUTHOR_CHARS]
+    if with_partition and (partition := _partition(document.partition)):
+        arguments["partition"] = partition
     access = document.access
     if with_access and access is not None:
         arguments["access"] = {

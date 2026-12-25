@@ -809,6 +809,22 @@ class KnowledgeSourceContainer(BaseModel):
     )
 
 
+class KnowledgeSourceHeldPartition(BaseModel):
+    """A partition of a source assigned to a worker subject whose copies the last full
+    listing no longer named, more than its share: they were not retired."""
+
+    partition: str = Field(
+        ...,
+        description="The partition's name, as the worker put its documents; empty for the "
+        "pooled copies: those of no partition, or of one under 20 copies or past the 256 "
+        "largest.",
+    )
+    absent: int = Field(..., description="How many of the partition's copies were not retired.")
+    copies: int = Field(
+        ..., description="The copies the partition held when that listing was measured."
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -854,7 +870,8 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="Only for a source assigned to a worker subject: how many copies its "
         "last full listing no longer named and did not retire, because they were more than "
-        "the share one sync pass may retire. They stay searchable until "
+        "the share one sync pass may retire of the source, or of their partition "
+        "(`held_partitions`). They stay searchable until "
         "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
         "listing names them again. 0 when none is held.",
     )
@@ -862,6 +879,13 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="With `absent_held` above 0: the copies the source held when that "
         "listing was measured. 0 otherwise.",
+    )
+    held_partitions: list[KnowledgeSourceHeldPartition] = Field(
+        default_factory=list,
+        description="With `absent_held` above 0, for a source whose worker puts its "
+        "documents in partitions: the partitions whose copies were held, by name, each "
+        "judged on its own; the other partitions' were retired. Empty otherwise, and for a "
+        "source whose copies are in a mirror.",
     )
     silent: bool = Field(
         default=False,

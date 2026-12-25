@@ -230,6 +230,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "last_full_at": "",
         "absent_held": 0,
         "copies": 0,
+        "held_partitions": [],
         "silent": False,
         "copies_withheld_at": "",
         "copies_delete_at": "",

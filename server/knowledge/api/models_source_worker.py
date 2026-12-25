@@ -39,6 +39,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TAG_CHARS,
     MAX_TAGS,
     MAX_TITLE_CHARS,
+    PARTITIONS_MAX,
 )
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
 from server.memory.api.models_labels import LABELS_MAX, RUN_ID_MAX_CHARS, LabelName
@@ -61,6 +62,21 @@ def _reader_key(key: str) -> str:
 
 
 _ReaderKey = Annotated[str, AfterValidator(_reader_key)]
+
+PARTITION_MAX_CHARS = 128  # not a setting: the put and commit ops' wire contract
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _partition(partition: str) -> str:
+    # A map's key is checked here, as `_reader_key` is, so its JSON Schema stays a map.
+    if len(partition) > PARTITION_MAX_CHARS or _CONTROL.search(partition):
+        raise ValueError(
+            f"a partition is at most {PARTITION_MAX_CHARS} characters, none a control character"
+        )
+    return partition
+
+
+_Partition = Annotated[str, AfterValidator(_partition)]
 _ReaderLeaf = (
     bool | Annotated[int, Field(ge=0, le=10_000_000)] | Annotated[str, Field(max_length=200)]
 )
@@ -274,7 +290,9 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # `access` and stores it, and a mirrored source's turn is offered. `discoverability`:
     # a put's `access` takes `discoverability` and stores it. `contract_v2`: a turn may
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
-    # takes `created_at` and `source_author` and stores them.
+    # takes `created_at` and `source_author` and stores them. `partitions`: a put takes
+    # `partition` and stores it, a stored copy answers it, a commit takes
+    # `counts.absent_by_partition`, and the absent share is judged per partition.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -312,6 +330,14 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Copies the turn's complete listing no longer names, all of them: the "
         "total its `absent` observations add up to over the turn's commits; 0 until the "
         "listing completed.",
+    )
+    absent_by_partition: dict[_Partition, Annotated[int, Field(ge=0)]] = Field(
+        default_factory=dict,
+        max_length=PARTITIONS_MAX,
+        fail_fast=True,
+        description=f"The `absent` count by the partition of each absent copy, at most "
+        f"{PARTITIONS_MAX} partitions; a copy of no partition, or of one left out, counts in "
+        "`absent` alone.",
     )
     access_missing: int = Field(
         default=0,
@@ -466,7 +492,11 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     over the deployment's `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source of 20
     copies or more, the commit's `absent` observations retire nothing, the commit is
     recorded and the answer's `absent_held` is that total, until
-    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn.
+    `knowledge.source.sync_now` with `accept_absent` accepts the loss for one turn. The
+    share is judged per partition the copies were put with: each partition of 20 copies
+    or more on its own, every other copy pooled, a copy's partition read from the copy
+    and never from the commit. A partition over its share holds its observations and is
+    named in `held_partitions`, while the other partitions' are retired.
     `error: access_revoked` retires every copy of the source."""
 
     model_config = _PRIVATE
@@ -549,6 +579,18 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
+class KnowledgeSourceWorkerHeldPartition(BaseModel):
+    """A partition of a source whose absent copies are over its share of the copies."""
+
+    # The partition's name, as puts sent it; '' for the pooled copies: those put with no
+    # partition, or with one of fewer than 20 copies or past the 256 largest.
+    partition: str
+    # The partition's absent total.
+    absent: int
+    # The copies the partition held when its share was measured.
+    copies: int
+
+
 class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # `ok`: recorded, or already recorded by an earlier commit of the turn.
     status: str
@@ -559,10 +601,15 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # Copies this commit retired: the accepted observations the source held a copy of,
     # and with `access_revoked` the copies retired before the answer.
     retired: int = 0
-    # The turn's absent total while its `absent` observations are held, over the share
-    # of the source's copies one turn may retire: none of them was retired, and the
-    # turn sends no further one. 0 when none is held.
+    # The absent total the turn holds, over the share one turn may retire (the source's,
+    # or with partitions the held partitions'): none of those observations was retired,
+    # and the turn sends no further one of them. 0 when none is held.
     absent_held: int = 0
+    # The partitions whose absences are held, by name; empty when none is, and for a
+    # source of no partition of 20 copies or more, which `absent_held` names whole.
+    held_partitions: list[KnowledgeSourceWorkerHeldPartition] = Field(
+        default_factory=list, max_length=PARTITIONS_MAX + 1
+    )
     # For a commit that carried `qualification`: `stored`; `other_digest` when the report
     # judged another spec than the assigned one, which is not stored; `not_last_commit`
     # for a commit without `done`. '' for a commit without one.
@@ -620,6 +667,8 @@ class KnowledgeSourceWorkerStoredItem(BaseModel):
     # When the copy's access list was read upstream, ISO 8601; '' for a copy stored
     # without one.
     access_checked_at: str = ""
+    # The partition the copy was put with; '' for none.
+    partition: str = ""
 
 
 class KnowledgeSourceWorkerStoredOutput(BaseModel):
@@ -652,7 +701,8 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     store, is not stored and answers `access_missing` with its `reason`; at the same
     revision, text and tags, a changed list, or one older than half the turn's
     `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
-    a namespace source `access` is refused as invalid input."""
+    a namespace source `access` is refused as invalid input. At the same revision and
+    text, another `partition` rewrites the document row alone and answers `unchanged`."""
 
     model_config = _PRIVATE
 
@@ -746,6 +796,13 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         max_length=RUN_ID_MAX_CHARS,
         description="A run whose recorded reads the document derives from; they join its "
         "label. Default none.",
+    )
+    partition: str = Field(
+        "",
+        max_length=PARTITION_MAX_CHARS,
+        pattern=r"^[^\x00-\x1f\x7f]*$",
+        description="The partition the document belongs to, a container or region the "
+        "upstream names; the absent share is judged per partition. '' for none.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

@@ -23445,6 +23445,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     last_full_at: NotRequired[str]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceHeldPartition"]]
     silent: NotRequired[bool]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
@@ -23487,6 +23488,14 @@ class KnowledgeSourceSync(TypedDict, total=False):
     containers: NotRequired[list["KnowledgeSourceContainer"]]
     containers_total: NotRequired[int]
     lagging_container: NotRequired[str]
+
+
+class KnowledgeSourceHeldPartition(TypedDict, total=False):
+    "A partition of a source assigned to a worker subject whose copies the last full"
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceSyncFields(TypedDict, total=False):
@@ -24372,6 +24381,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
+    absent_by_partition: NotRequired[dict[str, int]]
     access_missing: NotRequired[int]
     withheld_n1: NotRequired[int]
     fields_dropped: NotRequired[int]
@@ -24471,8 +24481,17 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceWorkerHeldPartition"]]
     qualification: NotRequired[Literal["", "stored", "other_digest", "not_last_commit"]]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerHeldPartition(TypedDict, total=False):
+    "A partition of a source whose absent copies are over its share of the copies."
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -24497,6 +24516,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    partition: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24523,6 +24543,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     access: NotRequired[Optional["AccessListIn"]]
     labels: NotRequired[Optional[list[str]]]
     derived_from_run: NotRequired[str]
+    partition: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -24599,6 +24620,7 @@ class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
     content_sha256: Required[str]
     searchable: Required[bool]
     access_checked_at: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -35200,6 +35222,8 @@ class OpsIncidentSources(TypedDict, total=False):
     sample: NotRequired[list["OpsFailingSource"]]
     notice_waiting: NotRequired[int]
     notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
+    held: NotRequired[int]
+    held_sample: NotRequired[list["OpsHeldPartition"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -35218,6 +35242,16 @@ class OpsNoticeWaiting(TypedDict, total=False):
     channel_name: Required[str]
     waiting_since: Required[str]
     status: NotRequired[Literal["source_notice_waiting"]]
+
+
+class OpsHeldPartition(TypedDict, total=False):
+    "A partition of a worker's source whose absent copies are over its share: they are"
+
+    namespace: Required[str]
+    name: Required[str]
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class OpsObjective(TypedDict, total=False):

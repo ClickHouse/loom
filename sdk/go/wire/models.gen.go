@@ -11513,6 +11513,13 @@ type KnowledgeSourceHeldOutput struct {
 	Revision    *int64             `json:"revision,omitempty"`
 }
 
+// KnowledgeSourceHeldPartition is a model used by Loom operations.
+type KnowledgeSourceHeldPartition struct {
+	Partition string `json:"partition"`
+	Absent    int64  `json:"absent"`
+	Copies    int64  `json:"copies"`
+}
+
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput struct {
 	Org       string           `json:"org"`
@@ -11882,6 +11889,7 @@ type KnowledgeSourceSync struct {
 	LastFullAt                    *string                             `json:"last_full_at,omitempty"`
 	AbsentHeld                    *int64                              `json:"absent_held,omitempty"`
 	Copies                        *int64                              `json:"copies,omitempty"`
+	HeldPartitions                *[]KnowledgeSourceHeldPartition     `json:"held_partitions,omitempty"`
 	Silent                        *bool                               `json:"silent,omitempty"`
 	CopiesWithheldAt              *string                             `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt                *string                             `json:"copies_delete_at,omitempty"`
@@ -12210,37 +12218,39 @@ type KnowledgeSourceWorkerCommitInput struct {
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitOutput struct {
-	IgnoredArgs   *[]string                             `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string                    `json:"did_you_mean,omitempty"`
-	Mirrored      *bool                                 `json:"mirrored,omitempty"`
-	Degraded      *[]string                             `json:"degraded,omitempty"`
-	Status        string                                `json:"status"`
-	NextDueS      *int64                                `json:"next_due_s,omitempty"`
-	SourceID      *string                               `json:"source_id,omitempty"`
-	Retired       *int64                                `json:"retired,omitempty"`
-	AbsentHeld    *int64                                `json:"absent_held,omitempty"`
-	Qualification *string                               `json:"qualification,omitempty"`
-	Budget        Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
+	IgnoredArgs    *[]string                             `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string                    `json:"did_you_mean,omitempty"`
+	Mirrored       *bool                                 `json:"mirrored,omitempty"`
+	Degraded       *[]string                             `json:"degraded,omitempty"`
+	Status         string                                `json:"status"`
+	NextDueS       *int64                                `json:"next_due_s,omitempty"`
+	SourceID       *string                               `json:"source_id,omitempty"`
+	Retired        *int64                                `json:"retired,omitempty"`
+	AbsentHeld     *int64                                `json:"absent_held,omitempty"`
+	HeldPartitions *[]KnowledgeSourceWorkerHeldPartition `json:"held_partitions,omitempty"`
+	Qualification  *string                               `json:"qualification,omitempty"`
+	Budget         Optional[KnowledgeSourceWorkerBudget] `json:"budget,omitempty"`
 }
 
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts struct {
-	Listed           *int64 `json:"listed,omitempty"`
-	Uploaded         *int64 `json:"uploaded,omitempty"`
-	Unchanged        *int64 `json:"unchanged,omitempty"`
-	TooLarge         *int64 `json:"too_large,omitempty"`
-	Failed           *int64 `json:"failed,omitempty"`
-	OverCap          *int64 `json:"over_cap,omitempty"`
-	OverCapMoved     *int64 `json:"over_cap_moved,omitempty"`
-	OverBudget       *int64 `json:"over_budget,omitempty"`
-	Absent           *int64 `json:"absent,omitempty"`
-	AccessMissing    *int64 `json:"access_missing,omitempty"`
-	WithheldN1       *int64 `json:"withheld_n1,omitempty"`
-	FieldsDropped    *int64 `json:"fields_dropped,omitempty"`
-	RedactionsDomain *int64 `json:"redactions_domain,omitempty"`
-	RedactionsMask   *int64 `json:"redactions_mask,omitempty"`
-	RedactionsDrop   *int64 `json:"redactions_drop,omitempty"`
-	ProfileRefused   *int64 `json:"profile_refused,omitempty"`
+	Listed            *int64            `json:"listed,omitempty"`
+	Uploaded          *int64            `json:"uploaded,omitempty"`
+	Unchanged         *int64            `json:"unchanged,omitempty"`
+	TooLarge          *int64            `json:"too_large,omitempty"`
+	Failed            *int64            `json:"failed,omitempty"`
+	OverCap           *int64            `json:"over_cap,omitempty"`
+	OverCapMoved      *int64            `json:"over_cap_moved,omitempty"`
+	OverBudget        *int64            `json:"over_budget,omitempty"`
+	Absent            *int64            `json:"absent,omitempty"`
+	AbsentByPartition *map[string]int64 `json:"absent_by_partition,omitempty"`
+	AccessMissing     *int64            `json:"access_missing,omitempty"`
+	WithheldN1        *int64            `json:"withheld_n1,omitempty"`
+	FieldsDropped     *int64            `json:"fields_dropped,omitempty"`
+	RedactionsDomain  *int64            `json:"redactions_domain,omitempty"`
+	RedactionsMask    *int64            `json:"redactions_mask,omitempty"`
+	RedactionsDrop    *int64            `json:"redactions_drop,omitempty"`
+	ProfileRefused    *int64            `json:"profile_refused,omitempty"`
 }
 
 // KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
@@ -12254,6 +12264,13 @@ type KnowledgeSourceWorkerEnrollInput = WorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = WorkerEnrollOutput
+
+// KnowledgeSourceWorkerHeldPartition is a model used by Loom operations.
+type KnowledgeSourceWorkerHeldPartition struct {
+	Partition string `json:"partition"`
+	Absent    int64  `json:"absent"`
+	Copies    int64  `json:"copies"`
+}
 
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem struct {
@@ -12305,6 +12322,7 @@ type KnowledgeSourceWorkerPutInput struct {
 	Access           Optional[AccessListIn]                  `json:"access,omitempty"`
 	Labels           Optional[[]string]                      `json:"labels,omitempty"`
 	DerivedFromRun   *string                                 `json:"derived_from_run,omitempty"`
+	Partition        *string                                 `json:"partition,omitempty"`
 	BudgetWantRps    Optional[float64]                       `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
 }
@@ -12394,6 +12412,7 @@ type KnowledgeSourceWorkerStoredItem struct {
 	ContentSHA256   string  `json:"content_sha256"`
 	Searchable      bool    `json:"searchable"`
 	AccessCheckedAt *string `json:"access_checked_at,omitempty"`
+	Partition       *string `json:"partition,omitempty"`
 }
 
 // KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
@@ -18781,6 +18800,15 @@ type OpsHealthOutput struct {
 	Overall      string                                 `json:"overall"`
 }
 
+// OpsHeldPartition is a model used by Loom operations.
+type OpsHeldPartition struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Partition string `json:"partition"`
+	Absent    int64  `json:"absent"`
+	Copies    int64  `json:"copies"`
+}
+
 // OpsIncident is a model used by Loom operations.
 type OpsIncident struct {
 	Kind     string            `json:"kind"`
@@ -18796,6 +18824,8 @@ type OpsIncidentSources struct {
 	Sample              *[]OpsFailingSource `json:"sample,omitempty"`
 	NoticeWaiting       *int64              `json:"notice_waiting,omitempty"`
 	NoticeWaitingSample *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
+	Held                *int64              `json:"held,omitempty"`
+	HeldSample          *[]OpsHeldPartition `json:"held_sample,omitempty"`
 	Read                *string             `json:"read,omitempty"`
 }
 

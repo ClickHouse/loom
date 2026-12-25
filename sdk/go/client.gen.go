@@ -2681,6 +2681,9 @@ type KnowledgeSourceHeldInput = wire.KnowledgeSourceHeldInput
 // KnowledgeSourceHeldOutput is the response from knowledge.source.held.
 type KnowledgeSourceHeldOutput = wire.KnowledgeSourceHeldOutput
 
+// KnowledgeSourceHeldPartition is a model used by Loom operations.
+type KnowledgeSourceHeldPartition = wire.KnowledgeSourceHeldPartition
+
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput = wire.KnowledgeSourceImportArchiveInput
 
@@ -2857,6 +2860,9 @@ type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 
 // KnowledgeSourceWorkerEnrollOutput is the response from knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollOutput = wire.KnowledgeSourceWorkerEnrollOutput
+
+// KnowledgeSourceWorkerHeldPartition is a model used by Loom operations.
+type KnowledgeSourceWorkerHeldPartition = wire.KnowledgeSourceWorkerHeldPartition
 
 // KnowledgeSourceWorkerItem is a model used by Loom operations.
 type KnowledgeSourceWorkerItem = wire.KnowledgeSourceWorkerItem
@@ -4261,6 +4267,9 @@ type OpsHealthInput = wire.OpsHealthInput
 
 // OpsHealthOutput is the response from ops.health.
 type OpsHealthOutput = wire.OpsHealthOutput
+
+// OpsHeldPartition is a model used by Loom operations.
+type OpsHeldPartition = wire.OpsHeldPartition
 
 // OpsIncident is a model used by Loom operations.
 type OpsIncident = wire.OpsIncident

@@ -40,7 +40,8 @@ class ReaderError(Exception):
 
 @dataclass(frozen=True)
 class Listed:
-    """One listed document. A string the listing does not give is empty."""
+    """One listed document. A string the listing does not give is empty. `partition`
+    names the container or region the upstream keeps the document in, '' for none."""
 
     id: str
     revision: str
@@ -49,6 +50,7 @@ class Listed:
     link: str
     created_at: str = ""
     author: str = ""
+    partition: str = ""
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,8 @@ class SyncDocument:
     that reads one; None when the document carries none. `created_at` (ISO 8601 with an
     offset) and `author` (a display name) are empty when the upstream gives none: a date
     is never filled from the other one. `fields_digest` names the field profile its
-    record was read through, '' for none."""
+    record was read through, '' for none. `partition` names the container or region the
+    upstream keeps it in, as its listing does, '' for none."""
 
     id: str
     title: str
@@ -101,6 +104,7 @@ class SyncDocument:
     created_at: str = ""
     author: str = ""
     fields_digest: str = ""
+    partition: str = ""
 
 
 @dataclass(frozen=True)

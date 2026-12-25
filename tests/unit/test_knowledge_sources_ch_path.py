@@ -115,6 +115,9 @@ CALLS: dict[str, Call] = {
     "notice_waiting_sources": lambda ch: sources.notice_waiting_sources(
         ORG, sample=3, cutoff="2026-01-02T03:04:05+00:00", scope="", scope_params={}, ch=ch
     ),
+    "held_partition_sources": lambda ch: sources.held_partition_sources(
+        ORG, sample=3, scope="", scope_params={}, ch=ch
+    ),
     "read_follow_states": lambda ch: sources.read_follow_states(
         ORG, NS, {"chat": SOURCE.source_id}, ch=ch
     ),

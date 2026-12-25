@@ -1,8 +1,9 @@
 """The share guard of `knowledge.source.worker.commit`: a full turn that finds more than
 `knowledge_source_absent_share_max` of a source's copies absent from its listing retires
 none of them until the subject that assigned the source, or an operator, accepts the
-loss for one turn (`knowledge.source.sync_now` with `accept_absent`). The registry, the
-lease table and the documents are in memory."""
+loss for one turn (`knowledge.source.sync_now` with `accept_absent`). The share is judged
+per partition the copies were put with: a partition over its share is held while the
+others retire. The registry, the lease table and the documents are in memory."""
 
 from __future__ import annotations
 
@@ -11,13 +12,22 @@ import json
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.core.errors import LoomServerError
+from server.knowledge.api.models_source_worker import (
+    KnowledgeSourceWorkerCounts,
+    KnowledgeSourceWorkerPutInput,
+)
 from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import source_worker_observations as observations
+from server.knowledge.domain import source_worker_schedule as schedule
+from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.source_worker_observations import POOLED
 from server.knowledge.domain.sources import KnowledgeSource
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
@@ -53,11 +63,15 @@ def _report(
     declared: int | None,
     seq: int = 1,
     gone: tuple[str, ...] = (),
+    by_partition: dict[str, int] | None = None,
 ) -> list[Any]:
     """The commits of a turn whose complete listing lacks `absent`, PAGE observations a
     commit. `declared` is the total every commit carries as `counts.absent`; None for an
-    engine that declares none. `gone` joins the first commit."""
-    counts = {"listed": 7} | ({} if declared is None else {"absent": declared})
+    engine that declares none. `by_partition` is what every commit carries as
+    `counts.absent_by_partition`. `gone` joins the first commit."""
+    counts: dict[str, Any] = {"listed": 7} | ({} if declared is None else {"absent": declared})
+    if by_partition is not None:
+        counts["absent_by_partition"] = by_partition
     answers = []
     for start in range(0, len(absent), PAGE):
         seen = [{"document_id": one, "kind": "absent"} for one in absent[start : start + PAGE]]
@@ -556,3 +570,277 @@ def test_the_setting_at_one_turns_the_guard_off(
     (applied,) = _report(claim, _ids(39), declared=39, seq=2)
     assert (applied.retired, applied.absent_held) == (39, 0)
     assert len(library.copies(src.source_id)) == 1
+
+
+# -- per partition ---------------------------------------------------------------------
+
+
+def _partitioned(
+    world: ops._World, library: ops._Library, sizes: dict[str, int]
+) -> tuple[KnowledgeSource, dict[str, list[str]]]:
+    """A `listed` source whose copies were put in the partitions `sizes` names ('' for
+    copies of none), and the ids of each partition's copies."""
+    src = world.assign(**ops.LISTED)
+    ids: dict[str, list[str]] = {}
+    for partition, n in sizes.items():
+        ids[partition] = _ids(n, sum(map(len, ids.values())))
+        for one in ids[partition]:
+            library.seed(src.source_id, one, partition=partition)
+    return src, ids
+
+
+def _held(answer: Any) -> list[tuple[str, int, int]]:
+    return [(p.partition, p.absent, p.copies) for p in answer.held_partitions]
+
+
+def test_partitions_under_the_floor_pool_and_the_largest_are_kept() -> None:
+    """Fails when a partition under 20 copies is judged on its own, when more than 256
+    partitions are, when the smaller of two partitions is kept over the larger, or when
+    the groups' copies do not add up to the source's."""
+    assert observations.partition_groups({}, 0) == {POOLED: 0}
+    assert observations.partition_groups({POOLED: 40}, 40) == {POOLED: 40}
+    groups = observations.partition_groups({"a": 200, "b": 50, "c": 19, POOLED: 20}, 289)
+    assert groups == {"a": 200, "b": 50, POOLED: 39}
+    many = {f"p{n:03d}": 20 + n for n in range(300)}
+    total = sum(many.values()) + 7
+    capped = observations.partition_groups(many, total)
+    assert len(capped) == observations.PARTITIONS_MAX + 1
+    assert "p299" in capped and "p043" not in capped and "p044" in capped
+    assert sum(capped.values()) == total
+    # A copy of a partition that is no group of its own pools.
+    assert observations.group_of("c", groups) == POOLED
+    assert observations.group_of("a", groups) == "a"
+    assert observations.declared_groups(12, {"a": 2, "c": 3}, groups) == {
+        "a": 2,
+        "b": 0,
+        POOLED: 3 + 7,
+    }
+
+
+def test_each_group_is_held_against_its_own_copies() -> None:
+    """Fails when a partition that lost all of its 40 copies is not held, when one that
+    lost 10 of 400 is, when the larger of the declared and the observed total is not the
+    one judged, when a source of no partition is judged other than by
+    `absent_over_share`, or when an accepted loss holds anything."""
+    groups = {"a": 400, "b": 40, POOLED: 0}
+    judged = observations.held_groups(
+        groups, declared={"a": 10, "b": 0}, seen={"b": 40}, share_max=0.1, accepted=False
+    )
+    assert judged == {"b": (40, 40)}
+    for total in (0, 3, 4, 5, 39):
+        alone = observations.held_groups(
+            {POOLED: 40}, declared={POOLED: total}, seen={}, share_max=0.1, accepted=False
+        )
+        whole = observations.absent_over_share(total, copies=40, share_max=0.1)
+        assert alone == ({POOLED: (total, 40)} if whole else {})
+    assert not observations.held_groups(
+        groups, declared={"b": 40}, seen={"b": 40}, share_max=0.1, accepted=True
+    )
+
+
+def test_the_sync_state_reads_its_groups_bounded() -> None:
+    """Fails when a held group of another shape, a count that is no whole number or a map
+    with more groups than a commit writes is read, or when the groups of another turn
+    are read as this turn's."""
+    held = {"b": {"absent": 50, "copies": 50}, "x": {"absent": "50"}, "y": []}
+    detail = {
+        "turn": "t1",
+        "absent_turn": "t1",
+        "absent_groups_turn": "t1",
+        "absent_groups": {"b": 50, POOLED: 30, "bad": True},
+        "absent_seen_by": {"b": 12, "neg": -1},
+        "absent_held": 50,
+        "held_partitions": held,
+    }
+    state = schedule.turn_state(detail)
+    assert state.absent_groups == {"b": 50, POOLED: 30}
+    assert state.absent_seen_by == {"b": 12}
+    assert state.held_partitions == {"b": (50, 50)}
+    assert schedule.held_shown(detail) == {"b": (50, 50)}
+    assert schedule.held_shown({**detail, "absent_held": 0}) == {}
+    other = schedule.turn_state({**detail, "turn": "t2"})
+    assert (other.absent_groups, other.absent_seen_by) == ({}, {})
+    # A commit of this turn that a build without partitions answered stamps no groups.
+    unstamped = schedule.turn_state({**detail, "turn": "t2", "absent_turn": "t2"})
+    assert (unstamped.absent_seen, unstamped.absent_groups, unstamped.absent_seen_by) == (
+        0,
+        {},
+        {},
+    )
+    too_many = {str(n): n for n in range(observations.PARTITIONS_MAX + 2)}
+    assert schedule.group_counts(too_many) == {}
+
+
+def test_the_wire_bounds_partitions() -> None:
+    """Fails when a count by partition of more than 256 partitions, a partition of more
+    than 128 characters or one with a control character is taken, on a put or a
+    commit's counts, or a partition at the bounds is refused."""
+    longest = "p" * 128
+    assert (
+        KnowledgeSourceWorkerPutInput(
+            org=ops.ORG,
+            namespace=ops.HOME,
+            name="notes",
+            claim="c",
+            **ops._upload(partition=longest),
+        ).partition
+        == longest
+    )
+    for bad in ("p" * 129, "eu\nwest", "eu\x7f"):
+        with pytest.raises(ValidationError):
+            KnowledgeSourceWorkerPutInput(
+                org=ops.ORG,
+                namespace=ops.HOME,
+                name="notes",
+                claim="c",
+                **ops._upload(partition=bad),
+            )
+        with pytest.raises(ValidationError):
+            KnowledgeSourceWorkerCounts(absent_by_partition={bad: 1})
+    most = {f"p{n}": 1 for n in range(observations.PARTITIONS_MAX)}
+    assert len(KnowledgeSourceWorkerCounts(absent_by_partition=most).absent_by_partition) == 256
+    with pytest.raises(ValidationError):
+        KnowledgeSourceWorkerCounts(absent_by_partition={**most, "one-more": 1})
+
+
+@pytest.mark.parametrize("declares", [True, False])
+def test_a_vanished_partition_is_held_while_the_others_retire(
+    world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch, declares: bool
+) -> None:
+    """Fails when a partition that lost every copy holds the absences of a partition that
+    lost a few, when it is not held itself, when the copies are measured more than once a
+    turn, or when the held partition is not answered, kept in the state and shown to a
+    reader of the namespace. An engine that declares no count by partition is held from
+    the commit whose observations take the partition over its share."""
+    src, ids = _partitioned(world, library, {"a": 200, "b": 50, "c": 10, "": 20})
+    claim = ops._claim().claim
+    by_partition = {"a": 2, "b": 50} if declares else None
+    answers = _report(
+        claim, ids["a"][:2] + ids["b"], declared=52 if declares else None, by_partition=by_partition
+    )
+    held_first = 50 if declares else 38
+    assert [(a.retired, a.absent_held, _held(a)) for a in answers] == [
+        (2, held_first, [("b", held_first, 50)]),
+        (0, 50, [("b", 50, 50)]),
+    ]
+    assert library.partition_counts == 1
+    assert "absent_by_partition" not in world.detail()["counts"]
+    left = set(library.copies(src.source_id))
+    kept = {assigned_uri(src.source_id, one) for one in ids["a"][2:] + ids["b"]}
+    assert len(left) == 278 and kept <= left
+    done = ops._done(claim, 3, counts={"listed": 228, "absent": 52})
+    assert (done.absent_held, _held(done)) == (50, [("b", 50, 50)])
+    detail = world.detail()
+    assert detail["held_partitions"] == {"b": {"absent": 50, "copies": 50}}
+    assert detail["absent_groups"] == {"a": 200, "b": 50, POOLED: 30}
+    sync = _shown(monkeypatch)
+    assert (sync.absent_held, sync.copies) == (50, 280)
+    assert [(p.partition, p.absent, p.copies) for p in sync.held_partitions] == [("b", 50, 50)]
+
+
+def test_a_small_partition_pools_with_the_copies_of_none(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a partition of 10 copies is judged alone, where losing all of them
+    would never be held, rather than in the pooled group of 30 copies, or when a loss
+    inside the pooled group's share is held."""
+    src, ids = _partitioned(world, library, {"a": 200, "b": 50, "c": 10, "": 20})
+    claim = ops._claim().claim
+    (inside,) = _report(claim, ids["c"][:3], declared=3, by_partition={"c": 3})
+    assert (inside.retired, inside.absent_held, _held(inside)) == (3, 0, [])
+    ops._done(claim, 2, counts={"listed": 277, "absent": 3})
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    (held,) = _report(turn.claim, ids["c"][3:] + ids[""][:4], declared=11, by_partition={"c": 7})
+    # The pooled group was measured again at the turn's first absent commit: 27 copies.
+    assert (held.retired, held.absent_held, _held(held)) == (0, 11, [(POOLED, 11, 27)])
+    assert len(library.copies(src.source_id)) == 277
+
+
+def test_a_source_of_small_partitions_is_judged_whole(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a source whose partitions are all under the floor names a held
+    partition, which is the source's own held total, or is not held as a whole."""
+    src, ids = _partitioned(world, library, {"x": 15, "y": 15})
+    (held,) = _report(ops._claim().claim, ids["x"][:10], declared=10, by_partition={"x": 10})
+    assert (held.retired, held.absent_held, _held(held)) == (0, 10, [])
+    assert world.detail()["held_partitions"] == {}
+    assert len(library.copies(src.source_id)) == 30
+
+
+def test_an_observation_counts_in_the_partition_of_its_copy(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a commit that declares its `b` absences as `a` moves them out of `b`:
+    `b`'s copies would retire past its share."""
+    src, ids = _partitioned(world, library, {"a": 200, "b": 50})
+    (answer,) = _report(ops._claim().claim, ids["b"][:10], declared=10, by_partition={"a": 10})
+    assert (answer.retired, _held(answer)) == (0, [("b", 10, 50)])
+    assert len(library.copies(src.source_id)) == 250
+
+
+def test_an_accepted_loss_retires_the_held_partition(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when the turn that starts with an acceptance holds a partition, or when the
+    held partitions outlive the loss it accepted."""
+    src, ids = _partitioned(world, library, {"a": 200, "b": 50})
+    claim = ops._claim().claim
+    _report(claim, ids["b"], declared=50, by_partition={"b": 50})
+    ops._done(claim, 3, counts={"listed": 200, "absent": 50})
+    assert len(library.copies(src.source_id)) == 250
+    _sync_now(_registrant(), accept_absent=True)
+    turn = ops._claim()
+    answers = _report(turn.claim, ids["b"], declared=50, by_partition={"b": 50})
+    assert [(a.retired, a.absent_held, _held(a)) for a in answers] == [(40, 0, []), (10, 0, [])]
+    assert world.detail()["held_partitions"] == {}
+    assert len(library.copies(src.source_id)) == 200
+
+
+def test_groups_another_turn_left_are_measured_again(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a commit reads the partition groups a commit of another turn left, as a
+    build without partitions leaves them when it answers a commit of this turn, rather
+    than measuring the source again."""
+    src, ids = _partitioned(world, library, {"a": 200, "b": 50})
+    claim = ops._claim().claim
+    counts = {"listed": 200, "absent": 50, "absent_by_partition": {"b": 50}}
+
+    def commit(seq: int, absent: list[str]) -> Any:
+        seen = [{"document_id": one, "kind": "absent"} for one in absent]
+        return ops._commit(claim, seq, listing="complete", counts=counts, observations=seen)
+
+    first = commit(1, ids["b"][:40])
+    assert (first.absent_held, _held(first), library.partition_counts) == (50, [("b", 50, 50)], 1)
+    detail = world.detail()
+    stale = {"absent_groups_turn": "another", "absent_groups": {"a": 250}}
+    world.states["notes"]["detail"] = json.dumps(detail | stale | {"absent_seen_by": {"a": 40}})
+
+    second = commit(2, ids["b"][40:])
+
+    assert library.partition_counts == 2
+    assert (second.retired, second.absent_held, _held(second)) == (0, 50, [("b", 50, 50)])
+    assert len(library.copies(src.source_id)) == 250
+
+
+def test_a_put_stores_its_partition_and_a_move_rewrites_the_row(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when a put's partition is not stored or answered by `stored`, when the same
+    revision in another partition is answered `unchanged` with nothing written, so the
+    copy keeps its old partition, or when such a move embeds the text again."""
+    world.assign()
+    claim = ops._claim().claim
+    assert ops._put(claim, ops._upload(partition="eu-west")).status == "stored"
+    assert [item.partition for item in ops._stored(claim).items] == ["eu-west"]
+    writes, embedded = library.writes, library.embedder.calls
+    assert ops._put(claim, ops._upload(partition="eu-west")).status == "unchanged"
+    assert library.writes == writes
+    assert ops._put(claim, ops._upload(partition="us-east")).status == "unchanged"
+    assert (library.writes, library.embedder.calls) == (writes + 1, embedded)
+    (item,) = ops._stored(claim).items
+    assert (item.partition, item.searchable) == ("us-east", True)
+    assert ops._put(claim, ops._upload()).status == "unchanged"
+    assert [item.partition for item in ops._stored(claim).items] == [""]

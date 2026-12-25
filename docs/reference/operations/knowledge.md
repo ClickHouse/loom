@@ -2149,7 +2149,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired: the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
-| `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's copies one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `absent_held` | `int` | The absent total the turn holds, over the share one turn may retire (the source's, or with partitions the held partitions'): none of those observations was retired, and the turn sends no further one of them. 0 when none is held. |
+| `held_partitions` | `list[KnowledgeSourceWorkerHeldPartition]` | The partitions whose absences are held, by name; empty when none is, and for a source of no partition of 20 copies or more, which `absent_held` names whole. |
 | `qualification` | `Literal['', 'stored', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `other_digest` when the report judged another spec than the assigned one, which is not stored; `not_last_commit` for a commit without `done`. '' for a commit without one. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
@@ -2180,6 +2181,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `access` | `AccessListIn \| None` | `None` | Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. |
 | `labels` | `list[str] \| None` | `None` | Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads the document derives from; they join its label. |
+| `partition` | `str` | `''` | The partition the document belongs to, a container or region the upstream names; the absent share is judged per partition. '' for none. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 

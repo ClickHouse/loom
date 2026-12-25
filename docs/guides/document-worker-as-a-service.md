@@ -763,6 +763,7 @@ document with its whole text.
 | `private`     | a number; optional                             | Not 0 for a row only a restricted audience may read; a `NULL` reads as private.                                                                                                |
 | `fresh_until` | a time; optional                               | After the newest of these has passed, the rows are stale.                                                                                                                      |
 | `container`   | `String`; optional                             | What splits the table into the items of its sources, such as a repository.                                                                                                     |
+| `partition`   | a value read as text; optional                 | What splits a source's rows into parts that can vanish together, such as a region. The share of copies a full turn may retire is judged per partition; 128 characters at most. |
 
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
@@ -878,7 +879,11 @@ table, after each run. For the tracker feed that is after each `loom tracker-fee
   private is retired by the turn that lists it. A row that is no longer in the table
   loses its copy when a full listing that one turn read from the table's first row to
   its last no longer names it. A listing that took more than one turn retires nothing
-  by absence, so a table too large to list in one turn must mark its deleted rows.
+  by absence, so a table too large to list in one turn must mark its deleted rows. A
+  turn that finds more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of a source's
+  copies absent retires none of them until the loss is accepted; with a `partition`
+  column the share is judged per partition of 20 rows or more, so a region that left
+  the table is held while the other regions' losses within their share are retired.
 
 A tag of a row is left out of the upload when it is over 64 characters, starts with
 `source:`, `source-id:` or `source-kind:` in any case, or comes after the row's 32nd

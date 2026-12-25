@@ -1482,13 +1482,21 @@ number it held as `absent_held`. The turn still ends `ok` and renews
 applied and not counted in the share. A source of fewer than 20 copies is not held, and
 the setting at 1 holds nothing.
 
+A worker whose reader names each document's partition, such as a region or a container,
+puts it with the document, and the share is then judged per partition: each partition
+of 20 copies or more against its own copies, every other copy pooled. A partition that
+vanished from the listing is held while the other partitions' losses within their share
+are retired, and the turn goes on reporting them. A source with no partition of 20
+copies is judged whole, as above.
+
 `knowledge.source.list` and `inspect` show a held retirement in `sync`:
 
-| Field               | Meaning                                                                                                                       |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `sync.absent_held`  | The number of copies the last full listing no longer named and Loom did not retire.                                           |
-| `sync.copies`       | The number of copies the source held when that count was taken; 0 when nothing is held.                                       |
-| `sync.last_full_at` | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time. |
+| Field                  | Meaning                                                                                                                                                         |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync.absent_held`     | The number of copies the last full listing no longer named and Loom did not retire.                                                                             |
+| `sync.copies`          | The number of copies the source held when that count was taken; 0 when nothing is held.                                                                         |
+| `sync.held_partitions` | Each held partition with its absent copies and its copies (`{partition, absent, copies}`, `partition` '' for the pooled copies); empty for a source held whole. |
+| `sync.last_full_at`    | When a full listing last completed. A listing that named no document leaves a held count, which is then older than this time.                                   |
 
 Every full turn whose listing completes, names at least one document and whose worker
 checked which copies it no longer names (`absence_checked` on its last commit) decides

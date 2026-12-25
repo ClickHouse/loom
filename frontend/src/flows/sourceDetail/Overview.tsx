@@ -7,6 +7,7 @@ import {
   copiesWithheld,
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
+  heldPartitionLines,
   kindLabel,
   LAST_FULL_LISTING,
   NO_DOCUMENT_LIMIT,
@@ -196,6 +197,9 @@ export function Overview({
         {(detail.sync.absent_held ?? 0) > 0 && (
           <MetaRow label={RETIREMENT_HELD} tone="warn">
             <div>{absentHeldLine(detail.sync)}</div>
+            {heldPartitionLines(detail.sync).map((line) => (
+              <div key={line}>{line}</div>
+            ))}
             {detail.sync.last_full_at && (
               <div>
                 {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />

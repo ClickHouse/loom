@@ -4428,7 +4428,7 @@
           "maximum": 1.0,
           "minimum": 0.0,
           "type": "number",
-          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds."
+          "description": "The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them, judged per declared partition: each partition of 20 copies or more on its own, the other copies pooled. A partition that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. Fewer than 20 copies are not held; 1 never holds."
         },
         "knowledge_source_acl_max_entries": {
           "default": 10000,

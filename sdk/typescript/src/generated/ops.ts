@@ -10952,6 +10952,8 @@ export interface KnowledgeSourceSync {
   absent_held?: number;
   /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
   copies?: number;
+  /** With `absent_held` above 0, for a source whose worker puts its documents in partitions: the partitions whose copies were held, by name, each judged on its own;  */
+  held_partitions?: KnowledgeSourceHeldPartition[];
   /** Only for a source assigned to a worker subject: true while it is not paused, its last sync pass ended ok or importing, and nobody verified it for more than a da */
   silent?: boolean;
   /** Only for a source assigned to a worker subject: when its copies stop being served unless its worker verifies the connection first, ISO UTC to the second; a time */
@@ -11023,6 +11025,15 @@ export interface KnowledgeSourceSync {
   containers_total?: number;
   /** The container past the source's freshness bound longest, a Linear project by its id; empty when none is. */
   lagging_container?: string;
+}
+
+export interface KnowledgeSourceHeldPartition {
+  /** The partition's name, as the worker put its documents; empty for the pooled copies: those of no partition, or of one under 20 copies or past the 256 largest. */
+  partition: string;
+  /** How many of the partition's copies were not retired. */
+  absent: number;
+  /** The copies the partition held when that listing was measured. */
+  copies: number;
 }
 
 export interface KnowledgeSourceSyncFields {
@@ -11998,6 +12009,8 @@ export interface KnowledgeSourceWorkerCounts {
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
   absent?: number;
+  /** The `absent` count by the partition of each absent copy, at most 256 partitions; a copy of no partition, or of one left out, counts in `absent` alone. */
+  absent_by_partition?: Record<string, number>;
   /** Documents not stored: a mirrored source's upload had no usable access list. */
   access_missing?: number;
   /** Documents the worker kept back: they carry an access list and the server stores none. */
@@ -12103,12 +12116,19 @@ export interface KnowledgeSourceWorkerCommitInput {
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
 }
 
+export interface KnowledgeSourceWorkerHeldPartition {
+  partition: string;
+  absent: number;
+  copies: number;
+}
+
 export interface KnowledgeSourceWorkerCommitOutput {
   status: string;
   next_due_s?: number;
   source_id?: string;
   retired?: number;
   absent_held?: number;
+  held_partitions?: KnowledgeSourceWorkerHeldPartition[];
   qualification?: "" | "stored" | "other_digest" | "not_last_commit";
   budget?: KnowledgeSourceWorkerBudget | null;
 }
@@ -12152,6 +12172,8 @@ export interface KnowledgeSourceWorkerPutInput {
   labels?: string[] | null;
   /** A run whose recorded reads the document derives from; they join its label. Default none. */
   derived_from_run?: string;
+  /** The partition the document belongs to, a container or region the upstream names; the absent share is judged per partition. '' for none. */
+  partition?: string;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -12210,6 +12232,7 @@ export interface KnowledgeSourceWorkerStoredItem {
   content_sha256: string;
   searchable: boolean;
   access_checked_at?: string;
+  partition?: string;
 }
 
 export interface KnowledgeSourceWorkerStoredOutput {
@@ -19770,6 +19793,8 @@ export interface OpsIncidentSources {
   sample?: OpsFailingSource[];
   notice_waiting?: number;
   notice_waiting_sample?: OpsNoticeWaiting[];
+  held?: number;
+  held_sample?: OpsHeldPartition[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -19786,6 +19811,14 @@ export interface OpsNoticeWaiting {
   channel_name: string;
   waiting_since: string;
   status?: "source_notice_waiting";
+}
+
+export interface OpsHeldPartition {
+  namespace: string;
+  name: string;
+  partition: string;
+  absent: number;
+  copies: number;
 }
 
 export interface OpsObjective {

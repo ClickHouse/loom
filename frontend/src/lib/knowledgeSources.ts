@@ -59,6 +59,10 @@ export interface KnowledgeSourceSync {
   /** With `absent_held` above 0: the copies the source held when that listing was
    *  measured; 0 otherwise. Absent from an older server. */
   copies?: number;
+  /** With `absent_held` above 0, for a source whose worker puts its documents in
+   *  partitions: each partition whose copies were held, judged on its own, `partition`
+   *  "" for the pooled copies. Empty otherwise; absent from an older server. */
+  held_partitions?: HeldPartition[];
   /** Only on an assigned source: true while it is not paused, its last turn ended ok or
    *  importing, and nobody verified it for more than a day; its copies are still stored.
    *  Absent from an older server. */
@@ -1919,6 +1923,24 @@ export const RETIREMENT_HELD = "Retirement held";
 /** The badge of an assigned source whose field profile changed after its copies were made
  *  (`sync.profile_changed`). */
 export const PROFILE_CHANGED = "Field profile changed: rewriting at next full pass";
+
+/** A partition of an assigned source whose absent copies were held. */
+export interface HeldPartition {
+  partition: string;
+  absent: number;
+  copies: number;
+}
+
+/** One line for each partition whose copies are held while a retirement is held: its
+ *  name, or the pooled copies, and how many of its copies the listing no longer named.
+ *  None for a source the share was judged on whole, and from an older server. */
+export function heldPartitionLines(sync: Pick<KnowledgeSourceSync, "absent_held" | "held_partitions">): string[] {
+  if (!((sync.absent_held ?? 0) > 0)) return [];
+  return (sync.held_partitions ?? []).map(
+    (p) =>
+      `Held: ${p.partition ? `partition ${p.partition}` : "copies of small or no partitions"} (${p.absent} of ${p.copies} copies absent)`,
+  );
+}
 
 /** What an assigned source's row says while a retirement is held: how many copies its
  *  last full listing no longer named, of how many, that they stay searchable, and what

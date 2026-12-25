@@ -6,10 +6,11 @@ provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure
 of the workers this deployment runs (`loom.worker_status`), the org's request failures
 (`loom_telemetry.sli_minute`) and the org's limits it holds `org_quota.NEAR_RATIO` or more
 of, named by share alone since any viewer of the org polls it. Beside the incidents it
-names the org's document sources whose last sync failed and its Slack sources with a
-followed channel that waits too long for its notice (their sync states), which are the
-org's to fix, and in the ClickHouse-only mode the org's request objectives from the
-same rollup read; neither makes the answer `degraded`. A source that breaks its contract
+names the org's document sources whose last sync failed, its Slack sources with a
+followed channel that waits too long for its notice and the partitions of its worker
+sources whose absent copies are held (their sync states), which are the org's to fix,
+and in the ClickHouse-only mode the org's request objectives from the same rollup read;
+neither makes the answer `degraded`. A source that breaks its contract
 (`source_contract`, from the catalogue's newest clocks rows) is an incident, read beside
 the failing sources. Nothing names another org: a
 provider or worker incident carries an error's kind, never its text, and the request
@@ -43,6 +44,7 @@ from server.core.errors import LoomServerError, caller_text, error_kind
 from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
     OpsFailingSource,
+    OpsHeldPartition,
     OpsIncident,
     OpsIncidentsInput,
     OpsIncidentSources,
@@ -421,23 +423,31 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsInc
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits, how many and the latest few, and its Slack sources whose oldest followed
-    channel has waited `knowledge_source_pending_notice_incident_days` or longer for its
-    notice, how many and the longest waiting."""
-    from server.knowledge.app.sources import failing_sources, notice_waiting_sources
+    admits, how many and the latest few, its Slack sources whose oldest followed channel
+    has waited `knowledge_source_pending_notice_incident_days` or longer for its notice,
+    how many and the longest waiting, and the partitions of its worker sources whose
+    absent copies are held, how many and the latest few."""
+    from server.knowledge.app.sources import (
+        failing_sources,
+        held_partition_sources,
+        notice_waiting_sources,
+    )
 
     cutoff = utc_now() - timedelta(days=settings.knowledge_source_pending_notice_incident_days)
-    (failing, sample), (waiting, waits) = await asyncio.gather(
+    (failing, sample), (waiting, waits), (held, holds) = await asyncio.gather(
         failing_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
         notice_waiting_sources(
             org, sample=MAX_SOURCE_SAMPLE, cutoff=cutoff, scope=scope, scope_params=params
         ),
+        held_partition_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
     )
     return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource.model_validate(row) for row in sample],
         notice_waiting=waiting,
         notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
+        held=held,
+        held_sample=[OpsHeldPartition.model_validate(row) for row in holds],
         read="read",
     )
 

@@ -1,8 +1,9 @@
 """The statements ops.incidents reads, on clickhouse-local over the production tables:
 the failure streaks of this deployment's enabled workers, the org's calls per SLO class
 that failed on the server (with, in the ClickHouse-only mode, the objectives' windows),
-the org's document sources whose last turn failed, and its Slack sources whose oldest
-followed channel waits for its notice past the cutoff."""
+the org's document sources whose last turn failed, its Slack sources whose oldest
+followed channel waits for its notice past the cutoff, and the partitions its worker
+sources hold over their absent share."""
 
 from __future__ import annotations
 
@@ -442,15 +443,111 @@ async def test_the_waiting_read_leaves_out_the_collections_the_caller_cannot_rea
 
 
 def test_the_waiting_and_failing_reads_share_one_served_source_filter() -> None:
-    """Fails when one of the two statements drifts from the filter that holds them to the
-    sources every reader of their namespace sees, on either authority."""
+    """Fails when one of the three statements drifts from the filter that holds them to
+    the sources every reader of their namespace sees, on either authority, or when the
+    worker sources' filter differs from the others' in more than whom a turn reads as."""
     from server.knowledge.store import pg_sources, sources
 
     scope = " AND namespace != 'x'"
     for build in (sources._failing_sources_sql, sources._notice_waiting_sql):
         assert f"{scope}{sources._SERVED_STATES}" in build(scope)
+    assert f"{scope}{sources._SERVED_WORKER_STATES}" in sources._held_partitions_sql(scope)
     served = pg_sources._served(scope)
     assert served in pg_sources._failing(scope) and served in pg_sources._notice_waiting(scope)
+    assert pg_sources._served(scope, worker=True) in pg_sources._held_partitions(scope)
+    shared = "credential_mode = 'shared'\n        AND NOT " + sources.WORKER_HISTORY
+    assert sources._SERVED_STATES.replace(shared, "credential_mode = 'worker'") == (
+        sources._SERVED_WORKER_STATES
+    )
+
+
+# Worker sources' sync states: (namespace, source, credential mode, active, the turn's
+# time, `absent_held`, its held partitions).
+_HOLDING = [
+    ("team", "rows", "worker", 1, "2026-03-05", 51, {"eu-west": (30, 40), "": (21, 60)}),
+    ("ops", "tickets", "worker", 1, "2026-03-06", 25, {"us-east": (25, 30)}),
+    ("col-board", "board", "worker", 1, "2026-03-04", 22, {"x": (22, 22)}),
+    ("team", "whole", "worker", 1, "2026-03-07", 30, {}),  # held whole: no partition named
+    ("team", "settled", "worker", 1, "2026-03-07", 0, {"x": (25, 30)}),  # accepted since
+    ("team", "shared", "shared", 1, "2026-03-07", 25, {"x": (25, 30)}),  # no worker's
+    ("team", "removed", "worker", 0, "2026-03-07", 25, {"x": (25, 30)}),
+    ("paused", "idle", "worker", 1, "2026-03-07", 25, {"x": (25, 30)}),
+    (_MIRROR, "copy", "worker", 1, "2026-03-07", 25, {"x": (25, 30)}),
+]
+
+
+def _holding_rows() -> list[str]:
+    registry = ", ".join(
+        f"('o1', '{ns}', '{name}', 'namespace', '{mode}', 'mcp', {active}, 1)"
+        for ns, name, mode, active, *_ in _HOLDING
+    )
+
+    def detail(at: str, held: int, partitions: dict[str, tuple[int, int]]) -> str:
+        groups = {p: {"absent": a, "copies": c} for p, (a, c) in partitions.items()}
+        last = f"{at}T00:00:00+00:00"
+        return json.dumps(
+            {"absent_held": held, "held_partitions": groups, "last_synced_at": last},
+            sort_keys=True,
+        )
+
+    states = ", ".join(
+        f"('o1', '{ns}', 'knowledge_source:{name}', '{detail(at, held, groups)}', 1)"
+        for ns, name, _, _, at, held, groups in _HOLDING
+    )
+    return [
+        ddl("knowledge_sources"),
+        ddl("code_index_state"),
+        ddl("namespaces"),
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, access, "
+        "credential_mode, source_kind, active, version) "
+        "SELECT o, ns, n, generateUUIDv4(), a, m, k, act, v FROM values("
+        "'o String, ns String, n String, a String, m String, k String, act Bool, v UInt64', "
+        f"{registry})",
+        f"INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version) "
+        f"VALUES {states}",
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, active) VALUES "
+        "('o1', 'team', '', true), ('o1', 'paused', '', false)",
+    ]
+
+
+@pytest.mark.parametrize("readable", [None, [], ["col-board"]], ids=["all", "no-grant", "granted"])
+async def test_the_held_read_names_each_held_partition_of_a_served_worker_source(
+    monkeypatch: pytest.MonkeyPatch, readable: list[str] | None
+) -> None:
+    """Fails when the read counts or names a partition of a source no worker subject
+    serves, of a removed, mirrored or paused one, of a source held whole or one whose
+    hold was accepted, or of a collection the caller cannot read; or when it counts
+    only the sampled sources' partitions."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.auth import context
+    from server.knowledge.store import sources
+
+    where, params = "", {}
+    if readable is not None:
+        admin = SimpleNamespace(has_role=lambda role: False)
+        monkeypatch.setattr(context, "current_auth", lambda: admin)
+        monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=readable))
+        where, params = await context.collection_clause("o1")
+    ch: Any = LocalCH(*_holding_rows())
+
+    held, sample = await sources.held_partition_sources(
+        "o1", sample=5, scope=where, scope_params=params, ch=ch
+    )
+    cut, first = await sources.held_partition_sources(
+        "o1", sample=1, scope=where, scope_params=params, ch=ch
+    )
+
+    named = [(s["namespace"], s["name"], s["partition"], s["absent"], s["copies"]) for s in sample]
+    board = [("col-board", "board", "x", 22, 22)] if readable != [] else []
+    assert named == [
+        ("ops", "tickets", "us-east", 25, 30),
+        ("team", "rows", "", 21, 60),
+        ("team", "rows", "eu-west", 30, 40),
+        *board,
+    ]
+    assert held == cut == len(named) and first == sample[:1]
 
 
 async def test_a_source_whose_only_waiting_channel_the_app_left_is_no_longer_named() -> None:

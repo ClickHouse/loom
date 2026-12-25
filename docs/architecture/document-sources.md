@@ -838,6 +838,43 @@ replaced is no longer full, so its commit that carries `absent` is refused as an
 commit of a turn that is not full, and the accepted turn runs next. A source that is not
 assigned to a worker subject holds no retirement, and takes `accept_absent` as `full`.
 
+**The share is judged per partition.** An upstream that keeps its documents in
+containers or regions loses them one partition at a time: a region withdrawn upstream
+leaves the listing while every other region stays whole. Judged against the whole
+source, a vanished partition of a tenth of the copies would hold every other
+partition's retirements with it. So a worker puts each document with the `partition` its
+reader names, such as the value of a table profile's `partition` column, and the server
+stores it in the copy's metadata as `source_partition`; `stored` answers each copy's
+partition. The worker sends `partition` and `counts.absent_by_partition` only to a
+server whose claim answer lists `partitions` in `server_features`. A put of a copy the
+source holds at the same revision and text under another partition rewrites the copy's
+row alone and is answered `unchanged`; the engine sends that put once, when the
+partition its reader names differs from the stored copy's.
+
+The share is judged per group of copies. Each partition of 20 copies or more is a group
+of its own, the 256 largest at most, and every other copy, of a smaller partition or of
+none, is pooled in one group named ''. A source with no partition of 20 copies is one
+group and is judged whole, as above. The groups are measured once per turn, at its first
+commit that carries an `absent` observation, by one statement that counts the source's
+copies per partition, and kept in the state row for the turn's later commits
+(`absent_groups`). An observation's group is that of the copy it names, read from the
+copy and never from the commit, so a worker cannot spread one partition's losses over
+others; an observation of no copy of the source is pooled. A group's total is the
+larger of the count the engine declares for it (`counts.absent_by_partition`, with what
+`counts.absent` declares beyond the named partitions pooled) and the observations of its
+copies the turn's commits have carried (`absent_seen_by`). A group above the share of
+its own copies, of 20 or more, holds its observations, and the other groups' are
+retired in the same commit. The answer's `absent_held` is the sum of the held groups'
+totals and `held_partitions` names each held group with its absent count and its copies;
+an engine that reads a partition there sends no further observation of its copies and
+goes on with the others. For a source judged whole `held_partitions` is empty, and
+`absent_held` names the hold as before. The state row keeps the held groups in
+`held_partitions`, which `knowledge.source.list` shows as `sync.held_partitions` and the
+source's overview lists line by line. `ops.incidents` counts the held partitions of the
+org's worker sources in `sources.held` and names the latest few in
+`sources.held_sample`; neither makes the answer `degraded`. A held partition does not
+fail its source, and `accept_absent` accepts every held group's loss for the next turn.
+
 **A put a required suite holds.** A put of new text under an address a
 [required regression suite](regression-suites.md#every-write-of-a-document) covers is
 answered 409 `CHECKS_REQUIRED`, and the worker keeps nothing of the refusal. The put
@@ -4208,6 +4245,13 @@ statements and census keys against these, and its tests pin each one:
   the share in a turn. The observations a turn has carried are counted under the turn's
   id, so a commit of the same turn answered by a build without the rule leaves no count
   for the next turn.
+- **The share per partition** ([rule 819](rolling-upgrades.md)). A build without it
+  ignores a put's `partition` and a commit's `counts.absent_by_partition` and judges
+  the source whole; it lists no `partitions`, so a worker sends neither to it. A
+  commit of a turn whose earlier
+  commits that build answered finds no groups of the turn in the state row and measures
+  them again, which can only hold more. A copy that build wrote has no partition and is
+  pooled, which is the rule for a source of no partition.
 - **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns
@@ -4254,7 +4298,7 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                 |
 | `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of a partition's copies one full turn may retire as `absent`; above it none of them is retired   |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
 | `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |
 | `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                            |
@@ -4694,6 +4738,25 @@ Each implementing pull request lists its own; these pin the model:
 - Worker: `source_worker/tests/test_sync_engine.py`: the commits that report absent
   documents declare the whole number the listing no longer names, and a turn told its
   retirement is held sends no further `absent` observation.
+- Unit: `tests/unit/test_absent_share_guard.py`: a source of three partitions whose
+  listing loses one holds that partition's copies and retires the others' losses; a
+  partition under 20 copies is pooled; a source of small partitions only is judged
+  whole; an observation is grouped by its stored copy, whatever the commit declares;
+  an acceptance retires every held group; a put under another partition rewrites the
+  copy's row and answers `unchanged`. `tests/unit/test_absent_share_partitions_sql.py`
+  counts the copies per partition on clickhouse-local, and
+  `tests/unit/test_ops_incidents_sql.py` reads the held partitions of the served worker
+  sources.
+- Worker: `source_worker/tests/test_sync_engine.py`: a put carries `partition` only to a
+  server that lists `partitions`; the commits after a complete listing declare the
+  absent count per partition; a partition held by name gets no further observation while
+  the others are reported; a copy held under another partition is put again once.
+  `source_worker/tests/test_table_reader.py`: a profile's `partition` column names each
+  listed and fetched row's partition.
+- Integration: `tests/integration/test_partition_absent_share.py`: a source of three
+  partitions whose listing loses one keeps that partition's copies, retires a loss in
+  another, names the held partition in `sync.held_partitions` and `ops.incidents`, and
+  retires it after an acceptance.
 - Unit: `tests/unit/test_revalidation_rotation.py`, `tests/unit/test_revalidation_core.py`
   and `tests/unit/test_revalidation_turn.py`: of 2,500 copies, a pass hands at most the
   setting, oldest-checked first, and stops at the first copy checked within the age; a

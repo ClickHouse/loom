@@ -622,15 +622,20 @@ async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[di
     return [dict(r) for r in found]
 
 
-def _served(scope: str) -> str:
+def _served(scope: str, *, worker: bool = False) -> str:
     """The org's sources every reader of their namespace sees, each with its sync head
-    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
+    (`sources._SERVED_STATES`, with `worker` those a worker subject is assigned,
+    `sources._SERVED_WORKER_STATES`): the registry's filters, `scope` and the namespace
     heads, inside."""
+    turns = (
+        "credential_mode = 'worker'"
+        if worker
+        else f"credential_mode = 'shared'\n      AND NOT {WORKER_HISTORY}"
+    )
     return f"""
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
-    WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
-      AND NOT {WORKER_HISTORY} AND {NOT_RESERVED_PG}
+    WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND {turns} AND {NOT_RESERVED_PG}
       AND NOT EXISTS (
           SELECT 1 FROM loom.namespaces n
           WHERE n.org = k.org AND n.namespace = k.namespace AND NOT n.active
@@ -672,14 +677,27 @@ LIMIT $4
 """
 
 
-def _readable(readable: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
-    """The scope term on the registry and its two parameters, after the statement's four,
-    that leave out the collections the caller cannot read ({col_prefix, col_readable},
-    `collection_clause`); none for a caller that reads every one."""
+# The served worker sources whose sync head may hold a partition's absences
+# (`sources._held_partitions_sql`), the latest turn first. Each head's `detail` is read
+# whole and judged in Python: it is JSON text that jsonb may refuse (an upstream string's
+# NUL or lone surrogate escape), and the writer's `json.dumps` spells a map that holds a
+# group as `"held_partitions": {"`.
+def _held_partitions(scope: str) -> str:
+    return f"""
+SELECT s.namespace, s.name, c.detail{_served(scope, worker=True)}
+WHERE strpos(c.detail, '"held_partitions": {{"') > 0
+ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
+"""
+
+
+def _readable(readable: Mapping[str, Any] | None, *, after: int = 4) -> tuple[str, list[Any]]:
+    """The scope term on the registry and its two parameters, after the statement's
+    `after`, that leave out the collections the caller cannot read ({col_prefix,
+    col_readable}, `collection_clause`); none for a caller that reads every one."""
     if readable is None:
         return "", []
     return (
-        " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))",
+        f" AND (NOT starts_with(namespace, ${after + 1}) OR namespace = ANY(${after + 2}::text[]))",
         [str(readable["col_prefix"]), _names(readable["col_readable"])],
     )
 
@@ -731,6 +749,19 @@ async def notice_waiting_sources(
         }
         for r in found
     ]
+
+
+async def held_partition_sources(
+    org: str, consumer: str, *, readable: Mapping[str, Any] | None
+) -> list[tuple[str, str, str]]:
+    """One statement over the registry, the namespace heads and the sync heads: the
+    (namespace, name, detail) of each served worker source whose head names a held
+    partition, `readable` as `failing_sources` takes it."""
+    if not _held(org):
+        return []
+    scope, extra = _readable(readable, after=2)
+    found = await pg.fetch(_held_partitions(scope), org, consumer, *extra)
+    return [(str(r["namespace"]), str(r["name"]), str(r["detail"])) for r in found]
 
 
 _GAP_ABOVE = f"""

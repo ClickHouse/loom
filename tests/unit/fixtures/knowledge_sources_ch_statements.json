@@ -470,7 +470,7 @@
  "failing_sources": [
   [
    "query_all",
-   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'status') AS status,\n    count() OVER () AS failing\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'status') NOT IN {passed:Array(String)}\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|[^~]+~derived)$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
    "",
    {
     "limit": 3,
@@ -489,10 +489,23 @@
  "notice_waiting_sources": [
   [
    "query_all",
-   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'id') AS channel_id,\n    JSONExtractString(detail, 'follow_pending_oldest', 'name') AS channel_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting_since,\n    count() OVER () AS waiting\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {cutoff:String}\n  AND NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY waiting_since, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'id') AS channel_id,\n    JSONExtractString(detail, 'follow_pending_oldest', 'name') AS channel_name,\n    JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting_since,\n    count() OVER () AS waiting\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''\n  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {cutoff:String}\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|[^~]+~derived)$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'shared'\n        AND NOT (source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY waiting_since, namespace, source_name\nLIMIT {limit:UInt64}\n",
    "",
    {
     "cutoff": "2026-01-02T03:04:05+00:00",
+    "limit": 3,
+    "org": "acme",
+    "prefix": "knowledge_source:",
+    "start": 18
+   }
+  ]
+ ],
+ "held_partition_sources": [
+  [
+   "query_all",
+   "\nSELECT\n    namespace,\n    substring(state_key, {start:UInt64}) AS source_name,\n    JSONExtractRaw(detail, 'held_partitions') AS held,\n    sum(JSONLength(detail, 'held_partitions')) OVER () AS partitions\nFROM loom.code_index_state FINAL\nWHERE org = {org:String}\n  AND startsWith(state_key, {prefix:String})\n  AND JSONExtractUInt(detail, 'absent_held') > 0\n  AND JSONLength(detail, 'held_partitions') > 0\n  AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|[^~]+~derived)$')\n  AND (namespace, state_key) IN (\n      SELECT namespace, concat({prefix:String}, name)\n      FROM loom.knowledge_sources FINAL\n      WHERE org = {org:String} AND active\n        AND access = 'namespace' AND credential_mode = 'worker'\n  )\n  AND namespace NOT IN (\n      SELECT namespace FROM loom.namespaces FINAL\n      WHERE org = {org:String} AND active = false\n  )\nORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name\nLIMIT {limit:UInt64}\n",
+   "",
+   {
     "limit": 3,
     "org": "acme",
     "prefix": "knowledge_source:",

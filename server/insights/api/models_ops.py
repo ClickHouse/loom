@@ -319,11 +319,27 @@ class OpsNoticeWaiting(BaseModel):
     status: Literal["source_notice_waiting"] = "source_notice_waiting"
 
 
+class OpsHeldPartition(BaseModel):
+    """A partition of a worker's source whose absent copies are over its share: they are
+    kept until a full listing names them again or the loss is accepted."""
+
+    # The namespace the source's documents live in.
+    namespace: str
+    # The source's name, as `knowledge.source.list` lists it.
+    name: str
+    # The partition's name, as the worker put its documents; '' for the pooled copies.
+    partition: str
+    # The partition's copies its last full listing no longer named, and the copies it held.
+    absent: int
+    copies: int
+
+
 class OpsIncidentSources(BaseModel):
     """The org's own document sources that need its attention.
 
-    Those whose last sync turn failed, and its Slack sources with a followed channel that
-    waits too long for its notice. Those every reader of their namespace sees, never a
+    Those whose last sync turn failed, its Slack sources with a followed channel that
+    waits too long for its notice, and the partitions of its worker sources whose absent
+    copies are held. Those every reader of their namespace sees, never a
     mirrored one, in the namespaces and the collections the caller reads. A source's
     failure is its own (its `sync.status` in `knowledge.source.list`), so it never makes
     `status` `degraded` by itself: a revoked credential is its org's to fix, not a Loom
@@ -341,6 +357,13 @@ class OpsIncidentSources(BaseModel):
     notice_waiting: int = 0
     # At most 5 of them, the longest waiting first.
     notice_waiting_sample: list[OpsNoticeWaiting] = Field(default_factory=list)
+    # Partitions of sources assigned to a worker subject whose absent copies are over their
+    # share and are kept (`sync.held_partitions` in `knowledge.source.list`); 0 unless
+    # `read` is `read`. A person who may remove the source accepts the loss with
+    # `knowledge.source.sync_now` and `accept_absent`.
+    held: int = 0
+    # At most 5 of them, the latest turn first.
+    held_sample: list[OpsHeldPartition] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
     # the restricted set, a restricted namespace's grant, the repository registry or the

@@ -429,6 +429,30 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
     assert table.kinds() == ["readonly", "listing", "body", "body", "marks"]
 
 
+async def test_a_partition_column_names_each_listed_and_fetched_row_partition(
+    password: Path,
+) -> None:
+    """Fails when a profile that maps `partition` does not list and fetch each row with
+    its value, as text cut to the put's bound, or when a NULL is not read as none."""
+    table = Table(
+        [
+            Row("1", START_MS, partition="eu-west"),
+            Row("2", START_MS + 1, partition="r" * 200),
+            Row("3", START_MS + 2, partition=None),
+        ]
+    )
+    reader = table.reader(profile(password, "partition"))
+    listed = [item.partition for page in await _pages(reader) for item in page.items]
+    fetched = [(await reader.fetch(key, deadline=_soon())).partition for key in "123"]
+    assert listed == fetched == ["eu-west", "r" * table_reader.MAX_PARTITION_CHARS, ""]
+    for kind, statement, _ in table.sent[1:]:
+        assert "toString(`feed`.`documents`.`region`) AS partition" in statement, kind
+    unmapped = Table([Row("1", START_MS, partition="eu-west")])
+    reader = unmapped.reader(profile(password))
+    assert [item.partition for page in await _pages(reader) for item in page.items] == [""]
+    assert all(" AS partition" not in statement for _, statement, _ in unmapped.sent)
+
+
 async def test_a_stale_table_ends_the_turn_and_retires_nothing(
     password: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

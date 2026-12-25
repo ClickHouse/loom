@@ -75,6 +75,8 @@ MAX_RESULT_BYTES = 64 * 1024 * 1024
 MAX_TEXT_BYTES = 4_000_000
 # The longest id a copy is stored under, in bytes: a row with a longer one is not listed.
 MAX_ID_BYTES = 2048
+# The put's bound on a partition, in characters: a longer one is cut.
+MAX_PARTITION_CHARS = 128
 # The put's bounds on the tags of one upload, and the prefixes of the tags it sets itself.
 MAX_TAGS = 32
 MAX_TAG_CHARS = 64
@@ -99,7 +101,7 @@ _ESCAPES = str.maketrans(
 class _Columns(Strict):
     """The table's columns by what they hold. `id`, `title`, `body` and `link` are
     strings, `updated_at` is a time of at most millisecond precision that every write
-    of a row moves forward, and `container` is a string."""
+    of a row moves forward, and `container` and `partition` are strings."""
 
     id: _Name
     title: _Name
@@ -120,6 +122,9 @@ class _Columns(Strict):
     fresh_until: _Name | None = None
     # What splits the table into the items of its sources.
     container: _Name | None = None
+    # The partition of the row inside its source, such as a region: the absent share is
+    # judged per partition.
+    partition: _Name | None = None
 
 
 class _Config(Strict):
@@ -181,10 +186,19 @@ class _Statements:
             if mapped is not None
         ]
         revision = [f"toString({column(columns.revision)}) AS revision"] if columns.revision else []
+        partition = (
+            [f"toString({column(columns.partition)}) AS partition"] if columns.partition else []
+        )
         within = f"{column(columns.container)} = {{item:String}}" if columns.container else ""
         inside = f" AND {within}" if within else ""
         key, at, body = column(columns.id), column(columns.updated_at), column(columns.body)
-        listed = [f"{key} AS id", f"{milliseconds(columns.updated_at)} AS at", *revision, *marks]
+        listed = [
+            f"{key} AS id",
+            f"{milliseconds(columns.updated_at)} AS at",
+            *revision,
+            *partition,
+            *marks,
+        ]
         self.listing = (
             f"SELECT {', '.join(listed)} FROM {table} "
             f"WHERE ({at}, {key}) > ({{at:DateTime64(3)}}, {{id:String}}){inside} "
@@ -221,6 +235,7 @@ class _Statements:
             f"{milliseconds(columns.updated_at)} AS at",
             f"{milliseconds(columns.date or columns.updated_at)} AS date",
             *revision,
+            *partition,
             *content,
             *marks,
         ]
@@ -498,6 +513,13 @@ def kept_tags(values: object) -> tuple[tuple[str, ...], int]:
     return tuple(kept), len(found) - strings + len(tags) - len(kept)
 
 
+def _partition(row: dict[str, Any]) -> str:
+    """The row's partition, cut at MAX_PARTITION_CHARS characters; '' for none, a NULL,
+    and text that is no UTF-8."""
+    partition = _text(row, "partition")[:MAX_PARTITION_CHARS]
+    return partition if utf8_size(partition) is not None else ""
+
+
 def _revision(row: dict[str, Any], at: int) -> str:
     """What names the row's content: its `revision` column, and its time when the
     profile maps none or the row's is empty or NULL."""
@@ -612,7 +634,11 @@ class TableReader:
                     revision = _revision(row, listed_at)
                     if utf8_size(revision) is None:
                         revision = ""
-                    items.append(Listed(listed_id, revision, _time(listed_at), "", ""))
+                    items.append(
+                        Listed(
+                            listed_id, revision, _time(listed_at), "", "", partition=_partition(row)
+                        )
+                    )
             if len(found) < self._config.page_rows:
                 closed = _encode(max(newest, at), "", more=False, whole=False)
                 yield Page(items, gone, closed, whole and not resumed)
@@ -663,6 +689,7 @@ class TableReader:
             tags=tags,
             mime_type=mime_type,
             fields_digest=self.fields_digest,
+            partition=_partition(row),
         )
 
     def _content(self, row: dict[str, Any]) -> tuple[dict[str, Any], str]:

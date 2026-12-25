@@ -64,6 +64,7 @@ from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import access_list, rate_budget
+from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
@@ -1722,10 +1723,12 @@ async def sources_with_gap_above(
 
 
 # The sync states of the org's sources shown to every reader of their namespace
-# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The state
-# of a removed source stays, so the registry's active row is joined in; a mirrored or
-# worker source's and an inactive namespace's are left out. `pg_sources._served` repeats
-# these filters for the Postgres reads: a filter changed here changes there too.
+# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms: those
+# a sync turn reads with a shared credential, and in `_SERVED_WORKER_STATES` those
+# assigned to a worker subject. The state of a removed source stays, so the registry's
+# active row is joined in; a mirrored source's and an inactive namespace's are left out.
+# `pg_sources._served` repeats these filters for the Postgres reads: a filter changed
+# here changes there too.
 _SERVED_STATES = f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
@@ -1733,6 +1736,17 @@ _SERVED_STATES = f"""
       WHERE org = {{org:String}} AND active
         AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
         AND NOT {WORKER_HISTORY}
+  )
+  AND namespace NOT IN (
+      SELECT namespace FROM loom.namespaces FINAL
+      WHERE org = {{org:String}} AND active = false
+  )"""
+_SERVED_WORKER_STATES = f"""
+  AND (namespace, state_key) IN (
+      SELECT namespace, concat({{prefix:String}}, name)
+      FROM {TABLE} FINAL
+      WHERE org = {{org:String}} AND active
+        AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'worker'
   )
   AND namespace NOT IN (
       SELECT namespace FROM loom.namespaces FINAL
@@ -1843,6 +1857,86 @@ def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | N
     if scope_params.keys() != {"col_prefix", "col_readable"}:
         raise ValueError("a served-source read takes collection_clause's scope alone")
     return scope_params
+
+
+# The served sources assigned to a worker subject whose share guard holds the absences
+# of a partition, the latest turn first, each row with how many partitions they hold.
+def _held_partitions_sql(scope: str) -> str:
+    return f"""
+SELECT
+    namespace,
+    substring(state_key, {{start:UInt64}}) AS source_name,
+    JSONExtractRaw(detail, 'held_partitions') AS held,
+    sum(JSONLength(detail, 'held_partitions')) OVER () AS partitions
+FROM {STATE_TABLE} FINAL
+WHERE org = {{org:String}}
+  AND startsWith(state_key, {{prefix:String}})
+  AND JSONExtractUInt(detail, 'absent_held') > 0
+  AND JSONLength(detail, 'held_partitions') > 0
+  AND {not_reserved_sql()}{scope}{_SERVED_WORKER_STATES}
+ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
+LIMIT {{limit:UInt64}}
+"""
+
+
+def _held_groups(raw: str) -> dict[str, tuple[int, int]]:
+    """The held groups of a sync state's `held_partitions` JSON text."""
+    return schedule.held_partitions(json_object(raw))
+
+
+def _held_sample(
+    rows: list[tuple[str, str, dict[str, tuple[int, int]]]], sample: int
+) -> list[dict[str, Any]]:
+    """`sample` of the partitions the sources `rows` ((namespace, name, held groups))
+    hold, in the rows' order and each source's by partition name."""
+    found = [
+        {"namespace": namespace, "name": name, "partition": group, "absent": a, "copies": c}
+        for namespace, name, held in rows
+        for group, (a, c) in sorted(held.items())
+    ]
+    return found[:sample]
+
+
+async def held_partition_sources(
+    org: str,
+    *,
+    sample: int,
+    scope: str,
+    scope_params: dict[str, Any],
+    ch: _CHClient | None = None,
+) -> tuple[int, list[dict[str, Any]]]:
+    """How many partitions the share guard holds across the org's sources assigned to a
+    worker subject and shown to their namespace's readers, and `sample` of them
+    ({namespace, name, partition, absent, copies}), the latest turn first. `scope` and
+    `scope_params` as `failing_sources` takes them. In Postgres mode one statement joins
+    the registry to the namespace heads and the sync heads, and the held maps are read
+    here."""
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        heads = await pg_sources.held_partition_sources(
+            org, SYNC_STATE_CONSUMER, readable=_pg_readable(scope, scope_params)
+        )
+        rows = [
+            (namespace, name, held)
+            for namespace, name, detail in heads
+            if (held := schedule.held_shown(json_object(detail)))
+        ]
+        return sum(len(held) for _, _, held in rows), _held_sample(rows, sample)
+    found = await (ch or _default_client()).query_all(
+        _held_partitions_sql(scope),
+        params={
+            **scope_params,
+            "org": org,
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "limit": sample,
+        },
+    )
+    partitions = int(found[0]["partitions"]) if found else 0
+    rows = [
+        (str(r["namespace"]), str(r["source_name"]), _held_groups(str(r["held"]))) for r in found
+    ]
+    return partitions, _held_sample(rows, sample)
 
 
 async def notice_waiting_sources(
@@ -2489,12 +2583,15 @@ async def deleted_copies(
     return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
-# What a turn reads of a copy: its address, the host's document id and revision its
-# metadata names, and its document hash.
+# The partition a copy was put with, as its metadata names it; '' for none.
+_PARTITION = "JSONExtractString(metadata, 'source_partition')"
+# What a turn reads of a copy: its address, the host's document id, revision and
+# partition its metadata names, and its document hash.
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
     "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+    f"{_PARTITION} AS source_partition, "
     "content_sha256, "
     "JSONExtractString(access_json, 'checked_at') AS access_checked_at"
 )
@@ -2505,6 +2602,7 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "source_uri": str(row["source_uri"]),
         "document_id": str(row.get("document_id") or ""),
         "source_revision": str(row.get("source_revision") or ""),
+        "source_partition": str(row.get("source_partition") or ""),
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
         "access_checked_at": str(row.get("access_checked_at") or ""),
@@ -2595,15 +2693,16 @@ async def assigned_stored_at(
 async def document_at(
     org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """The live document at `uri`, whoever wrote it: its actor, the revision its
-    metadata names, its document hash, whether its chunks are live and its access list;
-    None when no live document is there."""
+    """The live document at `uri`, whoever wrote it: its actor, the revision and
+    partition its metadata names, its document hash, whether its chunks are live and its
+    access list; None when no live document is there."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
         "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        f"{_PARTITION} AS source_partition, "
         f"content_sha256, {has_live_chunks} AS searchable, access_json "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
@@ -2615,6 +2714,7 @@ async def document_at(
     return {
         "actor": str(row.get("actor") or ""),
         "source_revision": str(row.get("source_revision") or ""),
+        "source_partition": str(row.get("source_partition") or ""),
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
         "access": access_list.from_json(str(row.get("access_json") or "")),
@@ -2657,6 +2757,52 @@ async def count_assigned_copies(
         },
     )
     return int((row or {}).get("n") or 0)
+
+
+async def count_assigned_copies_by_partition(
+    org: str, namespace: str, source_id: str, *, limit: int, ch: _CHClient | None = None
+) -> tuple[int, dict[str, int]]:
+    """How many live copies the assigned source `source_id` owns (`assigned_copies`), and
+    how many of them each partition holds: the `limit` largest partitions, the copies of
+    no partition under ''. One statement over the source's key range: the total is
+    summed over every partition before the limit."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_PARTITION} AS partition, count() AS n, sum(count()) OVER () AS total "
+        f"{_ASSIGNED_COPIES} GROUP BY partition ORDER BY n DESC, partition "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": limit,
+        },
+    )
+    total = int(rows[0]["total"]) if rows else 0
+    return total, {str(r["partition"]): int(r["n"]) for r in rows}
+
+
+async def assigned_partitions(
+    org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The partition of each live copy among `uris` that the assigned source `source_id`
+    owns (`assigned_held`), by address; '' for a copy of no partition."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, {_PARTITION} AS partition "
+        f"{_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} LIMIT {{limit:UInt32}}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "uris": wanted,
+            "limit": len(wanted),
+        },
+    )
+    return {str(r["source_uri"]): str(r["partition"]) for r in rows}
 
 
 # The sources one count statement names. Each is a bound parameter, which travels as a
