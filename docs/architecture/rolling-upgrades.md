@@ -20245,8 +20245,8 @@ in ClickHouse as before.
      configured window. `tests/integration/test_memory_expiry.py` checks both
      orders of capture and policy changes.
 
-834. **A source card's owner webhook and `derived` flag, and push sources**
-     (`413_knowledge_source_card_owner.sql`, which adds `owner_webhook` and `derived` to
+838. **A source card's owner webhook and `derived` flag, and push sources**
+     (`415_knowledge_source_card_owner.sql`, which adds `owner_webhook` and `derived` to
      `loom.knowledge_source_cards`; `OWNER_WEBHOOK_MIGRATION` in
      `server/knowledge/domain/assigned_source.py`; the reader `push` and the fields
      `owner_webhook` and `derived` of `knowledge.source.worker_assign` and its preview;
@@ -20256,7 +20256,7 @@ in ClickHouse as before.
      (`rmt_carry`), so an N-1 edit of a card's description keeps the owner fields N
      stored. N assigns a source with reader `push`, writes an owner field other than its
      default and registers a webhook for `source.erasure_notice` only once
-     `machines.fleet_at` says every live process runs migration 413: until then the
+     `machines.fleet_at` says every live process runs migration 415: until then the
      assignment, its preview and `webhook.register` answer 503 `OVERLOADED`
      (`reason: "rollout_incomplete"`, `retry_after_s` 30) and write nothing
      (`machines.require_fleet`). N-1 makes a push source's turn full by the age of the
