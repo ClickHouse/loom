@@ -41,6 +41,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
+from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
@@ -108,6 +109,7 @@ from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.labels import Pair
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -2674,7 +2676,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         content_sha256="" if omit_value else sha,
         verified_by=getattr(row, "verified_by", "") or "",
         actor=getattr(row, "actor", "") or "",
-        source_class=getattr(row, "source_class", "") or "",
+        source_class=fenced_class(getattr(row, "source_class", "") or ""),
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
         # From the stored hash, also when the answer omits it.
@@ -2753,28 +2755,10 @@ async def _memory_get_by_id_at(
         return MemoryGetByIdOutput(
             found=False, verdict=answer.verdict, status=status, coverage=read.coverage
         )
+    if not answer.serves_value:
+        return _by_id_marker(row, answer, read.coverage)
     fields = item_fields(answer)
     omit_value = answer.high and input.omit_high_value
-    if not answer.serves_value:
-        return MemoryGetByIdOutput(
-            found=True,
-            memory_id=memory_id,
-            namespace=row.namespace,
-            agent=row.agent,
-            user_id=row.user_id,
-            session_id=row.session_id,
-            memory_key=row.memory_key,
-            memory_type=row.memory_type,
-            version=row.version,
-            created_at=row.created_at,
-            valid_to=row.valid_to,
-            sensitivity=answer.sensitivity,
-            actor=row.actor,
-            source_class=row.source_class,
-            status=row.status,
-            coverage=read.coverage,
-            **fields,
-        )
     from server.memory.app.read_receipts import note_row
 
     note_row(row, high=answer.high)
@@ -2790,6 +2774,33 @@ async def _memory_get_by_id_at(
     )
     out.sensitivity = answer.sensitivity
     return out
+
+
+def _by_id_marker(
+    row: MemoryRow, answer: past_time.KeyAnswer, coverage: Coverage | None
+) -> MemoryGetByIdOutput:
+    """memory.get_by_id's answer at another time for a version it serves no text of (a
+    refused or redacted one): what the version is and the class the fence reads the text
+    it still carries by (`provenance.fenced_class`)."""
+    return MemoryGetByIdOutput(
+        found=True,
+        memory_id=str(row.memory_id),
+        namespace=row.namespace,
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        memory_key=row.memory_key,
+        memory_type=row.memory_type,
+        version=row.version,
+        created_at=row.created_at,
+        valid_to=row.valid_to,
+        sensitivity=answer.sensitivity,
+        actor=row.actor,
+        source_class=fenced_class(row.source_class),
+        status=row.status,
+        coverage=coverage,
+        **item_fields(answer),
+    )
 
 
 def _not_served() -> MemoryGetByIdOutput:

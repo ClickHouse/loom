@@ -727,6 +727,19 @@ for an import.
   entry's outcome. A live link already stored for the key answers no note, and an entry its
   own request superseded (`newest_wins`) is linked like any written one. What an erasure
   leaves of the links: [retention and erasure](./retention-and-erasure.md#erasure).
+- **What an entry came from:** each entry is labelled on its own, as a `memory.set` is
+  ([labels](../../architecture/labels.md#each-entry-of-a-bulk-write)), from the run's reads
+  and the entry's own `labels`, `derived_from`, `derived_from_run` and
+  `derived_from_complete`. A bot's entry that declares nothing after its runs read nothing
+  is refused (`derivation_required`): send `labels: []` for facts from outside Loom, or
+  `labels: ["<namespace>", ...]` for the namespaces they came from. An entry whose label
+  names a namespace is stored apart and served only to a reader of every namespace it
+  names; such an entry is written as `memory.set` writes it, under the same checks. Each
+  result carries `label_checked` and `input_namespaces`, and `labels_applied` counts the
+  entries that sent `labels` and had their label computed from them (the first entry of
+  each text), on a dry run too. A server that does not read the entries' label fields
+  answers no `labels_applied`, and the SDKs then raise `NotAppliedError` for an entry
+  that sent any of them.
 - **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
   audit row or usage event. It still pays for the embedding of each entry it sends to the
   bulk write, since the conflict check reads the vectors (and those vectors land in the
@@ -737,14 +750,15 @@ for an import.
   may land without the flag or the retirement if its peers change first.
 
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
-not plainly written, a `reason`:
+not plainly written, a `reason`. A `refused` result also carries `message`, why the write
+refused it: a label refusal's text, or for `write_refused` the refusal's code and text.
 
-| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                                                                                                            |
-| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                                                                                                                      |
-| `refused` | `blacklist`, `memory_protected` (only a person changes the memory the key holds, `skipped_protected`), `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
+| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `skipped` | `unchanged`, `sensitivity_kept`, `valid_to_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refused` | `blacklist`, `memory_protected` (only a person changes the memory the key holds, `skipped_protected`), `pinned` (another agent's or session's pinned memory holds the key with another text, or the key is pinned between the import's read and its write), `locked` (only when the key is locked between the two), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text), `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is), or the label's refusal: `derivation_required`, `derivation_unknown`, `derived_from_mirror`, `label_too_wide`, `label_shadow`, `label_person`, `label_alias`, `declares_derivation_required` or `person_entry_user` ([labels](../../architecture/labels.md#computing-a-writes-label)), or `write_refused` (an entry written alone for its label whose write was refused with another code, such as the org's quota). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
@@ -788,11 +802,14 @@ loom memory import --namespace team --agent bot --file notes.jsonl --resume
 ```
 
 The file holds one JSON object per line, blank lines skipped. A row takes the fields of an
-entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and
-`sensitivity`, under the same bounds. `valid_at` and `valid_to` are ISO 8601 times between
-1970 and 2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at`
-to the second; the command sends each in UTC to the second with its offset, as the server
-stores it. `--agent` is required; `--user-id` defaults to `-`.
+entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category`,
+`sensitivity` and the label fields `labels`, `derived_from`, `derived_from_run` and
+`derived_from_complete`, under the same bounds. memory.import refuses a bot's entry that
+declares nothing after its runs read nothing, so a bot gives each row `labels: []` for
+content from outside Loom. `valid_at` and `valid_to` are ISO 8601 times between 1970 and
+2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at` to the
+second; the command sends each in UTC to the second with its offset, as the server stores
+it. `--agent` is required; `--user-id` defaults to `-`.
 
 Before anything is sent, the command checks every line:
 
@@ -827,9 +844,9 @@ other failure ends after the SDK's own retries. Within the server's 24-hour idem
 window the server replays that answer, and after it the rows' text keys answer `skipped`
 (`unchanged`). Either way no row is stored twice.
 
-A server a release behind drops each entry's `valid_to` and stores the row with no end. So
-when a row carries `valid_to`, a new import first sends the first batch that does as a dry
-run: a server that answers without applying it stops the command with exit 1 before
+A server a release behind drops each entry's `valid_to` and label fields and stores the
+row without them. So when a row carries `valid_to` or a label field, a new import first
+sends the first batch that does as a dry run: a server that answers without applying it stops the command with exit 1 before
 anything is written. A batch that a replica a release behind writes later in the import,
 during a rolling upgrade, stops it the same way, and the checkpoint does not record that
 batch.

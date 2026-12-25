@@ -235,6 +235,10 @@ async def test_one_statement_reads_every_shown_issues_fixes_and_maps_them_back(m
 # -- the handler: links on every row, related PRs only without a lead ------------
 
 
+async def _one_repo(self: Any) -> list[str]:
+    return [REPO]
+
+
 def _output(**kw: Any) -> Any:
     from server.tracker.api.models import TrackerDuplicateCheckOutput
 
@@ -250,7 +254,7 @@ async def test_every_shown_row_gets_its_links_and_the_answer_leads(monkeypatch) 
 
     monkeypatch.setattr(src.TrackerSource, "fix_prs_of_issues", fixes)
     monkeypatch.setattr(src.TrackerSource, "known", property(lambda self: True))
-    monkeypatch.setattr(src.TrackerSource, "repos", lambda self: [REPO])
+    monkeypatch.setattr(src.TrackerSource, "repos", _one_repo)
     out = _output(
         verdict="none",
         nearest=[
@@ -293,7 +297,7 @@ async def test_with_no_lead_the_prs_that_may_address_it_ride_along(monkeypatch) 
 
     monkeypatch.setattr(src.TrackerSource, "fix_prs_of_issues", fixes)
     monkeypatch.setattr(src.TrackerSource, "known", property(lambda self: True))
-    monkeypatch.setattr(src.TrackerSource, "repos", lambda self: [REPO])
+    monkeypatch.setattr(src.TrackerSource, "repos", _one_repo)
 
     async def pr_search() -> Any:
         return types.SimpleNamespace(
@@ -324,7 +328,7 @@ async def test_a_failed_links_read_or_a_failed_pr_search_leave_the_answer_as_it_
 
     monkeypatch.setattr(src.TrackerSource, "fix_prs_of_issues", boom)
     monkeypatch.setattr(src.TrackerSource, "known", property(lambda self: True))
-    monkeypatch.setattr(src.TrackerSource, "repos", lambda self: [REPO])
+    monkeypatch.setattr(src.TrackerSource, "repos", _one_repo)
 
     async def failing() -> Any:
         return None
@@ -351,7 +355,7 @@ async def test_an_answer_without_its_links_says_so_and_is_not_remembered(monkeyp
         return {}
 
     monkeypatch.setattr(src.TrackerSource, "known", property(lambda self: True))
-    monkeypatch.setattr(src.TrackerSource, "repos", lambda self: [REPO])
+    monkeypatch.setattr(src.TrackerSource, "repos", _one_repo)
     title = "has over JSON dynamic subcolumns got 4x slower"
     out = _output(verdict="duplicate_of", items=[{"number": 5, "state": "closed"}])
     h._RECENT.clear()

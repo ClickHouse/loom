@@ -121,6 +121,7 @@ async def refresh_parked(
     values = {h.memory_key: h.content_excerpt for h in current.hits}
     versions = {h.memory_key: h._row_version for h in current.hits}
     hashes = {h.memory_key: h._claim_sha256 for h in current.hits}
+    named = {h.memory_key: (h.source_class, h.verified) for h in current.hits}
     refreshed: list[_MemorySearchHit | None] = []
     for h in hits:
         if not h.governed:
@@ -141,6 +142,7 @@ async def refresh_parked(
         h.content_excerpt = text if whole else build_excerpt(text, memory_key=h.memory_key)
         h._row_version = versions[h.memory_key]  # the copy this page's check read
         h._claim_sha256 = hashes[h.memory_key]
+        h.source_class, h.verified = named[h.memory_key]  # as its source stands now
         h._reviewed = reviewed_only
         refreshed.append(h)
     return refreshed
@@ -226,6 +228,11 @@ class NamedDefinitions:
     # By `memory_key`: the names each definition holds, as written, without those a
     # definition promoted later took from it.
     names: dict[str, list[str]] = field(default_factory=dict)
+    # By `memory_key`: the copied class of each definition's source (`imported` or
+    # `external`, "" for Loom's own text), as `memory.definitions.list` names it.
+    classes: dict[str, str] = field(default_factory=dict)
+    # The keys whose source holds the definition's text under an attestation.
+    attested: set[str] = field(default_factory=set)
 
 
 async def named_definitions(
@@ -262,7 +269,18 @@ async def _read(
     if named.status == "timed_out":
         degradations.partial("memory.search", "term_definitions_withheld", TimeoutError())
         return TermLeg("timed_out")
-    hits = [_hit(d, namespace, whole=whole) for d in named.definitions]
+    hits = [
+        _hit(
+            d,
+            namespace,
+            whole=whole,
+            # a definition whose source was not read, or does not hold its text, is named
+            # by no class here and is fenced as copied text
+            source_class=named.classes.get(d.memory_key, "imported"),
+            verified=d.memory_key in named.attested,
+        )
+        for d in named.definitions
+    ]
     for hit in hits:
         # A governed copy holds its source's text, and that source passed the rule.
         hit._reviewed = reviewed_only
@@ -306,7 +324,11 @@ async def _read_bounded(
     ]
     # Under `reviewed_only`: whether each definition's source passes the review rule.
     reviewed: dict[str, bool] | None = {} if reviewed_only else None
-    governed = await _governed(org, namespace, [c.definition for c in judged], work, reviewed)
+    classes: dict[str, str] = {}
+    attested: set[str] = set()
+    governed = await _governed(
+        org, namespace, [c.definition for c in judged], work, reviewed, classes, attested
+    )
     lost = lost_names(list(governed.values()))
     matches: list[tuple[_Match, SharedDefinition]] = []
     names: dict[str, list[str]] = {}
@@ -324,7 +346,7 @@ async def _read_bounded(
     # Query order; at one start the longer name, then the latest promotion.
     matches.sort(key=lambda md: (md[1].promoted_at, md[1].promotion_event), reverse=True)
     matches.sort(key=lambda md: (md[0].start, -md[0].length))
-    return NamedDefinitions(status, [d for _, d in matches], names)
+    return NamedDefinitions(status, [d for _, d in matches], names, classes, attested)
 
 
 def _candidate(row: dict[str, Any], org: str, namespace: str) -> _Candidate | None:
@@ -349,10 +371,13 @@ async def _governed(
     definitions: list[SharedDefinition],
     work: _Work,
     reviewed: dict[str, bool] | None = None,
+    classes: dict[str, str] | None = None,
+    attested: set[str] | None = None,
 ) -> dict[str, SharedDefinition]:
     """The governed ones of `definitions`, by key, with their full values. Read
     without sequential consistency: a promotion another replica just made may miss a
-    search. `reviewed`, when given, is filled by `source_reasons`."""
+    search. `reviewed`, `classes` and `attested`, when given, are filled by
+    `source_reasons` from the source heads it reads."""
     values = await shared_repo.shared_values(org, namespace, [d.memory_key for d in definitions])
     full = []
     for d in definitions:
@@ -369,7 +394,14 @@ async def _governed(
         full.append(replace(d, value=value, version=version, sha256=live_sha256(None, stored)))
     full = [d for d in full if copy_lapse(d, org=org, namespace=namespace) is None]
     reasons = await source_reasons(
-        org, namespace, full, strong=False, max_value_chars=work.left, reviewed=reviewed
+        org,
+        namespace,
+        full,
+        strong=False,
+        max_value_chars=work.left,
+        reviewed=reviewed,
+        classes=classes,
+        attested=attested,
     )
     return {d.memory_key: d for d in full if reasons[d.memory_key] is None}
 
@@ -384,9 +416,16 @@ def _first_name(query_chars: list[str], folded_query: str, names: list[Name]) ->
     return min(found, key=lambda m: (m.start, -m.length)) if found else None
 
 
-def _hit(d: SharedDefinition, namespace: str, *, whole: bool = False) -> _MemorySearchHit:
+def _hit(
+    d: SharedDefinition,
+    namespace: str,
+    *,
+    whole: bool = False,
+    source_class: str,
+    verified: bool,
+) -> _MemorySearchHit:
     """The governed hit for `d`: its value in full when the search serves whole bodies,
-    else the excerpt any row shows."""
+    else the excerpt any row shows, named by its source's copied class and attestation."""
     # From the decoded value: the stored one escapes every non-ASCII character.
     text = json.dumps(d.value, ensure_ascii=False)
     hit = _MemorySearchHit(
@@ -398,6 +437,8 @@ def _hit(d: SharedDefinition, namespace: str, *, whole: bool = False) -> _Memory
         created_at=d.promoted_at.isoformat(),
         namespace=namespace,
         governed=True,
+        source_class=source_class,
+        verified=verified,
         score_components={"governed": 1.0},
     )
     hit._row_identity = (SHARED_AGENT, "-", "-")

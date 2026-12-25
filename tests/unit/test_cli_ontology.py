@@ -71,8 +71,8 @@ def _shown(ref: str) -> str:
 class Server:
     """namespace.list_ontology over `terms` (the names filter folded as the server folds
     it), and a register that answers the term as sent, `written` as set; `refusal` answers
-    the register instead. namespace.try_ontology answers `tried`, or the 404 of a server without the
-    route. Records each body sent."""
+    the register instead. namespace.try_ontology answers each of `tries`, then `tried`, or the
+    404 of a server without the route. Records each body sent."""
 
     def __init__(self, *terms: dict[str, Any]) -> None:
         self.terms = list(terms)
@@ -86,6 +86,8 @@ class Server:
         # The answers of namespace.confirm_ontology, in order.
         self.confirms: list[httpx.Response] = []
         self.tried: tuple[int, dict[str, Any]] = (404, {"detail": "Not Found"})
+        # answered before `tried`, in order
+        self.tries: list[tuple[int, dict[str, Any]]] = []
         # namespace.set_inherited_ontology: whether the action changes the term, and what
         # it says it changes.
         self.changes = True
@@ -106,7 +108,8 @@ class Server:
         if op == CONFIRM:
             return self.confirms.pop(0)
         if op == TRY:
-            return httpx.Response(self.tried[0], json=self.tried[1])
+            status, answer = self.tries.pop(0) if self.tries else self.tried
+            return httpx.Response(status, json=answer)
         if op == VERBS:
             return httpx.Response(self.verbs[0], json=self.verbs[1])
         if op == SET_INHERITED:
@@ -242,19 +245,26 @@ def test_list_prints_one_line_per_term_of_every_status(
     code, out, err = _run(capsys, "list")
     assert (code, err) == (0, "")
     assert out.splitlines() == [
-        "KIND           NAME       STATUS    ORIGIN     MEMORY_FACTS  DELIVERED  REFS           "
+        "KIND           NAME       STATUS    ORIGIN     PARENT  "
+        "MEMORY_FACTS  DELIVERED  REFS           "
         "STATE  WARN",
-        "entity_type    customer   accepted  namespace  -             -          2 (+1 hidden)  "
+        "entity_type    customer   accepted  namespace  -       "
+        "-             -          2 (+1 hidden)  "
         "-      -",
-        "entity_type    customers  retired   namespace  -             -          -              "
+        "entity_type    customers  retired   namespace  -       "
+        "-             -          -              "
         "-      -",
-        "entity_type    draft      rejected  namespace  -             -          -              "
+        "entity_type    draft      rejected  namespace  -       "
+        "-             -          -              "
         "-      -",
-        "relation_verb  closes     pending   namespace  -             -          -              "
+        "relation_verb  closes     pending   namespace  -       "
+        "-             -          -              "
         "-      1",
-        "relation_verb  blocks     accepted  seed       no            -          -              "
+        "relation_verb  blocks     accepted  seed       -       "
+        "no            -          -              "
         "-      -",
-        "relation_verb  caused_by  hidden    seed copy  yes           -          -              "
+        "relation_verb  caused_by  hidden    seed copy  -       "
+        "yes           -          -              "
         "-      -",
         "Extraction offers 20 entity types ...",
     ]
@@ -1002,15 +1012,15 @@ def test_list_says_which_terms_are_possibly_stale_waiting_or_not_resolved(
     code, out, err = _run(capsys, "list")
     assert (code, err) == (0, "")
     assert out.splitlines() == [
-        "KIND         NAME       STATUS    ORIGIN     MEMORY_FACTS  DELIVERED  REFS  "
+        "KIND         NAME       STATUS    ORIGIN     PARENT  MEMORY_FACTS  DELIVERED  REFS  "
         "STATE                  WARN",
-        "entity_type  customer   accepted  namespace  -             -          3     "
+        "entity_type  customer   accepted  namespace  -       -             -          3     "
         "possibly stale         -",
-        "entity_type  invoice    accepted  namespace  -             -          1     "
+        "entity_type  invoice    accepted  namespace  -       -             -          1     "
         "waiting                -",
-        "entity_type  plan       accepted  namespace  -             -          2     "
+        "entity_type  plan       accepted  namespace  -       -             -          2     "
         "current, not resolved  -",
-        "entity_type  customers  retired   namespace  -             -          -     "
+        "entity_type  customers  retired   namespace  -       -             -          -     "
         "-                      -",
     ]
     code, out, err = _run(capsys, "list", "--stale")
@@ -1339,9 +1349,12 @@ def test_list_says_which_terms_agents_are_told_and_what_keeps_them_back(
     monkeypatch.setattr(server, "_list", lambda body: real(body) | {"delivery": delivery})
     code, out, _ = _run(capsys, "list")
     assert out.splitlines() == [
-        "KIND         NAME      STATUS    ORIGIN     MEMORY_FACTS  DELIVERED  REFS  STATE  WARN",
-        "entity_type  customer  accepted  namespace  -             yes        -     -      -",
-        "entity_type  invoice   accepted  namespace  -             no         -     -      -",
+        "KIND         NAME      STATUS    ORIGIN     PARENT  "
+        "MEMORY_FACTS  DELIVERED  REFS  STATE  WARN",
+        "entity_type  customer  accepted  namespace  -       "
+        "-             yes        -     -      -",
+        "entity_type  invoice   accepted  namespace  -       "
+        "-             no         -     -      -",
     ]
     delivery["capped"] = 2
     assert _run(capsys, "list")[1].splitlines()[-1] == (
@@ -1995,3 +2008,128 @@ def test_verbs_prints_the_stored_verbs_no_term_holds(
         "loom ontology verbs: this server cannot list stored verbs yet; try again after the "
         "upgrade\n",
     )
+
+
+SERVICE = _term("service")
+MICROSERVICE = _term("microservice", parent_type="service")
+
+
+def test_set_parent_sends_the_parent_type_and_says_the_change(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(SERVICE, _term("worker"))
+    code, out, _ = _run(capsys, "set", "worker", "--parent", "service")
+    assert code == 0
+    assert out.splitlines() == ["parent type: none -> service", APPLY_HINT]
+    _run(capsys, "set", "worker", "--parent", "service", "--apply")
+    assert _sent(server.bodies(REGISTER)[-1]) == {
+        "kind": "entity_type",
+        "name": "worker",
+        "description": "",
+        "status": "accepted",
+        "parent_type": "service",
+        "if_match_sha256": _sha("worker"),
+    }
+    server.terms = [SERVICE, MICROSERVICE]
+    out = _run(capsys, "set", "microservice", "--no-parent")[1]
+    assert "parent type: service -> none" in out.splitlines()
+    _run(capsys, "set", "microservice", "--no-parent", "--apply")
+    assert server.bodies(REGISTER)[-1]["parent_type"] == ""
+    with pytest.raises(SystemExit) as both:
+        cli.main(["ontology", "set", "microservice", "--parent", "a", "--no-parent"])
+    assert both.value.code == 2
+
+
+def test_list_tree_puts_each_type_under_its_parent_type_and_show_names_it(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    lambda_ = _term("lambda", parent_type="microservice")
+    wired(lambda_, MICROSERVICE, SERVICE, _term("owns", "relation_verb"))
+    code, out, _ = _run(capsys, "list", "--tree")
+    assert code == 0
+    assert out.splitlines() == [
+        "KIND           NAME            STATUS    ORIGIN     PARENT        MEMORY_FACTS  "
+        "DELIVERED  REFS  STATE  WARN",
+        "entity_type    service         accepted  namespace  -             -             "
+        "-          -     -      -",
+        "entity_type      microservice  accepted  namespace  service       -             "
+        "-          -     -      -",
+        "entity_type        lambda      accepted  namespace  microservice  -             "
+        "-          -     -      -",
+        "relation_verb  owns            accepted  namespace  -             -             "
+        "-          -     -      -",
+    ]
+    out = _run(capsys, "show", "microservice")[1]
+    assert "  parent type: service" in out.splitlines()
+
+
+def test_tree_order_keeps_a_type_whose_parent_is_not_listed_and_each_loop() -> None:
+    entries = [
+        _term("b", parent_type="a"),
+        _term("a", parent_type="b"),
+        _term("orphan", parent_type="retired"),
+        _term("self", parent_type="self"),
+        _term("owns", "relation_verb"),
+    ]
+    order = [(depth, e["name"]) for depth, e in cli_ontology.tree_order(entries)]
+    # A loop stays among the entity types, from its first listed type.
+    assert order == [(0, "b"), (1, "a"), (0, "orphan"), (0, "self"), (0, "owns")]
+
+
+def test_tree_order_lists_the_types_under_one_parent_by_name_whatever_their_status() -> None:
+    # Listed pending first: a pending subtype still stands under its parent type, among its
+    # accepted siblings by name, and only a top-level type keeps its listed place.
+    entries = [
+        _term("draft", status="pending"),
+        _term("zeta", status="pending", parent_type="service"),
+        _term("alpha", parent_type="service"),
+        _term("service"),
+        _term("owns", "relation_verb"),
+    ]
+    order = [(depth, e["name"]) for depth, e in cli_ontology.tree_order(entries)]
+    assert order == [(0, "draft"), (0, "service"), (1, "alpha"), (1, "zeta"), (0, "owns")]
+
+
+def test_a_try_a_server_a_release_behind_refuses_for_the_parent_type_is_asked_without_it(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(SERVICE, _term("worker"))
+    refused = {
+        "code": "VALIDATION_FAILED",
+        "message": "Input validation failed",
+        "errors": [
+            {"loc": ["entry", "parent_type"], "msg": "Extra inputs", "type": "extra_forbidden"}
+        ],
+    }
+    server.tries = [(422, {"detail": refused})]
+    server.tried = _preview(line="worker.")
+    code, out, _ = _run(capsys, "set", "worker", "--parent", "service")
+    assert code == 0
+    assert out.splitlines()[-2:] == [
+        "this server cannot try a parent type yet: the line leaves it out",
+        APPLY_HINT,
+    ]
+    first, second = (b["entry"] for b in server.bodies(TRY))
+    assert first["parent_type"] == "service" and "parent_type" not in second
+    # --json names what the preview leaves out.
+    server.tries = [(422, {"detail": refused})]
+    code, out, _ = _run(capsys, "set", "worker", "--parent", "service", "--json")
+    dumped = json.loads(out)
+    assert (code, dumped["preview"], dumped["preview_without"]) == (
+        0,
+        server.tried[1],
+        ["parent_type"],
+    )
+    # Another refusal of the try stops the dry run, as before.
+    other = refused | {"errors": [{"loc": ["entry", "name"], "msg": "x", "type": "x"}]}
+    server.tries = [(422, {"detail": other})]
+    assert _run(capsys, "set", "worker", "--parent", "service")[0] == 1
+    # So does this server's refusal of the parent type's value: it is the user's to fix,
+    # not a field the server cannot try.
+    long = "String should have at most 200 characters"
+    error = {"loc": ["body", "entry", "parent_type"], "msg": long, "type": "string_too_long"}
+    server.tries = [(422, {"detail": refused | {"errors": [error]}})]
+    asked = len(server.bodies(TRY))
+    code, out, err = _run(capsys, "set", "worker", "--parent", "s" * 201)
+    assert (code, len(server.bodies(TRY)) - asked) == (1, 1)
+    assert long in err and "cannot try a parent type" not in out + err

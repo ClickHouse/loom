@@ -1020,7 +1020,9 @@ function RepositoriesHome({
           loading={tracker.status.kind === "loading"}
           onAdd={() => setRegistering({ group: null })}
           onChanged={() => {
-            void tracker.refresh();
+            // a change in the panel writes the registry, which the server that answers
+            // the list may not have read yet
+            void tracker.refresh({ fresh: true });
             onChanged();
           }}
         />

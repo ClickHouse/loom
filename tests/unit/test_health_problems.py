@@ -1797,14 +1797,20 @@ def test_document_anchors_behind_is_a_warning_naming_where_to_look(
     assert "of 1 repository have" in one.message
 
 
-_AUDIT_TAIL = ": each operation succeeded and its row may be missing from the audit log."
+_AUDIT_TAIL = (
+    ": each row may be missing from the audit log. Under the ClickHouse authority a memory "
+    "write that failed with 503 (memory.set.audit) stored its memory and is counted under "
+    "memory.set; every other operation succeeded."
+)
 
 
 def test_audit_rows_a_process_could_not_write_are_a_warn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A fail-open audit write that raised leaves only this process's count: without the
-    problem, nothing on the banner or in the doctor says the audit log may lack a row."""
+    """An audit write that raised leaves only this process's count: without the problem,
+    nothing on the banner or in the doctor says the audit log may lack a row. The message
+    says which write failed: under the ClickHouse authority the write of a counted
+    `memory.set` receipt answered 503 with its memory stored."""
     s = _settings(monkeypatch)
     problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
     assert _codes(problems).count("audit_writes_dropped") == 1
@@ -1815,7 +1821,9 @@ def test_audit_rows_a_process_could_not_write_are_a_warn(
         + _AUDIT_TAIL
     )
     assert "`audit.emit`" in p.fix and "system.asynchronous_insert_log" in p.fix
-    # The operations succeeded and the deployment serves: a past loss fails no health gate.
+    # The log line of a receipt that was not acknowledged, as `memory.set` writes it.
+    assert "`memory.set: audit receipt was not acknowledged`" in p.fix
+    # Every caller was answered and the deployment serves: a past loss fails no health gate.
     assert derive_status(True, [p]) == "ok"
 
 

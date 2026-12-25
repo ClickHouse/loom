@@ -138,7 +138,7 @@ def test_an_attendees_source_is_mirrored_governed_and_never_mined_or_served() ->
     assert not domain.recording_mirrored(plain) and domain.served(plain)
 
 
-def test_its_access_rule_is_the_copy_s_list_or_unavailable_without_mirrored_sources() -> None:
+def test_its_access_rule_is_the_copy_s_list_or_unavailable_without_sign_in() -> None:
     src = _attendees_source()
     rule = domain.access_rule(src, auth_on=True, mirrors_on=True, **ON)
     assert (rule.reader_policy, rule.stores_copy) == (domain.POLICY_SOURCE_PERMISSION_CHECKED, True)
@@ -148,12 +148,15 @@ def test_its_access_rule_is_the_copy_s_list_or_unavailable_without_mirrored_sour
         _attendees_source(audience_groups=[]), auth_on=True, mirrors_on=True, **ON
     )
     assert alone.limits == ()  # a source that names no group has no group to admit
-    for auth_on, mirrors_on in ((False, True), (True, False)):
-        off = domain.access_rule(src, auth_on=auth_on, mirrors_on=mirrors_on, **ON)
+    for mirrors_on in (True, False):
+        off = domain.access_rule(src, auth_on=False, mirrors_on=mirrors_on, **ON)
         assert (off.reader_policy, off.reason) == (
             domain.POLICY_UNAVAILABLE,
-            domain.REASON_MIRRORED_SOURCES_OFF,
+            domain.REASON_AUTH_OFF,
         )
+    # Mirrored sources turned off after the add stop no attendee's read: the plan reads a
+    # shared mirror's copies through their lists with the switch off, and the rule says so.
+    assert domain.access_rule(src, auth_on=True, mirrors_on=False, **ON) == rule
 
 
 def test_a_copy_s_list_names_its_host_its_participants_with_an_email_and_the_groups() -> None:

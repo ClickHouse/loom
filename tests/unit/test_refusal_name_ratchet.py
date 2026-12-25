@@ -146,8 +146,7 @@ BASELINE = {
     "server/tasks/app/run.py": 6,
     "server/tracker/app/patch_history.py": 2,
     "server/tracker/app/sources.py": 5,
-    "server/tracker/store/source/base.py": 7,
-    "server/tracker/store/source/builds.py": 2,
+    "server/tracker/store/source/base.py": 1,
     "server/tracker/store/source/checks.py": 3,
     "server/transport/namespace_resolve.py": 1,
 }

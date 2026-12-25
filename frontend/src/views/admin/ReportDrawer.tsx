@@ -453,15 +453,6 @@ function ReportBody({
       ) : changed ? (
         <Alert state="info" text="This item changed after the report was filed." />
       ) : null}
-      {/* One report's form is not another's: a report opened in this one's place starts with none. */}
-      <ReportActions
-        key={report.report_id}
-        org={org}
-        namespace={namespace}
-        report={report}
-        correctionOpen={correctionOpen}
-        onChanged={onChanged}
-      />
       {removal ? (
         // A request's note, which its requester may leave out.
         report.problem && (
@@ -486,6 +477,15 @@ function ReportBody({
           <p className={TEXT}>{report.suggested_correction}</p>
         </section>
       )}
+      {/* Opening a different report resets the action form. */}
+      <ReportActions
+        key={report.report_id}
+        org={org}
+        namespace={namespace}
+        report={report}
+        correctionOpen={correctionOpen}
+        onChanged={onChanged}
+      />
       {report.search && <ReportSearch search={report.search} namespace={namespace} />}
       {(evidence.length > 0 || !!report.run_id) && (
         <section className="space-y-1">

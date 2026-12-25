@@ -1,15 +1,19 @@
-"""The fault gate: a Postgres-authority deployment from this checkout under one fixed timeline
-of faults (schedule.py), judged by the oracle (oracle.py) on zero violations.
+"""The fault gate: a deployment from this checkout under one fixed timeline of faults
+(schedule.py), judged by the oracle (oracle.py) on zero violations.
 
-    python -m scripts.gates.fault_gate --profile postgres --out <dir> [--seed N] [--self-check]
+    python -m scripts.gates.fault_gate --profile postgres|clickhouse|lite --out <dir>
+        [--seed N] [--self-check]
 
---self-check runs setup, a short workload and quiet erasures, then plants violations of the
-three invariants and of the store comparison (child.py `plant`, and a read handed another
-org's text) and passes only when the oracle names each of them and nothing else: it shows
-the gate can fail, for a pull request that changes the gate. The full run takes about three
-hours (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline, the
-phase times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a
-violation or an overrun, 2 when setup or the harness failed.
+The profile picks the deployment (deployment.py) and the faults its mode has: the Postgres
+authority beside two ClickHouse replicas, ClickHouse-only on the same two replicas, or Loom
+Lite on embedded chDB. --self-check runs setup, a short workload and quiet erasures, then
+plants violations of the three invariants and of the store comparison the profile checks
+(child.py `plant`, and a read handed another org's text) and passes only when the oracle
+names each of them and nothing else: it shows the gate can fail, for a pull request that
+changes the gate. A full run takes about one hour on Lite and up to three on the others,
+within its job's timeout (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the
+ledger, the timeline, the phase times, the logs and the report (report.json); the exit code
+is 0 on a pass, 1 on a violation or an overrun, 2 when setup or the harness failed.
 """
 
 from __future__ import annotations
@@ -27,13 +31,7 @@ from pathlib import Path
 
 from scripts.gates.testsupport.fault_gate import census, oracle, schedule
 from scripts.gates.testsupport.fault_gate.child import SEALED_PLANT
-from scripts.gates.testsupport.fault_gate.deployment import (
-    CH_PORTS,
-    PEAK_GB,
-    ROOT,
-    Deployment,
-    GateError,
-)
+from scripts.gates.testsupport.fault_gate.deployment import PEAK_GB, PROFILES, ROOT, GateError
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
 from scripts.gates.testsupport.fault_gate.workload import AGENT, Workload, sign_as_the_servers
 
@@ -53,13 +51,13 @@ async def _orgs(runner: Runner) -> None:
             url, "org.create", {"name": org}, org=schedule.ADMIN_ORG, admin=True
         )
         if a.status != 200:
-            raise GateError(f"org.create {org} answered {a.status} {a.code}")
+            raise GateError(f"org.create {org} answered {a}")
     for org in schedule.ORGS:
         for namespace in schedule.namespaces(org):
             body = {"org": org, "namespace": namespace, "enabled": True}
             a = await runner.wl.client.call(url, "conversation.set_logging", body, org=org)
             if a.status != 200:
-                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a.status}")
+                raise GateError(f"conversation.set_logging {org}/{namespace} answered {a}")
 
 
 async def _run(runner: Runner, phases: tuple[schedule.Phase, ...]) -> None:
@@ -118,7 +116,7 @@ async def _self_check(runner: Runner) -> list[str]:
             "user_id": erased.value,
             "text": covered.sentinel,
         },
-        "ch_ports": list(CH_PORTS),
+        "ch_ports": list(runner.d.ch_ports),
     }
     await asyncio.to_thread(runner.d.child, "plant", planted)
     # Another org's text, read back by a reader of the erased org.
@@ -132,7 +130,7 @@ async def _self_check(runner: Runner) -> list[str]:
     }
     a = await wl.client.call(runner.d.servers["A"].url, "memory.set", body, org=erased.org)
     if a.status != 200:
-        return [f"the cross-org plant answered {a.status} {a.code}"]
+        return [f"the cross-org plant answered {a}"]
     await wl.read(schedule.Op("memory.get", erased.org, namespace, "-", "-", "planted-foreign"))
     leak = wl.ledger.reads[-1]
     runner.phase = "self-check"
@@ -140,12 +138,20 @@ async def _self_check(runner: Runner) -> list[str]:
     found = runner.report["oracles"][-1]["violations"]
     expected = [
         ("I1", oracle.request_ref(lost)),
-        ("R", f" {'/'.join(unsent.ident())}: "),
         ("I2", "covered sentinel in ch"),
-        ("I2", "covered sentinel in pg:loom.memory_current"),
-        ("I2", "covered sentinel in pg:loom.working_memory"),
         ("I3", oracle.read_ref(leak)),
     ]
+    # R names the key whose ClickHouse rows went: the unsent one's from both replicas under
+    # the Postgres authority, the lost one's from replica 1 alone under ClickHouse-only.
+    # Lite holds one copy, whose loss is I1's alone.
+    if runner.d.two_stores:
+        expected += [
+            ("R", f" {'/'.join(unsent.ident())}: "),
+            ("I2", "covered sentinel in pg:loom.memory_current"),
+            ("I2", "covered sentinel in pg:loom.working_memory"),
+        ]
+    elif len(runner.d.ch_ports) > 1:
+        expected.append(("R", f" {'/'.join(lost.ident())}: "))
     missing = [
         f"{inv}: {ref}"
         for inv, ref in expected
@@ -166,9 +172,13 @@ async def _self_check(runner: Runner) -> list[str]:
     return [f"not named: {m}" for m in missing] + [f"unexplained: {v}" for v in stray]
 
 
-def _timeline(out: Path, seed: int, run_id: str, phases: tuple[schedule.Phase, ...]) -> None:
-    """The timeline, the seed and the build, recorded before anything starts."""
+def _timeline(
+    out: Path, profile: str, seed: int, run_id: str, phases: tuple[schedule.Phase, ...]
+) -> None:
+    """The profile, the timeline, the seed and the build, recorded before anything
+    starts."""
     record = {
+        "profile": profile,
         "seed": seed,
         "sha": _sha(),
         "run_id": run_id,
@@ -183,7 +193,7 @@ def _timeline(out: Path, seed: int, run_id: str, phases: tuple[schedule.Phase, .
 async def _main(
     args: argparse.Namespace, out: Path, run_id: str, seed: int, phases: tuple[schedule.Phase, ...]
 ) -> int:
-    d = Deployment(run_id, out)
+    d = PROFILES[args.profile](run_id, out)
     wl: Workload | None = None
     runner: Runner | None = None
     code = 0
@@ -242,7 +252,7 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument(
-        "--profile", choices=["postgres"], required=True, help="The storage profile to run"
+        "--profile", choices=schedule.PROFILES, required=True, help="The storage profile to run"
     )
     p.add_argument("--out", required=True, help="The artifact directory")
     p.add_argument("--seed", type=int, help="The workload's seed (default: random, recorded)")
@@ -262,8 +272,8 @@ def main() -> int:
     sign_as_the_servers()
     run_id = args.run_id or secrets.token_hex(4)
     seed = args.seed if args.seed is not None else int.from_bytes(os.urandom(4), "big")
-    phases = schedule.timeline(seed)
-    _timeline(out, seed, run_id, phases)
+    phases = schedule.timeline(seed, args.profile)
+    _timeline(out, args.profile, seed, run_id, phases)
     return asyncio.run(_main(args, out, run_id, seed, phases))
 
 

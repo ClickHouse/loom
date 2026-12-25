@@ -93,8 +93,8 @@ SDK_COMMANDS = {
     "that two both apply or that they disagree, or withdraw that record "
     "(`loom definitions --help`).",
     "ontology": "List, read and edit a namespace's team vocabulary (usage notes, aliases, code "
-    "refs, transitive verbs), follow a transitive relation, confirm stale terms and try a "
-    "prompt (`loom ontology --help`).",
+    "refs, parent types, transitive verbs), list its entity types as a tree, follow a "
+    "transitive relation, confirm stale terms and try a prompt (`loom ontology --help`).",
     "facts": "Read a namespace's entity graph under its registered relation names: facts, "
     "an entity's neighbours, a walk and a path (`loom facts --help`).",
     "learnings": "List the candidates that wait for review in a namespace, read one whole, "

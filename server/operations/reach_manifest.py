@@ -2164,6 +2164,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "tracker.source.set_mapping": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "tracker.test_signal": ("sdk_method",),
