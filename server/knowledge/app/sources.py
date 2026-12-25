@@ -1901,23 +1901,26 @@ def mirror_figures_shown() -> bool:
     return not reach.narrowed() and authz.is_platform_admin(current_auth())
 
 
-async def _fill_hints(
+async def _sync_for_viewer(
     src: KnowledgeSource,
-    sync: KnowledgeSourceSync,
+    state: dict[str, str] | None,
     detail: dict[str, Any],
+    now: datetime,
     viewer: _WorkerViewer,
-) -> None:
-    """When a change notification last recorded a sync request for `src` and the share of
-    its written documents a notification's turn wrote, from its sync-state `detail`, on
-    its sync block `sync`: for a source push serves, to a namespace administrator alone,
-    who alone reads its push setup. A source no notification reached asks no grant."""
+    *,
+    details: bool,
+    excluded: tuple[exclusions.Exclusion, ...] | None,
+) -> KnowledgeSourceSync:
+    """List and inspect show the last change notification and its share of writes
+    to the same administrators who can read the source's push setup."""
+    sync = _shown_sync(src, state, detail, now, details=details, excluded=excluded)
     hinted = detail.get("push_delivered_at")
     last = hinted if isinstance(hinted, str) else ""
     share = hint_share(detail.get("hints"))
-    if not (last or share is not None) or not domain.served(src):
-        return
-    if await viewer.admin(src):
+    # A source no notification reached needs no grant check.
+    if (last or share is not None) and domain.served(src) and await viewer.admin(src):
         sync.last_hint_at, sync.hint_share = last, share
+    return sync
 
 
 def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
@@ -2042,8 +2045,8 @@ async def handle_knowledge_source_list(
                 config=await _config_shown(s, details, viewer),
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
-                sync=_shown_sync(
-                    s, states.get(s.name), detail, now, details=details, excluded=excluded
+                sync=await _sync_for_viewer(
+                    s, states.get(s.name), detail, now, viewer, details=details, excluded=excluded
                 ),
                 access_rule=_access_rule(
                     s,
@@ -2063,7 +2066,6 @@ async def handle_knowledge_source_list(
                 **shown,
             )
         )
-        await _fill_hints(s, entries[-1].sync, detail, viewer)
     rates = await _list_rates(input.org, rated, viewer)
     _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
@@ -2624,8 +2626,14 @@ async def handle_knowledge_source_inspect(
             config=await _config_shown(src, details, viewer),
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
-            sync=_shown_sync(
-                src, states.get(src.name), detail, utc_now(), details=details, excluded=excluded
+            sync=await _sync_for_viewer(
+                src,
+                states.get(src.name),
+                detail,
+                utc_now(),
+                viewer,
+                details=details,
+                excluded=excluded,
             ),
             access_rule=_access_rule(
                 src,
@@ -2653,7 +2661,6 @@ async def handle_knowledge_source_inspect(
             **_participants(detail),
             **shown,
         )
-        await _fill_hints(src, output.sync, detail, viewer)
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
