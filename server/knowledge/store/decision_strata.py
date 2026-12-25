@@ -65,6 +65,23 @@ COLUMNS: Final = (
     "session_id",
     "expires_at",
 )
+# The columns of an item row that every claim, label and adjudication row on it copies,
+# so a privacy removal of its address takes them with one keyed delete.
+ITEM_COLUMNS: Final = (
+    "task_id",
+    "item_id",
+    "item_kind",
+    "origin",
+    "item_namespace",
+    "source_uri",
+    "revision",
+    "source_name",
+    "set_id",
+    "per_item",
+    "memory_id",
+    "memory_key",
+    "expires_at",
+)
 _SCOPE: Final = "org = {org:String} AND namespace = {ns:String}"
 _TASK_ROWS: Final = f"SELECT {', '.join(COLUMNS)} FROM {TABLE} FINAL WHERE {_SCOPE} AND"
 # The open task first, then the newest drawn.
@@ -107,12 +124,12 @@ FROM {TABLE} FINAL
 WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind = 'claim'
   AND labeller = {{labeller:String}} AND state = 'held' AND item_kind = {{kind:String}}
 ORDER BY set_id"""
-# A claim's scan of the task's items of a kind and their claims: each item with its state
-# and its set's place in the labeller's own hash order of the task's seed, each claim with
-# its labeller, state and time.
+# A claim's scan of the task's items of a kind and their claims: each item with its state,
+# the columns a claim row copies and its set's place in the labeller's own hash order of
+# the task's seed, each claim with its labeller, state and time.
 _CLAIM_SCAN: Final = f"""
-SELECT row_kind, item_id, set_id, labeller, state, ts, item_namespace, source_uri, per_item,
-       memory_id, cityHash64({{seed:UInt64}}, set_id, {{labeller:String}}) AS h
+SELECT row_kind, labeller, state, ts, {", ".join(ITEM_COLUMNS)},
+       cityHash64({{seed:UInt64}}, set_id, {{labeller:String}}) AS h
 FROM {TABLE} FINAL
 WHERE {_SCOPE} AND task_id = {{task:String}} AND row_kind IN ('item', 'claim')
   AND item_kind = {{kind:String}}"""
@@ -290,10 +307,9 @@ async def held_by(org: str, namespace: str, task_id: str, labeller: str, kind: s
 async def claim_scan(
     org: str, namespace: str, task_id: str, *, kind: str, labeller: str, seed: int
 ) -> list[dict[str, Any]]:
-    """The task's item and claim rows of `kind`: `row_kind`, `item_id`, `set_id`,
-    `labeller`, `state`, `ts`, the item's address (`item_namespace`, `source_uri`,
-    `per_item`) and `memory_id`, and `h`, the set's place in the hash order of `seed` and
-    `labeller`, so two labellers scan the sets in different orders."""
+    """The task's item and claim rows of `kind`: `row_kind`, `labeller`, `state`, `ts`,
+    the `ITEM_COLUMNS` a claim row copies, and `h`, the set's place in the hash order of
+    `seed` and `labeller`, so two labellers scan the sets in different orders."""
     with ch.decision_reads():
         return await ch.get_client().query_all(
             _CLAIM_SCAN,

@@ -898,8 +898,12 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
     action other than `list` while the namespace has no open task, or naming a closed
     one; `"item_changed"` for a label of an item whose document changed after it was
-    labelled; `"stale"`, with the current `label_version`, for an `if_version` of another
-    version; and `"not_disputed"` for an adjudication of an item whose labels agree.
+    labelled, or, with each new revision by item in `revisions`, of an item the label
+    names whose document changed since it was read; `"stale"`, with the current
+    `label_version`, for an `if_version` of another version; `"not_disputed"` for an
+    adjudication of an item whose labels agree; and `"not_seated"` for a label or
+    adjudication by a holder of the set past the seats it needs, whose claim earlier
+    claims outrank.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

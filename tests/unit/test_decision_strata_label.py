@@ -66,8 +66,14 @@ def _gold(
     return ds.GoldDecision(ref, item, tuple(support), maker, owner, due, pointers)
 
 
-# Who each span of item i1 names: turn 2 is Ana's, characters 0-3 of turn 1 read "ana".
-NAMES = {("i1", _span(2)): "Ana", ("i1", _span(1, 0, 3)): "ana", ("i1", _span(3)): "Bo"}
+# Who each span of item i1 names: turn 2 is Ana's and turn 3 Bo's, characters 0-3 of turn
+# 1 read "ana" and characters 10-12 "bo".
+NAMES = {
+    ("i1", _span(2)): "Ana",
+    ("i1", _span(1, 0, 3)): "ana",
+    ("i1", _span(3)): "Bo",
+    ("i1", _span(1, 10, 12)): "bo",
+}
 
 
 def _person(item: str, span: ds.Span) -> str:
@@ -130,6 +136,18 @@ def test_a_person_is_named_only_where_two_labels_mark_different_spans() -> None:
     assert ds.compared_people(same, other) == {("i1", _span(2)), ("i1", _span(1, 0, 3))}
     assert ds.agree(same, other, person=_person), "Ana marked by her turn and by her name"
     assert ds.compared_people(same, [*other, _gold("y")]) == set(), "counts differ: no names"
+
+
+def test_both_people_are_named_where_two_labels_mark_each_at_other_spans() -> None:
+    by_turn = [_gold("d1", maker=_span(2), owner=_span(3))]
+    by_name = [_gold("x", maker=_span(1, 0, 3), owner=_span(1, 10, 12))]
+    assert ds.compared_people(by_turn, by_name) == {
+        ("i1", _span(2)),
+        ("i1", _span(1, 0, 3)),
+        ("i1", _span(3)),
+        ("i1", _span(1, 10, 12)),
+    }
+    assert ds.agree(by_turn, by_name, person=_person), "Ana and Bo, by turn and by name"
 
 
 # --- seats and settled gold -----------------------------------------------------------------
@@ -360,6 +378,7 @@ class World:
     reviews: dict[tuple[str, str], str] = field(default_factory=dict)
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
+    maps_read: list[tuple[str, str, int]] = field(default_factory=list)
 
     def insert(self, rows: Iterable[Mapping[str, Any]]) -> None:
         self.clock += 1
@@ -482,6 +501,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     async def turn_maps_many(org: str, keys: Sequence[tuple[str, str, int]]) -> dict:
+        w.maps_read += keys
         return {k: w.maps[k] for k in keys if k in w.maps}
 
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
@@ -687,7 +707,9 @@ async def test_three_claims_for_the_last_seat_seat_two_each_holding_the_whole_se
 
 async def test_a_claim_takes_count_sets_in_the_labellers_own_order(world: World) -> None:
     world.add(*(_item_row(f"i{n}") for n in range(6)))
+    world.statements.clear()
     ana = await _call(ANA, "claim", count=2)
+    assert world.statements.count("set_rows") == 1, "the sets are read once, after the claim"
     bo = await _call(BO, "claim", count=2)
     assert len(ana.items) == len(bo.items) == 2
     again = await _call(ANA, "claim", count=10)
@@ -756,6 +778,98 @@ async def test_a_moved_item_is_pinned_again_until_labelled_then_drifts(world: Wo
     del world.live[(NS, "doc://l2")]
     assert _states(await _call(ANA, "list")) == {"i1": "drifted"}, "a gone item is not listed"
     assert await _refused(ANA, "get", item_id="l2") == (AuthInsufficientError, "not_assigned")
+
+
+async def test_a_claim_reads_no_turn_map_to_pass_over_sets_whose_labels_agree(
+    world: World,
+) -> None:
+    world.add(_item_row("i1"), _item_row("i2"))
+    for item in ("i1", "i2"):
+        world.maps[(NS, f"doc://{item}", 3)] = _turn_map(_turn(1, "Ana", 0, 9))
+    for who in (ANA, BO):
+        await _call(who, "claim")
+        for item in ("i1", "i2"):
+            await _call(who, "label", item_id=item, decisions=[_decision()])
+    world.maps_read.clear()
+    assert (await _call(CY, "claim")).none_left
+    assert world.maps_read == []
+
+
+async def test_a_claim_answers_a_moved_item_at_its_live_revision(world: World) -> None:
+    world.add(_item_row("i1"))
+    world.live[(NS, "doc://i1")] = 4
+    world.maps[(NS, "doc://i1", 4)] = _turn_map(_turn(1, "Ana", 0, 9), _turn(2, "Bo", 10, 19))
+    (item,) = (await _call(ANA, "claim")).items
+    assert (item.revision, item.turns) == (4, 2)
+    assert world.of("item", "i1")[0]["revision"] == 4
+    out = await _call(ANA, "label", item_id="i1", decisions=[_decision(turn=2)])
+    assert (out.items[0].state, out.items[0].revision) == ("labelled", 4)
+
+
+async def test_a_label_naming_an_item_its_own_read_pinned_again_is_refused(world: World) -> None:
+    world.add(_item_row("i1"), _item_row("l2", "i1"))
+    for item, revision in (("i1", 3), ("i1", 4), ("l2", 3), ("l2", 4)):
+        world.maps[(NS, f"doc://{item}", revision)] = _turn_map(_turn(1, "Ana", 0, 9))
+    await _call(ANA, "claim")
+    world.live[(NS, "doc://i1")] = 4
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(ANA, "label", item_id="i1", decisions=[_decision()])
+    assert (e.value.extra["reason"], e.value.extra["revisions"]) == ("item_changed", {"i1": 4})
+    assert world.of("label") == []
+    (item,) = (await _call(ANA, "get", item_id="i1")).items
+    assert item.revision == 4
+    await _call(ANA, "label", item_id="i1", decisions=[_decision()])
+
+    # A pointer into an item of the set pinned again was read at the old revision too.
+    world.live[(NS, "doc://l2")] = 4
+    pointer = _decision(same_as=[{"item_id": "l2", "span": {"turn": 1}}])
+    with pytest.raises(PreconditionFailedError) as e:
+        await _call(ANA, "label", item_id="i1", decisions=[pointer], if_version=1)
+    assert e.value.extra["revisions"] == {"l2": 4}
+    assert (await _call(ANA, "label", item_id="i1", decisions=[pointer], if_version=1)).items
+
+
+def _held(who: str, item: str, set_id: str = "") -> dict[str, Any]:
+    """A claim row as a claim that kept its seat in a race writes it."""
+    return _item_row(item, set_id) | {"row_kind": "claim", "labeller": who, "state": "held"}
+
+
+async def test_a_holder_past_the_seats_a_write_needs_is_told_so(world: World) -> None:
+    world.add(_item_row("i1"))
+    world.maps[(NS, "doc://i1", 3)] = _turn_map(_turn(1, "Ana", 0, 9), _turn(2, "Bo", 10, 19))
+    for who in (ANA, BO):
+        await _call(who, "claim")
+    # Cy's claim was written after both, and seen by its own read before theirs.
+    world.insert([_held(CY, "i1")])
+    assert await _refused(CY, "label", item_id="i1", decisions=[]) == (
+        PreconditionFailedError,
+        "not_seated",
+    )
+    assert await _refused(CY, "adjudicate", item_id="i1", decisions=[]) == (
+        PreconditionFailedError,
+        "not_disputed",
+    )
+    await _call(ANA, "label", item_id="i1", decisions=[_decision(turn=1)])
+    await _call(BO, "label", item_id="i1", decisions=[_decision(turn=2)])
+    world.insert([_held("dy@example.com", "i1")])
+    assert await _refused("dy@example.com", "adjudicate", item_id="i1", decisions=[]) == (
+        PreconditionFailedError,
+        "not_seated",
+    )
+    assert await _refused(CY, "label", item_id="i1", decisions=[]) == (
+        AuthInsufficientError,
+        "not_assigned",
+    ), "the seated third is told to adjudicate"
+    assert await _refused(ANA, "adjudicate", item_id="i1", decisions=[]) == (
+        AuthInsufficientError,
+        "not_assigned",
+    )
+    # The disputed item's document moves: it drifts, and the third is told that first.
+    world.live[(NS, "doc://i1")] = 4
+    assert await _refused(CY, "adjudicate", item_id="i1", decisions=[_decision()]) == (
+        PreconditionFailedError,
+        "item_changed",
+    )
 
 
 async def test_a_precision_item_seats_one_reviewer_and_reads_reviewed(world: World) -> None:
@@ -909,6 +1023,19 @@ async def test_a_person_is_read_from_the_item_only_where_the_labels_differ(linke
     other = _decision(owner={"turn": 2, "start": 4, "end": 6})
     await _call(BO, "label", item_id="s1", decisions=[other], if_version=2)
     assert _states(await _call(ANA, "list"))["s1"] == "needs_adjudication"
+
+
+async def test_two_labels_naming_both_people_at_other_spans_agree(linked: World) -> None:
+    """Ana marks the maker and the owner by their turns, Bo by their names in turn 1."""
+    await _call(BO, "claim")
+    linked.texts[(NS, "doc://s1")] = "Ana said Bo owns it\nBo: I will ship it."
+    by_turn = _decision(maker={"turn": 1}, owner={"turn": 2})
+    by_name = _decision(
+        maker={"turn": 1, "start": 0, "end": 3}, owner={"turn": 1, "start": 9, "end": 11}
+    )
+    await _call(ANA, "label", item_id="s1", decisions=[by_turn])
+    await _call(BO, "label", item_id="s1", decisions=[by_name])
+    assert _states(await _call(ANA, "list"))["s1"] == "agreed"
 
 
 async def test_an_adjudication_needs_two_labels_that_disagree(linked: World) -> None:

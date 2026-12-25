@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, LoomServerError
+
 log = logging.getLogger(__name__)
 
 # Service accounts a creator chain may climb before it is treated as unresolved.
@@ -38,6 +40,16 @@ class PersonUnresolved(Exception):
     def __init__(self, message: str, *, tied: bool = False) -> None:
         super().__init__(message)
         self.tied = tied
+
+    def refusal(self, needs: str) -> LoomServerError:
+        """How a write that `needs` one person answers this: a tie refuses the token (403)
+        and an unreadable directory is retried (503), so nothing is stored under a
+        spelling that stops matching once it folds."""
+        if self.tied:
+            return AuthInsufficientError(
+                f"the directory ties the token to two accounts; {needs} needs one person"
+            )
+        return BackendUnavailableError("the directory could not be read; retry")
 
 
 async def one_person(org: str, subject: str) -> str:

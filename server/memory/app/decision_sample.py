@@ -60,8 +60,8 @@ async def review_outcomes(
     person, whoever made it, folded from its review records and its attestation as every
     read folds them (`review_state.adopted`): `wrong` while a mark stands, `correct` while
     a person's confirm or correction stands at its current content, else `pending`. A
-    decision the caller's read does not find, or one past the record limit, is
-    `pending`."""
+    decision deleted or no longer the head of its key in the namespace (`heads_by_ids`),
+    or one past the record limit, is `pending`."""
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for namespace, memory_id in refs:
         by_namespace[namespace].append(memory_id)

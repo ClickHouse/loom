@@ -98,8 +98,10 @@ open). `list` with no open task answers `none`; every other action then answers 
   disagree, to adjudicate it; a precision item seats one reviewer, and none once a
   person's review of its decision stands. Each labeller meets the sets in their own
   order, and a claim reads the set's claims again after writing its own, so two
-  labellers racing for the last seat are never both seated. `none_left` says nothing
-  more can be taken now.
+  labellers racing for the last seat are never both seated. A seat goes by when its
+  claim was written, which can be before another claim sees it, so a claim can still
+  lose its seat to a racing one; a label or adjudication by a holder past the seats it
+  needs answers 409 `not_seated`. `none_left` says nothing more can be taken now.
 - `list` reads the caller's claimed items of `item_kind`.
 - `get` reads one claimed item by reference: its address, revision, set, the turns of
   its pinned revision, and the caller's label with its `label_version`. It never shows
@@ -115,7 +117,8 @@ open). `list` with no open task answers `none`; every other action then answers 
   with `decision.review` instead (422 `review_in_queue`).
 - `adjudicate` stores the item's final gold decisions, by the adjudicator of a set whose
   two labels of the item disagree (409 `not_disputed` when they agree), checked as a
-  label is.
+  label is. A labeller who adjudicates, or an adjudicator who labels, is refused with
+  403 `not_assigned`.
 - `release` gives back the set holding the item, every item of it.
 
 Two labels of an item agree when their decisions pair one to one by overlapping support,
@@ -125,17 +128,21 @@ labels that agree. Each item reads `claimed`, `labelled` (the caller's label is 
 `agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
 stands on) or `drifted`.
 
-Every action reads the caller's sets again. A set with an item the caller's read no
-longer admits is released whole, which voids the caller's labels in it, and the item
-then answers 403 `not_assigned`, as any item the caller holds no claim on does, so the
-refusal says nothing of its access list. An item whose document moved past its pinned
-revision is pinned again while no one labelled it, and reads `drifted` once someone did:
-it is out of every figure, and a label of it answers 409 `item_changed`. A label holds
-spans, pointers and dates, never an item's words. The labeller is the person the
-credential stands for; a credential with no person behind it is refused with 403
-`person_required`. Every other suite operation that reads a suite back keeps the admin
-role. Each origin's progress also counts the items a labeller holds, those both
-labellers labelled, and those adjudicated.
+Every action but `release` reads the caller's sets again. A set with an item the
+caller's read no longer admits is released whole, which voids the caller's labels in it,
+and the item then answers 403 `not_assigned`, as any item the caller holds no claim on
+does, so the refusal says nothing of its access list. An item whose document moved past
+its pinned revision is pinned again while no one labelled it, and reads `drifted` once
+someone did: it is out of every figure, and a label or adjudication of it answers 409
+`item_changed`. A label or adjudication whose own read pinned again the item, or an item
+one of its pointers names, answers 409 `item_changed` too, with each new revision by
+item in `revisions`, since its spans were read at the old revision: read the item again
+and label it at the new one. A label holds spans, pointers and dates, never an item's
+words. The labeller is the person the credential stands for; a credential with no
+person behind it is refused with 403 `person_required`. Every other suite operation that
+reads a suite back keeps the admin role. Each origin's progress also counts the items a
+labeller holds, those both labellers labelled, and those the set's third holder wrote an
+adjudication of, which still count if the two labels later agree.
 
 ## Expiry, erasure and privacy removal
 

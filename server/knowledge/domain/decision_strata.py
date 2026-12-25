@@ -761,13 +761,13 @@ def holders(claims: Iterable[ClaimRow]) -> tuple[str, ...]:
     it: by their earliest row, then by labeller. A release written in the same instant as a
     hold wins."""
     first: dict[str, datetime] = {}
-    newest: dict[str, tuple[datetime, bool]] = {}
+    newest: dict[str, tuple[datetime, bool]] = {}  # labeller -> (ts, released) of their newest
     for c in claims:
         first[c.labeller] = min(c.ts, first.get(c.labeller, c.ts))
-        mark = (c.ts, not c.held)
-        if c.labeller not in newest or mark > (newest[c.labeller][0], not newest[c.labeller][1]):
-            newest[c.labeller] = (c.ts, c.held)
-    return tuple(who for _, who in sorted((first[w], w) for w, (_, held) in newest.items() if held))
+        mark = (c.ts, not c.held)  # a release sorts after a hold of the same instant
+        newest[c.labeller] = max(mark, newest.get(c.labeller, mark))
+    held = (who for who, (_, released) in newest.items() if not released)
+    return tuple(sorted(held, key=lambda who: (first[who], who)))
 
 
 def claimants(claims: Iterable[ClaimRow], *, kind: str, disputed: bool = False) -> tuple[str, ...]:
@@ -851,7 +851,7 @@ def compared_people(a: Sequence[GoldDecision], b: Sequence[GoldDecision]) -> set
 
     def anyone(item: str, span: Span) -> str:
         asked.add((item, span))
-        return "?"  # one name for everyone: every check after a person's is reached
+        return "anyone"  # one name `same_person` matches, so every later check is reached
 
     if len(a) == len(b):
         _pairable(a, b, anyone)
@@ -901,7 +901,8 @@ def progress_counts(marks: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, 
     """Per origin, from a task's claim, label and adjudication rows (`row_kind`, `item_id`,
     `set_id`, `origin`, `item_kind`, `labeller`, `state`, `ts`): the items a seated
     labeller holds, the items both labellers labelled, and the items the third holder of
-    their set adjudicated."""
+    their set wrote an adjudication of. An adjudication counts once written, even after
+    the item's two labels agree again: telling would read every label and its names."""
     claims: dict[str, list[ClaimRow]] = defaultdict(list)
     kind: dict[str, str] = {}
     items: dict[str, dict[str, str]] = defaultdict(dict)  # set -> item -> origin
@@ -915,16 +916,16 @@ def progress_counts(marks: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, 
         else:
             marked[(str(r["row_kind"]), item_id)].add(str(r["labeller"]))
     counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
-    for set_id, held in ((s, holders(c)) for s, c in claims.items()):
-        if not held:
+    for set_id, rows in claims.items():
+        seats = claimants(rows, kind=kind[set_id], disputed=True)  # with the adjudicator's
+        if not seats:
             continue
-        seated = held[: SEATS.get(kind[set_id], 1)]
-        third = held[2] if kind[set_id] == "labelling" and len(held) > 2 else None
+        labellers, third = seats[: SEATS[kind[set_id]]], seats[SEATS[kind[set_id]] :]
         for item_id, origin in items[set_id].items():
             c = counts[origin]
             c[0] += 1
-            c[1] += len(seated) == 2 and set(seated) <= marked[("label", item_id)]
-            c[2] += third is not None and third in marked[("adjudication", item_id)]
+            c[1] += len(labellers) == 2 and set(labellers) <= marked[("label", item_id)]
+            c[2] += bool(third) and third[0] in marked[("adjudication", item_id)]
     return {origin: (c[0], c[1], c[2]) for origin, c in counts.items()}
 
 
