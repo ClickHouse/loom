@@ -28912,6 +28912,7 @@ export interface WebhookInfo {
   url: string;
   secret_ref: string;
   events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
+  require_tag?: string;
   created_at: string; // date-time
   secret_present?: boolean;
 }
@@ -28920,12 +28921,18 @@ export interface WebhookListOutput {
   webhooks?: WebhookInfo[];
 }
 
+export interface TaggedEvents {
+  types: Array<"memory.written" | "memory.revised">;
+  require_tag: string;
+}
+
 export interface WebhookRegisterInput {
   org: string;
   namespace: string;
   url: string;
   secret_ref: string;
-  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
+  /** List events (all memory events by default), or send types and require_tag to filter writes and revisions. Only a list can request source.erasure_notice. */
+  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice"> | TaggedEvents;
 }
 
 export interface WebhookRegisterOutput {

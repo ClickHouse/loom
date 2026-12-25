@@ -200,7 +200,7 @@ async def apply(
             # Drawn after the row is read, and above it under a clock behind its
             # writer's, so the revision is the head as a label's or a demotion's is.
             version = memory_repo.version_over(existing)
-            revised.append(memory_change(existing, version))
+            revised.append(memory_change(existing, version) | {"tags": existing.tags})
             if mode == "demote":
                 lowered = demoted_confidence(
                     float(getattr(existing, "confidence", 0.0) or 0.0),
