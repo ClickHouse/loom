@@ -2698,16 +2698,22 @@ async def source_documents(
 
 
 async def sample_source_uris(
-    org: str, namespace: str, tag: str, n: int, *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    tag: str,
+    n: int,
+    *,
+    labels: label_scope.LabelScope | None = None,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """At most `n` addresses of the live documents the sync wrote under `tag`, by the hash
     of the address: a stable sample of the source's items, whatever their age, drawn
-    among the copies the caller's label scope admits (`label_scope.where`), so a copy it
-    leaves out takes none of the `n` places. Callers whose scopes differ can draw
-    different samples: one kept for later requests is keyed by the scope
-    (`LabelScope.cache_key`)."""
+    among the copies `labels` admits, the caller's label scope of the namespace when none
+    is given, so a copy that scope leaves out takes none of the `n` places."""
     params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    if labels is None:
+        labels = await label_scope.scope(org, [namespace])
+    names = label_scope.namespaces_sql(labels, params)
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
         f"WHERE org = {{org:String}} AND {names} AND has(tags, {{tag:String}}) "

@@ -372,3 +372,9 @@ async def test_the_sample_of_a_source_draws_only_the_copies_the_label_scope_admi
 
     monkeypatch.setattr(label_scope, "_loader", hiding)
     assert await store.sample_source_uris("org-a", "a", "source:plans", 2, ch=ch) == [three, two]
+    # a scope the caller passes decides in place of the request's
+    every = label_scope.every_row("a")
+    assert await store.sample_source_uris("org-a", "a", "source:plans", 2, labels=every, ch=ch) == [
+        one,
+        three,
+    ]

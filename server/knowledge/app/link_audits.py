@@ -122,10 +122,9 @@ _serving_reads: SingleFlight[str, ServingIndex] = SingleFlight()
 _failed: TtlCache[str, bool] = TtlCache(
     60, name="knowledge.extractor_serving_failed", maxsize=1_024
 )
-# A source's draw starts by (org, owner namespace, source key) and the label scope of the
-# caller that read them (`LabelScope.cache_key`), read once an hour: an item added since
-# is read by the arm of the start before it.
-_starts: TtlCache[tuple[str, str, str, tuple[Any, ...]], tuple[str, ...]] = TtlCache(
+# A source's draw starts by (org, owner namespace, source key), read once an hour: an item
+# added since is read by the arm of the start before it.
+_starts: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
     3_600, name="knowledge.link_audit_starts", maxsize=1_024
 )
 
@@ -850,14 +849,18 @@ async def _draw(
 
 async def _draw_starts(src: KnowledgeSource, owner_namespace: str, tag: str) -> tuple[str, ...]:
     """The addresses a source's draws start from: a stable sample of its items in hash
-    order, read once an hour. The read takes the caller's label condition
-    (`sample_source_uris`), so the starts are kept for callers whose label scope renders
-    that condition."""
-    labels = await label_scope.scope(src.org, [owner_namespace])
-    cache_key = (src.org, owner_namespace, item_links_write.record_key(src), labels.cache_key)
+    order, read once an hour. They are the source's, read under the plain filter of the
+    namespace and kept for every caller, so every draw of a version walks one ring of
+    starts whatever its caller's label scope. A start serves no row: a draw checks each
+    owner it reads as a links read does (`_readable`)."""
+    cache_key = (src.org, owner_namespace, item_links_write.record_key(src))
     if (hit := _starts.get(cache_key)) is not None:
         return hit
-    starts = tuple(await sources_store.sample_source_uris(src.org, owner_namespace, tag, STARTS))
+    starts = tuple(
+        await sources_store.sample_source_uris(
+            src.org, owner_namespace, tag, STARTS, labels=label_scope.every_row(owner_namespace)
+        )
+    )
     _starts.put(cache_key, starts)
     return starts
 
