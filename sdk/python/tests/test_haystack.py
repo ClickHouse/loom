@@ -72,7 +72,12 @@ def fake(monkeypatch):
             }
         raise AssertionError(op)
 
+    def read(self, op, **fields):
+        # A read the client makes on its own (`_read`), marked so a test can tell it apart.
+        return call(self, op, read="automatic", **fields)
+
     monkeypatch.setattr(LoomDocumentStore, "_call", call)
+    monkeypatch.setattr(LoomDocumentStore, "_read", read)
     monkeypatch.setattr(
         LoomDocumentStore,
         "_download",
@@ -157,6 +162,28 @@ def test_retriever_runs_in_pipeline_and_deduplicates_full_documents(fake):
     search = next(body for op, body, _ in calls if op == "knowledge.search")
     assert search["namespace_scope"] == "this" and search["search_mode"] == "lexical"
     assert search["top_k"] == 100 and search["uri_prefix"] == [db._prefix]
+    # The search and each get after it are the client's own reads; the writes are not.
+    first = next(i for i, (op, _, _) in enumerate(calls) if op == "knowledge.search")
+    assert all("read" not in body for _, body, _ in calls[:first])
+    assert [(op, body["read"]) for op, body, _ in calls[first:]] == [
+        ("knowledge.search", "automatic"),
+        ("knowledge.get", "automatic"),
+    ]
+
+
+def test_the_store_s_automatic_per_item_reaches_its_clients_and_its_serialization(monkeypatch):
+    monkeypatch.setenv("LOOM_API_KEY", "test-token")
+    db = store(automatic_per_item=True)
+    with db._client() as client:
+        assert client.transport.automatic_per_item is True
+    assert db.to_dict()["init_parameters"]["automatic_per_item"] is True
+    assert LoomDocumentStore.from_dict(db.to_dict()).automatic_per_item is True
+    # A store serialized before the setting existed reads only its own rows.
+    older = db.to_dict()
+    del older["init_parameters"]["automatic_per_item"]
+    assert LoomDocumentStore.from_dict(older).automatic_per_item == "own"
+    with pytest.raises(ValueError, match="automatic_per_item"):
+        store(automatic_per_item="all")
 
 
 def test_pipeline_serialization_keeps_environment_secret_not_token(fake, monkeypatch):
@@ -245,6 +272,8 @@ class _SDKWire:
         self.auth = None
         self.on_response = None
         self.page_size = 1
+        # Each request's path and its X-Loom-Read header.
+        self.marks = []
         real_client = httpx.AsyncClient
         mock = httpx.MockTransport(self.respond)
 
@@ -277,6 +306,7 @@ class _SDKWire:
             dict(request.url.params) if request.method == "GET" else json.loads(request.content)
         )
         self.requests.append((request.method, path, fields))
+        self.marks.append((path, request.headers.get("X-Loom-Read")))
         if self.on_response is not None:
             self.on_response(path)
         if path == "/v1/knowledge.search":
@@ -630,12 +660,18 @@ def test_clean_native_pipeline_keeps_full_document_payload_and_closes_each_facto
         "search_mode": "lexical",
         "top_k": 100,
     }
-    assert [path for _, path, _ in wire.requests] == [
-        "/v1/knowledge.upsert",
-        "/v1/knowledge.search",
-        "/v1/knowledge.get",
-        "/v1/knowledge.download",
+    assert wire.marks == [
+        ("/v1/knowledge.upsert", None),
+        ("/v1/knowledge.search", "automatic"),
+        ("/v1/knowledge.get", "automatic"),
+        ("/v1/knowledge.download", None),
     ]
+    reads = [
+        body
+        for _, path, body in wire.requests
+        if path in ("/v1/knowledge.search", "/v1/knowledge.get")
+    ]
+    assert [body["include_per_item"] for body in reads] == ["own", "own"]
     assert len(wire.clients) == 4
     wire.assert_closed()
 
@@ -654,6 +690,7 @@ def test_store_serialization_keeps_secret_contract_and_application_owned_restore
         "base_url",
         "api_key",
         "store",
+        "automatic_per_item",
     }
     assert "HAYSTACK_TEST_TOKEN" in json.dumps(serialized)
     assert "offline-test-token" not in json.dumps(serialized)

@@ -310,7 +310,11 @@ Two request headers change how a call resolves:
 
 - `X-Loom-Read: automatic` marks a read a client makes on its own, as a plugin hook or
   an SDK recall callback does. A marked call that sends `true` takes the `recall`
-  collection limit and counts, as a `recall` call does.
+  collection limit and counts, as a `recall` call does. The SDKs send it from
+  `automatic_read` (`automaticRead` in TypeScript and Java), with `include_per_item` set
+  to the client's `automatic_per_item`, `"own"` by default; every framework adapter's
+  recall callback and knowledge reader reads through it, which
+  `tests/unit/test_sdk_automatic_reads.py` checks in the adapters' sources.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

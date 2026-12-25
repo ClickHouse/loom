@@ -67,6 +67,7 @@ from loom.errors import (
     ValidationError,
     WrongCell,
 )
+from loom.per_item import LoomPerItemWarning
 from loom.publication import PartResult, Publication, PublicationError, PublicationSet
 from loom.questions import Question
 from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy
@@ -110,6 +111,7 @@ __all__ = [
     "IdempotentConflict",
     "Locked",
     "LoomError",
+    "LoomPerItemWarning",
     "MemoryGrantStore",
     "NotAppliedError",
     "NotFound",

@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _automatic_fake import automatic_read
 from autogen_core import Image
 from autogen_core.memory import Memory, MemoryContent, MemoryMimeType
 from autogen_core.model_context import BufferedChatCompletionContext
@@ -61,6 +62,8 @@ class _TransportState:
 
 
 class _Agent:
+    automatic_read = automatic_read
+
     def __init__(self, memory: _FakeMemory) -> None:
         self.memory = memory
         self.transport = _TransportState()
@@ -203,6 +206,44 @@ def test_a_real_agent_posts_memory_search() -> None:
     assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
     assert body["namespace_scope"] == "this"
     assert (body["bodies"], body["explain"]) == ("full", False)
+
+
+def test_update_context_is_an_automatic_read_and_a_query_is_not() -> None:
+    """Context assembly sends the client's per-item setting and the automatic mark; a
+    direct query is the caller's own read and sends neither."""
+    sent: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"results": []})
+
+    async def run() -> None:
+        agent = Agent(
+            org="acme",
+            namespace="support",
+            agent="bot",
+            base_url="http://x",
+            api_key="k",
+            automatic_per_item=True,
+        )
+        agent.transport._client = httpx.AsyncClient(
+            base_url="http://x", transport=httpx.MockTransport(respond)
+        )
+        memory = LoomMemory(agent, user_id="alice", top_k=2)
+        context = BufferedChatCompletionContext(buffer_size=10)
+        await context.add_message(UserMessage(content="seat", source="user"))
+        await memory.update_context(context)
+        await memory.query("seat")
+        await agent.close()
+
+    asyncio.run(run())
+    automatic, deliberate = sent
+    body = json.loads(automatic.content)
+    assert (automatic.headers["X-Loom-Read"], body["include_per_item"]) == ("automatic", True)
+    assert (body["query"], body["top_k"], body["user_id"]) == ("seat", 2, "alice")
+    assert (body["namespace_scope"], body["bodies"], body["explain"]) == ("this", "full", False)
+    assert "X-Loom-Read" not in deliberate.headers
+    assert "include_per_item" not in json.loads(deliberate.content)
 
 
 def test_without_autogen_the_import_names_the_extra(monkeypatch: pytest.MonkeyPatch) -> None:

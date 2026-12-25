@@ -166,6 +166,55 @@ governed definition. They count toward `max_result_chars`, and `omitted` counts 
 out. `abstain` judges the team's memories alone, so a private note can come with
 `abstain: true`. When nothing was found, `searched` says where the search looked.
 
+## Per-item content in automatic reads
+
+A per-item document is one Loom serves through its own access list, as each copy of a
+mirrored source; a per-item row is a memory drawn from such a document ([which reads
+serve per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
+An adapter's recall callback or knowledge reader reads on the application's behalf, not
+at a model's or a person's choice, so it reads through `Agent.automatic_read`
+(`agent.automaticRead` in TypeScript): each read sends `include_per_item` set to the
+client's `automatic_per_item` and the header `X-Loom-Read: automatic`.
+
+| `automatic_per_item` | What the adapters' reads serve                                                                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"own"` (default)    | no per-item document, and only the per-item rows the caller wrote                                                                                                                                     |
+| `False`              | no per-item document or row                                                                                                                                                                           |
+| `True`               | every per-item document and row the caller's per-item check admits, within the collection's `recall_per_item` limit ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+
+Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
+`SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
+an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
+Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
+`automatic_per_item` itself and keeps it in `to_dict`.
+
+| Adapter                           | Reads it makes on its own                                                              |
+| --------------------------------- | -------------------------------------------------------------------------------------- |
+| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`) |
+| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)              |
+| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)  |
+| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`) |
+| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                              |
+| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read   |
+| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                   |
+| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                |
+| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`memory.search`, then `knowledge.search`)           |
+| Pipecat                           | the recall processor (`memory.search`)                                                 |
+
+A retriever handed to the model as a tool, such as through LangChain's
+`create_retriever_tool` or DSPy's `as_tool()`, keeps the mark: it still reads as the
+client's setting says. A model's own tool calls (`loom_recall` and the other
+[toolset tools](#a-server-toolset-as-the-models-tools)) are deliberate reads and send no
+mark.
+
+When a knowledge reader's answer left out per-item documents the caller may read
+(`applied`'s `include_per_item` entry counts them), the reader warns once per process
+for each reader class, naming the count and `automatic_per_item`: Python issues a
+`loom.LoomPerItemWarning`, a `UserWarning` that the `warnings` filters control, and
+TypeScript emits a process warning of type `LoomPerItemWarning`, or logs one where there
+is no `process`. A caller whose access admits none of the documents left out is counted
+0 and not warned.
+
 ## LangChain
 
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
@@ -809,7 +858,7 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                   |
 | `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one |
-| `update_context` | once per turn, before the agent's first model call: `query` with the latest user message (its text parts when multimodal), the matches added as one system message                                                                                                          |
+| `update_context` | once per turn, before the agent's first model call: the search `query` makes, as an [automatic read](#per-item-content-in-automatic-reads), with the latest user message (its text parts when multimodal), the matches added as one system message                          |
 | `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                              |
 
 | `LoomMemory` argument | Default   | Effect                                                                                    |

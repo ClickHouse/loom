@@ -4,7 +4,11 @@
 (``knowledge.search``) and ``LoomMemoryRetriever`` its memories
 (``memory.search``). Both are LangChain ``BaseRetriever`` subclasses, so they
 run anywhere a retriever does: ``invoke`` / ``ainvoke``, a chain, or
-``create_retriever_tool`` for an agent.
+``create_retriever_tool`` for an agent. Every search is a read the client makes on
+its own (``Agent.automatic_read``), also through ``create_retriever_tool``: per-item
+content comes back as the client's ``automatic_per_item`` says (``loom.per_item``),
+and a knowledge search that left out per-item documents the caller may read warns
+once per process (``loom.LoomPerItemWarning``).
 
 Usage::
 
@@ -45,6 +49,9 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
+from loom.knowledge import _hit, _typed_hits_only
+from loom.memory import _search_result
+from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -58,7 +65,7 @@ class _LoomRetriever(BaseRetriever):
     """Only rows carrying at least one of these Loom tags. (``tags`` is
     LangChain's callback tags field.)"""
 
-    client_name: ClassVar[str]  # the agent's client the search runs on
+    op: ClassVar[str]  # the search the retriever posts
     _protection: _CallbackProtection = PrivateAttr()
 
     def model_post_init(self, context: Any, /) -> None:
@@ -73,14 +80,18 @@ class _LoomRetriever(BaseRetriever):
         return self._protection.observing(bound)
 
     @abstractmethod
-    def _call_kwargs(self) -> dict[str, Any]: ...
+    def _body(self, query: str) -> dict[str, Any]: ...
+
+    def _identity(self) -> dict[str, Any]:
+        """The identity the search is sent under, beside the agent's own."""
+        return {}
 
     @abstractmethod
-    def _documents(self, result: Any) -> list[Document]: ...
+    def _documents(self, answer: dict[str, Any]) -> list[Document]: ...
 
     def _sync_search(self, query: str) -> list[Document]:
-        client = getattr(self.agent, self.client_name)
-        return self._documents(client.search(query, **self._call_kwargs()))
+        answer = self.agent.automatic_read(self.op, self._body(query), **self._identity())
+        return self._documents(answer)
 
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun
@@ -100,8 +111,8 @@ class _LoomRetriever(BaseRetriever):
             if isinstance(self.agent, SyncAgent):
                 # A SyncAgent blocks; its own loop thread serves the call.
                 return await asyncio.to_thread(self._sync_search, query)
-            client = getattr(self.agent, self.client_name)
-            return self._documents(await client.search(query, **self._call_kwargs()))
+            answer = await self.agent.automatic_read(self.op, self._body(query), **self._identity())
+            return self._documents(answer)
 
 
 class LoomKnowledgeRetriever(_LoomRetriever):
@@ -113,7 +124,7 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     document id is ``<namespace>/<source_uri>#<chunk_idx>``.
     """
 
-    client_name = "knowledge"
+    op = "knowledge.search"
     uri_prefix: list[str] | None = None
     """Only documents whose ``source_uri`` starts with one of these."""
     namespace_scope: Literal["this", "all_mine"] = "this"
@@ -122,19 +133,22 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     search_kwargs: dict[str, Any] = {}
     """Further ``knowledge.search`` fields (``search_mode``, ``rerank``, ...)."""
 
-    def _call_kwargs(self) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {**self.search_kwargs, "top_k": self.k}
+    def _body(self, query: str) -> dict[str, Any]:
+        # The hits are parsed as `SearchHit`s: a projection or a table is refused unsent.
+        _typed_hits_only(self.search_kwargs)
+        body: dict[str, Any] = {**self.search_kwargs, "query": query, "top_k": self.k}
         if self.search_tags:
-            kwargs["tags"] = list(self.search_tags)
+            body["tags"] = list(self.search_tags)
         if self.uri_prefix:
-            kwargs["uri_prefix"] = list(self.uri_prefix)
+            body["uri_prefix"] = list(self.uri_prefix)
         # Always sent: the server's own default is `all_mine`.
-        kwargs["namespace_scope"] = self.namespace_scope
-        return kwargs
+        body["namespace_scope"] = self.namespace_scope
+        return body
 
-    def _documents(self, result: Any) -> list[Document]:
+    def _documents(self, answer: dict[str, Any]) -> list[Document]:
+        warn_left_out(self, answer)
         docs = []
-        for hit in result:
+        for hit in (_hit(r) for r in answer.get("results", [])):
             # A hit names its namespace only on a fan-out; otherwise it is the agent's.
             namespace = hit.namespace or self.agent.namespace
             docs.append(
@@ -167,7 +181,7 @@ class LoomMemoryRetriever(_LoomRetriever):
     unless ``honour_abstain`` is false.
     """
 
-    client_name = "memory"
+    op = "memory.search"
     memory_type: str | None = None
     """Only memories of this type (``semantic``, ``procedural``, ``preference``, ...)."""
     user_id: str | None = None
@@ -181,18 +195,31 @@ class LoomMemoryRetriever(_LoomRetriever):
     honour_abstain: bool = True
     """Leave out memories below Loom's floor; no documents when Loom abstains."""
 
-    def _call_kwargs(self) -> dict[str, Any]:
+    def _body(self, query: str) -> dict[str, Any]:
         # Pinned: the stored clip with no ranking terms, whatever the namespace's
         # search defaults, and from a server a release behind too.
-        kwargs: dict[str, Any] = {"top_k": self.k, "bodies": "full", "explain": False}
+        body: dict[str, Any] = {
+            "query": query,
+            "top_k": self.k,
+            "bodies": "full",
+            "explain": False,
+        }
         if self.search_tags:
-            kwargs["tags"] = list(self.search_tags)
-        for field in ("memory_type", "user_id", "session_id", "run_id", "agent_id"):
-            if getattr(self, field):
-                kwargs[field] = getattr(self, field)
-        return kwargs
+            body["tags"] = list(self.search_tags)
+        if self.memory_type:
+            body["memory_type"] = self.memory_type
+        return body
 
-    def _documents(self, result: Any) -> list[Document]:
+    def _identity(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "agent_id": self.agent_id,
+        }
+
+    def _documents(self, answer: dict[str, Any]) -> list[Document]:
+        result = _search_result(answer)
         hits = list(result)
         if self.honour_abstain:
             if result.abstain:

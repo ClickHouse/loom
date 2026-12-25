@@ -12,13 +12,18 @@
  *     const docs = await new LoomKnowledgeRetriever(agent, { k: 3 }).invoke("refund policy");
  *
  * Identity and isolation come from the Loom `Agent`: the retriever reads only
- * what its token may read.
+ * what its token may read. Every search is a read the client makes on its own
+ * (`Agent.automaticRead`), also through a retriever tool: per-item content comes
+ * back as the client's `automaticPerItem` says, and a knowledge search that left
+ * out per-item documents the caller may read warns once per process
+ * (`LoomPerItemWarning`).
  */
 
 import type { CallbackManagerForRetrieverRun } from "@langchain/core/callbacks/manager";
 import { Document } from "@langchain/core/documents";
 import { BaseRetriever, type BaseRetrieverInput } from "@langchain/core/retrievers";
 import type { Agent, Body, Scope } from "../agent.js";
+import { warnLeftOut } from "../per-item.js";
 
 type KnowledgeSearchBody = Body<"knowledge.search">;
 type MemorySearchBody = Body<"memory.search">;
@@ -74,7 +79,8 @@ export class LoomKnowledgeRetriever extends BaseRetriever {
   }
 
   async _getRelevantDocuments(query: string, _runManager?: CallbackManagerForRetrieverRun): Promise<Document[]> {
-    const out = await this.agent.call("knowledge.search", { ...this.body, query } as KnowledgeSearchBody);
+    const out = await this.agent.automaticRead("knowledge.search", { ...this.body, query } as KnowledgeSearchBody);
+    warnLeftOut(this, out, this.agent.client.transport.log);
     return out.results.map((h) => {
       // A hit names its namespace only on a fan-out; otherwise it is the agent's.
       const namespace = h.namespace || this.agent.namespace;
@@ -105,7 +111,8 @@ export class LoomMemoryRetriever extends BaseRetriever {
   lc_namespace = ["loom", "retrievers", "memory"];
   private readonly k: number;
   private readonly honourAbstain: boolean;
-  private readonly body: Scope & Omit<MemorySearchBody, "query">;
+  private readonly scope: Scope;
+  private readonly body: Omit<MemorySearchBody, "query">;
 
   constructor(
     private readonly agent: Agent,
@@ -114,8 +121,8 @@ export class LoomMemoryRetriever extends BaseRetriever {
     super(opts);
     this.k = opts.k ?? 4;
     this.honourAbstain = opts.honourAbstain ?? true;
+    this.scope = { ...opts.scope };
     this.body = {
-      ...opts.scope,
       top_k: this.k,
       // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
       bodies: "full",
@@ -126,7 +133,7 @@ export class LoomMemoryRetriever extends BaseRetriever {
   }
 
   async _getRelevantDocuments(query: string, _runManager?: CallbackManagerForRetrieverRun): Promise<Document[]> {
-    const out = await this.agent.recall(query, this.body);
+    const out = await this.agent.automaticRead("memory.search", { ...this.body, query }, this.scope);
     if (this.honourAbstain && out.abstain) return [];
     // A response that does not abstain can still carry rows below the floor; honouring abstention
     // drops them. Derived rows may come back above the top_k slice, so cut after filtering.
