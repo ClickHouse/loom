@@ -9702,6 +9702,12 @@ Each source answers on its own: `moved: true`, or a `reason`:
 | `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.                                                                                                                                           |
 | `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. A document of any kind is refused too when an erasure there deleted the document at its source whole and its text still names the person. `suppression_entry` names the entry; the document stays where it was. |
 
+A document with a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, and nothing moves: its copy would be stored in `to_namespace`
+itself and served to every reader there, whatever its label allows. The refusal names each
+such document (`labelled`). A document stored in the namespace's derived shadow answers
+`not_found`: the move reads only `namespace` ([labels](../architecture/labels.md)).
+
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
 new place first and deletes the old one last, so a move cut off between the two leaves the
 document in both places, never in neither; moving it again finds its copy there (the same

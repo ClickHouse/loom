@@ -414,8 +414,8 @@ and `declare_session_protection` on its builder, and `with_automatic_capture`.
 
 ## Labelled writes
 
-`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin` and
-`knowledge.upsert` only once `ops.capabilities` reads `write_labels` `enforced`. Until then
+`.require_write_labels(true)` on the builder sends `memory.set`, `memory.pin`,
+`knowledge.upsert` and the working-memory writes only once `ops.capabilities` reads `write_labels` `enforced`. Until then
 such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` and whose
 `stored` is false, and sends nothing. `enforced` is kept for the client's life and its
 clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`

@@ -155,9 +155,8 @@ class ProposalSource(BaseModel):
     write carried and does not verify that the text came from it."""
 
     # The class the server stamped on the row: `asserted`, `extracted`, `observed`,
-    # `derived`, `imported` or `external`; `imported` for a row that names none, written
-    # before rows stored a class, which the fence reads as copied
-    # (`provenance.fenced_class`).
+    # `derived`, `imported` or `external`; "" for a row that names none, written before
+    # rows stored a class. The fence reads this record by the proposal's class then.
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
     # compared), `document`, `memory` (a memory of another namespace), `extracted`,
@@ -307,8 +306,9 @@ class MemoryProposal(BaseModel):
     # `(undecided, said=assistant)`; "" for none. The answer's `legend` explains it.
     label: str = ""
     # `imported` or `external` when its text was copied from outside Loom, `imported` for
-    # a row that names no class (`provenance.fenced_class`); "" for Loom's own text. It is
-    # `source.source_class` when that is a copied class.
+    # a row that names no class (`provenance.fenced_class`), where `source.source_class`
+    # is ""; "" for Loom's own text. It is `source.source_class` when that is a copied
+    # class.
     source_class: str = ""
 
 

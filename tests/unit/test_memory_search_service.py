@@ -468,6 +468,7 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
                 "agent": "a",
                 "user_id": "u",
                 "session_id": "s",
+                "source_class": "external",
             }
         ]
     )
@@ -480,8 +481,10 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
     # What the Postgres authority's check reads (`trace._served`).
     assert (h.version, h.content_sha256, h.identity) == (7, "c" * 64, ("a", "u", "s"))
     sql = " ".join(ch.query_all_calls[0][0].split())
-    for column in ("version", "content_sha256", "agent", "user_id", "session_id"):
+    for column in ("version", "content_sha256", "agent", "user_id", "session_id", "source_class"):
         assert f"e.{column} AS {column}" in sql
+    # the class that fences a copied hit's excerpt on memory.search_trace
+    assert h.source_class == "external"
 
 
 @pytest.mark.asyncio

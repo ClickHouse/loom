@@ -318,16 +318,23 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
     [
         (label_scope.LABEL_MIGRATION - 1, False, "pending"),
         (label_scope.LABEL_MIGRATION, True, "pending"),
-        (label_scope.WRITE_LABELS_MIGRATION, True, "enforced"),
+        (label_scope.WRITE_LABELS_MIGRATION, True, "pending"),
+        (label_scope.LABELLED_BLOCKS_MIGRATION, True, "enforced"),
     ],
-    ids=["before the run reads", "beside the build before", "every build stores labels"],
+    ids=[
+        "before the run reads",
+        "beside a build that stores no labelled write",
+        "beside a build that stores no labelled block",
+        "every build stores labels",
+    ],
 )
 async def test_writes_are_labelled_once_every_build_stores_labels(
     monkeypatch: pytest.MonkeyPatch, fleet: int, stores: bool, said: str
 ) -> None:
     """This build stores a labelled write once every live build runs the run-reads
-    migration. The build before this one runs it too, yet stores such a write unlabelled,
-    so the capability reads `enforced` only once every live build runs this one's."""
+    migration. The builds before the write-labels gate run it too, yet store such a write
+    unlabelled, and those before the working-memory gate a working-memory write, so the
+    capability reads `enforced` only once every live build runs the working-memory gate."""
     from server.auth import machines
 
     async def fleet_at(migration: int) -> bool:
