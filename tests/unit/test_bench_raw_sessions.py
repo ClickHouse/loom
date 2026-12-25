@@ -220,7 +220,10 @@ def test_charge_then_erase_per_item(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert len(done) == 2 and all(i["construction"]["complete"] and i["erased"] for i in done)
     assert [r["question_id"] for r in fc] == record["plan"]["items"]
     a = record["analysis"]
-    assert a["gate"]["verdict"] == "pass" and a["gate"]["calibration"]
+    # One model answers in every arm and judges: the verdict is advisory.
+    assert (a["gate"]["verdict"], a["gate"]["statistical_verdict"]) == ("advisory", "pass")
+    assert a["gate"]["trust"] == f"circular judge: extracted: {MODEL}; raw_sessions: {MODEL}"
+    assert a["gate"]["calibration"]
     assert all(p["passed"] for p in a["proofs"].values())
     assert a["arms"]["extracted"]["build_tok"] > a["arms"]["raw_sessions"]["build_tok"] > 0
     # Each item is charged, then erased, before the next starts; full context runs last.
@@ -1677,6 +1680,7 @@ def _plan_for(
     arms: tuple[str, ...], items: list[str], aa: list[str] | None = None
 ) -> dict[str, Any]:
     return {
+        "harness": "longmemeval",
         "arms": dict.fromkeys(arms),
         "items": items,
         "questions": {i: [i] for i in items},
@@ -2047,6 +2051,7 @@ def _beam_record(
         "questions": questions,
         "gate": {"kind": "score", "margin_pp": margin, "repeats": 1},
         "decision_rules_sha256": raw_sessions.decision_rules_sha256(),
+        "model": MODEL,
     }
     folder.mkdir(parents=True)
     raw_sessions.append_jsonl(folder / "rows.jsonl", rows)
@@ -2055,6 +2060,7 @@ def _beam_record(
     gate = paired_score_gate(
         raw_sessions.outcomes(rows, "extracted", "score"),
         raw_sessions.outcomes(rows, "raw_sessions", "score"),
+        judge=None,
         expected=list(item_of),
         clusters=item_of,
         min_delta_pp=margin or 0.0,
@@ -2064,6 +2070,44 @@ def _beam_record(
     data = {"harness": "beam", "title": f"BEAM {scale}", "plan": plan, "analysis": {"gate": gate}}
     data["failure_limit"] = DEFAULT_FAILURE_LIMIT
     return raw_sessions.StageRecord(_stage_record(folder / "record.json", data), data)
+
+
+def test_one_model_that_answers_and_judges_gives_advisory_verdicts(tmp_path: Path) -> None:
+    items = [f"q{i}" for i in range(20)]
+    rows = [_row(i, arm, "CORRECT") for i in items for arm in ("extracted", "raw_sessions", "both")]
+    a = _analyse(rows, _plan_for(("extracted", "raw_sessions", "both"), items))
+    circular = f"circular judge: extracted: {MODEL}; raw_sessions: {MODEL}"
+    assert (a["gate"]["verdict"], a["gate"]["trust"]) == ("advisory", circular)
+    assert a["gate"]["statistical_verdict"] == "pass"
+    assert a["mean_gate"]["trust"] == circular
+    assert a["both_minus_extracted"]["trust"] == (
+        f"circular judge: both: {MODEL}; extracted: {MODEL}"
+    )
+    fc = [{"question_id": i, "judge_label": "CORRECT"} for i in items]
+    full = raw_sessions._full_context_comparison(
+        {i: ["CORRECT"] for i in items},
+        fc,
+        {},
+        judge=raw_sessions.pair_judge("longmemeval", MODEL, "raw_sessions", "full_context"),
+    )
+    assert full is not None and full["verdict"] == "advisory"
+    with pytest.raises(ValueError, match="no judged harness 'other'"):
+        raw_sessions.pair_judge("other", MODEL, "a", "b")
+    # The report prints the statistics' verdict beside the advisory one.
+    record = _golden_record("lme")
+    record["analysis"]["gate"].update(
+        verdict="advisory", statistical_verdict="pass", trust=circular
+    )
+    assert f"verdict advisory (statistically pass; {circular})" in raw_sessions.report(record)
+    # No decision row reads an advisory comparison.
+    evidence = _lme_evidence(tmp_path)
+    evidence.lme.analysis["gate"].update(verdict="advisory", trust=circular)
+    lines = raw_sessions.decide(evidence)
+    assert (
+        f"not decidable: Raw clearly worse (the LongMemEval-S record's gate is advisory: "
+        f"{circular})"
+    ) in lines
+    assert not any(line.startswith("decision row:") for line in lines)
 
 
 def test_decide_prints_matching_rows(tmp_path: Path) -> None:
@@ -2112,6 +2156,7 @@ def test_decide_cheaper_reads_tokens(tmp_path: Path) -> None:
 
 def test_decide_raw_clearly_worse_names_routing_candidates(tmp_path: Path) -> None:
     data = _golden_record("lme")
+    data["harness"] = "longmemeval"
     data["analysis"]["gate"] = _gate(-9.0, -12.0, -6.0, "fail")
     ids = [f"q{n}" for n in range(8)]
     rows = []

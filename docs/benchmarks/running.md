@@ -489,6 +489,28 @@ oracle split is the cheap smoke run and is not comparable to S:
 Run `make bench-quick` before changing the `LOOM_LLM_MODEL` or `LOOM_EMBEDDING_MODEL`
 default, or making another LLM provider the default.
 
+A judged gate's verdict stands only under a passing trust snapshot of its judge's
+fingerprint ([judge trust](./methodology.md#judge-trust)); without one it reads
+`advisory`, with the statistical verdict beside it. Measure the judge against people's
+labels, then pass the snapshot, and the thresholds it must reach, to the gate:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/judge_calibration.py --mode snapshot \
+  --judgments bench/out/judgments.jsonl --labels bench/out/answer_labels.jsonl \
+  --trust-thresholds bench/out/trust_thresholds.json --out bench/out/trust_snapshot.json
+PYTHONPATH=$PWD .venv/bin/python bench/locomo_qa.py --compare A.csv B.csv --gate \
+  --trust-snapshot bench/out/trust_snapshot.json \
+  --trust-thresholds bench/out/trust_thresholds.json
+```
+
+`--labels-from loom --namespace <ns>` reads people's labels from Loom in place of
+`--labels`. Each judgments line is one answer: `answer_id`, `item_id`, `cohort`, `judge`
+(the fingerprint), `repeat_labels` (two or more), `usd` and `budget_usd`. The command
+prints `PASSING`, or `FAILING` with each figure that misses, and exits 2 with nothing
+written when its inputs cannot measure the judge. `bench/fixtures/judge_trust/` holds
+inputs that write a passing snapshot. A `read_surface.py` plan states the thresholds
+(`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
+
 ### Replaying a ranking-neutral change
 
 A change that claims not to move ranking replays `memory.search` on main and on the
@@ -656,7 +678,9 @@ different pseudonym in each export. Without `--since` the export reads the list'
 A paired comparison checks [run health](./methodology.md#run-health) first and prints it
 with or without `--gate`: the excluded count, or `withheld` and no accuracy when an arm
 has an item with no result or more broken runs than `--gate-failure-limit` allows.
-`--gate` adds the statistical verdict block.
+`--gate` adds the statistical verdict block. A judged verdict reads `advisory` unless
+`--trust-snapshot` names a passing snapshot of its judge
+([release and regression gates](#release-and-regression-gates)).
 
 ### Document search
 
@@ -2357,6 +2381,11 @@ parts:
 - `worker_cost`: Loom's background cost over a window, as `usd`, `questions`, the window
   and its `basis`.
 - `cutovers` (`cohort`, `at`) and `exceptions` (`cohort`, `owner`, `reason`, `figures`).
+- `trust_snapshot` (`{path, sha256}`): the trust snapshot of the plan's judge
+  (`bench/judge_calibration.py --mode snapshot`). The answer-quality gates read it with
+  the plan's `gate.trust_thresholds`; without it, or with a snapshot of another judge,
+  each answer-quality verdict reads `advisory`, the cohort takes the notice
+  `judge_untrusted`, and no saving is claimed on it.
 - `baseline_report` (a stored `report.json` of an earlier step), `replay_classes`
   (`{"semantic" | "identifier": {n, delta_pp, lb_pp}}` of recall@10, each class with all
   three) and `rollup` (a saved turn roll-up,

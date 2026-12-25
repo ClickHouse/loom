@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import math
 import re
@@ -22,7 +23,9 @@ import pytest
 from bench import read_surface as rs
 from bench.agent_arms import definition_sha256, tools_sha256
 from bench.goal_records import load_plan
+from bench.judge_configs import fingerprint_of
 from bench.raw_sessions import plan_sha256, sha256_text, write_plan
+from server.observability.judge_trust import TrustThresholds
 
 FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "read_surface"
 MODEL = "claude-sonnet-5-5"  # priced, so the estimate bounds the budget
@@ -108,7 +111,15 @@ def test_plan_writes_plan_and_ids_and_holds_out_a_share_of_each_stratum(
     plan = plans[0]
     assert len(plan["items"]) == 12 and plan["arms"] == ["a0", "a5", "b"]
     assert plan["trials"] == 3 and plan["gate"]["repeats"] == 3 and plan["gate"]["margin_pp"] == 7
-    assert plan["judge"] == {"harness": "longmemeval", "model": MODEL}
+    assert plan["judge"] == {
+        "harness": "longmemeval",
+        "model": MODEL,
+        "fingerprint": fingerprint_of("longmemeval", models=(MODEL,)),
+        "gold": "person_written",
+    }
+    assert plan["gate"]["trust_thresholds"] == dataclasses.asdict(TrustThresholds()) | {
+        "cohorts": []
+    }
     for ids in plan["strata"].values():
         held = [i for i in ids if i in plan["hold_out"]]
         assert held == ids[: math.ceil(0.3 * len(ids))]
@@ -551,6 +562,20 @@ def test_item_ids_are_declared_ids_of_at_most_64_characters(tmp_path: Path) -> N
             "items: rs-c01: gold evidence 0 has no source_uri",
         ),
         ({"answer": "a"}, "items: rs-c01: gold has no evidence list"),
+        (
+            {"answer": "a", "evidence": [{"namespace": "n", "source_uri": "u"}]},
+            "items: item rs-c01: gold provenance is missing; a judged item's gold answer and "
+            "evidence are written or verified by a person",
+        ),
+        (
+            {
+                "answer": "a",
+                "evidence": [{"namespace": "n", "source_uri": "u"}],
+                "provenance": "model_written",
+            },
+            "items: item rs-c01: gold provenance is model_written; a judged item's gold answer "
+            "and evidence are written or verified by a person",
+        ),
     ],
 )
 def test_gold_records_are_checked_at_load(tmp_path: Path, gold: Any, error: str) -> None:
@@ -560,6 +585,15 @@ def test_gold_records_are_checked_at_load(tmp_path: Path, gold: Any, error: str)
     with pytest.raises(rs.PlanInputError) as caught:
         rs.load_items(path)
     assert str(caught.value) == error
+
+
+def test_the_identifier_stratum_is_no_judged_gold(tmp_path: Path) -> None:
+    # The identifier stratum is scored against its identifiers, not by a judge.
+    path = tmp_path / "items.jsonl"
+    gold = {"answer": "a", "evidence": [{"namespace": "n", "source_uri": "u"}]}
+    row = {"id": "rs-i01", "cohort": "c", "stratum": "identifier", "question": "q", "gold": gold}
+    path.write_text(json.dumps(row) + "\n")
+    assert [it.id for it in rs.load_items(path)] == ["rs-i01"]
 
 
 def test_a_plan_names_its_judge_and_its_judged_set_size(tmp_path: Path) -> None:

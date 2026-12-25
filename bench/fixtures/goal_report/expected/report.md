@@ -1,7 +1,7 @@
 # Measured-goal report
 
 - Step: cutover-week-2 (after cutover), started 2026-03-20T00:00:00Z
-- Judge J: 0.900 (calibration)
+- Judge J: 0.900 (trust snapshot)
 - Decision rule: margin 7 or 5 points; 3 judged trials per question; judge J at least 0.6; at least 30 units to gate; the main cohorts carry 80% of spend; a decomposition at most 14 days old; 10,000 bootstrap resamples, seed 7
 
 ## Cohorts
@@ -107,7 +107,7 @@ No held-back window.
 | calls and turns | tool calls -2.00 (A 6.00, B 4.00; 95% CI -2.00 to -2.00, n 6); model calls -2.00 (A 5.00, B 3.00; 95% CI -2.00 to -2.00, n 6); tool calls per turn +0.50 (A 1.50, B 2.00; 95% CI +0.50 to +0.50, n 6) | tool calls -1.00 (A 5.00, B 4.00; 95% CI -1.00 to -1.00, n 6); model calls -1.00 (A 4.00, B 3.00; 95% CI -1.00 to -1.00, n 6); tool calls per turn +0.33 (A 1.67, B 2.00; 95% CI +0.33 to +0.33, n 6) |
 | time to first evidence | -31.8% (ratio 0.682, 95% CI 0.629 to 0.739, n 6); p50 A 2,993 ms, B 2,287 ms; p95 A 5,115 ms, B 3,103 ms; p95 ratio 0.607 (95% CI 0.607 to 0.651) | -24.6% (ratio 0.754, 95% CI 0.675 to 0.842, n 6); p50 A 2,715 ms, B 2,287 ms; p95 A 3,850 ms, B 3,103 ms; p95 ratio 0.806 (95% CI 0.699 to 0.806) |
 | time to answer | -31.3% (ratio 0.687, 95% CI 0.686 to 0.688, n 6); p50 A 7,603 ms, B 5,209 ms; p95 A 11,340 ms, B 7,914 ms; p95 ratio 0.698 (95% CI 0.688 to 0.698) | -22.7% (ratio 0.773, 95% CI 0.764 to 0.783, n 6); p50 A 6,753 ms, B 5,209 ms; p95 A 9,934 ms, B 7,914 ms; p95 ratio 0.797 (95% CI 0.757 to 0.797) |
-| answer quality | unresolved: +0.0 points (95% CI +0.0 to +0.0; margin −7 points, band ±4.0, n 6); judge-calibrated +0.0 points (95% CI +0.0 to +0.0) | unresolved: +0.0 points (95% CI +0.0 to +0.0; margin −7 points, band ±4.0, n 6); judge-calibrated +0.0 points (95% CI +0.0 to +0.0) |
+| answer quality | unresolved (trusted: 140 labels, agreement lower bound 0.873, J 0.90): +0.0 points (95% CI +0.0 to +0.0; margin −7 points, band ±4.0, n 6); judge-calibrated +0.0 points (95% CI +0.0 to +0.0) | unresolved (trusted: 140 labels, agreement lower bound 0.873, J 0.90): +0.0 points (95% CI +0.0 to +0.0; margin −7 points, band ±4.0, n 6); judge-calibrated +0.0 points (95% CI +0.0 to +0.0) |
 | cost-of-pass | -40.3% (ratio 0.597, 95% CI 0.555 to 0.629, n 6) | -23.7% (ratio 0.763, 95% CI 0.669 to 0.888, n 6) |
 | upstream calls | -6.00 (A 6.00, B 0.00; 95% CI -6.00 to -6.00, n 6) | -5.00 (A 5.00, B 0.00; 95% CI -5.00 to -5.00, n 6) |
 | selection errors | A 22.2%; B 5.6%; B − A -0.17 (A 0.22, B 0.06; 95% CI -0.33 to +0.00, n 6) | A 27.8%; B 5.6%; B − A -0.22 (A 0.28, B 0.06; 95% CI -0.33 to -0.11, n 6) |
@@ -132,7 +132,7 @@ Status: reported, not gated (outside the main cohorts); answer app.
 
 | Measure | Figure |
 | --- | --- |
-| answer quality | unresolved: +0.0 points (95% CI +0.0 to +0.0; margin −7 points, band ±4.0, n 6); judge-calibrated +0.0 points (95% CI +0.0 to +0.0) |
+| answer quality | unresolved (trusted: 140 labels, agreement lower bound 0.873, J 0.90): +0.0 points (95% CI +0.0 to +0.0; margin −7 points, band ±4.0, n 6); judge-calibrated +0.0 points (95% CI +0.0 to +0.0) |
 | cost per answer | A0 $0.0360, B $0.0195 |
 | answer latency | A0 p50 9,924 ms, p95 10,970 ms; B p50 7,044 ms, p95 7,757 ms |
 | time to answer, B vs A0 | -30.6% (ratio 0.694, 95% CI 0.689 to 0.698, n 6) |

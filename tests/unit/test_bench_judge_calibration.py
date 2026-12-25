@@ -144,3 +144,227 @@ def test_longmemeval_output_parses_as_calibration(
     assert summary["harness"] == "longmemeval" and summary["tpr"] == 1.0 and summary["fpr"] == 0.0
     cal = _gate.parse_calibration(str(out))
     assert cal.youden == 1.0 and cal.n_pos == summary["n_pos"]
+
+
+# ------------------------------------------------------------------ snapshot mode
+
+FIXTURES = Path(__file__).resolve().parents[2] / "bench" / "fixtures" / "judge_trust"
+FP = "jf1:9f5df3169a2302961b02c3cfb12d89b6"
+
+
+def _snapshot(tmp_path: Path, *argv: str, labels: Path | None = None) -> tuple[int, Path]:
+    out = tmp_path / "out" / "snapshot.json"
+    code = jc.main(
+        [
+            "--mode",
+            "snapshot",
+            "--judgments",
+            str(FIXTURES / "judgments.jsonl"),
+            "--labels",
+            str(labels or FIXTURES / "labels.jsonl"),
+            "--out",
+            str(out),
+            *argv,
+        ]
+    )
+    return code, out
+
+
+def test_snapshot_mode_measures_the_judge_against_peoples_labels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _snapshot(tmp_path, "--trust-thresholds", str(FIXTURES / "thresholds.json"))
+    assert code == 0
+    written = json.loads(out.read_text())
+    golden = json.loads((FIXTURES / "snapshot.json").read_text())
+    assert written["created_at"].endswith("Z")
+    assert {**written, "created_at": ""} == {**golden, "created_at": ""}
+    printed = capsys.readouterr().out
+    assert printed.splitlines() == [
+        "1 labelled answers have no judgment; they are not in the snapshot",
+        f"trust snapshot {FP}: PASSING -> {out}",
+    ]
+    # No labeler reaches the snapshot or the output.
+    labelers = {json.loads(line)["labeler"] for line in (FIXTURES / "labels.jsonl").open()}
+    for text in (out.read_text(), printed):
+        assert not any(labeler in text for labeler in labelers)
+    # Thresholds the snapshot misses are named; the snapshot is still written.
+    strict = tmp_path / "strict.json"
+    strict.write_text('{"min_labels": 500, "cohorts": ["cohort-a", "cohort-c"]}')
+    code, out = _snapshot(tmp_path, "--trust-thresholds", str(strict))
+    assert code == 0 and out.exists()
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"trust snapshot {FP}: FAILING — labels 129 < 500; cohort cohort-c: labels 0 < 20 -> {out}"
+    )
+    # --cohorts names the main cohorts the check reads.
+    code, out = _snapshot(tmp_path, "--cohorts", "cohort-c")
+    assert "FAILING — cohort cohort-c: labels 0 < 20" in capsys.readouterr().out
+
+
+def _label(answer: str, label: str, labeler: str, kind: str = "person") -> jc.HumanLabel:
+    return jc.HumanLabel(answer, label, labeler, kind)
+
+
+def test_the_people_majority_counts_each_persons_last_label_once() -> None:
+    labels = [
+        _label("a1", "correct", "p1"),
+        _label("a1", "correct", "p2"),
+        _label("a1", "wrong", "p3"),
+        # partly correct votes WRONG; a judge's or an automation's label counts for nothing
+        _label("a2", "partly_correct", "p1"),
+        _label("a2", "wrong", "p2"),
+        _label("a2", "correct", "judge-1", "judge"),
+        _label("a2", "correct", "bot-1", "automation"),
+        _label("a2", "correct", "bot-2", "automation"),
+        # a tie has no majority
+        _label("a3", "correct", "p1"),
+        _label("a3", "wrong", "p2"),
+        # the last label of a person stands; unsure withdraws the person's vote
+        _label("a4", "wrong", "p1"),
+        _label("a4", "correct", "p1"),
+        _label("a5", "correct", "p1"),
+        _label("a5", "wrong", "p2"),
+        _label("a5", "unsure", "p2"),
+        _label("a6", "unsure", "p1"),
+        _label("a7", "correct", "judge-1", "judge"),
+    ]
+    assert jc.human_majority(labels) == {
+        "a1": "CORRECT",
+        "a2": "WRONG",
+        "a4": "CORRECT",
+        "a5": "CORRECT",
+    }
+
+
+def _write_judgments(path: Path, rows: list[dict[str, object]]) -> Path:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def _row(answer: str, *labels: str, judge: str = FP) -> dict[str, object]:
+    return {
+        "answer_id": answer,
+        "item_id": "item-1",
+        "cohort": "cohort-a",
+        "judge": judge,
+        "repeat_labels": list(labels),
+        "usd": 0.001,
+        "budget_usd": 0.002,
+    }
+
+
+@pytest.mark.parametrize(
+    ("rows", "message"),
+    [
+        (
+            [
+                _row("ans-001", "CORRECT", "CORRECT"),
+                _row("ans-002", "WRONG", "WRONG", judge="jf1:" + "0" * 32),
+            ],
+            "judgments: rows name 2 judges",
+        ),
+        (
+            [_row("ans-001", "CORRECT", "CORRECT"), _row("ans-001", "WRONG", "WRONG")],
+            "answer ans-001 has 2 judgments rows; one per answer",
+        ),
+        (
+            [_row("ans-001", "CORRECT")],
+            "answer ans-001 has 1 judge run; self-agreement needs --repeats 2 or more",
+        ),
+        (
+            [_row(f"ans-{n:03d}", "ERROR", "ERROR") for n in range(1, 3)]
+            + [_row(f"ans-{n:03d}", "CORRECT", "CORRECT") for n in range(3, 20)],
+            "broken 10.5% of labelled answers is above the failure limit 5%",
+        ),
+        ([_row("ans 001", "CORRECT", "CORRECT")], "judgments.jsonl:1: answer_id 'ans 001' is not"),
+        ([_row("ans-001", "RIGHT", "RIGHT")], "judgments.jsonl:1: repeat_labels are not each one"),
+        ([{**_row("ans-001", "CORRECT", "CORRECT"), "usd": -1}], "usd and budget_usd are not"),
+        ([{"answer_id": "ans-001"}], "judgments.jsonl:1: 'repeat_labels'"),
+    ],
+)
+def test_judgments_that_cannot_measure_the_judge_write_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], rows: list[dict[str, object]], message: str
+) -> None:
+    judgments = _write_judgments(tmp_path / "judgments.jsonl", rows)
+    labels = tmp_path / "labels.jsonl"
+    jc.write_labels(
+        labels, [_label(f"ans-{n:03d}", "correct", p) for n in range(1, 20) for p in ("p1", "p2")]
+    )
+    out = tmp_path / "snapshot.json"
+    argv = ["--mode", "snapshot", "--judgments", str(judgments), "--labels", str(labels)]
+    assert jc.main([*argv, "--out", str(out)]) == 2
+    assert not out.exists()
+    err = capsys.readouterr().err
+    assert err.startswith("no trust snapshot: ") and message in err
+
+
+def test_unreadable_labels_or_thresholds_write_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out = _snapshot(tmp_path, labels=tmp_path / "missing.jsonl")
+    assert code == 2 and not out.exists()
+    assert "no trust snapshot: " in capsys.readouterr().err
+    bad = tmp_path / "thresholds.json"
+    bad.write_text('{"min_lables": 1}')
+    code, out = _snapshot(tmp_path, "--trust-thresholds", str(bad))
+    assert code == 2 and not out.exists()
+    assert "trust thresholds have an unknown key min_lables" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--mode", "snapshot", "--labels", "l.jsonl", "--out", "o.json"],
+        ["--mode", "snapshot", "--judgments", "j.jsonl", "--labels", "l.jsonl"],
+        ["--mode", "snapshot", "--judgments", "j.jsonl", "--out", "o.json"],
+        ["--mode", "snapshot", "--judgments", "j.jsonl", "--out", "o.json", "--labels", "l.jsonl"]
+        + ["--labels-from", "loom"],
+    ],
+)
+def test_snapshot_mode_needs_judgments_an_out_and_one_source_of_labels(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        jc.main(argv)
+    assert stopped.value.code == 2
+
+
+def test_snapshot_mode_reads_peoples_labels_from_loom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    labels = jc.read_labels(FIXTURES / "labels.jsonl")
+    by_answer: dict[str, list[jc.HumanLabel]] = {}
+    for label in labels:
+        by_answer.setdefault(label.answer_id, []).append(label)
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/assistant.feedback.list"
+        assert json.loads(request.content)["labeler_kind"] == "person"
+        items = [
+            {
+                "run_id": answer_id,
+                "labels": [
+                    {"label": x.label, "labeler": x.labeler, "labeler_kind": x.labeler_kind}
+                    for x in group
+                ],
+            }
+            for answer_id, group in by_answer.items()
+        ]
+        return httpx.Response(200, json={"items": items, "next_cursor": ""})
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        jc.httpx, "Client", lambda *a, **k: real(*a, transport=httpx.MockTransport(answer), **k)
+    )
+    # The stored keys are pseudonymised once more on the way in; the majority is the same.
+    monkeypatch.setenv("LOOM_BASE_URL", "http://loom.invalid")
+    monkeypatch.setenv("LOOM_ORG", "acme")
+    out = tmp_path / "snapshot.json"
+    argv = ["--mode", "snapshot", "--judgments", str(FIXTURES / "judgments.jsonl")]
+    argv += ["--labels-from", "loom", "--namespace", "support", "--out", str(out)]
+    assert jc.main(argv) == 0
+    golden = json.loads((FIXTURES / "snapshot.json").read_text())
+    assert {**json.loads(out.read_text()), "created_at": ""} == {**golden, "created_at": ""}
+    monkeypatch.delenv("LOOM_ORG")
+    assert jc.main(argv) == 2
+    assert "--labels-from loom needs LOOM_BASE_URL, LOOM_ORG and --namespace" in (
+        capsys.readouterr().err
+    )
