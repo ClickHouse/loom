@@ -215,7 +215,8 @@ def _stamp() -> dict[str, str]:
 
 
 def _original(sha: str) -> kh._Fresh:
-    """The original a write brings, as its plan takes it: bytes whose SHA-256 is `sha`."""
+    """The original a write brings, as its plan takes it: one whose SHA-256 is `sha`, the
+    only field the plan reads here."""
     return kh._Fresh(sha=sha, size=1, content_type="", filename="", b64="")
 
 
