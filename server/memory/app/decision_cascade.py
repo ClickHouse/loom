@@ -16,8 +16,9 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass. After the ring, the pass counts the open decisions of the orgs it visited whose owner
-left past the alert days, for their gauge (`decision_owners.publish_aged`)."""
+pass. Once the ring's cursor and counts are stored, the pass counts the open decisions whose
+owner left past the alert days over the orgs in its ring, within the same share of the
+deadline, for their gauge (`decision_owners.aged_open`)."""
 
 from __future__ import annotations
 
@@ -239,9 +240,9 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         if counts["page_cut"]:
             pass_context.mark_behind()
         _record_lags(lags, ring, reached)
-        await _owners_gauge({org for org, _ in ring})
         pass_context.set_cursor(json.dumps(cursor))
         pass_context.public_counts(**{k: n for k, n in counts.items() if k in PUBLIC})
+        await _owners_gauge(sorted({org for org, _ in ring}), started + STOP_SHARE * deadline)
         rec.outcome = dict(counts)
         return rec.outcome
 
@@ -335,13 +336,23 @@ def _record_lags(
     metrics_gauges.set_lineage_lag(metrics_gauges.DECISION_PURGE_LAG, max(waiting, default=0.0))
 
 
-async def _owners_gauge(orgs: Collection[str]) -> None:
-    """Publish the open decisions of `orgs` whose owner left past the alert days; a read
-    that fails is noted and publishes nothing."""
+async def _owners_gauge(orgs: Sequence[str], stop_at: float) -> None:
+    """Publish `loom.decision.owners_inactive`: the open decisions of `orgs` whose owner left
+    past the alert days, one org at a time until `stop_at` (monotonic). An org left unread
+    once time runs out, or a read that fails, which is noted, publishes nothing: the gauge
+    goes quiet an hour after the last whole count rather than report a smaller one."""
+    now = utc_now()
+    total = 0
     try:
-        await decision_owners.publish_aged(sorted(orgs))
+        for org in orgs:
+            pass_context.check_stop()
+            if time.monotonic() > stop_at:
+                return
+            total += await decision_owners.aged_open(org, now)
     except Exception as e:  # noqa: BLE001 — the owners gauge must not fail the cascade's pass
         pass_context.note_failure(e, "owners_inactive")
+        return
+    metrics_gauges.set_pass_count(metrics_gauges.DECISION_OWNERS_INACTIVE, total)
 
 
 async def _namespaces(

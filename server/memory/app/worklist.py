@@ -383,13 +383,13 @@ LISTERS: dict[str, Lister] = {
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out:
 # `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write, `LEARNING`
-# shows an admin more seeders than a caller below, and `LINK_SUGGESTION` shows a held
-# row's suggestions only to who sees the held row.
+# shows an admin more seeders than a caller below, `LINK_SUGGESTION` shows a held
+# row's suggestions only to who sees the held row, and `DECISION_OWNER_INACTIVE` counts and
+# names only the decisions the caller's label condition admits.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CHANNEL_PENDING_NOTICE,
         CURATOR_DRAFT_KIND,
-        DECISION_OWNER_INACTIVE,
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,

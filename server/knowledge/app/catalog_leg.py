@@ -35,7 +35,7 @@ due (`catalog_probe.due`): changed since their last run, or a day old. One probe
 time, the oldest first, in no retag slot, so a probe waiting on the embedder holds no
 owner back; none starts past `stop_at`, and one still running then is cut with nothing
 written. The lane then publishes how many active sources a probe flags
-(`metrics_gauges.set_cards_probe_failing`). A mirrored source's examples run here too,
+(`metrics_gauges.CARDS_PROBE_FAILING`). A mirrored source's examples run here too,
 as a plain reader of its namespace, which is admitted to none of the mirror's private
 items.
 
@@ -408,7 +408,7 @@ async def probe_lane(
         if ran is not None:
             tally.probed += 1
             flags[(src.org, src.namespace, src.source_id)] = ran.failing
-    metrics_gauges.set_cards_probe_failing(sum(flags.values()))
+    metrics_gauges.set_pass_count(metrics_gauges.CARDS_PROBE_FAILING, sum(flags.values()))
 
 
 async def probe_sources(reads: PassReads, refused: Collection[str] | None) -> list[KnowledgeSource]:
@@ -459,7 +459,7 @@ async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) 
         bounded_gather(CATALOG_CONCURRENCY, [visit(*v) for v in visits]),
         probe_lane(reads, refused, stop_at=stop_at, tally=tally),
     )
-    metrics_gauges.set_tags_pending(tally.pending)
+    metrics_gauges.set_pass_count(metrics_gauges.TAGS_PENDING, tally.pending)
     return tally
 
 

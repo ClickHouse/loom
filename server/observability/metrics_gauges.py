@@ -48,14 +48,17 @@ _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadl
 # (`server/knowledge/workers/transcribe.py`): one whose worker stopped or moved to another
 # process stops reporting a stale age.
 _stt_queue_age: dict[str, tuple[float, bool, float, float]] = {}
-# The card owners the catalogue leg left with copies not yet given their card's tags, and
-# when its pass counted them (Unix seconds), set at each pass of
-# `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
-# long as the purge lag.
-_tags_pending: list[tuple[int, float]] = []
-# The active sources whose newest card probe flags their card, and when the catalogue
-# leg's pass counted them (Unix seconds), set and reported as the pending tags.
-_cards_probe_failing: list[tuple[int, float]] = []
+# The one count a worker's pass publishes for each of these gauges and when it counted it
+# (Unix seconds), set at each pass and reported as long as the purge lag: the card owners
+# the catalogue leg left with copies not yet given their card's tags and the active sources
+# whose newest card probe flags their card, both by `knowledge_source_governance`
+# (`server/knowledge/app/catalog_leg.py`), and the open decisions whose owner left longer
+# than memory_decision_owner_inactive_alert_days ago, by `decision_cascade`
+# (`server/memory/app/decision_cascade.py`).
+_pass_counts: dict[str, tuple[int, float]] = {}
+TAGS_PENDING = "loom.source.tags_pending"
+CARDS_PROBE_FAILING = "loom.catalog.cards_probe_failing"
+DECISION_OWNERS_INACTIVE = "loom.decision.owners_inactive"
 # (unit, orgs at or past the near share of a limit, when the pass counted them (Unix
 # seconds)), set by `org_usage_recount` (`server/identity/workers/org_usage_recount.py`) and
 # reported as long as the purge lag.
@@ -66,10 +69,6 @@ _quota_near: list[tuple[str, int, float]] = []
 # decision removed for privacy for its purge.
 _lineage_lags: dict[str, tuple[float, float]] = {}
 CASCADE_LAG = "loom.decision.cascade.lag_s"
-# The open decisions whose owner left longer than memory_decision_owner_inactive_alert_days
-# ago, and when the decision_cascade pass counted them (Unix seconds), set at each pass
-# (`server/memory/app/decision_owners.py`) and reported as long as the purge lag.
-_owners_inactive: list[tuple[int, float]] = []
 DECISION_PURGE_LAG = "loom.decision.purge.lag_s"
 # (compiler tier, scope) -> the summed last runs of the entries this process runs it on
 # (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
@@ -1185,8 +1184,8 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
-        name="loom.source.tags_pending",
-        callbacks=[_tags_pending_owners],
+        name=TAGS_PENDING,
+        callbacks=[_pass_count(TAGS_PENDING)],
         description="Sources and repository document sets whose copies do not all carry "
         "their card's tags yet, as the knowledge_source_governance pass last left them; "
         "mirrored sources are not counted. Reported for an hour after that pass, by its "
@@ -1195,8 +1194,8 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
-        name="loom.catalog.cards_probe_failing",
-        callbacks=[_cards_probe_failing_sources],
+        name=CARDS_PROBE_FAILING,
+        callbacks=[_pass_count(CARDS_PROBE_FAILING)],
         description="Active sources whose card's examples last found nothing or rely on a "
         "field their last complete listing lacked, as the knowledge_source_governance pass "
         "last counted them. Reported for an hour after that pass, by its process.",
@@ -1223,12 +1222,12 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
-        name="loom.decision.owners_inactive",
-        callbacks=[_owners_inactive_decisions],
+        name=DECISION_OWNERS_INACTIVE,
+        callbacks=[_pass_count(DECISION_OWNERS_INACTIVE)],
         description="Open decisions whose owner's account was deactivated or removed longer "
         "than memory_decision_owner_inactive_alert_days ago, as the decision_cascade pass last "
-        "counted them over the orgs it visits. Reported for an hour after that pass, by its "
-        "process.",
+        "counted them over the orgs in its ring, those holding a mined decision. Reported for "
+        "an hour after that pass, by its process.",
         unit="{decision}",
     )
 
@@ -1806,31 +1805,12 @@ def set_stt_queue_age(fmt: str, age_s: float, *, route_up: bool, fresh_s: float)
         pass
 
 
-def set_tags_pending(owners: int) -> None:
-    """Publish how many card owners the catalogue leg left pending. Never raises."""
+def set_pass_count(gauge: str, n: int) -> None:
+    """Publish the count a pass took for one of the pass-count gauges (`TAGS_PENDING`,
+    `CARDS_PROBE_FAILING`, `DECISION_OWNERS_INACTIVE`). Never raises."""
     try:
         with _worker_failure_lock:
-            _tags_pending[:] = [(int(owners), time.time())]
-    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
-        pass
-
-
-def set_owners_inactive(decisions: int) -> None:
-    """Publish how many open decisions the decision cascade counted with an owner who left
-    past the alert days. Never raises."""
-    try:
-        with _worker_failure_lock:
-            _owners_inactive[:] = [(int(decisions), time.time())]
-    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
-        pass
-
-
-def set_cards_probe_failing(sources: int) -> None:
-    """Publish how many active sources the catalogue leg counted with a failing card probe.
-    Never raises."""
-    try:
-        with _worker_failure_lock:
-            _cards_probe_failing[:] = [(int(sources), time.time())]
+            _pass_counts[gauge] = (int(n), time.time())
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1887,31 +1867,17 @@ def _stt_queue_age_reading(_options: Any) -> Any:
     ]
 
 
-def _tags_pending_owners(_options: Any) -> Any:
-    from opentelemetry.metrics import Observation
+def _pass_count(gauge: str) -> Any:
+    def observe(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
 
-    with _worker_failure_lock:
-        items = list(_tags_pending)
-    now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+        with _worker_failure_lock:
+            got = _pass_counts.get(gauge)
+        if got is None or time.time() - got[1] > _PURGE_LAG_FRESH_S:
+            return []
+        return [Observation(got[0])]
 
-
-def _owners_inactive_decisions(_options: Any) -> Any:
-    from opentelemetry.metrics import Observation
-
-    with _worker_failure_lock:
-        items = list(_owners_inactive)
-    now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
-
-
-def _cards_probe_failing_sources(_options: Any) -> Any:
-    from opentelemetry.metrics import Observation
-
-    with _worker_failure_lock:
-        items = list(_cards_probe_failing)
-    now = time.time()
-    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
+    return observe
 
 
 def _quota_near_orgs(_options: Any) -> Any:

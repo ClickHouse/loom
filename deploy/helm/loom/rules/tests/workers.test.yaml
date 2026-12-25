@@ -370,7 +370,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: Open decisions have had an owner who left for longer than the alert days
-              description: "3 open decisions have had an owner whose account was deactivated or removed for longer than memory_decision_owner_inactive_alert_days. The worklist kind decision_owner_inactive of each namespace names the person and counts the decisions; record each one again with its new owner through decision.record."
+              description: "3 open decisions have had an owner whose account was deactivated or removed for longer than memory_decision_owner_inactive_alert_days. The worklist kind decision_owner_inactive of each namespace names the person, counts the decisions and gives the oldest one's id, which loom review show reads; a decision stops counting once its own row names another owner."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdecisionownersinactive
   - name: no open decision waits on an owner who left past the alert days
     interval: 1m

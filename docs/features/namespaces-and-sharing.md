@@ -1343,20 +1343,24 @@ identity provider deactivated or removed over SCIM: one entry per person and nam
 whatever the decisions' dates and whether a person confirmed them. A decision is open
 while it is served (not superseded, rejected, deleted or expired) and has no recorded
 outcome. An owner is matched by the person keys of its owner tags, never by a name. Each
-entry has `target_kind` `memory`, `target_key`, `ref` and `agent` empty or `-`, since it
-stands for several decisions, `state` `open`, in `label` the owner's name as the oldest
-decision's record quotes it, in `open_count` the person's open decisions and in
-`waiting_since` the oldest one's said time. `open_count` is absent from every other
+entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
+decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
+`ref` that decision's key, writer agent and id, which `loom review show` reads, and in
+`label` the owner's name as its record quotes it. `open_count` is absent from every other
 kind's entry. The kind's `total` counts the entries, one per person, and `capped` says
 that the directory held more deactivated people than one read takes (10,000).
 
 The kind is listed to a writer of the namespace, the role that settles it, so a reader
-below it is not shown who left. A writer records each decision again with its new owner
-(`settle_op: decision.record`, `settle_role: writer`), under the same category and
-scenario, and the entry's count drops at the next read. When the directory cannot be
-read the kind is in `not_listed` with `cause: unavailable`. After each `decision_cascade`
-pass, the gauge `loom.decision.owners_inactive` counts the open decisions whose owner
-left longer than `memory_decision_owner_inactive_alert_days` ago, and
+below it is not shown who left, and it counts only the decisions the caller's labels let
+it read. A writer reviews each decision with `decision.review` (`settle_role: writer`).
+A decision stops counting once its own row names another owner, as when the writer that
+recorded it records it again with its new owner as the same agent, user and session, or
+once it is superseded, rejected, deleted or has a known outcome; a decision of the same
+key another writer records is a row of its own and leaves it counted. When the directory
+cannot be read the kind is in `not_listed` with `cause: unavailable`. After each
+`decision_cascade` pass, the gauge `loom.decision.owners_inactive` counts the open
+decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
+in the orgs holding a mined decision, and
 [`LoomDecisionOwnersInactive`](../operations/alerts.md#loomdecisionownersinactive) fires
 when it stays above 0 for an hour ([decision lineage](../architecture/decision-lineage.md#owners-who-left)).
 

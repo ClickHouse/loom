@@ -240,10 +240,14 @@ class _Leg:
         monkeypatch.setattr(catalog_tags, "wanted_of", wanted_of)
         monkeypatch.setattr(catalog_tags, "retag", retag)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
-        monkeypatch.setattr(catalog_leg.metrics_gauges, "set_tags_pending", self.gauge.append)
+        monkeypatch.setattr(catalog_leg.metrics_gauges, "set_pass_count", self.published)
         # The refresh's own tests, a turn's included, are test_catalog_refresh_phase.py.
         monkeypatch.setattr(catalog_leg, "refresh_phase", _no_refresh)
         monkeypatch.setattr(catalog_stats, "require_stats_fleet", _fleet_behind)
+
+    def published(self, gauge: str, n: int) -> None:
+        if gauge == catalog_leg.metrics_gauges.TAGS_PENDING:
+            self.gauge.append(n)
 
     def stored(self, src: KnowledgeSource, state: OwnerState) -> None:
         self.states[(src.org, src.namespace, f"catalog_tags:{src.source_id}")] = state.detail()

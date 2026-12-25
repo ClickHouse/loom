@@ -228,10 +228,14 @@ KINDS: tuple[Kind, ...] = (
         reason=(
             "Open decisions whose owner's account was deactivated or removed wait for a new "
             "owner: one entry per person and namespace, with the count, whatever the "
-            "decisions' dates. A writer of the namespace records each one again with its "
-            "new owner through decision.record, under the same category and scenario."
+            "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
+            "each one with decision.review. A decision stops counting once its own row "
+            "names another owner, or once it is superseded, rejected or deleted or its "
+            "outcome is known; a decision of the same key another writer records is a row "
+            "of its own and leaves it counted."
         ),
-        settle_op="decision.record",
+        settle_op="decision.review",
+        # Above the op's viewer role, which admits a participant for its own conversations.
         settle_role="writer",
         row=False,
         # Listed to the role that settles it: a reader below it is not shown who left.

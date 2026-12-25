@@ -351,20 +351,26 @@ Open decisions have had an owner whose account was deactivated or removed for lo
 `memory_decision_owner_inactive_alert_days` (14 by default), for an hour (gauge
 `loom.decision.owners_inactive`). An open decision is served, not superseded, rejected or
 deleted, and has no recorded outcome, whatever its date. The `decision_cascade` pass counts
-them over the orgs it visits; the server compares each owner's departure with the live
-setting, so the rule reads no setting. The departure is when the identity provider's SCIM
-row for the person last changed, which a deactivation or a removal does. Nothing is lost
-while the alert fires: the decisions keep being served, with their old owner.
+them over the orgs in its ring, those holding a mined decision: an org whose decisions are
+all recorded through `decision.record` raises no alert, and its worklist still lists them.
+The server compares each owner's departure with the live setting, so the rule reads no
+setting. The departure is when the identity provider's SCIM row for the person last
+changed, which a deactivation or a removal does. Nothing is lost while the alert fires:
+the decisions keep being served, with their old owner.
 
 First steps:
 
 - `namespace.worklist` with `kinds: ["decision_owner_inactive"]` in each namespace lists
   one entry per person who left, with the person's name as a decision quotes it in
-  `label`, the open decisions in `open_count` and the oldest one's said time in
-  `waiting_since` (`loom worklist --kind decision_owner_inactive`). A writer of the
-  namespace lists the kind.
-- Reassign each decision: record it again with its new owner through `decision.record`,
-  under the same category and scenario. The entry's count drops at the next read.
+  `label`, the open decisions in `open_count`, and the oldest one's said time in
+  `waiting_since` and its id in `ref` (`loom worklist --kind decision_owner_inactive`). A
+  writer of the namespace lists the kind.
+- Read the oldest decision with `loom review show REF --namespace NS`, REF the entry's
+  `ref`, and review it with `decision.review`. A decision stops counting once its own row
+  names another owner, as when the writer that recorded it records it again with its new
+  owner through `decision.record`, as the same agent, user and session, or once it is
+  superseded, rejected or deleted or its outcome is recorded. The entry then names the
+  next oldest at the next read.
 
 ## LoomCatalogCardProbeFailing
 
