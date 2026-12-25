@@ -283,10 +283,9 @@ EVENT_STREAM = "text/event-stream"
 #: The assistant's chat route: OpenAI's chat request, answered by the Loom assistant.
 ASSISTANT_ROUTE = "/v1/assistant/chat/completions"
 # The routes outside the op endpoint that read `X-Loom-Audience`: the download keeps its
-# file to the audience, and the assistant's chat refuses one it cannot keep its answer to
-# (`assistant_audience_unsupported`). Every other route outside the op endpoint is sent
-# none: most refuse it (403 `audience_unsupported`), `/v1/whoami` would only report it,
-# and `/v1/health` would answer as to no caller.
+# file to the audience, and the assistant's chat writes its answer for it. Every other
+# route outside the op endpoint is sent none: most refuse it (403 `audience_unsupported`),
+# `/v1/whoami` would only report it, and `/v1/health` would answer as to no caller.
 _AUDIENCE_ROUTES = frozenset({DOWNLOAD_ROUTE, ASSISTANT_ROUTE})
 
 
@@ -404,6 +403,7 @@ _ARGUMENT_HEADERS = {
     "Idempotency-Key": "idempotency_key",
     "X-Loom-Namespace": "namespace",
     "X-Loom-On-Behalf-Of": "on_behalf_of",
+    "X-Loom-Audience": "audience",
 }
 
 # The header names the HTTP library reads or writes itself, as a refusal lists them: a

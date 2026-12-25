@@ -1819,12 +1819,12 @@ than its flags. This build enforces all four flags:
   the bot and that audience may read. One that names none is refused 400
   `VALIDATION_FAILED`, reason `audience_required`, before anything is read, over HTTP and
   MCP alike, `GET /v1/knowledge.download` included. The watch stream serves task content
-  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`. The
-  assistant cannot keep its answer to an audience yet: `assistant.ask` answers the bot 400
-  `audience_required` without one and 403 `assistant_audience_unsupported` with one, and
-  the chat route answers 403 `assistant_audience_unsupported`. Routes that answer no
-  content, such as uploads and `/v1/me/*`, serve it, and MCP's startup instructions,
-  prompts and resources serve it without its profile, which is read for the bot alone.
+  and takes no audience, so it refuses the bot's token 403 `audience_unsupported`.
+  `assistant.ask` and the chat route answer the bot 400 `audience_required` without an
+  audience, and with one answer for it ([answer sets](answer-sets.md#audiences)). Routes
+  that answer no content, such as uploads and `/v1/me/*`, serve it, and MCP's startup
+  instructions, prompts and resources serve it without its profile, which is read for the
+  bot alone.
   `audience_required` and `audience_unsupported` count in `loom.auth.refusals`. A
   platform-admin bot takes no such flag, since the admin routes take no audience.
 

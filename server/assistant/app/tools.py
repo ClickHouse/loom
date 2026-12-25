@@ -35,6 +35,7 @@ from server.core.errors import (
     error_class,
 )
 from server.core.read_envelope import RESUME_ARGS
+from server.identity.domain.read_scope import keeps_audience
 from server.llm import endpoint_posture
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
@@ -44,6 +45,8 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_OP_INPUTS,
+    ASSISTANT_SET_MEMBER_OPS,
+    ASSISTANT_SET_SEARCH_OPS,
     assistant_ops,
     cap_assistant_lists,
     capped_list_properties,
@@ -80,6 +83,9 @@ _INPUTS = frozenset(
         "kinds",
     }
 )
+# What a call of an op whose answer holds content may not name under a narrowed audience:
+# the audience's gate serves no one user's rows (`gates._audience_read_scope`).
+_USER_ROWS = frozenset({"user_id"})
 # What a cut result's `cut.next` names so the model can read on: accepted as it is sent on
 # an op whose input declares it, and never offered to the model. `reply_chars` is always
 # the host's bound (`Tools.prepare`); `page` reads the hits a cut search reply left out,
@@ -185,19 +191,44 @@ class Refusal:
 Reply = dict[str, Any] | Refusal
 
 
+def _refused_under_audience(op: Operation) -> bool:
+    """Whether the gate refuses a call of `op` under a token bound to a narrowed audience:
+    an op whose answer holds content reads for the audience (`gates.audience`), and one
+    that cannot keep its answer inside the audience's read scope is refused
+    (`gates._audience_read_scope`)."""
+    return op.returns_content and not keeps_audience(op.name)
+
+
 class Tools:
     def __init__(
-        self, org: str, namespace: str, token: str, run_id: str, *, repeat_results: bool = False
+        self,
+        org: str,
+        namespace: str,
+        token: str,
+        run_id: str,
+        members: tuple[str, ...] = (),
+        *,
+        narrowed: bool = False,
+        repeat_results: bool = False,
     ) -> None:
+        """`narrowed`: the answer's token is bound to a narrowed audience."""
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
+        # The answer's set, the home namespace first: what its token reads.
+        self.members = members or (namespace,)
+        self.narrowed = narrowed
         # Whether a repeat carries the result it repeats: where the provider may clear old
         # tool results from its context, the model may no longer see it.
         self.repeat_results = repeat_results
-        # Without a ClickHouse user per statement there is no analyst user to run SQL
-        # as, so the model is not handed a tool that always refuses.
+        # The model is not handed a tool that always refuses: SQL without a ClickHouse
+        # user per statement to run it as, or an op the audience's gate refuses.
         sql = settings.ch_users_per_statement()
         ops = assistant_ops()
-        self.operations = {op.mcp_tool_name: op for op in ops if sql or op.name != "insights.query"}
+        self.operations = {
+            op.mcp_tool_name: op
+            for op in ops
+            if (sql or op.name != "insights.query")
+            and not (narrowed and _refused_under_audience(op))
+        }
         self._tool_names = {op.name: op.mcp_tool_name for op in ops}
         # Every call in call order, and the receipts of those that answered.
         self.calls: list[CallRecord] = []
@@ -222,6 +253,64 @@ class Tools:
         """The tool name an assistant op is called by, as the MCP listing names it."""
         return self._tool_names[op]
 
+    def inputs(self, op: Operation) -> frozenset[str]:
+        """What a call of `op` may name: its `ASSISTANT_OP_INPUTS` row, else the shared
+        set. Under a narrowed audience an op whose answer holds content takes no
+        `user_id`, which the audience's gate refuses."""
+        inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
+        return inputs - _USER_ROWS if self.narrowed and op.returns_content else inputs
+
+    def allowed(self, op: str) -> tuple[str, ...]:
+        """The namespaces a call of `op` may name: any of the answer's set for an op that
+        reads one namespace of it, the home namespace for every other op."""
+        return self.members if op in ASSISTANT_SET_MEMBER_OPS else (self.namespace,)
+
+    def forced(self, op: str) -> dict[str, object]:
+        """The arguments a call of `op` carries whatever the model sent: the op's own, and
+        on a search of the set the whole set, so that one call reads all of it
+        (`search.query` reads only the names it lists; `knowledge.search` reads its home
+        `namespace` once, listed or not)."""
+        out = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
+        if op in ASSISTANT_SET_SEARCH_OPS and len(self.members) > 1:
+            out["namespaces"] = list(self.members)
+        return out
+
+    def _hidden(self, op: str) -> set[str]:
+        """What a call of `op` may name that the model is not offered: the scope, the
+        consumer, and the arguments the connection drops or forces. A call may name one:
+        `org` and `namespace` are checked, a forced input is overwritten and `run_id` is
+        dropped."""
+        return {"org", "namespace", "consumer", *ASSISTANT_DROPPED_ARGS, *self.forced(op)}
+
+    def _offered(self, op: Operation, schema: dict[str, Any]) -> dict[str, Any]:
+        """The properties of `op`'s input `schema` the model is offered: the task's useful
+        inputs (`inputs`), without provider overrides, secondary synthesis knobs or a
+        shared input the MCP listing hides (`MCP_HIDDEN`), which a call may still name; an
+        op's own `ASSISTANT_OP_INPUTS` row is offered whole, without the listing's mark.
+        Over a set, a member read is offered the set's namespaces. Validation still uses
+        the registry model."""
+        listed = op.name in ASSISTANT_OP_INPUTS
+        inputs, hidden = self.inputs(op), self._hidden(op.name)
+        offered = capped_list_properties(
+            op.name,
+            {
+                k: {f: x for f, x in v.items() if f != "x-mcp-hidden"}
+                for k, v in schema.get("properties", {}).items()
+                if k not in hidden and k in inputs and (listed or not v.get("x-mcp-hidden"))
+            },
+        )
+        if len(allowed := self.allowed(op.name)) > 1:
+            # In set order, so the same set offers the same bytes.
+            offered["namespace"] = {
+                "type": "string",
+                "enum": list(allowed),
+                "default": self.namespace,
+                "description": (
+                    "The namespace of this answer's set to read; the home namespace when omitted."
+                ),
+            }
+        return offered
+
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
         same descriptors, byte for byte."""
@@ -230,7 +319,7 @@ class Tools:
             if op.name not in names:
                 continue
             schema = op.input_model.model_json_schema()
-            schema["properties"] = _offered(op, schema)
+            schema["properties"] = self._offered(op, schema)
             schema["required"] = [
                 k for k in schema.get("required", []) if k in schema["properties"]
             ]
@@ -241,7 +330,9 @@ class Tools:
                     "type": "function",
                     "function": {
                         "name": name,
-                        "description": context.DESCRIPTIONS[op.name],
+                        "description": context.description(
+                            op.name, over_a_set=len(self.members) > 1
+                        ),
                         "parameters": schema,
                     },
                 }
@@ -286,18 +377,22 @@ class Tools:
         handed = _signature(name, raw) in self.handed
         reset = _CODE_SET if code and handed else frozenset()
         dropped = ASSISTANT_DROPPED_ARGS | reset
-        if any(
-            k in raw and k not in reset and raw[k] != v
-            for k, v in (("org", self.org), ("namespace", self.namespace))
-        ):
+        if "org" in raw and raw["org"] != self.org:
             raise AssistantUpstreamError(
                 "a tool cannot change this answer's scope", reason="tool_outside_plan"
             )
-        inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
+        namespace = raw.get("namespace", self.namespace)
+        if "namespace" not in reset and namespace not in (allowed := self.allowed(op.name)):
+            # Names only what the tool may read, never the namespace the model sent.
+            raise AssistantUpstreamError(
+                "a tool named a namespace outside this answer's set; it may read "
+                + ", ".join(allowed),
+                reason="namespace_not_in_set",
+            )
         continued = _CONTINUED & op.input_model.model_fields.keys()
         # An input the schema does not offer is outside the plan: copied text can name one
         # as readily as a tool.
-        if not handed and set(raw) - inputs - continued - _hidden(op):
+        if not handed and set(raw) - self.inputs(op) - continued - self._hidden(op.name):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
@@ -322,11 +417,11 @@ class Tools:
         args.pop("reply_chars", None)
         if op.read_only and "reply_chars" in op.input_model.model_fields:
             args["reply_chars"] = settings.assistant_max_tool_result_chars - RESULT_HEADROOM_CHARS
-        args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
+        args.update(self.forced(op.name))
         args.update(
             {
                 k: v
-                for k, v in (("org", self.org), ("namespace", self.namespace))
+                for k, v in (("org", self.org), ("namespace", namespace))
                 if k in op.input_model.model_fields
                 and (k != "namespace" or not _connection_namespace(op.name))
             }
@@ -601,37 +696,6 @@ def _next_page(result: dict[str, Any]) -> str:
     arguments = _cut_next(result).get("arguments")
     handle = arguments.get("page") if isinstance(arguments, dict) else None
     return handle if isinstance(handle, str) else ""
-
-
-def _hidden(op: Operation) -> set[str]:
-    """What a call of `op` may name that the model is not offered: the scope, the
-    consumer, and the arguments the connection drops or forces."""
-    return {
-        "org",
-        "namespace",
-        "consumer",
-        *ASSISTANT_DROPPED_ARGS,
-        *ASSISTANT_FORCED_ARGS.get(op.name, {}),
-    }
-
-
-def _offered(op: Operation, schema: dict[str, Any]) -> dict[str, Any]:
-    """The properties of `op`'s input `schema` the model is offered: the task's useful
-    inputs, without provider overrides, secondary synthesis knobs or a shared input the
-    MCP listing hides (`MCP_HIDDEN`), which a call may still name; an op's own
-    `ASSISTANT_OP_INPUTS` row is offered whole, without the listing's mark. Validation
-    still uses the registry model."""
-    listed = ASSISTANT_OP_INPUTS.get(op.name)
-    inputs = _INPUTS if listed is None else listed
-    hidden = _hidden(op)
-    return capped_list_properties(
-        op.name,
-        {
-            k: {f: x for f, x in v.items() if f != "x-mcp-hidden"}
-            for k, v in schema.get("properties", {}).items()
-            if k not in hidden and k in inputs and (listed is not None or not v.get("x-mcp-hidden"))
-        },
-    )
 
 
 def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:

@@ -580,28 +580,31 @@ type AssistantAskInput struct {
 	TurnKey            Optional[string]    `json:"turn_key,omitempty"`
 	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
 	Effort             *string             `json:"effort,omitempty"`
+	Namespaces         Optional[[]string]  `json:"namespaces,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput struct {
-	IgnoredArgs  *[]string                     `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string            `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                         `json:"mirrored,omitempty"`
-	Degraded     *[]string                     `json:"degraded,omitempty"`
-	Audience     Optional[string]              `json:"audience,omitempty"`
-	Answer       *string                       `json:"answer,omitempty"`
-	RunID        *string                       `json:"run_id,omitempty"`
-	Model        *string                       `json:"model,omitempty"`
-	Citations    *[]AssistantCitation          `json:"citations,omitempty"`
-	Support      *string                       `json:"support,omitempty"`
-	UnknownNames *[]string                     `json:"unknown_names,omitempty"`
-	Searched     *[]string                     `json:"searched,omitempty"`
-	Coverage     Optional[Coverage]            `json:"coverage,omitempty"`
-	WrappedUp    *bool                         `json:"wrapped_up,omitempty"`
-	NotChecked   *[]AssistantNotChecked        `json:"not_checked,omitempty"`
-	HistoryUsed  *AssistantHistoryUsed         `json:"history_used,omitempty"`
-	Completion   Optional[AssistantCompletion] `json:"completion,omitempty"`
+	IgnoredArgs           *[]string                     `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string            `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                         `json:"mirrored,omitempty"`
+	Degraded              *[]string                     `json:"degraded,omitempty"`
+	Audience              Optional[string]              `json:"audience,omitempty"`
+	Answer                *string                       `json:"answer,omitempty"`
+	RunID                 *string                       `json:"run_id,omitempty"`
+	Model                 *string                       `json:"model,omitempty"`
+	Citations             *[]AssistantCitation          `json:"citations,omitempty"`
+	Support               *string                       `json:"support,omitempty"`
+	UnknownNames          *[]string                     `json:"unknown_names,omitempty"`
+	Searched              *[]string                     `json:"searched,omitempty"`
+	Coverage              Optional[Coverage]            `json:"coverage,omitempty"`
+	WrappedUp             *bool                         `json:"wrapped_up,omitempty"`
+	NotChecked            *[]AssistantNotChecked        `json:"not_checked,omitempty"`
+	HistoryUsed           *AssistantHistoryUsed         `json:"history_used,omitempty"`
+	Completion            Optional[AssistantCompletion] `json:"completion,omitempty"`
+	NamespacesRead        Optional[[]string]            `json:"namespaces_read,omitempty"`
+	NamespacesUnreadCount Optional[int64]               `json:"namespaces_unread_count,omitempty"`
 }
 
 // AssistantCitation is a model used by Loom operations.

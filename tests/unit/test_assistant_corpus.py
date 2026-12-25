@@ -26,6 +26,7 @@ from server.assistant.app import (
     tools,
 )
 from server.assistant.domain import context, corpus, corpus_context, instructions
+from server.assistant.domain.answer_set import AnswerSet
 from server.core import ttl_cache
 from server.core.errors import AssistantUpstreamError
 from server.core.read_envelope import LegCoverage, present_coverage
@@ -914,13 +915,14 @@ def test_an_answer_keeps_its_catalogue_by_its_tickets_reader_and_mirror_admissio
             "answer-token",
             1,
             "viewer",
+            AnswerSet("handbook", ("handbook",)),
             reads_mirrors=reads_mirrors,
             reader_digest=reader,
         )
 
         async def answer() -> None:
             messages = [{"role": "user", "content": QUESTION}]
-            async for _ in runtime.stream(ticket, messages, runtime.Answer()):
+            async for _ in runtime.stream(ticket, messages, runtime.Answer(ticket.answer_set)):
                 pass
 
         asyncio.run(answer())

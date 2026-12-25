@@ -3224,11 +3224,13 @@ the public fallback. No reranking provider receives the provisional pools.
 - **The flag.** The answer of every marked request carries `mirrored: true` as its first
   field or line, whether or not anything was admitted, for the same reason as the mark,
   and each admitted item carries it again, so a truncated copy still carries it. Every
-  assistant answer on a namespace with an active mirrored source (the `assistant.ask` op
-  and the chat route, `POST /v1/assistant/chat/completions`, which carries the flag in
-  its stream's first event or its response's first field) is marked and flagged, since
-  its answer is model text written from tool results and need not carry the field the
-  tools answered. While the session refusal holds, from the first time
+  assistant answer whose [answer set](answer-sets.md) holds a namespace with an active
+  mirrored source (the `assistant.ask` op and the chat route,
+  `POST /v1/assistant/chat/completions`, which carries the flag in its stream's first
+  event or its response's first field) is marked and flagged, since its answer is model
+  text written from tool results and need not carry the field the tools answered. An
+  answer under a narrowed audience reads no mirror, so it is neither marked nor flagged.
+  While the session refusal holds, from the first time
   `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, whether or
   not the setting is on, both transports refuse every session-content op of a client
   that does not declare that it honours the flag, with 409

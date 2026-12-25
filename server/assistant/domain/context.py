@@ -201,3 +201,41 @@ DESCRIPTIONS = {
 # the provider caches, so they must not depend on what is asked. Only the host's first
 # reads (`initial`) follow the question.
 ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query", "knowledge.query"}
+# What the model reads instead when the answer reads more namespaces than its own: a
+# search reads every one of them, and a member read names one
+# (`toolsets.ASSISTANT_SET_SEARCH_OPS`, `toolsets.ASSISTANT_SET_MEMBER_OPS`).
+_OVER_A_SET = {
+    "knowledge.search": (
+        "Search the documents of every namespace this answer reads; each hit carries its "
+        "`namespace` and the `source_uri`, `section` and `revision` a document citation "
+        "names; `sources` takes only a name a hit's `synced_from.name` gave: the search "
+        "refuses any other and names the readable sources nearest to it; a `repo_file` hit "
+        "(`repo:<id>`) names no source and no kind, so narrow to its repository with "
+        "`uri_prefix` `repo-doc:<id>:`."
+    ),
+    "search.query": (
+        "Search the documents and memories of every namespace this answer reads in one "
+        "call; each hit carries its `namespace`, each `knowledge` hit the `source_uri`, "
+        "`section` and `revision` a document citation names, and each `memory` hit the "
+        "`memory_key` and `version` a memory citation names; `sources` takes only a name a "
+        "hit's `synced_from.name` gave: the search refuses any other and names the readable "
+        "sources nearest to it."
+    ),
+    "knowledge.get": (
+        "Read one document by its `source_uri` in the `namespace` its hit names, with the "
+        "`revision` a document citation names; `links` also lists the items linked to it in "
+        "`graph`, each cited only once it is read."
+    ),
+    "insights.query": (
+        "Run one read-only SQL SELECT over the cataloged tables and any named document "
+        "sets, held to the namespace of this answer's set that `namespace` names; show the "
+        "statement its result returns, comment lines included, else the SQL as sent, in a "
+        "fenced sql block, which is its citation."
+    ),
+}
+
+
+def description(op: str, *, over_a_set: bool) -> str:
+    """What the model reads about `op`; `over_a_set`: the answer reads more namespaces
+    than its own, which widens what the set's searches and member reads reach."""
+    return _OVER_A_SET[op] if over_a_set and op in _OVER_A_SET else DESCRIPTIONS[op]

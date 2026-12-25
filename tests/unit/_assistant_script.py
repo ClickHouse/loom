@@ -24,6 +24,7 @@ from starlette.routing import Route
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
@@ -150,6 +151,7 @@ def run_answer(
     search_results: bool = False,
     options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
+    answer_set: AnswerSet | None = None,
     history: Sequence[Mapping[str, Any]] = (),
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
@@ -161,9 +163,10 @@ def run_answer(
     turn's stall and the answer's deadline move that clock alone. With `search_results`,
     the scripted route sends document reads as search results, as a route of
     `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
-    answer's (one of its own by default), and `history` the messages sent before the
-    question. Returns the answer and the events a client reads, decoded, a failure ending
-    them as the route's error event."""
+    answer's (by default one of its own over `answer_set`, its home namespace first, or
+    `acme-handbook` alone), and `history` the messages sent before the question. Returns
+    the answer and the events a client reads, decoded, a failure ending them as the
+    route's error event."""
     if (turns is None) == (agent_model is None):
         raise TypeError("run_answer takes turns or agent_model, one of them")
     for name, value in {
@@ -192,11 +195,13 @@ def run_answer(
     # Each earlier message as the chat route validates it.
     earlier = [AssistantMessage.model_validate(m).model_dump() for m in history]
 
+    read = answer_set or AnswerSet(NAMESPACE, (NAMESPACE,))
+
     async def answer() -> tuple[runtime.Answer, list[Any]]:
-        answered = runtime.Answer()
         admitted = ticket or runtime.Ticket(
-            ORG, NAMESPACE, "answer-token", 1, "viewer", reader_digest="reader"
+            ORG, read.home, "answer-token", 1, "viewer", read, reader_digest="reader"
         )
+        answered = runtime.Answer(admitted.answer_set)
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():

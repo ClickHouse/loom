@@ -1535,6 +1535,7 @@ jobs:
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_assistant_answer_set.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py

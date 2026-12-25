@@ -89,6 +89,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_ANSWER_TTL_S` | `int` | `600` |  | Seconds one assistant answer may run, and how long its delegated token lives. |
 | `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need. |
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
+| `LOOM_ASSISTANT_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
 | `LOOM_ASSISTANT_PROMPT_CACHE` | `bool` | `True` | live | Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another. |
 | `LOOM_ASSISTANT_PROMPT_CACHE_TTL` | `'1h' \| '5m'` | `'5m'` | live | How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none. |

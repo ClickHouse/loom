@@ -5472,3 +5472,132 @@ def test_entity_address_across_checks_each_build_answers_found_false(
         ("N-1", "knowledge.get", "entity:gate_kind/absent"),
         ("N", "knowledge.get", "entity:gate_kind/absent"),
     ]
+
+
+_ECHOED = {"namespaces_read": ["mixed"], "namespaces_unread_count": 1}
+_AUDIENCE_REFUSED = "assistant_audience_unsupported"
+
+
+def _answer_sets_scenario(
+    tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replies: dict[str, dict[str, object]],
+    outcomes: dict[str, str],
+    *,
+    base_refuses_audience: bool = True,
+) -> tuple[Any, list[tuple[str, object]]]:
+    """A scenario whose builds answer each chat request with `replies[url]` and whose
+    Python SDK, asked of the base build, ends as `outcomes` says for what it named; and
+    the chat requests sent."""
+    api, app = tree / "server" / "assistant" / "api", tree / "server" / "assistant" / "app"
+    api.mkdir(parents=True)
+    app.mkdir(parents=True)
+    (api / "models.py").write_text("class AskOptions: ...\n")
+    (app / "runtime.py").write_text(
+        f"reason={_AUDIENCE_REFUSED!r}\n" if base_refuses_audience else ""
+    )
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    asked: list[tuple[str, object]] = []
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        asked.append((url, kwargs["json"]))
+        return SimpleNamespace(status_code=200, json=lambda: replies[url.split("/v1/")[0]])
+
+    async def asked_of_base(_token: str, **named: object) -> str:
+        (field,) = named
+        return outcomes[field]
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(tree=tree, url="http://old"),
+        "N": SimpleNamespace(tree=tree, url="http://n"),
+    }
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = lambda *_a, **_kw: {}  # type: ignore[method-assign]
+    scenario.asked_of_base = asked_of_base  # type: ignore[method-assign]
+    return scenario, asked
+
+
+_APPLIED_NOWHERE = {"namespaces": "not_applied:namespaces", "audience": _AUDIENCE_REFUSED}
+
+
+@pytest.mark.parametrize(
+    ("base_reply", "n_reply", "outcomes", "failures"),
+    [
+        pytest.param(
+            {"choices": []}, _ECHOED, _APPLIED_NOWHERE, 0, id="base-ignores-the-loom-object"
+        ),
+        pytest.param(_ECHOED, _ECHOED, _APPLIED_NOWHERE, 1, id="base-echoes-a-set"),
+        pytest.param({"choices": []}, {"choices": []}, _APPLIED_NOWHERE, 1, id="n-echoes-no-set"),
+        pytest.param(
+            {"choices": []},
+            _ECHOED,
+            {**_APPLIED_NOWHERE, "namespaces": ""},
+            1,
+            id="sdk-takes-the-answer",
+        ),
+    ],
+)
+def test_answer_sets_across_checks_what_each_build_answers(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_reply: dict[str, object],
+    n_reply: dict[str, object],
+    outcomes: dict[str, str],
+    failures: int,
+) -> None:
+    """Fails when N's chat answer does not echo the home namespace read and the name it
+    left out, when a base build that does not read the `loom` object echoes a set, or
+    when the Python SDK takes the base build's answer as applied."""
+    replies = {"http://n": n_reply, "http://old": base_reply}
+    scenario, asked = _answer_sets_scenario(tmp_path, monkeypatch, replies, outcomes)
+    scenario.answer_sets_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [url for url, _ in asked] == [
+        "http://n/v1/assistant/chat/completions",
+        "http://old/v1/assistant/chat/completions",
+    ]
+    assert all(body["loom"]["namespaces"][0].startswith("absent-") for _, body in asked)  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("base_refuses_audience", "audience", "failures"),
+    [
+        pytest.param(True, _AUDIENCE_REFUSED, 0, id="base-refuses-the-header"),
+        pytest.param(True, "not_applied:audience", 1, id="base-answers-the-audience"),
+        pytest.param(False, "not_applied:audience", 0, id="older-base-answers-without-the-echo"),
+        pytest.param(False, "", 1, id="sdk-takes-an-older-base-answer"),
+    ],
+)
+def test_answer_sets_across_checks_that_the_base_build_answers_no_text_for_an_audience(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_refuses_audience: bool,
+    audience: str,
+    failures: int,
+) -> None:
+    """The SDK sends an audience in the header too: a base build that refuses an audience
+    must refuse it before the answer starts, and one older than that refusal must leave
+    the SDK raising `NotAppliedError`."""
+    replies: dict[str, dict[str, object]] = {"http://n": _ECHOED, "http://old": {"choices": []}}
+    outcomes = {**_APPLIED_NOWHERE, "audience": audience}
+    scenario, _ = _answer_sets_scenario(
+        tmp_path, monkeypatch, replies, outcomes, base_refuses_audience=base_refuses_audience
+    )
+    scenario.answer_sets_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+def test_answer_sets_across_asks_nothing_of_a_base_build_that_reads_the_loom_object(
+    tmp_path,
+) -> None:
+    models = tmp_path / "server" / "assistant" / "api" / "models.py"
+    models.parent.mkdir(parents=True)
+    models.write_text("namespaces_read: list[str] | None = None\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.failures = []
+    scenario.answer_sets_across()
+    assert scenario.failures == []

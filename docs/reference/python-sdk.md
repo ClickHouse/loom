@@ -508,7 +508,15 @@ repeat with the same key while that answer runs, or after it completed, raises
 `AnswerAlreadyStarted` with `.reason` (`running` or `completed`) and the first answer's
 `.run_id`, so a client that may send a question twice uses the first answer
 ([turn keys](../architecture/assistant.md#turn-keys)). A server that predates options
-sends no completion, so with `completion` None they may not have been read. `request_id`
+sends no completion, so with `completion` None they may not have been read.
+`namespaces=[...]` names more namespaces to read and `audience=` the reader the answer is
+written for, sent in the body's `loom` object, the audience in the `X-Loom-Audience`
+header too ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespaces_read`, `namespaces_unread_count` and `audience` say what it read (empty from
+an older server). The audience travels as a header, so it must be printable ASCII: for a
+person whose address is not, send `user:<handle>`. A server that did not apply
+`namespaces` or `audience` raises `NotAppliedError` once the answer ends, in place of the
+`AssistantAnswer`. `request_id`
 is sent as `X-Request-Id`, so the answer's ledger row is found by the caller's own id;
 one the server would not keep is replaced by a generated id, with a warning.
 `on_behalf_of` sends `X-Loom-On-Behalf-Of`, which a trusted caller's token uses to ask

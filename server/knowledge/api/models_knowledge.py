@@ -187,7 +187,8 @@ from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, R
 
 # The other namespaces a read names, each checked as a read of its own: refused when
 # unreadable by `knowledge.search` and `knowledge.list` (`readable_namespaces`), left out
-# and counted by `search.query` (`readable_named`). At most `NAMED_NAMESPACES_MAX`.
+# and counted by `search.query` (`readable_named`) and `assistant.ask` (`readable_subset`).
+# At most `NAMED_NAMESPACES_MAX`.
 # not a setting: the wire bound of an input list, which the op schema publishes and the
 # tracker's search cut derives from
 NAMED_NAMESPACES_MAX: Final = 100
