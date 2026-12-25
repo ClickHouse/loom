@@ -20,8 +20,10 @@ import { type FlagSpan, flagSpans } from "../../lib/checkFlags";
 import { listTimeTitle, SENSITIVE_LABEL, utcDate } from "../../lib/format";
 import { actorName } from "../../lib/grantSubject";
 import { useAbortableEffect } from "../../lib/hooks";
+import { oneOf } from "../../lib/oneOf";
 import { setViewParam, useIdentity, useStore } from "../../lib/state";
 import { SAMPLE_OF, type SuitesScope, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
+import { usePageTab } from "../../lib/usePageTab";
 import { useUrlParam } from "../../lib/useUrlParam";
 import type { LabelItem } from "../../api/decisionStrata";
 import { DecisionSampleMode } from "./DecisionSample";
@@ -93,7 +95,8 @@ export const DECISIONS_MODE = "decisions_mode";
 const MODES = [
   { value: "queue", label: "Queue" },
   { value: "sample", label: "Sample" },
-];
+] as const;
+const MODE_IDS = MODES.map((m) => m.value);
 
 /** The Meetings and chat tab, in one of two modes: Queue, the decisions that wait for a
  *  person, read on the header's namespace; Sample, a namespace's decision sample, read on
@@ -103,9 +106,7 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
   const scope = useSampleScope();
   const reason = useSuitesReason("knowledge.suites.decision_label", scope);
   const reasonId = useId();
-  const mode = useUrlParam(DECISIONS_MODE) === "sample" ? "sample" : "queue";
-  // The mode is the address's; rewriting it in place draws nothing, so a switch draws.
-  const [, setSwitches] = useState(0);
+  const [mode, setMode] = usePageTab(MODE_IDS, "queue", DECISIONS_MODE);
   // A `?sample_of=` that names no shared collection leaves the address: the mode reads the
   // picked namespace.
   const of = useUrlParam(SAMPLE_OF);
@@ -113,11 +114,11 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
     if (of !== null && scope.collection === null) setViewParam(SAMPLE_OF, null);
   }, [of, scope.collection]);
   const pick = (value: string) => {
-    if (value === mode || (value === "sample" && reason)) return;
-    setViewParam(DECISIONS_MODE, value === "sample" ? "sample" : null);
+    const next = oneOf(MODE_IDS, value);
+    if (next === null || next === mode || (next === "sample" && reason)) return;
     // The queue reads the header's namespace.
-    if (value === "queue") setViewParam(SAMPLE_OF, null);
-    setSwitches((n) => n + 1);
+    if (next === "queue") setViewParam(SAMPLE_OF, null);
+    setMode(next);
   };
   return (
     <div className="space-y-4">
@@ -141,7 +142,14 @@ export function DiscussionReviewTab({ marked, onReviewed }: { marked?: boolean; 
       {mode === "sample" ? (
         <DecisionSampleMode
           render={(item, sampleScope, reviewed) => (
-            <SampledDecision item={item} scope={sampleScope} onReviewed={reviewed} />
+            <SampledDecision
+              item={item}
+              scope={sampleScope}
+              onReviewed={() => {
+                reviewed();
+                onReviewed?.();
+              }}
+            />
           )}
         />
       ) : (
@@ -612,7 +620,8 @@ const QUEUE_ORIGINS: readonly string[] = ["meeting", "chat"];
  *  as the tab's own row, by its key at every date on the mode's scope, with its review
  *  actions. A decision the queue does not list (another origin's, or one that no longer
  *  waits) opens in the memory drawer, which offers the same review actions. A review made
- *  in the row reads the sample again; the mode reads it again after a drawer's write. */
+ *  in the row calls `onReviewed`, which reads the sample again and the tab's counts; the
+ *  mode reads the sample again after a drawer's write. */
 function SampledDecision({ item, scope, onReviewed }: { item: LabelItem; scope: SuitesScope; onReviewed: () => void }) {
   const inspect = useStore((s) => s.inspect);
   const [read, setRead] = useState<{ row: QueueRow; degraded: string[] } | null>(null);

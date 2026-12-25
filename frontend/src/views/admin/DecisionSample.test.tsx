@@ -80,10 +80,10 @@ function seed(role: MyNamespaceEntry["role"]) {
 
 const at = (address: string) => window.history.replaceState(null, "", address);
 
-const show = () =>
+const show = (onReviewed?: () => void) =>
   render(
     <>
-      <DiscussionReviewTab />
+      <DiscussionReviewTab onReviewed={onReviewed} />
       <ConfirmViewport />
       <ToastViewport />
     </>,
@@ -153,7 +153,7 @@ describe("Sample mode on the picked namespace", () => {
     expect(decisionSample).not.toHaveBeenCalled();
   });
 
-  it("a writer takes decisions, reviews one through the tab's own row, and goes on to Label documents", async () => {
+  it("a writer takes decisions, reviews one through the tab's own row, which the tab hears, and goes on to Label documents", async () => {
     let held: LabelItem[] = [];
     vi.mocked(decisionLabel).mockImplementation(async (_s, action) => {
       if (action === "claim") held = [DECISION];
@@ -165,7 +165,9 @@ describe("Sample mode on the picked namespace", () => {
       return { changed: true, actor: "human:o@example.com" } as ReviewResult;
     });
     const user = userEvent.setup();
-    const { container } = show();
+    // The Review queue's counts are read again after a review here, as after one in Queue mode.
+    const onReviewed = vi.fn();
+    const { container } = show(onReviewed);
     await user.click(await screen.findByRole("button", { name: "Take 5 decisions" }));
     expect(calls("claim")[0][2]).toMatchObject({ itemKind: "precision", count: 5, taskId: "t-1" });
     const mine = await screen.findByRole("list", { name: "Your sampled decisions" });
@@ -176,8 +178,10 @@ describe("Sample mode on the picked namespace", () => {
       { memoryKey: "decision:1", windowDays: 0, limit: 1 },
     ]);
     expect(await axeViolations(container)).toEqual([]);
+    expect(onReviewed).not.toHaveBeenCalled();
     await user.click(within(mine).getByRole("button", { name: "Confirm" }));
     expect(await within(mine).findByText("Reviewed")).toBeInTheDocument();
+    expect(onReviewed).toHaveBeenCalledTimes(1);
     expect(vi.mocked(reviewDecision).mock.calls[0].slice(0, 3)).toEqual([
       expect.objectContaining({ org: "acme", namespace: "team" }),
       "m-1",
@@ -324,6 +328,14 @@ describe("Sample mode on the picked namespace", () => {
     await waitFor(() =>
       expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "close")?.[2]).toMatchObject({ taskId: "t-1" }),
     );
+  });
+
+  it("a decisions_mode that names no mode leaves the address, and the tab opens on the queue", async () => {
+    at("/admin/review_queue?tab=meetings_chat&decisions_mode=browse");
+    show();
+    await waitFor(() => expect(urlParam("decisions_mode")).toBeNull());
+    await waitFor(() => expect(listReviewQueue).toHaveBeenCalled());
+    expect(decisionLabel).not.toHaveBeenCalled();
   });
 
   it("says once that the server lacks the ops", async () => {

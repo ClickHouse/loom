@@ -250,7 +250,7 @@ export function SampleProgress({ sample }: { sample: DecisionSample }) {
 }
 
 /** A whole number in [min, max] from a field's text, else null. */
-function wholeIn(text: string, min: number, max: number): number | null {
+export function wholeIn(text: string, min: number, max: number): number | null {
   const n = Number(text);
   return text.trim() !== "" && Number.isInteger(n) && n >= min && n <= max ? n : null;
 }

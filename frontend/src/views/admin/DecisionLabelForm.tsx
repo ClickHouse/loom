@@ -11,7 +11,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { getKnowledge } from "../../api/knowledge";
+import { getKnowledge, type HiddenPassage } from "../../api/knowledge";
 import {
   decisionLabel,
   type GoldDecision,
@@ -20,12 +20,14 @@ import {
   type LabelSpan,
 } from "../../api/decisionStrata";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { HiddenMarked } from "../../components/docs/DocumentText";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import {
   type CodePointSpan,
+  codePoints,
   codePointSpan,
   decisionRef,
   labelProblems,
@@ -51,6 +53,7 @@ export const CHANGED =
   "This document changed after you labelled it, so your label no longer counts. Give the set back or keep it to read.";
 export const CLOSED = "An admin closed this sample. Your saved labels stay in its report.";
 export const LOST = "This item is no longer yours.";
+export const ADJUDICATOR_SEAT = "You hold this set to adjudicate; its two labellers label this document.";
 const MOVED = "This document changed since it was read. Read it again to label it.";
 export const REPINNED = "A document this label names changed since it was read. Read it again to label it.";
 
@@ -99,24 +102,38 @@ const decisionsOf = (rows: Row[]): GoldDecision[] =>
 const sameSpan = (a: LabelSpan, b: LabelSpan) => a.turn === b.turn && a.start === b.start && a.end === b.end;
 const wholeTurn = (turn: number): LabelSpan => ({ turn, start: -1, end: -1 });
 
+/** Where the form says the original hid some of a document's text. */
+export const HIDDEN_LINE = "Dimmed text was hidden in the original; agents don't read the struck-through parts.";
+
 /** A turn of a document, by its number in the document's turn map (from 1), with its own
- *  text. */
+ *  text and the passages the original hid in it, in code points of that text. */
 interface TurnText {
   n: number;
   speaker: string;
   text: string;
+  hidden: HiddenPassage[];
 }
 
-/** A document as the form marks it: its turns, or its paragraphs when it has none. */
+/** A paragraph of a document without turns, with the passages the original hid in it, in
+ *  code points of its text. */
+interface ParagraphText extends Paragraph {
+  hidden: HiddenPassage[];
+}
+
+/** A document as the form marks it: its turns, or its paragraphs when it has none, and
+ *  whether the original hid any of its text. */
 interface ItemText {
   revision: number;
   turns: TurnText[] | null;
-  paragraphs: Paragraph[];
+  paragraphs: ParagraphText[];
+  hides: boolean;
 }
 
 /** The document of `item` with every page of its stored turns, each turn's text cut from
  *  the document's text by its code-point range. The text holds its hidden passages (a
- *  person's read): the server counts a label's spans in the whole stored text. */
+ *  person's read): the server counts a label's spans in the whole stored text. Each turn
+ *  and paragraph carries the hidden passages within it, which the form marks as the
+ *  document's text does. */
 async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal): Promise<ItemText> {
   const at = { org: scope.org, namespace: item.namespace };
   const read = { includeHidden: true, includeTurns: true, signal };
@@ -128,6 +145,14 @@ async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal
     turns.push(...(page.discussion?.turns ?? []));
     cursor = page.discussion?.next_turns_cursor ?? null;
   }
+  const hidden = doc.hidden_passages ?? [];
+  // The hidden passages within code points [start, end) of the text, counted from `start`.
+  const hiddenIn = (start: number, end: number): HiddenPassage[] =>
+    hidden.flatMap((p) =>
+      p.start < end && p.end > start
+        ? [{ ...p, start: Math.max(p.start, start) - start, end: Math.min(p.end, end) - start }]
+        : [],
+    );
   return {
     revision: doc.revision ?? 0,
     turns: turns.length
@@ -135,9 +160,13 @@ async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal
           n: t.turn_id,
           speaker: t.speaker,
           text: codePointSlice(content, t.char_start, t.char_end),
+          hidden: hiddenIn(t.char_start, t.char_end),
         }))
       : null,
-    paragraphs: turns.length ? [] : paragraphs(content),
+    paragraphs: turns.length
+      ? []
+      : paragraphs(content).map((p) => ({ ...p, hidden: hiddenIn(p.start, p.start + codePoints(p.text)) })),
+    hides: hidden.length > 0,
   };
 }
 
@@ -245,7 +274,8 @@ function MarkText({
 }
 
 /** A document's turns, or its paragraphs, each with its controls (`turnActions` for a
- *  whole turn, `markActions` under its text) and its **Mark text**. */
+ *  whole turn, `markActions` under its text) and its **Mark text**. Text the original hid
+ *  is dimmed as the document's text dims it, under a line that says so. */
 function Passages({
   name,
   text,
@@ -259,11 +289,20 @@ function Passages({
   markActions: { label: string; run: (span: LabelSpan) => void }[];
 }) {
   const [open, setOpen] = useState<string | null>(null);
-  const passage = (key: string, heading: string, body: string, turn: number, base: number, wholeActions: boolean) => (
+  const passage = (
+    key: string,
+    heading: string,
+    { text: body, hidden }: TurnText | ParagraphText,
+    turn: number,
+    base: number,
+    wholeActions: boolean,
+  ) => (
     <li key={key}>
       <fieldset className="m-0 min-w-0 rounded border border-border p-2">
         <legend className="float-left w-full p-0 text-xs text-text-muted">{heading}</legend>
-        <p className="m-0 mt-1 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</p>
+        <p className="m-0 mt-1 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <HiddenMarked text={body} passages={hidden} />
+        </p>
         <div className="mt-2 flex flex-wrap gap-2">
           {wholeActions &&
             turnActions.map((a) => (
@@ -293,13 +332,16 @@ function Passages({
     </li>
   );
   return (
-    <ol className="m-0 list-none space-y-2 p-0" aria-label={name}>
-      {text.turns
-        ? text.turns.map((t) =>
-            passage(`t${t.n}`, `Turn ${t.n} · ${t.speaker || "Unknown speaker"}`, t.text, t.n, 0, true),
-          )
-        : text.paragraphs.map((p, i) => passage(`p${i}`, `Paragraph ${i + 1}`, p.text, 0, p.start, false))}
-    </ol>
+    <>
+      {text.hides && <p className="m-0 text-xs text-text-muted">{HIDDEN_LINE}</p>}
+      <ol className="m-0 list-none space-y-2 p-0" aria-label={name}>
+        {text.turns
+          ? text.turns.map((t) =>
+              passage(`t${t.n}`, `Turn ${t.n} · ${t.speaker || "Unknown speaker"}`, t, t.n, 0, true),
+            )
+          : text.paragraphs.map((p, i) => passage(`p${i}`, `Paragraph ${i + 1}`, p, 0, p.start, false))}
+      </ol>
+    </>
   );
 }
 
@@ -344,7 +386,13 @@ export function DecisionLabelForm({
   const [rows, setRows] = useState<Row[]>([]);
   const [editing, setEditing] = useState(0);
   const [version, setVersion] = useState(0);
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirtyState] = useState(false);
+  // Whether the draft holds unsaved edits now, for a read whose answer lands after an edit.
+  const dirtyNow = useRef(false);
+  const setDirty = (value: boolean) => {
+    dirtyNow.current = value;
+    setDirtyState(value);
+  };
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   // The saved label a Reload after a stale save read, shown beside the draft.
@@ -366,7 +414,7 @@ export function DecisionLabelForm({
         if (!got) throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", detail: { reason: "not_assigned" } });
         setRead({ item: got, text });
         setVersion(got.label_version);
-        setRows((held) => (dirty ? held : rowsOf(got.label)));
+        setRows((held) => (dirtyNow.current ? held : rowsOf(got.label)));
         // Read again at the revision the server pinned: the label may be sent again.
         setRefusal((held) => (held?.kind === "repinned" ? null : held));
       } catch (e) {
@@ -486,12 +534,14 @@ export function DecisionLabelForm({
       else if (reason === "task_closed") setRefusal({ kind: "closed" });
       else if (reason === "not_assigned") {
         // A set's third holder labelling an item not in dispute is refused so too, and still
-        // holds it: a `get` tells that refusal from an item lost.
+        // holds it: a `get` tells that refusal from an item lost. The form adjudicates only
+        // as that third holder, so a refused adjudication is a seat the server words.
         const held = await decisionLabel(scope, "get", { taskId, itemId: item.item_id }).then(
           (answer) => answer.items.length > 0,
           () => false,
         );
-        setRefusal(held ? { kind: "seat", line: errorLine(e) } : { kind: "lost" });
+        const seat = adjudicating ? errorLine(e) : ADJUDICATOR_SEAT;
+        setRefusal(held ? { kind: "seat", line: seat } : { kind: "lost" });
         if (!held) onChanged();
       } else if (isRolloutIncomplete(e)) setRefusal({ kind: "rollout" });
       else toastError(adjudicating ? "Couldn't save the adjudication" : "Couldn't save the label", e);

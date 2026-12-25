@@ -3,7 +3,7 @@
 // measurement owner draws a sample, follows its progress, reads and recomputes its report
 // and closes it. Labellers label blind: the tab calls no decision read. It reads the
 // page's scope, the shared collection `suites_of` names, else the header's namespace.
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
@@ -17,7 +17,7 @@ import {
 } from "../../api/decisionStrata";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toastError } from "../../components/Toast";
-import { ListTime, SectionHeading, Unavailable } from "../../components/ui";
+import { fieldError, ListTime, SectionHeading, Unavailable } from "../../components/ui";
 import { useStore } from "../../lib/state";
 import { sampleQuery, type SuitesScope } from "../../lib/suitesPlace";
 import {
@@ -33,12 +33,14 @@ import {
   taskMoved,
   useScopeTitle,
   useStrata,
+  wholeIn,
 } from "./DecisionSample";
 import { confirmLeave, DecisionLabelForm, LABELLING_ABSENT } from "./DecisionLabelForm";
 import { DecisionStrataReport } from "./DecisionStrataReport";
 
 export const REVIEW_SAMPLED = "Review sampled decisions";
 export const NONE_LEFT = "Nothing is left for you to label in this sample.";
+export const SETS_RANGE = "A whole number from 1 to 10.";
 export const REPORT = "Report";
 
 /** Where a labelled item stands for its labeller, as a badge. */
@@ -94,20 +96,25 @@ function WriterLabelling({
   labels: DecisionLabels;
   onChanged: () => void;
 } & Unsaved) {
+  const id = useId();
   const [count, setCount] = useState("1");
+  // Set by Take: the field shows its error from then on.
+  const [checked, setChecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [noneLeft, setNoneLeft] = useState(false);
   // The document open in the form, with its set as it was listed: an item the list loses
   // (released, or no longer the caller's) keeps its form and draft until it is closed.
   const [open, setOpen] = useState<{ item: LabelItem; set: LabelItem[] } | null>(null);
   const sets = bySet(labels.items);
-  const wanted = Math.min(10, Math.max(1, Math.trunc(Number(count)) || 1));
+  const wanted = wholeIn(count, 1, 10);
   const label = async (item: LabelItem, set: LabelItem[]) => {
     if (unsaved && item.item_id !== open?.item.item_id && !(await confirmLeave())) return;
     setOpen({ item, set });
   };
 
   const take = async () => {
+    setChecked(true);
+    if (wanted === null) return;
     setBusy(true);
     try {
       const answer = await decisionLabel(scope, "claim", {
@@ -144,7 +151,16 @@ function WriterLabelling({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-2">
-        <NumberField label="Sets" min={1} max={10} value={count} onChange={setCount} className="w-24" />
+        <NumberField
+          id={`${id}n`}
+          label="Sets"
+          min={1}
+          max={10}
+          value={count}
+          onChange={setCount}
+          className="w-24"
+          {...fieldError(`${id}n-error`, checked && wanted === null && SETS_RANGE)}
+        />
         <Button type="primary" htmlType="button" disabled={busy} onClick={() => void take()}>
           Take sets
         </Button>

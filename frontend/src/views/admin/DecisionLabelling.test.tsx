@@ -23,8 +23,18 @@ import {
   sample,
   figure,
 } from "../../test/decisionStrata";
-import { CHANGED, CLOSED, LABELLING_ABSENT, LOST, REPINNED, SELECT_FIRST, STALE } from "./DecisionLabelForm";
-import { NONE_LEFT } from "./DecisionLabelling";
+import {
+  ADJUDICATOR_SEAT,
+  CHANGED,
+  CLOSED,
+  HIDDEN_LINE,
+  LABELLING_ABSENT,
+  LOST,
+  REPINNED,
+  SELECT_FIRST,
+  STALE,
+} from "./DecisionLabelForm";
+import { NONE_LEFT, SETS_RANGE } from "./DecisionLabelling";
 import { TASK_OPEN } from "./DecisionSample";
 import { Suites } from "./Suites";
 
@@ -313,6 +323,25 @@ describe("Decision labelling, writer", () => {
     expect(lastCall("claim")?.[2]).toMatchObject({ count: 3 });
   });
 
+  it("a Sets count out of range shows the field's error and claims nothing", async () => {
+    const user = userEvent.setup();
+    page();
+    const field = await screen.findByRole("spinbutton", { name: "Sets" });
+    for (const typed of ["50", "0", "2.5"]) {
+      await user.clear(field);
+      await user.type(field, typed);
+      await user.click(screen.getByRole("button", { name: "Take sets" }));
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveAccessibleDescription(SETS_RANGE);
+    }
+    expect(calls("claim")).toHaveLength(0);
+    await user.clear(field);
+    await user.type(field, "10");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    await user.click(screen.getByRole("button", { name: "Take sets" }));
+    await waitFor(() => expect(lastCall("claim")?.[2]).toMatchObject({ count: 10 }));
+  });
+
   it("one decision built with the keyboard alone sends turn-relative spans in code points, and no words", async () => {
     held = [MEETING, NOTES];
     const user = userEvent.setup();
@@ -419,29 +448,48 @@ describe("Decision labelling, writer", () => {
     ]);
   });
 
-  it("a span after a hidden passage counts the hidden passage, as the stored text does", async () => {
+  it("a span after a hidden passage counts the hidden passage, which shows marked, as the stored text does", async () => {
     // The stored text holds a hidden passage before the paragraph marked; a read without
     // `includeHidden` leaves it out of `content`.
     const shown = "Intro line.\n\nWe ship on Friday.";
-    const stored = "Intro line.\n\nHidden slide notes.\n\nWe ship on Friday.";
+    const stored = "Intro line.\n\nHidden notes.\n\nWe ship on Friday.";
+    const label = "[hidden in the original: white text]";
+    const hiddenNotes = {
+      passage_sha256: "a1",
+      reason: "low_contrast",
+      label,
+      place: "paragraph 2",
+      start: 13,
+      end: 26,
+      excluded: true,
+    };
     vi.mocked(getKnowledge).mockImplementation(async (_at, _uri, opts = {}) => ({
       ...NOTES_DOC,
       content: opts.includeHidden ? stored : shown,
+      ...(opts.includeHidden ? { hidden_passages: [hiddenNotes] } : {}),
     }));
     held = [NOTES];
     const user = userEvent.setup();
-    page();
-    await openForm(user, "doc://launch-notes");
+    const { container } = page();
+    const form = await openForm(user, "doc://launch-notes");
+    // The passage the original hid is marked as the Documents page marks it, and says so.
+    expect(within(form).getByText(HIDDEN_LINE)).toBeInTheDocument();
+    const hidden = within(await passage("Paragraph 2")).getByTitle(label);
+    expect(hidden).toHaveTextContent("Hidden notes. (agents don't read this)");
+    expect(hidden.className).toContain("line-through");
+    expect(hidden).toHaveAccessibleDescription(label);
+    expect(within(await passage("Paragraph 3")).queryByTitle(label)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
     const third = await passage("Paragraph 3");
     await user.click(within(third).getByRole("button", { name: "Mark text" }));
     select(within(third).getByRole("textbox", { name: "Text of paragraph 3" }), 3, 7);
     await user.click(within(third).getByRole("button", { name: "Add as support" }));
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(1));
-    // "ship" starts at code point 3 of a paragraph that starts at 34 of the stored text.
-    expect(stored.slice(37, 41)).toBe("ship");
+    // "ship" starts at code point 3 of a paragraph that starts at 28 of the stored text.
+    expect(stored.slice(31, 35)).toBe("ship");
     expect(lastCall("label")?.[2]?.decisions).toEqual([
-      { ref: "d1", support: [{ turn: 0, start: 37, end: 41 }], same_as: [] },
+      { ref: "d1", support: [{ turn: 0, start: 31, end: 35 }], same_as: [] },
     ]);
   });
 
@@ -573,6 +621,33 @@ describe("Decision labelling, refusals keep the draft", () => {
     draftKept();
   });
 
+  it("an edit made while Read it again runs is kept over the saved label", async () => {
+    // The document moved past the item's revision; the read again finds them level.
+    let again = false;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) =>
+      action === "get" && again ? labels([{ ...MEETING, revision: 4 }]) : base(scope, action, opts),
+    );
+    vi.mocked(getKnowledge).mockImplementation(async (_at, _uri, opts = {}) => {
+      if (again) await gate;
+      return { ...meetingPage(opts.turnsCursor), revision: 4 };
+    });
+    const user = userEvent.setup();
+    page();
+    await openForm(user);
+    again = true;
+    await user.click(await screen.findByRole("button", { name: "Read it again" }));
+    // The passages stay on screen while the read runs, and take a mark.
+    await press(user, within(await passage("Turn 1 · Ana")).getByRole("button", { name: "Supports" }));
+    release();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Read it again" })).toBeNull());
+    draftKept();
+  });
+
   it("item_changed turns Save unavailable with its line, and Give back stays", async () => {
     refuseLabel(refusal(409, "item_changed"));
     const user = userEvent.setup();
@@ -622,7 +697,7 @@ describe("Decision labelling, refusals keep the draft", () => {
     draftKept();
   });
 
-  it("not_assigned on an item still held says the server's reason, and Give back stays", async () => {
+  it("not_assigned on an item still held says the caller holds the set to adjudicate, and Give back stays", async () => {
     refuseLabel(
       new ApiError({
         status: 403,
@@ -635,9 +710,10 @@ describe("Decision labelling, refusals keep the draft", () => {
     page();
     await draft(user);
     await user.click(saveButton());
-    expect(
-      await screen.findByText(/you hold this set to adjudicate/, { selector: "[role=alert] *" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(ADJUDICATOR_SEAT, { selector: "[role=alert] *" })).toBeInTheDocument();
+    expect(saveButton()).toHaveAccessibleDescription(ADJUDICATOR_SEAT);
+    // The seat is worded here: no role line, and no API words.
+    expect(screen.queryByText(/doesn't allow this|adjudicate action/)).toBeNull();
     expect(screen.queryByText(LOST)).toBeNull();
     expect(saveButton()).toHaveAttribute("aria-disabled", "true");
     const form = screen.getByRole("region", { name: "meet://weekly-planning" });

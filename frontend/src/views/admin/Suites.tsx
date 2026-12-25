@@ -51,6 +51,7 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { oneOf } from "../../lib/oneOf";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { focusViewHeading, keyedTarget, readBackLabel } from "../../lib/place";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
@@ -72,6 +73,7 @@ import {
 } from "../../lib/suiteChanges";
 import { SUITES_OF, type SuitesScope, suitesQuery, useSuitesReason, useSuitesScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
+import { usePageTab } from "../../lib/usePageTab";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { confirmLeave } from "./DecisionLabelForm";
@@ -215,7 +217,8 @@ export function Suites() {
 /** The key of the address that names the page's open tab; absent, Suites. */
 const SUITES_TAB = "suites_tab";
 const LABELLING = "decision_labelling";
-type SuitesTab = "suites" | typeof LABELLING;
+const SUITES_TABS = ["suites", LABELLING] as const;
+type SuitesTab = (typeof SUITES_TABS)[number];
 
 interface TabState extends Unsaved {
   open: SuitesTab;
@@ -233,19 +236,16 @@ function useSuitesTab(scope: SuitesScope, suitesReason: string | null): TabState
   const whoami = useStore((s) => s.whoami);
   const { loading } = useNamespaceRoleRead(scope.namespace);
   const labellingShut = useSuitesReason("knowledge.suites.decision_label", scope);
-  const asked = useUrlParam(SUITES_TAB);
-  // The tab is the address's; rewriting it in place draws nothing, so a pick draws.
-  const [, setPicks] = useState(0);
+  const [asked, setAsked] = usePageTab(SUITES_TABS, "suites", SUITES_TAB);
   const [unsaved, setUnsaved] = useState(false);
   const suitesShut = whoami !== null && !loading ? suitesReason : null;
-  const open: SuitesTab = asked === LABELLING || suitesShut !== null ? LABELLING : "suites";
+  const open: SuitesTab = suitesShut !== null ? LABELLING : asked;
   const pick = async (value: string) => {
-    const next: SuitesTab = value === LABELLING ? LABELLING : "suites";
-    if (next === open || (next === LABELLING ? labellingShut : suitesShut)) return;
+    const next = oneOf(SUITES_TABS, value);
+    if (next === null || next === open || (next === LABELLING ? labellingShut : suitesShut)) return;
     // The inactive tab is unmounted, and the label form with it.
     if (unsaved && !(await confirmLeave())) return;
-    setViewParam(SUITES_TAB, next === LABELLING ? LABELLING : null);
-    setPicks((n) => n + 1);
+    setAsked(next);
   };
   return {
     open,
