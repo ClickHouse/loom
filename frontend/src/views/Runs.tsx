@@ -1472,7 +1472,9 @@ export function Runs() {
   // list again. The answer takes the grade only while it is that run's: the grade can answer
   // after another run opened. A run closed and opened again may still be read when its grade
   // answers: no answer on screen takes the grade, and the read in flight may be older than
-  // it, so the run is read again.
+  // it, so the run is read again. `unread` is the open run from the start of its read until
+  // its answer is set: a grade that answers in the same turn, before that answer is drawn,
+  // is written into it.
   const [gradesMade, setGradesMade] = useState(0);
   const unread = useRef<string | null>(null);
   const graded = (runId: string, fields: RunGradeFields) => {
@@ -1576,11 +1578,15 @@ export function Runs() {
     setDetailError("");
     setMissing(null);
     setDetailLoading(true);
+    unread.current = opened.id;
     getRun({ org: identity.org, namespace: opened.namespace }, opened.id)
       .then((d) => {
         if (!live) return;
         if (linked && !d.run) setMissing(opened.id);
-        else setDetail(d);
+        else {
+          unread.current = null;
+          setDetail(d);
+        }
       })
       .catch((e: unknown) => {
         if (!live) return;
@@ -1595,15 +1601,13 @@ export function Runs() {
       });
     return () => {
       live = false;
+      unread.current = null;
     };
   }, [opened, identity.org, detailRetry]);
 
   // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
   // A run.get answer for the run opened before is not this one's.
   const fetched = detail?.run && detail.run.run_id === opened?.id ? detail.run : null;
-  // The open run while no run.get answer for it is on screen, for a grade that answers after
-  // the render that asked for it.
-  unread.current = opened && !fetched ? opened.id : null;
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;

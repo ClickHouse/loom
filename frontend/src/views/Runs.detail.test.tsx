@@ -716,6 +716,36 @@ describe("Runs page", () => {
     expect(within(dialog).queryByRole("button", { name: "Did not hold" })).toBeNull();
   });
 
+  // Fails when a grade that answers in the same turn as the run's read, before the page has
+  // drawn that read, takes the run for one still being read and reads it again.
+  it("writes a grade into a read that answers in the same turn, and reads the run no more", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] } });
+    listRuns.mockResolvedValue([full]);
+    let late: (d: RunGetResponse) => void = () => {};
+    getRun
+      .mockResolvedValueOnce(detail({ run: full }))
+      .mockImplementationOnce(() => new Promise((r) => (late = r)))
+      .mockResolvedValue(detail({ run: { ...full, grade: "fail", grade_source: "alice" } }));
+    let answer: (v: Awaited<ReturnType<typeof gradeRun>>) => void = () => {};
+    gradeRun.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    let dialog = await screen.findByRole("dialog");
+    await userEvent.click(await within(dialog).findByRole("button", { name: "Did not hold" }));
+    await waitFor(() => expect(gradeRun).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "fix the thing" }));
+    dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      late(detail({ run: full }));
+      answer({ graded: 1, skipped_active: 0, unchanged: 0, proposals_decided: [] });
+    });
+    expect(await within(dialog).findByText("Graded as did not hold by alice")).toBeInTheDocument();
+    expect(getRun).toHaveBeenCalledTimes(2);
+  });
+
   // Fails when a run its client closed twice reads as closed once, with no word that its
   // response is the later close's while its status is the first's.
   it("says a run was closed more than once and which close its response and status come from", async () => {
