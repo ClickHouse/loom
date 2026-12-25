@@ -765,18 +765,18 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out; and **Vector search**, which holds the **Document
-vector search** block (a repository's namespace has the same tabs, with nothing to set
-under Governance or Vector search). Anyone else reads one pane with no tab bar: General
-with every field locked and the reason, then the vector search method and its state. A
-field the server does not return, as from a server a release behind, is read-only with
-"This server does not serve this setting yet." A shared collection's menu offers
-**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
-it unavailable with the role it needs), on the same four tabs: General and Governance
-hold the same archive, person grouping and opt-out fields as a namespace's, saved through
-`collection.settings_set`, and Answers and Vector search have nothing to set yet. A server
-without `collection.settings_set` is said: "This server does not serve collection settings
-yet."
+which holds the attribution opt-out and the labelling of people's writes; and **Vector
+search**, which holds the **Document vector search** block (a repository's namespace has
+the same tabs, with nothing to set under Governance or Vector search). Anyone else reads
+one pane with no tab bar: General with every field locked and the reason, then the vector
+search method and its state. A field the server does not return, as from a server a
+release behind, is read-only with "This server does not serve this setting yet." A shared
+collection's menu offers **Settings…** before **Budget…**, to its admins and to platform
+admins (anyone else sees it unavailable with the role it needs), on the same four tabs:
+General and Governance hold the same archive, person grouping, opt-out and labelling
+fields as a namespace's, saved through `collection.settings_set`, and Answers and Vector
+search have nothing to set yet. A server without `collection.settings_set` is said: "This
+server does not serve collection settings yet."
 
 On both, General's **Archived since** and **Use instead** set the date the namespace or
 collection is [archived](knowledge.md#archived-sources) from and the namespaces that
@@ -798,11 +798,18 @@ adds or takes off the list, and **Confirm** applies it. A removal that matches n
 so and cannot be confirmed. A server a release behind counts every email a removal sends,
 so a confirmed removal whose list read back still holds everyone it held says "The list
 read back still holds everyone it held before" and keeps the email. When the list changed
-since the dry run, the dialog says so and offers the dry run again. A server a release
-behind that ignores a field answers "Not applied by this server: …", and what was typed
-stays. When the settings cannot be read again after a stored change, the dialog says
-"Saved; couldn't read the settings again" with the reason, and General's fields keep what
-was typed.
+since the dry run, the dialog says so and offers the dry run again. Governance's **Label
+people's writes** is **Off** or **On**, saved by **Save changes**: On labels a person's
+write there from what their run read, as an agent's is, and refuses a personal agent's
+write that says nothing of where it came from
+([labels](../architecture/labels.md#computing-a-writes-label)). To the owner who completes
+a namespace's registration without administering it, the row says "Only an admin of the
+namespace changes this." and is locked. When the server could not read the label settings,
+the row shows neither value, is locked and says "Loom couldn't read this setting. Open the
+settings again to retry." A server a release behind that ignores a field
+answers "Not applied by this server: …", and what was typed stays. When the settings
+cannot be read again after a stored change, the dialog says "Saved; couldn't read the
+settings again" with the reason, and General's fields keep what was typed.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the
@@ -1191,6 +1198,10 @@ session, branch or person applies everywhere there. When another memory of the t
 note's key, nothing moves and the dialog shows both texts: give the note a new key with
 **Rename**, or choose **Open the team's memory**. A memory with the same text holds the key
 too when it applies to another repository, session, branch or person, or no search returns it.
+A note written from reads of other namespaces, or one that carries a removal, a removal of
+the team itself included, does not move, and the dialog says why (422
+`LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)): the team would serve
+it to everyone who reads there.
 
 ### A repository's trunk
 
@@ -1620,7 +1631,9 @@ dashboard, the assistant or a command that shows a skill; it is shown and never 
 as a fetch. For an administrator of the namespace the tab adds **Who fetched**: each
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
-The tab says "fetched" throughout: Loom does not know whether a session followed the text.
+A look is listed there with the fetches, and its line says "looked at" where a fetch's
+says "fetched". Of a fetch the tab says "fetched" and no more: Loom does not know whether
+a session followed the text.
 The tab's window buttons, a group named **Time window**, count the fetches of the last 7,
 30 or 90 days, 30 as the tab opens.
 Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each
@@ -3050,7 +3063,9 @@ selected** count the ones ticked. Accept sends the draft's own
 `namespace.register_ontology` write, one draft at a time, and then shows "customer:
 Accepted" in place of the buttons; a bulk accept says "Accepted 1 of 2…" as it goes,
 keeps each draft it has still to send out of the selection with its buttons locked, and
-names each draft that failed. Reject shows "customer: Rejected" at once and raises a notice
+names each draft that failed. An accept or a reject of a name the namespace stored after
+the drafts were read is refused: the draft shows who changed it and when, and **Refresh
+drafts**. Reject shows "customer: Rejected" at once and raises a notice
 with **Undo**, which has no clock: the rejects are held while it shows, and Undo sends
 nothing and gives the drafts their buttons back. They are sent when the notice leaves (its
 close button, or pushed off by later notices), before the card is read again (the card

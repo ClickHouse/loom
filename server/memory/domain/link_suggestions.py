@@ -30,6 +30,7 @@ from server.memory.domain.extraction_policy import with_policy
 from server.memory.domain.fact_scope import BRANCH_PREFIX, LINEAGE_PREFIX, REPO_PREFIX
 from server.memory.domain.memory_stage import MemoryStage, said_by_of
 from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.session_brief_render import one_line
 from server.memory.domain.workstream import WORK_TAG_PREFIX
 
@@ -360,10 +361,21 @@ class PromptRow:
     # Stored decisions only: its key holds another live decision, so an accept that chose
     # this one retires nothing there (`decision_supersede.shared_keys`).
     key_shared: bool
+    # `imported` or `external` when the row was copied from outside Loom, its class unknown
+    # included (`provenance.fenced_class`); '' for any other.
+    source_class: str = ""
 
     @property
     def is_new(self) -> bool:
         return self.label.startswith("N")
+
+
+def prompt_class(rows: Iterable[PromptRow]) -> str:
+    """The class a suggestion made from a prompt of `rows` is stored with: the strictest
+    class of a copied row (`provenance.copied_of`), since its reason may draw on any row of
+    the prompt, else `derived`, a model's inference over memories. A row's '' is Loom's
+    own text, so only the copied classes are passed."""
+    return copied_of(*(r.source_class for r in rows if r.source_class)) or "derived"
 
 
 @dataclass(frozen=True, slots=True)

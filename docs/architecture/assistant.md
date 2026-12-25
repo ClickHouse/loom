@@ -596,7 +596,8 @@ What each of the three may change:
 - **Inspect** (`memory.inspect`, `knowledge.inspect`): reads; nothing changes.
 - **Tune** (`namespace.tune`): reads; it drafts changes and applies none. Its card
   accepts or rejects an ontology draft through `namespace.register_ontology`, an admin's
-  write on the person's click, and an assistant call of it drafts no ontology entry.
+  write on the person's click, which is refused once the namespace stores an entry of the
+  drafted name, and an assistant call of it drafts no ontology entry.
 - **Apply** (`namespace.tune_apply`): writes the guide and the categories of one
   namespace, only from drafts the server computes again and a person selected by id,
   through `namespace.guide_set` and `namespace.register_category` under the caller's

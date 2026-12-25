@@ -170,9 +170,11 @@ def _ontology(
     name: str, title: str, description: str = "", kind: str = "entity_type", **more: Any
 ) -> dict[str, Any]:
     """An ontology draft: its write registers `name` accepted, its reject tombstoned,
-    both with what was drafted (`more` adds `code_refs` or evidence)."""
+    both with what was drafted (`more` adds `code_refs` or evidence) and both refused
+    once the namespace stores the name."""
     refs = {"code_refs": more.pop("code_refs")} if "code_refs" in more else {}
     args = {**SUPPORT, "kind": kind, "name": name, "description": description, **refs}
+    args["if_match_sha256"] = "absent"
     reject = {
         "op": "namespace.register_ontology",
         "args": {**args, "status": "tombstoned"},
@@ -989,22 +991,38 @@ def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
     assert server.calls[-1] == (REGISTER, sent)
 
 
+@pytest.mark.parametrize(("served", "before"), [(True, "false"), (False, "(not served)")])
 def test_set_sends_label_person_writes_with_the_stored_owner_and_tags(
-    server: _Server, capsys: pytest.CaptureFixture[str]
+    server: _Server, capsys: pytest.CaptureFixture[str], served: bool, before: str
 ) -> None:
-    """`namespace.get` serves no `label_person_writes`, so the setting is sent whenever it
-    is given, beside the owner and tags the operation requires; the answer echoes it."""
+    """The setting is sent when the `namespace.get` row holds another value, or a server
+    that does not serve it answers none, beside the owner and tags the operation requires;
+    the answer echoes it."""
+    server.row["label_person_writes"] = False
+    if not served:
+        server.without[GET] = ("label_person_writes",)
     server.registered["label_person_writes"] = True
     code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "sent namespace.register for support:",
-        "  label_person_writes  (not served) -> true",
+        f"  label_person_writes  {before} -> true",
         "",
     ]
     owner = {"owner_email": "alice@example.com", "tags": ["team"]}
     sent = {**SUPPORT, **owner, "label_person_writes": True}
     assert server.calls == [(GET, SUPPORT), (REGISTER, sent)]
+
+
+def test_set_sends_no_label_person_writes_the_row_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`namespace.get` serves the stored `label_person_writes`: a value the row holds is
+    not sent."""
+    server.row["label_person_writes"] = True
+    code, out, err = _run(capsys, "set", "support", "label_person_writes=true", "--apply")
+    assert (code, out, err) == (0, "no change: support already holds every value given\n", "")
+    assert server.ops() == [GET]
 
 
 def test_set_lays_an_object_over_the_stored_one(
@@ -1703,6 +1721,8 @@ def test_ontology_drafts_are_registered_only_when_only_names_them(
         (REGISTER_ONTOLOGY, _args(ONTOLOGY)),
     ]
     assert server.calls[1][1]["code_refs"] == CUSTOMER_REFS
+    # The precondition the file holds is sent: the register refuses a name stored since.
+    assert [body["if_match_sha256"] for _, body in server.calls[1:]] == ["absent", "absent"]
     assert out.split("\n") == [
         "namespace.tune_apply for support: 1 applied",
         "  2  namespace.category  applied",
@@ -1747,6 +1767,7 @@ def test_reject_sends_each_chosen_drafts_reject(
         "One row per paying customer.",
     )
     assert customer["code_refs"] == CUSTOMER_REFS
+    assert [body["if_match_sha256"] for _, body in server.calls] == ["absent", "absent"]
     _refused(
         capsys,
         "tune",
@@ -1784,6 +1805,43 @@ def test_a_refused_register_is_said_and_exits_1(
         "tune_apply": None,
         "register_ontology": [
             {"name": "customer", "error": {"code": "VALIDATION_ERROR", "message": message}}
+        ],
+    }
+
+
+def test_a_register_the_server_stored_unchecked_says_so_and_exits_1(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a register that a server a release behind stored without the
+    precondition is printed as one that could not be registered: the entry is stored."""
+    file = _file(tmp_path, [ONTOLOGY, CUSTOMER])
+    server.extra[REGISTER_ONTOLOGY] = {"ignored_args": ["if_match_sha256"]}
+    unchecked = "not applied by this server: if_match_sha256; the server stored the call without it"
+    code, out, err = _run(capsys, "tune", "support", "--from", file, "--only", "2,1", "--apply")
+    assert (code, err) == (1, "")
+    assert server.ops() == [REGISTER_ONTOLOGY, REGISTER_ONTOLOGY]
+    assert out.split("\n") == [
+        f"registered customer (accepted); {unchecked}",
+        f"registered escalates_to (accepted); {unchecked}",
+        "",
+    ]
+    reject = ("--from", file, "--only", "2", "--reject", "--apply")
+    code, out, err = _run(capsys, "tune", "support", *reject)
+    assert (code, out, err) == (1, f"rejected customer; {unchecked}\n", "")
+    code, out, _ = _run(capsys, "tune", "support", *reject, "--json")
+    assert code == 1
+    message = (
+        "namespace.register_ontology: this server does not support if_match_sha256; it "
+        "stored the write without it"
+    )
+    assert json.loads(out) == {
+        "tune_apply": None,
+        "register_ontology": [
+            {
+                "name": "customer",
+                "stored": True,
+                "error": {"code": "NOT_APPLIED", "message": message},
+            }
         ],
     }
 
@@ -2295,15 +2353,24 @@ def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
     }
 
 
-def test_the_command_an_mcp_refusal_names_for_label_person_writes_parses() -> None:
-    """The command the MCP refusal of `label_person_writes` names runs as written."""
+def test_the_commands_an_mcp_refusal_names_for_label_person_writes_parse() -> None:
+    """The commands the MCP refusal of `label_person_writes` names, for a namespace and
+    for a collection, run as written."""
     from server.transport import mcp_op
 
     instead = mcp_op._PERSON_FIELD_INSTEAD["label_person_writes"]
-    (command,) = re.findall(r"`(loom [^`]+)`", instead)
-    named = cli_commands.parsed(command.replace("<ns>", "support").replace("<org>", "acme"))
+    commands = re.findall(r"`(loom [^`]+)`", instead)
+    filled = {"<ns>": "support", "<org>": "acme", "<collection>": "col-plans"}
+    for hole, value in filled.items():
+        commands = [command.replace(hole, value) for command in commands]
+    set_line, call_line = commands
+    named = cli_commands.parsed(set_line)
     assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
     assert named.token_fields == {"label_person_writes": True} and not named.dry_run
+    called = cli_commands.parsed(call_line)
+    assert called.target == "collection.settings_set"
+    assert CollectionSettingsSetInput.model_validate(called.body).label_person_writes is True
+    assert called.body == {"org": "acme", "namespace": "col-plans", "label_person_writes": True}
 
 
 def test_the_set_help_names_the_two_steps_of_an_opt_out_change(

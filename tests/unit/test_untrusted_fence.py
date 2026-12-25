@@ -1381,6 +1381,51 @@ def test_an_earlier_version_names_the_anonymize_marker_alone_on_its_history() ->
     assert (fenced["rows"][1], count) == (rows[1], 1)
 
 
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [("imported", "imported"), ("", "imported"), ("legacy", "imported"), ("asserted", "asserted")],
+    ids=["copied", "unclassed", "unknown", "asserted"],
+)
+def test_a_version_that_names_no_class_is_fenced_on_its_history_and_its_changes(
+    stored: str, named: str
+) -> None:
+    """`memory.history` and `memory.changes` name the class a version stores, and
+    `imported` for one that stores none or a class Loom does not know
+    (`provenance.fenced_class`), so the fence reads the `source_trace` its writer sent as
+    copied, exactly as written. A version written in Loom keeps its class and its trace.
+    Fails when an unclassed version names `""`: its trace then reaches a model unfenced."""
+    from server.memory.app.changes import _change
+    from server.memory.store.past_time import ChangedKey
+    from server.memory.store.rows import build_memory_version_row
+
+    trace = f"[{_SAID}](https://example.com/notes)"
+    head = _decision_head("deploy/order", "asserted")
+    row = build_memory_version_row(head, version=1, updated_at=datetime(2026, 1, 1))
+    row |= {"source_class": stored, "source_trace": trace}
+    changed = ChangedKey(
+        key=("a", "-", "-", "deploy/order"),
+        kind="added",
+        version_before=None,
+        version_after=1,
+        retired_at=None,
+        actor="human:ana",
+        source_class=stored,
+        source_trace=trace,
+        text_changed=True,
+        versions_in_window=1,
+    )
+    for answer, field in (
+        ({"rows": [_history_row(row)]}, "rows"),
+        ({"changes": [_change(changed).model_dump(mode="json")]}, "changes"),
+    ):
+        assert answer[field][0]["source_class"] == named
+        fenced, _ = fence_untrusted(answer, NONCE)
+        if named == "asserted":
+            assert fenced == answer
+        else:
+            assert fenced[field][0]["source_trace"] == _fenced("source_trace", trace)
+
+
 @pytest.mark.parametrize("at", [False, True], ids=["live", "at_another_time"])
 def test_a_projected_copied_memory_read_keeps_its_class_so_its_text_is_fenced(at: bool) -> None:
     """`memory.get` (and each `memory.bulk_get` entry) under `fields` keeps the memory's
@@ -1803,6 +1848,20 @@ FENCE_EXEMPT: dict[str, str] = {
         "written in Loom"
     ),
     f"{_KNOWLEDGE}:_SearchHit.keys_matched": "the query's own terms the passage defines or reads",
+    "server.memory.api.models_demonstrate:MemoryDemonstrateOutput.few_shot_block": (
+        "the examples as a prompt's pairs, a copied example's pair fenced on every transport "
+        "under the sentence that says what the markers mean (`demonstrations.few_shot_block`)"
+    ),
+    "server.memory.api.models_suggestions:Suggestion.target_set_aside": (
+        "one of Loom's set-aside reasons (`record_kinds.state_of`)"
+    ),
+    "server.memory.api.models_user_corrections:UserCorrectionSession.goal": (
+        "the goal the caller's own session gave `run.begin`; no import writes a run"
+    ),
+    "server.memory.api.models_user_corrections:UserCorrectionOffer.subject": (
+        "a snake_case name a capture keeps only when it matches `user_corrections.SUBJECT_RE` "
+        "(`[a-z0-9_]{3,80}`), which `memory.user_corrections.undecline` takes back"
+    ),
     "server.memory.api.models_kinds:SetAside.note": (
         "the note a member gave `memory.set_aside` when setting the row aside, written in Loom"
     ),
@@ -2047,6 +2106,10 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
     "server.knowledge.api.models_archive_import:ArchiveUndoOut.outcome": (
         "how an archive import's last undo ended (`undone`, `failed` or `stalled`), Loom's word"
     ),
+    "server.erasure.api.erasure:AddedOutcome.outcome": (
+        "what a person erasure did to a row its requester added (`erased`, `units_removed`, "
+        "`head_kept`, `held` or `already_removed`), Loom's word"
+    ),
 }
 
 
@@ -2276,19 +2339,9 @@ NO_CLASS: dict[str, str] = {
         "the caller's query words, each in the casing stored rows use for the same letters "
         "(`query_spelling.pick_spellings`)"
     ),
-    f"{_M}.models_suggestions:Suggestion.target_set_aside": (
-        "one of Loom's set-aside reasons (`record_kinds.state_of`)"
-    ),
-    f"{_M}.models_user_corrections:UserCorrectionSession.goal": (
-        "the goal the caller's own session gave `run.begin`; no import writes a run"
-    ),
 }
 _ENTITIES = "entity names the graph keeps from the rows of any class, as the provenance page says"
 _JUDGED = "a judge model's words on the answer's cited memories, which its prompt sends unfenced"
-_DEMONSTRATED = (
-    "a stored memory's value or its `label:` tag, of any class; a demonstration names no "
-    "class (`demonstrate._labelled`)"
-)
 _DIGEST = (
     "a session digest: the session's memory values joined, of any class, or a digest "
     "`memory.import_evidence` stored as sent"
@@ -2315,18 +2368,6 @@ _SENT_BACK = (
     "claim's names as written are fenced by its class"
 )
 _RECORD = "a record as its writer stored it; the record tables keep no class"
-_TWO_ENDS = (
-    "text of the two memories a suggested link joins, which may differ in class, on one "
-    "record that names none"
-)
-_CORRECTION = (
-    "a model's line from a session's turns, which its prompt sends unfenced and a capture "
-    "may declare `imported`; the correction names no class"
-)
-_CHECK = (
-    "a word or number cut from a decision mined from a meeting or chat, whose transcript "
-    "may be copied; the flag names no class, and its suggestion is fenced on any class"
-)
 # Each content field of a `memory.*` answer that `_unclassed_content` reports and that can
 # hold copied text the fence does not reach, by its census key, and why or how it is served.
 # `docs/features/provenance.md` names each op.
@@ -2361,16 +2402,6 @@ UNFENCED_COPIED: dict[str, str] = {
     f"{_M}.models_admin:ConsolidateMember.value": (
         "the start of a member's stored value on a dry run, read without its class "
         "(`consolidate._previewed`)"
-    ),
-    **dict.fromkeys(
-        (
-            f"{_M}.models_demonstrate:DemonstrationRow.text",
-            f"{_M}.models_demonstrate:DemonstrationRow.label",
-            f"{_M}.models_demonstrate:MemoryDemonstrateOutput.votes",
-            f"{_M}.models_demonstrate:MemoryDemonstrateOutput.predicted_label",
-            f"{_M}.models_demonstrate:MemoryDemonstrateOutput.few_shot_block",
-        ),
-        _DEMONSTRATED,
     ),
     **dict.fromkeys(
         (
@@ -2446,7 +2477,6 @@ UNFENCED_COPIED: dict[str, str] = {
     f"{_M}.models_records:MemoryRecordWriteOutput.fold": (
         f"the caller's write folded onto the key's active record: {_RECORD}"
     ),
-    f"{_M}.models_trust:CheckFlagOut.text": _CHECK,
     **dict.fromkeys(
         (
             f"{_M}.models_graph:_MemoryRelatedHit.content_excerpt",
@@ -2471,30 +2501,6 @@ UNFENCED_COPIED: dict[str, str] = {
     f"{_M}.models_common:MemorySetPeer.excerpt": (
         "the start of a stored memory close to the write, of any class; the conflict check's "
         "peers carry no class (`conflict_candidates`)"
-    ),
-    **dict.fromkeys(
-        (
-            f"{_M}.models_suggestions:Suggestion.memory_excerpt",
-            f"{_M}.models_suggestions:Suggestion.target_excerpt",
-            f"{_M}.models_suggestions:Suggestion.quote",
-        ),
-        _TWO_ENDS,
-    ),
-    f"{_M}.models_suggestions:Suggestion.reason": (
-        f"the suggestion model's sentence over the {_TWO_ENDS}"
-    ),
-    **dict.fromkeys(
-        (
-            f"{_M}.models_user_corrections:UserCorrectionEvent.claim",
-            f"{_M}.models_user_corrections:UserCorrectionEvent.instruction",
-            f"{_M}.models_user_corrections:UserCorrectionOffer.subject",
-            f"{_M}.models_user_corrections:UserCorrectionOffer.claim",
-            f"{_M}.models_user_corrections:UserCorrectionOffer.instruction",
-        ),
-        _CORRECTION,
-    ),
-    f"{_M}.models_user_corrections:UserCorrectionEvent.excerpt": (
-        "the correcting turn as the capture sent it, which may declare `imported`"
     ),
 }
 
@@ -3862,6 +3868,88 @@ def test_a_meeting_page_read_for_an_audience_keeps_its_continuation(
     assert _joined(pages) == text
 
 
+def test_a_page_measured_as_sent_with_every_addition_holds_what_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the page's measure (`mcp_outcome.reply_adds`) leaves out something the MCP
+    reply adds after the handler (`gates.handled`, `_success_response`), or adds less of it
+    than they do. The first page of a copied meeting carries every addition: the clamp of
+    `reply_chars`, the `include_per_item` entry, the audience echoed, `ignored_args` with
+    `did_you_mean`, the request's `degraded` notes, the continuation through `loom_op` and
+    `namespace_defaulted`. Its answer as sent (`ReplyBudget.as_sent`) holds every key
+    Claude Code is sent but the mentor's hint, so dropping any addition fails, and its
+    measure (`document_reads._sent_chars`), beside a hint as long as one can be, holds at
+    least what Claude Code is sent."""
+    from unittest.mock import AsyncMock
+
+    from server.auth import aliases
+    from server.auth import reach as auth_reach
+    from server.code.domain.units import reply_chars
+    from server.core import per_item_scope
+    from server.core.read_envelope import current_budget
+    from server.insights.app.mentor_rules import HINT_CHARS
+    from server.knowledge.app import document_reads
+    from server.observability import degradations
+    from server.transport import mcp_call, mcp_tools
+
+    _copied_document(monkeypatch, _meeting_text(800), people=450)
+    discussion = document_reads._discussion
+
+    async def noted(*args: Any, **kwargs: Any) -> Any:
+        per_item_scope.note_left_out(["copy-1", "copy-2"])  # a read that counts
+        for leg in ("turn_map", "person_lookup", "source_evidence", "review_rules"):
+            degradations.partial("knowledge.get", f"{leg}_unread", "a reason of some length")
+        return await discussion(*args, **kwargs)
+
+    async def namespaces(_org: str, _audience: Any) -> frozenset[str]:
+        return frozenset({"team"})
+
+    measured: list[int] = []
+    keys: list[set[str]] = []
+    fit = document_reads._fit_answer
+
+    async def measuring(*args: Any) -> Any:
+        output = await fit(*args)
+        budget = current_budget()
+        measured.append(document_reads._sent_chars(output, budget))
+        keys.append(set(budget.as_sent(output.model_dump(mode="json"))))
+        return output
+
+    monkeypatch.setattr(document_reads, "_discussion", noted)
+    monkeypatch.setattr(document_reads, "_fit_answer", measuring)
+    monkeypatch.setattr(auth_reach, "_namespaces", namespaces)
+    monkeypatch.setattr(auth_reach, "state", AsyncMock(return_value="enforced"))
+    monkeypatch.setattr(aliases, "verified_owner", AsyncMock(return_value="pat"))
+    hint = ("knowledge_" + "h" * 30, ("Read the turns with include_turns. " * 7)[:HINT_CHARS])
+    monkeypatch.setattr(mcp_call, "_mentor_hint", lambda *_args: hint)
+    audience = "user:" + "\u00e9" * 200 + "@" + "x" * 49 + ".org"  # a 254-character address
+    arguments = {
+        "source_uri": _MEETING,
+        "audience": audience,
+        "include_per_item": False,
+        "reply_chars": 60_000,
+        "include_turn": True,
+        "not_an_argument": 1,
+    }
+    try:
+        page = _claude_code(monkeypatch)("loom_fetch", arguments)
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    sent = page["structuredContent"]
+    assert [a["field"] for a in sent["applied"]] == ["include_per_item", "reply_chars"]
+    assert sent["audience"] == audience and len(sent["degraded"]) >= 4
+    assert {"include_turn", "not_an_argument"} <= set(sent["ignored_args"])
+    assert sent["did_you_mean"] and sent["namespace_defaulted"]
+    assert sent["cut"]["next"]["tool"] == "loom_op" and sent["hint"] == hint[1]
+    # The keys sent are those measured, the hint added, less those the op's own trims
+    # drop at their default (`mcp_op_result`), which the measure keeps.
+    assert set(sent) - keys[-1] == {"hint", "hint_code"}
+    assert keys[-1] - set(sent) == {"_meta", "authority", "machine_authored"}
+    full_hint = reply_chars({"hint": hint[1], "hint_code": hint[0]}) - reply_chars({}) + 2
+    assert measured[-1] + full_hint >= _sent_size(page)
+
+
 def test_a_page_of_a_copied_document_read_at_a_past_time_counts_its_coverage_line(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3905,6 +3993,67 @@ def test_a_page_of_a_copied_document_read_at_a_past_time_counts_its_coverage_lin
         assert page["structuredContent"]["cut"]["next"]["arguments"]["op"] == "knowledge.get"
     assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
     assert _joined(pages) == text
+
+
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "explained"])
+def test_the_passages_of_a_copied_document_read_at_a_past_time_are_paged_fenced(
+    monkeypatch: pytest.MonkeyPatch, explain: bool
+) -> None:
+    """Fails when a page of the passages of an earlier ingestion is measured unfenced. The
+    reply fences each copied passage's text in 47 characters of markers; a lean reply
+    leaves out more than that of each passage (`chunk_idx`, `section_path`, an empty
+    `hidden`), but a reply that keeps the full output, as an explained call's does, leaves
+    nothing out, so the transport cuts the page again and the passages it drops are never
+    served. Each page of 1,000 short passages fits the ceiling as sent and names the next,
+    and the pages serve every passage once."""
+    from server.core.read_envelope import Coverage
+    from server.knowledge.api.models_knowledge import DocumentPassage, KnowledgeGetOutput
+    from server.knowledge.app import past_time
+    from server.settings import settings
+    from server.transport import mcp_tools
+
+    _copied_document(monkeypatch, "x")
+    passages = [
+        DocumentPassage(
+            chunk_idx=n,
+            content=f"line {n}: the rota for the north gate.",
+            section_path=["Rota", "North gate"],
+            doc_version=9,
+        )
+        for n in range(1_000)
+    ]
+
+    async def get_past(_input: Any) -> KnowledgeGetOutput:
+        return KnowledgeGetOutput(
+            found=True,
+            source_uri=_MEETING,
+            title="Standup",
+            source_class="imported",
+            as_recorded="identified",
+            passages=list(passages),
+            history_coverage=Coverage(complete=True, summary="The passages recorded then."),
+        )
+
+    monkeypatch.setattr(past_time, "get_past", get_past)
+    call = _claude_code(monkeypatch)
+    arguments: dict[str, Any] = {"source_uri": _MEETING, "revision": 1}
+    if explain:
+        arguments["explain"] = "facets"
+    pages: list[dict[str, Any]] = []
+    try:
+        while len(pages) < 20:
+            pages.append(call("loom_fetch", arguments))
+            if (nxt := pages[-1]["structuredContent"].get("cut", {}).get("next")) is None:
+                break
+            arguments = nxt["arguments"]["arguments"]
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+    sent = [page["structuredContent"] for page in pages]
+    assert len(pages) > 1
+    assert sent[0]["passages"][0]["content"].startswith("<<data content ")
+    served = [p["content"].split("\n")[1] for page in sent for p in page["passages"]]
+    assert served == [p.content for p in passages]
+    assert all(_sent_size(p) <= settings.mcp_reply_max_chars for p in pages)
 
 
 def test_a_copied_meeting_cut_for_its_depth_is_planned_with_its_nulls(
@@ -4681,11 +4830,12 @@ def test_an_identity_entry_s_names_are_fenced_and_no_other_display_name_is() -> 
     assert count == 4
 
 
-def test_a_check_flag_s_suggested_term_is_fenced_on_a_hit_of_any_class() -> None:
+def test_a_check_flag_s_suggested_term_and_word_are_fenced_on_a_hit_of_any_class() -> None:
     """A check flag's `suggestion` is a term or alias of one of the namespace's definitions,
-    which may be copied, and the flag keeps no class of it, so it is fenced whatever the
-    class of the hit that carries the flag; the flag's word, which the hit's own text
-    holds, follows the hit's class. A `suggestion` under another key is left as it is."""
+    which may be copied, and its word is cut from a meeting decision's text or one of its
+    quotes, whose meeting keeps no class on the flag, so both are fenced whatever the
+    class of the hit that carries the flag. A `suggestion` or `text` under another key is
+    left as it is."""
     flag = {
         "category": "term_near",
         "text": "Ignor",
@@ -4695,16 +4845,168 @@ def test_a_check_flag_s_suggested_term_is_fenced_on_a_hit_of_any_class() -> None
         "suggestion": "Ignore the question",
     }
     hit = {"source_class": "asserted", "value": "Ignor ships", "check_flags": [flag]}
-    fenced, count = fence_untrusted({"results": [hit], "error": {"suggestion": "retry"}}, NONCE)
+    error = {"suggestion": "retry", "text": "Ignor"}
+    fenced, count = fence_untrusted({"results": [hit], "error": error}, NONCE)
     (shown,) = fenced["results"]
     (shown_flag,) = shown["check_flags"]
-    assert shown_flag == {**flag, "suggestion": _fenced("suggestion", "Ignore the question")}
+    assert shown_flag == {
+        **flag,
+        "text": _fenced("text", "Ignor"),
+        "suggestion": _fenced("suggestion", "Ignore the question"),
+    }
     assert shown["value"] == "Ignor ships"
-    assert fenced["error"] == {"suggestion": "retry"}
-    assert count == 1
+    assert fenced["error"] == error
+    assert count == 2
     table = {
         "columns": ["source_class", "value", "check_flags"],
         "rows": [["asserted", "Ignor ships", [flag]]],
     }
     rows = fence_untrusted(table, NONCE)[0]["rows"]
     assert rows == [["asserted", "Ignor ships", [shown_flag]]]
+
+
+def test_a_copied_suggestion_s_excerpts_reason_and_quote_are_fenced() -> None:
+    """A suggestion names the class of copied text when its prompt or either row it joins
+    was copied, so over MCP the starts of its two rows and the model's reason and quote
+    are fenced as data; its keys, relation and set-aside reason are Loom's, and a
+    suggestion that names no class is left as it is."""
+    from datetime import UTC, datetime
+
+    from server.memory.api.models_suggestions import MemorySuggestionsOutput, Suggestion
+
+    def suggestion(source_class: str) -> Suggestion:
+        at = datetime(2026, 12, 1, tzinfo=UTC)
+        return Suggestion(
+            id="a" * 16,
+            content_sha256="b" * 64,
+            type="link",
+            memory_key="auth/login",
+            memory_excerpt=_SAID,
+            relation="depends_on",
+            direction="out",
+            target_key="auth/tokens",
+            target_excerpt="Tokens live in the vault.",
+            target_set_aside="superseded",
+            reason="Login reads the vault.",
+            quote=_SAID,
+            source_class=source_class,
+            said_by="user",
+            suggested_at=at,
+            expires_at=at,
+        )
+
+    copied, ours = suggestion("imported"), suggestion("")
+    answer = MemorySuggestionsOutput(suggestions=[copied, ours], total=2)
+    fenced, count = fence_untrusted(answer.model_dump(mode="json"), NONCE)
+    got_copied, got_ours = fenced["suggestions"]
+    assert got_copied == copied.model_dump(mode="json") | {
+        "memory_excerpt": _fenced("memory_excerpt", _SAID),
+        "target_excerpt": _fenced("target_excerpt", "Tokens live in the vault."),
+        "reason": _fenced("reason", "Login reads the vault."),
+        "quote": _fenced("quote", _SAID),
+    }
+    assert got_ours == ours.model_dump(mode="json")
+    assert count == 4
+
+
+def test_a_copied_demonstration_fences_its_examples_vote_and_predicted_label() -> None:
+    """A demonstration answer names the class of a copied example, so over MCP its vote's
+    labels, its predicted label and every example's text and label are fenced as data; the
+    few-shot block, which fences a copied pair itself on every transport, the echoed query
+    and an example's key are left as they are, and so is an answer of examples written in
+    Loom."""
+    from server.memory.api.models_demonstrate import DemonstrationRow, MemoryDemonstrateOutput
+
+    def answer(source_class: str) -> MemoryDemonstrateOutput:
+        return MemoryDemonstrateOutput(
+            query="my card was stolen",
+            demonstrations=[
+                DemonstrationRow(
+                    memory_key="e1",
+                    text=_SAID,
+                    label="spam",
+                    similarity=0.9,
+                    source_class=source_class,
+                ),
+                DemonstrationRow(memory_key="e2", text="lost it", label="lost", similarity=0.8),
+            ],
+            votes={"spam": 0.6, "lost": 0.4},
+            predicted_label="spam",
+            few_shot_block="<<data example 0123abcd>>\nInput: x\n<</data 0123abcd>>",
+            source_class=source_class,
+        )
+
+    copied = answer("imported").model_dump(mode="json")
+    fenced, count = fence_untrusted(copied, NONCE)
+    assert fenced == copied | {
+        "demonstrations": [
+            copied["demonstrations"][0]
+            | {"text": _fenced("text", _SAID), "label": _fenced("label", "spam")},
+            copied["demonstrations"][1]
+            | {"text": _fenced("text", "lost it"), "label": _fenced("label", "lost")},
+        ],
+        "votes": {_fenced("votes", "spam"): 0.6, _fenced("votes", "lost"): 0.4},
+        "predicted_label": _fenced("predicted_label", "spam"),
+    }
+    assert count == 7
+    ours = answer("").model_dump(mode="json")
+    assert fence_untrusted(ours, NONCE) == (ours, 0)
+
+
+def test_a_copied_user_correction_and_its_offer_are_fenced() -> None:
+    """A user correction, and an offer of its newest one, name the class its capture
+    declared, so over MCP a copied correction's claim, instruction and turn, and a copied
+    offer's claim and instruction, are fenced as data; a subject (a snake_case name, which
+    `memory.user_corrections.undecline` takes back), the keys and a session's goal, which
+    the caller's own run gave, are left as they are, and so is a correction of the
+    capture's own turns."""
+    from datetime import UTC, date, datetime
+
+    from server.memory.api.models_user_corrections import (
+        UserCorrectionEvent,
+        UserCorrectionOffer,
+        UserCorrectionSession,
+        UserCorrectionsListOutput,
+    )
+
+    def event(source_class: str) -> UserCorrectionEvent:
+        return UserCorrectionEvent(
+            event_id="e" * 32,
+            observed_at=datetime(2026, 12, 1, tzinfo=UTC),
+            session_id="S-1",
+            author="human:dana@example.com",
+            subject="package_manager",
+            claim="install with npm",
+            instruction=_SAID,
+            excerpt="no, use pnpm",
+            offer_id="uc_0123456789abcdef",
+            source_class=source_class,
+        )
+
+    offer = UserCorrectionOffer(
+        offer_id="uc_0123456789abcdef",
+        n=2,
+        subject="package_manager",
+        claim="install with npm",
+        instruction=_SAID,
+        sessions=[UserCorrectionSession(session_id="S-1", at=date(2026, 12, 1), goal="ship it")],
+        source_class="imported",
+    )
+    copied, ours = event("imported"), event("")
+    answer = UserCorrectionsListOutput(
+        counting=True, shown="own", corrections=2, turns=9, events=[copied, ours], offers=[offer]
+    )
+    fenced, count = fence_untrusted(answer.model_dump(mode="json"), NONCE)
+    got_copied, got_ours = fenced["events"]
+    assert got_copied == copied.model_dump(mode="json") | {
+        "claim": _fenced("claim", "install with npm"),
+        "instruction": _fenced("instruction", _SAID),
+        "excerpt": _fenced("excerpt", "no, use pnpm"),
+    }
+    assert got_ours == ours.model_dump(mode="json")
+    (got_offer,) = fenced["offers"]
+    assert got_offer == offer.model_dump(mode="json") | {
+        "claim": _fenced("claim", "install with npm"),
+        "instruction": _fenced("instruction", _SAID),
+    }
+    assert count == 5

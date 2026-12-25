@@ -501,6 +501,8 @@ def test_the_journal_files() -> None:
         "402_recording_audience_gate.sql",
         "403_speaker_outside_rows.sql",
         "404_source_media_gate.sql",
+        "405_suggestion_source_class.sql",
+        "406_person_added_rows_gate.sql",
     ]
 
 

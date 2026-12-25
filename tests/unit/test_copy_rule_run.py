@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    LabelledCopyRefusedError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -30,6 +31,7 @@ from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
+from server.memory.store.copy_rules import candidates as read_candidates
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
@@ -40,8 +42,12 @@ from tests.unit.test_copy_rule_preview import (
     NOW,
     SOURCE,
     TEAM,
+    _labelled,
     _memory,
     _rule,
+    _serves_set_7,
+    _setup,
+    _source,
     mid,
     needs_clickhouse,
     run,
@@ -50,6 +56,7 @@ from tests.unit.test_copy_rule_preview import preview as preview
 from tests.unit.test_copy_rule_preview import stubbed as stubbed
 
 BOTH = (TEAM, SOURCE)
+SHADOW = f"{SOURCE}~derived"
 # The rule's owner, signed in; another person; and the owner's own service account.
 ALICE = principal("writer", subject="alice", namespaces=BOTH, service_account=False)
 BOB = principal("admin", subject="bob", namespaces=BOTH, service_account=False)
@@ -195,6 +202,24 @@ async def test_a_rule_too_wide_writes_nothing(writes: Any) -> None:
     assert (await run(ALICE)).truncated is True
 
 
+@needs_clickhouse
+async def test_a_run_reads_no_row_of_the_derived_shadow(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's run reads the source's own rows: a row of the source's shadow the owner
+    is served is neither proposed nor counted, so the owner's run and the worker's, which
+    reads no shadow, judge one rule alike. Fails when the run's read takes the shadow."""
+    monkeypatch.setattr(copy_rules.repo, "candidates", read_candidates)
+    monkeypatch.setattr(copy_rules.label_scope, "_loader", _serves_set_7)
+    writes.ch = LocalCH(
+        *_setup(_source("a/new")),
+        _labelled("b/served", SHADOW, "label_set_id, input_namespaces", "7, ['r1#0']"),
+    )
+    out = await real()
+    assert (out.matched, out.applied, out.refused, out.reasons) == (1, 1, 0, {})
+    assert [key for key, _, _ in writes.written] == ["a/new"]
+
+
 # ---------------------------------------------------------------- the writes
 
 
@@ -331,11 +356,21 @@ async def test_a_read_that_fails_fails_the_run_and_nothing_is_written(
 async def test_one_refused_row_does_not_fail_the_run(writes: Any) -> None:
     """Each refusal of a row's write is that row's outcome and the run goes on: a 403,
     409, 422 or 423 is `refused` with a code, anything else is `failed`."""
-    keys = ["a-removed", "b-blacklisted", "c-held", "d-moved", "e-held-back", "f-broke", "g-ok"]
+    keys = [
+        "a-removed",
+        "b-blacklisted",
+        "b-labelled",
+        "c-held",
+        "d-moved",
+        "e-held-back",
+        "f-broke",
+        "g-ok",
+    ]
     writes.read = [_memory(key) for key in keys]
     writes.raises = {
         "a-removed": ValidationError("refused by a previous deletion", reason="forgotten"),
         "b-blacklisted": HTTPException(422, detail={"code": "BLACKLISTED", "message": "m"}),
+        "b-labelled": LabelledCopyRefusedError("m"),
         "c-held": HTTPException(423, detail={"code": "LOCKED", "message": "m"}),
         "d-moved": AdmissionContendedError("the memory changed while it was read"),
         "e-held-back": BackendUnavailableError("intake waits for an unfinished erasure"),
@@ -346,13 +381,14 @@ async def test_one_refused_row_does_not_fail_the_run(writes: Any) -> None:
     assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
         "a-removed": ("refused", "removed"),
         "b-blacklisted": ("refused", "blacklisted"),
+        "b-labelled": ("refused", "labelled_copy_refused"),
         "c-held": ("refused", "held"),
         "d-moved": ("failed", "admission_contended"),
         "e-held-back": ("failed", "backend_unavailable"),
         "f-broke": ("failed", "internal_error"),
         "g-ok": ("applied", ""),
     }
-    assert (out.applied, out.refused, out.failed, out.matched) == (1, 3, 3, 7)
+    assert (out.applied, out.refused, out.failed, out.matched) == (1, 4, 3, 8)
     assert "another row's text" not in out.model_dump_json()
 
 
@@ -440,6 +476,48 @@ def test_a_copy_of_a_rule_made_copy_carries_no_rule_origin() -> None:
     assert (plain["status"], plain["requires_review"]) == ("active", 0)
 
 
+async def test_labelled_candidates_take_no_room_and_no_write(writes: Any) -> None:
+    """The evaluation refuses a labelled candidate as `labelled` before the bound counts
+    the new matches: with two slots left and three labelled candidates sorted first, the
+    run proposes the two unlabelled ones and tries no write of a labelled one. A removal
+    of the destination itself is a label too: its copy would stop the destination's
+    snapshot and export. Fails when a labelled candidate is judged new, so it takes a slot
+    and is reported `labelled_copy_refused` by its write."""
+    writes.read = [
+        _memory("a1", reach_removed=["r1#0:everyone"]),
+        _memory("a2", reach_removed=["finance#0:default_label"]),
+        _memory("a3", reach_removed=[f"{TEAM}#2:everyone"]),
+        _memory("b1"),
+        _memory("b2"),
+    ]
+    writes.copies = {"pending": MAX_PENDING - 2, "stopped": 0, "stopped_rows": []}
+    seen = await run(ALICE)
+    assert (seen.would_apply, seen.refused, seen.reasons) == (2, 3, {"labelled": 3})
+    out = await real()
+    assert [key for key, _, _ in writes.written] == ["b1", "b2"]
+    assert (out.applied, out.refused, out.reasons) == (2, 3, {"labelled": 3})
+    assert {r.memory_key for r in out.rows if r.reason == "labelled"} == {"a1", "a2", "a3"}
+    # The destination is read at the keys of the unlabelled candidates alone.
+    assert ("rows_at_keys", ORG, TEAM, ["b1", "b2"]) in writes.calls
+
+
+async def test_a_labelled_candidate_claims_no_key(writes: Any) -> None:
+    """A labelled candidate sorted first at a key leaves the key to the unlabelled one
+    after it, which a run proposes. Fails when the labelled one claims the key and the
+    other is refused as a `collision`."""
+    writes.read = [
+        _memory("k", agent="a-bot", memory_id=mid("k", "a-bot"), reach_removed=["r1#0:everyone"]),
+        _memory("k"),
+    ]
+    out = await run(ALICE)
+    assert [(r.agent, r.status, r.reason) for r in out.rows] == [
+        ("a-bot", "refused", "labelled"),
+        ("writer", "would_apply", ""),
+    ]
+    assert (await real()).applied == 1
+    assert [(key, ns) for key, ns, _ in writes.written] == [("k", TEAM)]
+
+
 # ---------------------------------------------------------------- one proposal's write
 
 
@@ -450,7 +528,9 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     import server.memory.store as memory_repo
     from server.memory.app import copy_ops
 
-    state = SimpleNamespace(source=_memory("a"), head=None, inserts=[], audits=[], checked=[])
+    state = SimpleNamespace(
+        source=_memory("a"), head=None, inserts=[], audits=[], checked=[], head_reads=[]
+    )
 
     async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
         assert (identity.namespace, identity.agent, key) == (SOURCE, "writer", "a")
@@ -458,6 +538,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.source
 
     async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
+        state.head_reads.append(keys)
         assert keys == [(ORG, TEAM, "-", "-", "-", "a")]
         assert (named["sequential"], named["include_tombstoned"]) == (True, True)
         return {} if state.head is None else {keys[0]: state.head}
@@ -566,13 +647,53 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         _memory("a", sensitivity="high"),
         _memory("a", tags=[]),
         _memory("a", memory_id=mid("another")),
+        # A newer row of the source's derived shadow at the same identity and key, which
+        # the read picks over the evaluated row: it is another row, not a labelled source.
+        _memory("a", version=9, namespace=SHADOW, label_set_id=7, input_namespaces=["r1#0"]),
+        _memory(
+            "a",
+            version=9,
+            memory_id=mid("another"),
+            namespace=SHADOW,
+            label_set_id=7,
+            input_namespaces=["r1#0"],
+        ),
     ],
-    ids=["gone", "edited", "excluded", "unselected", "replaced"],
+    ids=["gone", "edited", "excluded", "unselected", "replaced", "shadow", "shadow_another_id"],
 )
 async def test_a_source_that_changed_since_the_evaluation_is_refused(one: Any, source: Any) -> None:
+    """Fails for a shadow row when the read is refused as a labelled source, 422
+    `LABELLED_COPY_REFUSED`, which a run reports `labelled_copy_refused` for a row it
+    evaluated as unlabelled."""
     one.source = source
     assert await one.copy() == Outcome("refused", "changed", "")
     assert (one.inserts, one.audits, one.checked) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        {"reach_removed": ["finance#0:default_label"]},
+        {"reach_removed": [f"{TEAM}#2:everyone"]},
+        {"label_set_id": 7, "input_namespaces": ["r1#0"]},
+    ],
+    ids=["removal", "removal_of_the_destination", "label_set"],
+)
+async def test_a_source_labelled_since_the_evaluation_is_refused_before_the_write(
+    one: Any, label: dict[str, Any]
+) -> None:
+    """The write's own guard, for a source labelled after the evaluation left labelled
+    rows out: a removal is judged against its own namespace's readers and lapses through
+    that namespace's summary, which the destination's lacks, a removal of the destination
+    would stop its snapshot and export, and a label set is served only to its readers.
+    The copy is refused before the destination's head is read, its blacklist checked or
+    anything written."""
+    one.source = _memory("a", **label)
+    with pytest.raises(LabelledCopyRefusedError) as refused:
+        await one.copy()
+    assert refused.value.code == "LABELLED_COPY_REFUSED"
+    assert "memory.copy_rule.run" in str(refused.value)
+    assert (one.head_reads, one.inserts, one.audits, one.checked) == ([], [], [], [])
 
 
 async def test_the_head_is_judged_again_before_the_write(one: Any) -> None:
