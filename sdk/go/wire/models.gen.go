@@ -9153,28 +9153,29 @@ type ErasureListOutput struct {
 
 // ErasureListRow is a model used by Loom operations.
 type ErasureListRow struct {
-	ErasureID           string                     `json:"erasure_id"`
-	ScopeType           string                     `json:"scope_type"`
-	ScopeValue          string                     `json:"scope_value"`
-	Requester           string                     `json:"requester"`
-	Status              string                     `json:"status"`
-	RequestedAt         string                     `json:"requested_at"`
-	CompletedAt         Optional[string]           `json:"completed_at,omitempty"`
-	FailureReason       *string                    `json:"failure_reason,omitempty"`
-	StepsCompletedCount *int64                     `json:"steps_completed_count,omitempty"`
-	ReversalsCount      *int64                     `json:"reversals_count,omitempty"`
-	ResidueCount        *int64                     `json:"residue_count,omitempty"`
-	VerifiedAt          Optional[string]           `json:"verified_at,omitempty"`
-	HeldSkipped         Optional[int64]            `json:"held_skipped,omitempty"`
-	WaitingOnHolds      Optional[[]WaitingOnHold]  `json:"waiting_on_holds,omitempty"`
-	HoldsPartial        Optional[bool]             `json:"holds_partial,omitempty"`
-	Reference           *string                    `json:"reference,omitempty"`
-	DocumentsRewritten  Optional[int64]            `json:"documents_rewritten,omitempty"`
-	TurnsRemoved        Optional[int64]            `json:"turns_removed,omitempty"`
-	DecisionsPurged     Optional[int64]            `json:"decisions_purged,omitempty"`
-	DerivedErased       Optional[map[string]int64] `json:"derived_erased,omitempty"`
-	DerivedScrubbed     Optional[map[string]int64] `json:"derived_scrubbed,omitempty"`
-	DerivedOutsideScope Optional[int64]            `json:"derived_outside_scope,omitempty"`
+	ErasureID           string                           `json:"erasure_id"`
+	ScopeType           string                           `json:"scope_type"`
+	ScopeValue          string                           `json:"scope_value"`
+	Requester           string                           `json:"requester"`
+	Status              string                           `json:"status"`
+	RequestedAt         string                           `json:"requested_at"`
+	CompletedAt         Optional[string]                 `json:"completed_at,omitempty"`
+	FailureReason       *string                          `json:"failure_reason,omitempty"`
+	StepsCompletedCount *int64                           `json:"steps_completed_count,omitempty"`
+	ReversalsCount      *int64                           `json:"reversals_count,omitempty"`
+	ResidueCount        *int64                           `json:"residue_count,omitempty"`
+	VerifiedAt          Optional[string]                 `json:"verified_at,omitempty"`
+	HeldSkipped         Optional[int64]                  `json:"held_skipped,omitempty"`
+	WaitingOnHolds      Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
+	HoldsPartial        Optional[bool]                   `json:"holds_partial,omitempty"`
+	Reference           *string                          `json:"reference,omitempty"`
+	DocumentsRewritten  Optional[int64]                  `json:"documents_rewritten,omitempty"`
+	TurnsRemoved        Optional[int64]                  `json:"turns_removed,omitempty"`
+	DecisionsPurged     Optional[int64]                  `json:"decisions_purged,omitempty"`
+	DerivedErased       Optional[map[string]int64]       `json:"derived_erased,omitempty"`
+	DerivedScrubbed     Optional[map[string]int64]       `json:"derived_scrubbed,omitempty"`
+	DerivedOutsideScope Optional[int64]                  `json:"derived_outside_scope,omitempty"`
+	MirrorLines         Optional[[]SpeakerReceiptMirror] `json:"mirror_lines,omitempty"`
 }
 
 // ErasureRequestInput is the request to erasure.request.
@@ -9976,6 +9977,14 @@ type FeedReference struct {
 	LastRun   *string          `json:"last_run,omitempty"`
 }
 
+// FeedingSource is a model used by Loom operations.
+type FeedingSource struct {
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	SyncStatus   string           `json:"sync_status"`
+	LastSyncedAt Optional[string] `json:"last_synced_at,omitempty"`
+}
+
 // FetchItem is a model used by Loom operations.
 type FetchItem struct {
 	SourceURI string              `json:"source_uri"`
@@ -10212,30 +10221,36 @@ type GrantsCancelInviteOutput struct {
 
 // GrantsCreateInput is the request to grants.create.
 type GrantsCreateInput struct {
-	Org          string             `json:"org"`
-	Namespace    string             `json:"namespace"`
-	Subject      string             `json:"subject"`
-	Role         string             `json:"role"`
-	GrantedBy    *string            `json:"granted_by,omitempty"`
-	Replace      *bool              `json:"replace,omitempty"`
-	FieldClasses Optional[[]string] `json:"field_classes,omitempty"`
-	ExpiresAt    Optional[string]   `json:"expires_at,omitempty"`
-	Reason       *string            `json:"reason,omitempty"`
+	Org           string             `json:"org"`
+	Namespace     string             `json:"namespace"`
+	Subject       string             `json:"subject"`
+	Role          string             `json:"role"`
+	GrantedBy     *string            `json:"granted_by,omitempty"`
+	Replace       *bool              `json:"replace,omitempty"`
+	FieldClasses  Optional[[]string] `json:"field_classes,omitempty"`
+	ExpiresAt     Optional[string]   `json:"expires_at,omitempty"`
+	Reason        *string            `json:"reason,omitempty"`
+	DryRun        *bool              `json:"dry_run,omitempty"`
+	PreviewSHA256 *string            `json:"preview_sha256,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
 type GrantsCreateOutput struct {
-	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored     *bool              `json:"mirrored,omitempty"`
-	Degraded     *[]string          `json:"degraded,omitempty"`
-	Org          string             `json:"org"`
-	Namespace    string             `json:"namespace"`
-	Subject      string             `json:"subject"`
-	Role         string             `json:"role"`
-	GrantedAt    string             `json:"granted_at"`
-	FieldClasses *[]string          `json:"field_classes,omitempty"`
-	ExpiresAt    Optional[string]   `json:"expires_at,omitempty"`
+	IgnoredArgs  *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                        `json:"mirrored,omitempty"`
+	Degraded     *[]string                    `json:"degraded,omitempty"`
+	Org          string                       `json:"org"`
+	Namespace    string                       `json:"namespace"`
+	Subject      string                       `json:"subject"`
+	Role         string                       `json:"role"`
+	Granted      *bool                        `json:"granted,omitempty"`
+	GrantedAt    Optional[string]             `json:"granted_at,omitempty"`
+	FieldClasses *[]string                    `json:"field_classes,omitempty"`
+	ExpiresAt    Optional[string]             `json:"expires_at,omitempty"`
+	Preview      Optional[PublicGrantPreview] `json:"preview,omitempty"`
+	Previewed    Optional[PublicGrantOpened]  `json:"previewed,omitempty"`
+	Applied      Optional[PublicGrantCounts]  `json:"applied,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
@@ -25007,6 +25022,38 @@ type ProtectedPrefixOut struct {
 	SetAt  string `json:"set_at"`
 }
 
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts struct {
+	ItemsWithoutRemovals    int64             `json:"items_without_removals"`
+	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	ItemsReadable           int64             `json:"items_readable"`
+	RowsReadable            int64             `json:"rows_readable"`
+	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
+	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
+	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+}
+
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened struct {
+	ItemsWithoutRemovals    int64            `json:"items_without_removals"`
+	FeedingSources          *[]FeedingSource `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool            `json:"feeding_sources_truncated,omitempty"`
+}
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview struct {
+	ItemsWithoutRemovals    int64             `json:"items_without_removals"`
+	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	ItemsReadable           int64             `json:"items_readable"`
+	RowsReadable            int64             `json:"rows_readable"`
+	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
+	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
+	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+	PreviewSHA256           string            `json:"preview_sha256"`
+}
+
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput struct {
 	Org       string  `json:"org"`
@@ -28575,6 +28622,7 @@ type SpeakerMirrorLine struct {
 	Sources  []string        `json:"sources"`
 	Retiring *[]string       `json:"retiring,omitempty"`
 	Count    Optional[int64] `json:"count,omitempty"`
+	Derived  Optional[int64] `json:"derived,omitempty"`
 }
 
 // SpeakerNameSuggestion is a model used by Loom operations.
@@ -28669,9 +28717,10 @@ type SpeakerReceiptID struct {
 
 // SpeakerReceiptMirror is a model used by Loom operations.
 type SpeakerReceiptMirror struct {
-	Code   string          `json:"code"`
-	Choice string          `json:"choice"`
-	Count  Optional[int64] `json:"count,omitempty"`
+	Code    string          `json:"code"`
+	Choice  string          `json:"choice"`
+	Count   Optional[int64] `json:"count,omitempty"`
+	Derived Optional[int64] `json:"derived,omitempty"`
 }
 
 // SpeakerResolved is a model used by Loom operations.
@@ -31348,9 +31397,10 @@ type WhyPr struct {
 
 // WithheldTarget is a model used by Loom operations.
 type WithheldTarget struct {
-	Namespace string `json:"namespace"`
-	Rows      int64  `json:"rows"`
-	Counted   *bool  `json:"counted,omitempty"`
+	Namespace string            `json:"namespace"`
+	Rows      int64             `json:"rows"`
+	Counted   *bool             `json:"counted,omitempty"`
+	ByRule    *map[string]int64 `json:"by_rule,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

@@ -613,7 +613,8 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 # A purge's step 0 finds one address with one older version, one parse, one chunk
-# version and one dataset, and the original stays needed, so every delete renders.
+# version and one dataset, and the original stays needed; a whole purge finds one item
+# set holding the address. So every delete renders.
 _PURGE_ROWS = rows_by_substring(
     {
         # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
@@ -632,6 +633,7 @@ _PURGE_ROWS = rows_by_substring(
         "SELECT DISTINCT source_uri, doc_version": [{"source_uri": "doc://a", "doc_version": 4}],
         "SELECT DISTINCT source_uri, dataset_id": [{"source_uri": "doc://a", "dataset_id": "ds-1"}],
         "SELECT sha FROM (": [{"sha": "sha-a"}],
+        "SELECT DISTINCT item_set_id": [{"item_set_id": 7}],
     }
 )
 

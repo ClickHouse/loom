@@ -288,6 +288,29 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     assert await namespace_labels.labelled_names(ORG) == {HIDDEN}
 
 
+@pytest.mark.label_state
+async def test_stored_settings_read_past_the_copy_once_per_stored_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `stored_settings` answers this process's copy, keeps what it read, or
+    reads the state again inside a `stored_reads` block that has read it."""
+    stored: list[dict[str, Any]] = []
+    ch = _reads(RecordingCH(), lambda sql, params: list(stored), []).install(monkeypatch)
+
+    def reads() -> int:
+        return len(ch.statements("FROM loom.namespace_label_settings", kind="query_all"))
+
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ()
+    stored.append({"namespace": HIDDEN, "default_label": ["hr"]})  # another process's write
+    assert (await namespace_labels.stored_settings(ORG, HIDDEN)).default_label == ("hr",)
+    assert reads() == 2
+    assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ()
+    with grant_cache.stored_reads():
+        assert (await namespace_labels.facts(ORG, [HIDDEN]))[HIDDEN].default_label == ("hr",)
+        assert (await namespace_labels.stored_settings(ORG, HIDDEN)).default_label == ("hr",)
+    assert reads() == 3
+
+
 @pytest.mark.parametrize("field", ["incarnation", "colour"])
 def test_a_change_takes_only_the_settings(field: str) -> None:
     with pytest.raises(ValueError, match=field):

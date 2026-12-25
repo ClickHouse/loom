@@ -132,12 +132,17 @@ from server.erasure.store.speaker_items import (
     key_text,
 )
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification, namespace_kinds
+from server.identity.app import (
+    direct_roles,
+    namespace_classification,
+    namespace_kinds,
+    public_grant,
+)
 from server.identity.domain import relations
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
-from server.identity.store import instance_transfers, namespace_census
+from server.identity.store import instance_transfers, namespace_census, public_previews
 from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
@@ -895,6 +900,8 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
         "kind": "decision",
         "basis": "quotes",
         "label_set_id": 0,
+        "per_item": 0,
+        "mirror_line": "",
         "person_sha256": [],
         "runs_sha256": [],
         "recorded_at": sw.WHEN,
@@ -3094,6 +3101,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "export plain label sets": lambda c: instance_export._plain_label_sets(
         c, "acme", "docs~derived"
     ),
+    # A grant of a collection to the public confirms only its caller's own dry run, and
+    # never a collection whose directory row says restricted.
+    "public grant dry run": lambda c: public_previews.recorded(
+        "acme",
+        "col-launch",
+        "a" * 64,
+        "human:ana",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
+    # The confirm's hash: the collection's grants, label settings and lapsing removals.
+    "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
 }
 
 

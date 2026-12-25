@@ -546,8 +546,8 @@ def test_no_answer_names_a_shadow(world: World) -> None:
     and, for each op MCP serves, over MCP: the memory reads (keyed, bulk, listed, searched,
     dated), `loom.search`, a context pack, and the knowledge reads of a labelled document,
     which a keyed `knowledge.get` of the target answers as missing to a reader of the target
-    alone. An admin's export of the target, the snapshot's refusal of a namespace whose
-    labelled rows the admin reads (a snapshot carries no label), and the snapshot of an
+    alone. An admin's export of the target, the snapshot of an admin who reads the labelled
+    rows, which holds them under the target's name with their label, and the snapshot of an
     admin of the target alone, which holds none of them, name no shadow either. The answer
     is rewritten once at the transport for every op (`label_scope.present_answer`), so one
     op of each family stands for its family."""
@@ -586,10 +586,12 @@ def test_no_answer_names_a_shadow(world: World) -> None:
     keyed = w.ok(both, "memory.get", reads["memory.get"])
     assert (bulk["value"], bulk["memory_id"]) == (VALUE, keyed["memory_id"]), bulk
     admin = w.token(w.c, w.r1, role="admin")
-    refused = w.post(admin, "namespace.snapshot", {"namespace": w.c})
-    assert refused.status_code == 409, refused.text[:300]
-    assert refused.json()["detail"]["reason"] == "labels_not_in_release"
-    assert SHADOW not in refused.text
+    # An admin of both reads the label set: the snapshot holds the labelled row, with its
+    # label, under c's name.
+    whole = w.ok(admin, "namespace.snapshot", {"namespace": w.c})
+    [held] = whole["memories"]
+    assert (held["memory_key"], held["input_namespaces"]) == ("summary", [f"{w.r1}#0"]), held
+    assert VALUE in json.dumps(held), held
     # An admin of c alone reads none of the shadow's label sets: the snapshot reads c alone.
     alone = w.post(w.token(w.c, role="admin"), "namespace.snapshot", {"namespace": w.c})
     assert alone.status_code == 200, alone.text[:300]
