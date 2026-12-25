@@ -589,19 +589,26 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
   that name), or as an absolute path that ends in it. A longer relative path is another
   directory's file.
 
-`memory.for_file` renders one line per memory. A decision or a constraint prints whole,
-up to the ceiling below, and does not count against the request's `token_budget` (300
-tokens by default); the other rows are held to it, cut to one line of 220 characters. A
-row that does not fit is left out whole while the rows after it still get their turn,
-and a closing `- … <n> more` line, which counts against the budget too, says how many
-were left out and how to list them. The header and the removal footer are always
-printed, and the `… more` line whenever a row is left out, so a budget smaller than those
-can be exceeded. The answer also names the rows the block prints, each with its line
-(`printed`): a reader that keeps what a session was already given, as the coding plugins
-do, takes a line the session holds out and adds no block that holds nothing new. A team
-row, a decision and a constraint are marked `binding`, and the reader leaves those in
-under every file; a refuted or set-aside one is held to the budget as the other rows are,
-and is not `binding`. The MCP result leaves `printed` out, since `rendered` holds the lines.
+`memory.for_file` renders one line per memory, and under it a `Check …` line for each
+word of a meeting decision that no person checked and a line for each other definition
+of a disputed definition
+([what a listing prints](../features/memory/history-and-provenance.md#using-retrieved-guidance)).
+A decision or a constraint prints whole, up to the ceiling below, and does not count
+against the request's `token_budget` (300 tokens by default); the other rows are held to
+it, cut to one line of 220 characters. A row that does not fit is left out whole while
+the rows after it still get their turn, and a closing `- … <n> more` line, which counts
+against the budget too, says how many were left out and how to list them. The header and
+the removal footer are always printed, the `… more` line whenever a row is left out, and
+the `DISPUTED with` lead and the closing note of a disputed definition whenever its row
+is printed, so a budget smaller than those can be exceeded; the other definitions' lines
+are printed only in the room the rows left. The answer also names the rows the block
+prints, each with its line and the lines under it (`printed`): a reader that keeps what
+a session was already given, as the coding plugins do, takes a line the session holds
+out and adds no block that holds nothing new, and leaves in a row that has lines under
+it. A team row, a decision and a constraint are marked `binding`, and the reader leaves
+those in under every file; a refuted or set-aside one is held to the budget as the other
+rows are, and is not `binding`. The MCP result leaves `printed` out, since `rendered`
+holds the lines.
 
 With `include_taken_up: true` the lookup also reads the memory namespaces the caller
 [took up](../features/namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces),
@@ -1550,14 +1557,14 @@ The server stamps two columns on every write and never takes them from the body:
 - `actor`: `human:<subject>` or `process:<subject>` (a service account), from the token.
 - `source_class`: how Loom came to hold the content, from the operation and the token.
 
-| `source_class` | Means                                                                         |
-| -------------- | ----------------------------------------------------------------------------- |
-| `asserted`     | A caller stated it directly (`memory.set`).                                   |
-| `extracted`    | The extraction pipeline inferred it from a transcript.                        |
-| `observed`     | Loom recorded it from activity it saw.                                        |
-| `derived`      | Computed from other memories (consolidation output, session digests).         |
-| `imported`     | Loaded from another system by an importer.                                    |
-| `external`     | Declared by the writer as outside content: a tool result, a page, a document. |
+| `source_class` | Means                                                                                                                            |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `asserted`     | A caller stated it directly (`memory.set`).                                                                                      |
+| `extracted`    | The extraction pipeline inferred it from a transcript.                                                                           |
+| `observed`     | Loom recorded it from activity it saw.                                                                                           |
+| `derived`      | Computed from other memories: a merge of memories written in Loom, session digests. A merge of a copied memory takes `imported`. |
+| `imported`     | Loaded from another system by an importer.                                                                                       |
+| `external`     | Declared by the writer as outside content: a tool result, a page, a document.                                                    |
 
 A request may only declare a downgrade (`derived`, `external` or `imported`); anything
 else is a 422. `memory.set_from_messages` takes one for every fact it extracts: the

@@ -186,16 +186,20 @@ async def test_a_section_of_a_hidden_postgres_head_is_not_live(
     unheld: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
     from server.knowledge.store.pg_documents import Head
 
     async def heads(org: str, ns: str, uris: Any, *, columns: Any = ()) -> dict[str, Head]:
         assert set(label_scope.DEPENDENT_COLUMNS) <= set(columns)
-        row = {"content": "The quarterly plan.", "superseded_at": None, "reach_removed": [ENTRY]}
+        row = {"version": 3, "superseded_at": None, "reach_removed": [ENTRY]}
         return {URI: Head(row, False)}
+
+    async def text_at(org: str, ns: str, at: Any, **_: Any) -> dict[str, Any]:
+        return {URI: {"content": "The quarterly plan."}}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", heads)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     got = await documents_repo.section_slice(ORG, NS, URI, 4, 13)
     assert (got is None) is unheld
     assert got is None or got.body == "quarterly"

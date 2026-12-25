@@ -1553,6 +1553,71 @@ an entry: the user erasure's step that blanks an adder (`namespaces.forget_optou
 decodes each listed namespace of the org in Python, blanks every list it reads, and fails
 for one it cannot (a newer build's), so a later run reaches it.
 
+## Exporting a person
+
+`erasure.export` with `scope_type` `speaker` exports what Loom holds of one person, as the
+requester reads it. Its `scope_value` is the request a preview's answer builds, whose
+`preview_id` names the record the preview wrote
+([what the preview writes](#what-the-preview-writes)). Whoever may preview those
+namespaces may export it ([who may preview](#who-may-preview)), asked again on every page.
+A namespace of the request the record no longer holds is listed in `unchecked`; a record
+that holds none of them, or no person row, answers 409 `preview_stale`, and the person is
+previewed again. A request that names an email, a member id or a speaker name the
+record's person row does not hold answers 422 `preview_mismatch`: a saved preview file
+edited to name someone else exports nothing of them.
+
+The record decides what each section holds:
+
+- `items`: each document the preview listed and the request keeps, with the person's
+  passages alone: the turns the record lists, read from the document's current text and
+  narrowed as the request narrows them. A document the store no longer holds is left out.
+- `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
+  quote or name the person, and the decisions that quote them, in a namespace the
+  requester administers, each once however many namespaces' items it was found from
+  ([derived rows](#derived-rows)). A memory's text is its current head: under the
+  Postgres memory authority the head the authority holds of the id ClickHouse found,
+  since ClickHouse may trail it, so a row deleted or redacted there is left out.
+- `added_rows`: the rows the requester added from the
+  [identifier search](#rows-added-from-the-identifier-search) and kept. A row the
+  preview's selection covers is in `items` already.
+- `read_receipts`: the receipts the requester may see that name the person in the
+  exported namespaces, by each email, each member id and email as an unmapped id, and
+  every spelling the directory ties to a Loom user id of theirs.
+
+A high-sensitivity memory in `derived_rows`, `decisions` or `added_rows` is served with
+its value beside `sensitivity: high` and its key, id and version, and the page that serves
+it writes a `memory.sensitive_read` row for it, as a read by key does. Each page's
+`erasure.exported` row is filed under `-` with the request's preview id, namespaces and
+identifier hashes; an org-wide audit read shows it only to a reader from whom none of
+those namespaces is hidden and who reads every collection it names, as a person
+erasure's request row.
+
+The first page also answers `matched_ids`, each upstream id the preview matched in the
+exported namespaces as its `kind`, `id_sha256` and the `step` that found it, never in
+clear; `scope`, the namespaces exported and the Loom user ids whose per-user sections it
+holds; `scope_sentence`, the fixed words of the requester's view and that copies outside
+it are not exported; and `user_erasure_sentence`, what a user erasure erases besides. The
+sentences are the same bytes whatever the person holds. The person's Loom user ids are
+their emails a Loom principal holds, each as the user id its rows are written under (an
+account's login handle where a verified email ties one). Whether an email is held can
+read the org's whole ledger, so the first page reads them and every cursor it issues
+carries them. The per-user sections (`memory`, `knowledge`, `conversations`,
+`conversation_threads`, `agent_events`, `audit_log`) are in the export only for an
+org-wide admin and a person who is a Loom user, each user's rows in turn; any other export
+holds none, and its `scope.user_ids` is empty.
+
+Every section pages as any export does
+([exporting what Loom holds](../features/memory/retention-and-erasure.md#exporting-what-loom-holds)),
+a person section in (namespace, key) order of the record. A recorded row that serves
+nothing (left out by the request, outside the requester's reach, gone since) takes no
+place on a page, so only a walk's last page is short, and it can be empty. A page ends at
+`section_limit` served rows or once its text passes
+`LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES`; documents are loaded 20 at a time and only
+the person's passages kept.
+`loom erasure speaker export --preview-file FILE --out FILE` writes every page of the
+export of a saved preview into one file, and the dashboard's confirmation step exports the
+person it previewed the same way.
+
 ## Rolling upgrade
 
 A speaker scope is written only once every live replica runs migration 380
@@ -1782,3 +1847,13 @@ build N-1 serves, S10 finds nothing and the record holds no `preview_identified`
 confirmation N-1 answers, which reads no such row, loses no id. N-1 ignores a
 participant's `person_keys` key and reads a scope N stored with recorded ids added as any
 other ([rolling upgrades](rolling-upgrades.md), rule 779).
+
+The `speaker` export scope, `cursor` and `last_cursor` need no migration: they read the
+preview record and tables both builds hold. A build N-1 answers the `speaker` scope 422 as
+unknown, and ignores `cursor`, names it in `ignored_args` and answers the first page again.
+A first page N-1 answers holds no `as_of` and no `read_receipts`, and cuts a section at
+`section_limit` with `truncated` and names no `next`. N's CLI, SDK and dashboard read
+either answer as not applied, a first page with no `as_of` even when it cut nothing: they
+write none of its rows and discard the file, so no file holds a page twice or misses the
+rows past a cut or the read receipts, and the export is started again once the rollout
+ends ([rolling upgrades](rolling-upgrades.md), rule 814).

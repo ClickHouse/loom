@@ -536,7 +536,7 @@ class _Src:
     edges: list[dict[str, Any]] = []
     fixes: list[int] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def similar_vector_local(

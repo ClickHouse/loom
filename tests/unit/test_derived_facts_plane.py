@@ -2,7 +2,8 @@
 
 CH-free: a fake ClickHouse client captures the SQL/params (read leg) and the
 insert rows (write leg), so these lock in the load-bearing behavior without
-needing a running ClickHouse.
+needing a running ClickHouse. The probation cases run the read leg's statements
+on clickhouse-local, and skip without the binary.
 
 Covers:
   * fetch_derived_aggregate (read leg) — canonical IN-list matching
@@ -23,6 +24,8 @@ import pytest
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import retrieval as ms
 from server.memory.domain.search_parsing import expand_predicate_class
+from server.memory.store.sql import probationary_sql
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # ----------------------------------------------------------------------
 # Read leg — fetch_derived_aggregate
@@ -420,3 +423,93 @@ async def test_both_statements_keep_only_operands_of_a_memory_that_holds_facts()
         assert f"FROM loom.derived_facts WHERE {matched}{live}" in sql
         assert sql.endswith(" SETTINGS use_skip_indexes = 0")
         assert (params["org"], params["ns"], params["ls_t0"]) == ("dev", "ns", "ns")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("classes", "served"),
+    [
+        (["asserted", "extracted"], ""),
+        (["asserted", "external"], "external"),
+        (["external", "imported"], "imported"),
+        (["asserted", ""], "imported"),
+    ],
+)
+async def test_the_aggregate_names_the_strictest_class_of_the_memories_it_counts(
+    classes: list[str], served: str
+) -> None:
+    """The scalars' statement reads the classes of the live memories whose operands it
+    counts, under the same test as the operands, so the items' text takes the strictest;
+    a memory that names no class counts as copied."""
+    ch = _GrabCH([[{"cnt": 1, "s": 2.0, "source_classes": classes}], [{"object": "tea"}]])
+    out = await ms.fetch_derived_aggregate(ch, org="dev", namespace="ns", category="drinks")
+    assert out is not None and out["source_class"] == served
+    sql, _ = ch.calls[0]
+    live = sql.removesuffix(") SETTINGS use_skip_indexes = 0").split(
+        " AND (agent, user_id, session_id, memory_key) IN (SELECT agent, user_id, session_id, "
+        "memory_key FROM loom.memory FINAL "
+    )[-1]
+    assert f"(SELECT groupUniqArray(source_class) FROM loom.memory FINAL {live}) AS " in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probation", [True, False])
+async def test_only_a_read_for_memory_ask_leaves_out_a_memory_on_probation(
+    probation: bool,
+) -> None:
+    """Fails when a read for memory.ask's pool counts the operands of an external memory
+    nobody attested, or names its class, or when any other read leaves them out."""
+    ch = _GrabCH([[{"cnt": 1, "s": 2.0, "source_classes": ["asserted"]}], [{"object": "tea"}]])
+    await ms.fetch_derived_aggregate(
+        ch, org="dev", namespace="ns", category="drinks", probation=probation
+    )
+    held = f" AND NOT {probationary_sql()})"
+    scalars, items = (sql for sql, _ in ch.calls)
+    # The operands' test and the classes' scalar, then the items' operands.
+    assert (scalars.count(held), items.count(held)) == ((2, 1) if probation else (0, 0))
+
+
+def _memory(key: str, source_class: str, attested_sha: str = "") -> list[str]:
+    """A live memory of `source_class` whose text hashes to 'abc', attested to bind
+    `attested_sha` ('' for nobody), and one operand of it: a drink, of 2."""
+    by = "reviewer" if attested_sha else ""
+    return [
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, status, version, source_class, content_sha256, verified_by, "
+        f"verified_sha256) VALUES ('o', 'n', 'a', '-', '-', '{key}', 'semantic', 'v', "
+        f"'active', 1, '{source_class}', 'abc', '{by}', '{attested_sha}')",
+        "INSERT INTO loom.derived_facts (org, namespace, agent, user_id, session_id, "
+        "memory_key, subject, predicate, object, category, numeric_value) VALUES ('o', 'n', "
+        f"'a', '-', '-', '{key}', 'user', 'drink', 'tea of {key}', 'drink', 2)",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attested_sha", "probation", "count", "served"),
+    [
+        ("", True, 1, ""),  # memory.ask's read: the external memory is on probation
+        ("old", True, 1, ""),  # attested, but not its text as it is now
+        ("abc", True, 2, "external"),
+        ("", False, 2, "external"),  # a memory.search read counts it, and names it
+    ],
+)
+async def test_an_aggregate_for_memory_ask_counts_no_memory_on_probation(
+    attested_sha: str, probation: bool, count: int, served: str
+) -> None:
+    """An asserted memory and an external one, each with one operand. Fails when the read
+    for memory.ask's pool counts the external one's operand, or lists it, while nobody
+    attested its text, or leaves it out once somebody did or for another read."""
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("derived_facts"),
+        *_memory("tea", "asserted"),
+        *_memory("fetched_tea", "external", attested_sha),
+    )
+    out = await ms.fetch_derived_aggregate(
+        ch, org="o", namespace="n", agent="a", category="drinks", probation=probation
+    )
+    assert out is not None
+    assert (out["count"], out["sum"], out["source_class"]) == (count, 2.0 * count, served)
+    assert len(out["items"]) == count

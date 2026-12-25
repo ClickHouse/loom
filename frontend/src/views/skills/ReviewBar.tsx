@@ -65,10 +65,8 @@ function ownPart(whoami: WhoAmI | null, detail: SkillDetail): "author" | "contri
 /** Why the caller's own part in the revision (`part`) keeps them from publishing it, or
  *  null. An administrator signed in as a person (`adminPerson`) publishes their own where
  *  the review rule is off: the server answers it for a draft (`self_publish`), and the
- *  page reads the rule for the rest, such as an archived skill's latest revision. Where
- *  the rule is on the reason names it. Where it is unknown, and for anyone else, who
- *  publishes nothing of their own whatever the rule, it says only that another
- *  administrator publishes it. */
+ *  page reads the rule for the rest, such as an archived skill's latest revision.
+ *  A writer can publish a draft after an administrator approves the exact revision. */
 function contributorReason(
   part: "author" | "contributor" | null,
   detail: SkillDetail,
@@ -79,6 +77,9 @@ function contributorReason(
   if (part === null || detail.self_publish || (adminPerson && rule === "off")) return null;
   const who =
     part === "author" ? "You wrote this revision" : "Written by a token you created, or on top of a draft you saved";
+  if (!adminPerson && detail.revision_state === "draft") {
+    return `${who}. You can publish once an administrator of ${namespace} approves this revision. They can also publish it for you.`;
+  }
   const action = detail.revision_state === "draft" ? "approve or publish" : "publish";
   return adminPerson && rule === "on"
     ? `${who}, and ${namespace} requires independent review. Another administrator must ${action} it.`
@@ -347,7 +348,7 @@ export function ReviewBar({
             <p className="m-0 text-xs text-text-muted">
               {detail.approvals.some((review) => review.admin)
                 ? "An administrator approved this revision."
-                : "Peer reviews are advisory. An administrator can approve or publish this revision."}
+                : "Peer approval records feedback. This revision is still a draft."}
             </p>
           )}
         </div>

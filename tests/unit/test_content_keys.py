@@ -136,7 +136,7 @@ _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}
 # plain fields only: the column constants they iterate are checked below. A new read changes
 # a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
-    ("server/core/label_scope.py", "writer"): 1,
+    ("server/core/label_scope.py", "name"): 1,
     ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
     ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
     ("server/erasure/store/steps_pg.py", "c"): 1,
@@ -186,7 +186,15 @@ def test_no_reader_asks_whether_a_row_is_sealed() -> None:
         for line in path.read_text().splitlines()
         if _SEALED_TEST.search(line)
     ]
-    assert found == ["server/core/content_keys.py"], found
+    # Besides the walk: its test for the document heads (`document_heads.HEADS`), and the
+    # upgrade's copy of their text (`pg_documents.copy_texts`), which seals a plain head as
+    # the walk would before it stores the head without its text.
+    assert sorted(found) == [
+        "server/core/content_keys.py",
+        "server/knowledge/domain/document_heads.py",
+        "server/knowledge/store/pg_documents.py",
+        "server/knowledge/store/pg_documents.py",
+    ], found
 
 
 def test_no_statement_reads_a_sealed_field() -> None:
@@ -217,7 +225,7 @@ def test_no_statement_reads_a_sealed_field() -> None:
         pg_memory._HEAD_FIELDS,
         pg_memory._PAYLOAD_FIELDS,
         (sealed_memory.VALUE_LEN, sealed_documents.CONTENT_BYTES),
-        tuple(label_scope.OWN_ACTOR_COLUMNS.values()),
+        (*label_scope.OWN_ACTOR_COLUMNS.values(), "label_set_id"),
     ):
         assert not _SEALED_FIELDS & set(columns), columns
 

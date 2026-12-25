@@ -83,22 +83,16 @@ def call(control_plane_url: str, mint_test_token: Any, org: str, ns: str) -> Any
 
 
 async def _head(pg_conn: Any, org: str, ns: str, uri: str) -> dict[str, Any] | None:
-    """The head, its row's text opened from under its source's content key."""
-    from server.knowledge.domain.sealed_documents import key_sql, open_document
-
+    """The head as stored: its row holds no text, only the text's size."""
     got = await pg_conn.fetchrow(
-        "SELECT h.version, h.revision, h.deleted, h.row, h.chunks_revision, h.chunks_version, "
-        f"{key_sql('h')} AS content_key FROM loom.knowledge_heads h "
+        "SELECT h.version, h.revision, h.deleted, h.row, h.chunks_revision, h.chunks_version "
+        "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3",
         org,
         ns,
         uri,
     )
-    if got is None:
-        return None
-    head = dict(got)
-    head["row"] = open_document(head["row"], head.pop("content_key"))
-    return head
+    return None if got is None else dict(got)
 
 
 async def _owed(pg_conn: Any, org: str, ns: str) -> int:
@@ -149,12 +143,15 @@ async def test_each_upsert_is_the_head_and_its_clickhouse_row(
 
     head = await _head(pg_conn, org, ns, uri)
     assert head is not None and head["revision"] == 2 and not head["deleted"]
-    assert head["row"]["content"] == "# Intro\nNew text."
+    from server.knowledge.domain.document_heads import TEXT_KEYS
+    from server.knowledge.domain.sealed_documents import CONTENT_BYTES
     from server.knowledge.store.pg_documents import decode_row
 
-    stored = decode_row(head["row"])
+    assert not set(TEXT_KEYS) & set(head["row"]), "a head holds no text"
+    assert head["row"][CONTENT_BYTES] == len(b"# Intro\nNew text.")
+    stored = decode_row({k: v for k, v in head["row"].items() if k != CONTENT_BYTES})
     published = await _ch_published(org, ns, uri, list(stored))
-    assert published == stored, "the head holds every column of the published row"
+    assert published == stored, "the head holds every other column of the published row"
     assert stored["version"] == head["version"] and stored["revision"] == 2
     assert await _owed(pg_conn, org, ns) == 0  # each publication finished in its request
 

@@ -795,9 +795,15 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                     |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows stay out of synthesis; they still surface as hits. |
+| Setting                                       | Behaviour                                                                                                                                          |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows stay out of synthesis, and the derived aggregate the answer's searches compute counts none; they still surface as hits. |
+
+The setting holds rows out of the hits of the question's own search only. A row any
+other leg adds is not held out: the searches of a compound question's parts and of a
+multi-hop question's hops, the bridge-entity follow, the rows the question names outright,
+the rows that state each option of a multiple-choice question, bridge and facet
+completion, and an answer as of a past time.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
