@@ -5446,12 +5446,12 @@ no text.
 
 `knowledge.citations.check` takes up to 50 citations, each a reference to a document and
 the words quoted from it, and answers for each one whether those words are in the
-revision it cites. It calls no model and no embedder, stores nothing and returns no
-document text. It is called by name: over HTTP, through the SDKs and `loom call`, and
-over MCP through `loom_op`. In the dashboard, a document's preview on the Documents page has
-**Check a quote**, which sends one quote for the document shown and shows the sentence
-of the extracted text a found quote stands in. Citations of code go to
-`code.verify_citations`.
+revision it cites. It calls no model and no embedder and returns no document text; a
+`found` citation records a credit of its document, with no text. It is called by name:
+over HTTP, through the SDKs and `loom call`, and over MCP through `loom_op`. In the
+dashboard, a document's preview on the Documents page has **Check a quote**, which sends
+one quote for the document shown and shows the sentence of the extracted text a found
+quote stands in. Citations of code go to `code.verify_citations`.
 
 A reference is built from a knowledge hit's own fields: `key` is the hit's `source_uri`,
 `version` its `revision` and `namespace` its `namespace`. From a search hit to a check,
@@ -5554,10 +5554,13 @@ is counted as an ingested file. From a checkout,
 `pytest tests/unit/test_citation_check_fixtures.py -q` asserts these counts, and with
 `-s` it prints them by format and write path.
 
-**What a verdict does.** The op stores nothing and changes nothing, and a record that
-acts on a verdict says so where it is described: the curator's
-[draft step](../architecture/curator.md#the-draft-step) writes a drafted answer only
-when each quote it rests on reads `found`, and its
+**What a verdict does.** The op changes nothing. Each `found` citation records one
+citation credit of its document against the caller's run (the run the call declared, else
+`req:<request id>`): the document, the cited revision and the caller, never the quote
+([citation credits](../architecture/read-receipts.md#citation-credits)). No answer
+carries a credit. A record that acts on a verdict says so where it is described: the
+curator's [draft step](../architecture/curator.md#the-draft-step) writes a drafted
+answer only when each quote it rests on reads `found`, and its
 [correction step](../architecture/curator.md#prepared-corrections) submits a plan only
 when each quote of the plan does.
 

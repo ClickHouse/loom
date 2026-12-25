@@ -6,7 +6,9 @@ folded onto one spelling, else the token's own principal as automation. A caller
 a run it asked, a run whose audience holds it, or a run whose every namespace it reads; any
 other run, a run of another org and a missing run all answer as missing. A labeler's newer
 label replaces their earlier one, and the label keeps the answer's hash, the namespaces it
-read and the online judge's fingerprint in force.
+read and the online judge's fingerprint in force. A person's `correct` or
+`partly_correct` credits the items the answer cited that the person reads now against the
+answer's run (`label_credits`); a later label of theirs never takes a credit back.
 """
 
 from __future__ import annotations
@@ -17,7 +19,13 @@ from typing import Any
 
 from server.assistant.api.models import AssistantFeedbackSubmitInput, AssistantFeedbackSubmitOutput
 from server.assistant.app import answer_judge, runtime
-from server.assistant.domain.feedback import AnswerRecord, CitedItem, LabelerKind, audience_admits
+from server.assistant.domain.feedback import (
+    CREDITING_LABELS,
+    AnswerRecord,
+    CitedItem,
+    LabelerKind,
+    audience_admits,
+)
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
 from server.auth.context import current_auth
@@ -32,7 +40,9 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.principals import USER, principal_id
+from server.knowledge.app import citation_credits
 from server.knowledge.app.people import PersonUnresolved, folded_person
+from server.knowledge.domain.citation_credits import CreditItem
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
 from server.operations.base import Role
@@ -174,6 +184,43 @@ async def readable_answer(
     return _filed(record)
 
 
+async def label_credits(org: str, record: AnswerRecord) -> list[CreditItem]:
+    """The items a person's `correct` or `partly_correct` on `record` credits: each cited
+    item of a known version, in a namespace the answer read that the labeler reads as a
+    viewer now, that a read now still finds. The asker and an audience member label
+    without reading every namespace the answer read, and a label can come long after the
+    answer, so a stored citation is never credited as it stands."""
+    read = frozenset(record.namespaces_read)
+    by_namespace: dict[str, list[CreditItem]] = {}
+    for c in record.citations:
+        if c.version > 0 and c.namespace in read:
+            by_namespace.setdefault(c.namespace, []).append(
+                CreditItem(c.kind, c.namespace, c.item_key, c.version, chunk_idx=c.chunk_idx)
+            )
+    items: list[CreditItem] = []
+    for namespace, cited in by_namespace.items():
+        # A refusal, and one that could not be verified, credits nothing there (fail
+        # closed). It does not decide the label, so it does not mark the request unverified.
+        if not await authz.row_in_scope(org, namespace, Role.VIEWER, hides_answer=False):
+            continue
+        found = await citation_credits.live_items(org, namespace, cited)
+        items.extend(i for i in cited if (i.kind, i.item_key) in found)
+    return items
+
+
+async def _credit_label(org: str, record: AnswerRecord, labeler: Labeler) -> None:
+    """Credit what a person's label stands behind against the answer's run, under the
+    person. Never fails the label, which is stored already."""
+    try:
+        items = await label_credits(org, record)
+    except Exception as e:  # noqa: BLE001 — a credit must not fail the label
+        citation_credits.failed("person_label", e)
+        return
+    citation_credits.record(
+        "person_label", items, org=org, run_id=record.run_id, bound_user=labeler.user_id
+    )
+
+
 async def handle_assistant_feedback_submit(
     input: AssistantFeedbackSubmitInput,
 ) -> AssistantFeedbackSubmitOutput:
@@ -210,6 +257,8 @@ async def handle_assistant_feedback_submit(
         ),
     )
     await feedback_store.insert_rows([row])
+    if labeler.kind == "person" and input.label in CREDITING_LABELS:
+        await _credit_label(input.org, record, labeler)
     return AssistantFeedbackSubmitOutput(
         run_id=input.run_id,
         label=input.label,

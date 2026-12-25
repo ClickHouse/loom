@@ -1,7 +1,8 @@
 """`assistant.feedback.submit`: the note is checked before any read, the fleet gate before
 the run is read, and a run the caller may not label answers as a missing one. The label
 row copies the answer's hash, namespaces read, retention and partition, and keeps the
-judge fingerprint in force. CH-free (`tests/unit/ch_fake.py`)."""
+judge fingerprint in force. A person's `correct` or `partly_correct` credits the cited
+items the person reads now. CH-free (`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.knowledge.domain.citation_credits import CreditItem
 from server.operations import toolsets
 from server.operations.base import Role
 from server.settings import settings
@@ -85,15 +87,29 @@ class World:
         self.readable: set[str] = {HOME, READ}
         self.held: list[str] | Exception = []
         self.checked: list[str] = []
+        # The namespaces checked for a credit, which hide nothing; the items a read now
+        # finds; each credit call as (basis, items, run, bound user).
+        self.credit_checked: list[str] = []
+        self.live: set[tuple[str, str]] = {("memory", "refunds/window")}
+        self.credits: list[tuple[str, list[CreditItem], str, str]] = []
 
         async def fleet_at(ch: Any, migration: int) -> bool:
             assert migration == feedback_store.ANSWER_FEEDBACK_MIGRATION
             return self.fleet
 
-        async def row_in_scope(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        async def row_in_scope(
+            org: str, namespace: str, role: Role = Role.VIEWER, *, hides_answer: bool = True
+        ) -> bool:
             assert (org, role) == (ORG, Role.VIEWER)
-            self.checked.append(namespace)
+            (self.checked if hides_answer else self.credit_checked).append(namespace)
             return namespace in self.readable
+
+        async def live_items(org: str, namespace: str, items: Any) -> set[tuple[str, str]]:
+            return {(i.kind, i.item_key) for i in items} & self.live
+
+        def record(basis: str, items: Any, *, org: str, run_id: str, bound_user: str) -> int:
+            self.credits.append((basis, list(items), run_id, bound_user))
+            return 0
 
         async def principals(auth: Any, org: str) -> list[str]:
             if isinstance(self.held, Exception):
@@ -108,6 +124,8 @@ class World:
         monkeypatch.setattr(sharing, "principals", principals)
         monkeypatch.setattr(feedback, "folded_person", folded)
         monkeypatch.setattr(feedback.answer_judge, "fingerprint_in_force", lambda: JUDGE)
+        monkeypatch.setattr(feedback.citation_credits, "live_items", live_items)
+        monkeypatch.setattr(feedback.citation_credits, "record", record)
 
     def answers(self, *rows: dict[str, Any]) -> World:
         self.ch.on("FROM loom.answer_feedback", list(rows))
@@ -301,6 +319,73 @@ async def test_a_viewer_of_every_namespace_read_labels(world: World) -> None:
     await world.submit(_auth("bo@example.com"), label="partly_correct")
     assert world.checked == [HOME, READ]
     assert world.labels()[0]["labeler"] == "bo@example.com"
+
+
+CITED = [
+    ("memory", READ, "refunds/window", 3, -1, 1, ""),
+    ("document", HOME, "kb://acme/refunds.md", 4, 2, 1, "d-7"),
+]
+WINDOW = CreditItem("memory", READ, "refunds/window", 3)
+
+
+@pytest.mark.parametrize("label", ["correct", "partly_correct"])
+async def test_a_persons_correct_credits_the_cited_items_they_read_now(
+    world: World, label: str
+) -> None:
+    """Against the answer's run, bound to the folded person; a document no read finds now
+    is not credited."""
+    world.answers(_answer_row(citations=CITED))
+    await world.submit(_auth("Bo@example.com"), label=label)
+    assert world.credit_checked == [READ, HOME]
+    assert world.credits == [("person_label", [WINDOW], RUN, "bo@example.com")]
+
+
+async def test_a_wrong_or_an_automations_label_credits_nothing(world: World) -> None:
+    world.answers(_answer_row(citations=CITED))
+    await world.submit(_auth("bo@example.com"), label="wrong")
+    bot = _auth("sa:triage", is_service_account=True, namespaces=(HOME, READ))
+    await world.submit(bot, label="correct")
+    assert len(world.labels()) == 2
+    assert (world.credit_checked, world.credits) == ([], [])
+
+
+async def test_the_asker_credits_nothing_in_a_namespace_they_no_longer_read(
+    world: World,
+) -> None:
+    """The asker labels without a namespace check; the credit checks each namespace."""
+    world.answers(_answer_row(citations=CITED))
+    world.readable = {HOME}
+    world.live.add(("document", "kb://acme/refunds.md"))
+    await world.submit(_auth(ASKER), label="correct")
+    assert (world.checked, world.credit_checked) == ([], [READ, HOME])
+    assert world.credits == [
+        (
+            "person_label",
+            [CreditItem("document", HOME, "kb://acme/refunds.md", 4, chunk_idx=2)],
+            RUN,
+            ASKER,
+        )
+    ]
+
+
+async def test_a_credit_that_fails_leaves_the_label_stored(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    failed: list[tuple[str, str]] = []
+
+    async def unreadable(*_: Any) -> set[tuple[str, str]]:
+        raise RuntimeError("the store")
+
+    monkeypatch.setattr(feedback.citation_credits, "live_items", unreadable)
+    monkeypatch.setattr(
+        feedback.citation_credits,
+        "failed",
+        lambda basis, error: failed.append((basis, type(error).__name__)),
+    )
+    world.answers(_answer_row(citations=CITED))
+    out = await world.submit(_auth("bo@example.com"), label="correct")
+    assert out.label == "correct" and len(world.labels()) == 1
+    assert (failed, world.credits) == ([("person_label", "RuntimeError")], [])
 
 
 # How each run is out of the caller's reach: its answer row, if any, what the caller

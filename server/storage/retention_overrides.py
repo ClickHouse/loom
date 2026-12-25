@@ -25,8 +25,9 @@ lengthened and whose rows still carry the shorter stamp.
 `loom.memory_usage_events` takes one global window and no namespace's: its readers sum
 credits across namespaces under one bound (`server/memory/store/usage.py::USAGE_WINDOW`),
 so its clause is `ts + INTERVAL N DAY DELETE` whatever the overrides, and it carries no
-stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) take one
-window the same way: `retention_read_receipts_days`, the same for every namespace.
+stamps. The read receipts (`loom.read_receipts`, `loom.read_receipts_private`) and the
+citation credits read against them (`loom.citation_credits`) take one window the same way:
+`retention_read_receipts_days`, the same for every namespace.
 
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
@@ -165,6 +166,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
     ),
     RetentionTarget(
         "loom.read_receipts_private",
+        "ts",
+        lambda s: s.retention_read_receipts_days,
+        lambda s: 0,
+        per_namespace=False,
+    ),
+    # Citation credits are read against the receipts, so they leave with them: the same
+    # window, by the same monthly partition key.
+    RetentionTarget(
+        "loom.citation_credits",
         "ts",
         lambda s: s.retention_read_receipts_days,
         lambda s: 0,

@@ -1,12 +1,14 @@
 """knowledge.citations.check: whether each quote is in the document revision it cites.
 
 The check looks for the quote, on whole words, in the live document's text, both in one
-compared form (`server.knowledge.domain.citations`). It calls no model, stores nothing
-and returns no source text. Every path that cannot compare text answers `unchecked` with
-a reason: no path answers `found` without comparing text, and none answers
-`not_in_cited_revision` without holding the cited text. A store error fails the request.
+compared form (`server.knowledge.domain.citations`). It calls no model and returns no
+source text. Every path that cannot compare text answers `unchecked` with a reason: no
+path answers `found` without comparing text, and none answers `not_in_cited_revision`
+without holding the cited text. A store error fails the request.
 
-`check_citations` is what a caller inside the server uses; the op's handler wraps it.
+`check_citations` is what a caller inside the server uses; the op's handler wraps it,
+and only the op credits each `found` citation's document against the caller's run
+(`citation_credits`): a row that keeps references checks them for itself, not for a run.
 A row that keeps its citations calls `cite` when it is written and `recheck_pointers`
 when it is read: the first answers the references to store
 (`server.knowledge.domain.citation_pointer`), the second checks their tokens again for
@@ -17,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -37,9 +39,10 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
-from server.knowledge.app import copy_freshness, discussion_hits, hidden_reads
+from server.knowledge.app import citation_credits, copy_freshness, discussion_hits, hidden_reads
 from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer, discussion, media
+from server.knowledge.domain.citation_credits import CreditItem
 from server.knowledge.domain.citations import (
     compared_text,
     holds,
@@ -111,7 +114,33 @@ async def handle_knowledge_citations_check(
     output = await check_citations(input.org, input.namespace, input.citations, turns=True)
     found = [answer for answer in output.citations if answer.verdict == "found"]
     await discussion_hits.attach_discussion(input.org, found, include_turns=input.include_turns)
+    citation_credits.record("citation_check", _found_documents(input, output), org=input.org)
     return output
+
+
+def _found_documents(
+    input: KnowledgeCitationsCheckInput, output: KnowledgeCitationsCheckOutput
+) -> Iterator[CreditItem]:
+    """The document of each `found` citation, under the namespace the check resolved, at
+    the revision it cited, else the one it compared. Read by `citation_credits.record`,
+    which never raises."""
+    auth = current_auth()
+    for citation, answer in zip(input.citations, output.citations, strict=True):
+        if answer.verdict != "found":
+            continue
+        try:
+            namespace = personal_namespace(
+                auth, input.org, citation.ref.namespace or input.namespace
+            )
+        except ValueError:
+            continue
+        yield CreditItem(
+            "document",
+            namespace,
+            citation.ref.key,
+            citation.ref.version or answer._doc_revision,
+            answer._doc_version,
+        )
 
 
 async def check_citations(
@@ -375,6 +404,7 @@ async def _compared(
                         # revision only when the row is that revision: a hash names
                         # the text, whichever revision holds it.
                         answer._doc_revision = row.revision
+                        answer._doc_version = row.version
                         answer._doc_actor = row.actor
                         answer._doc_source_class = row.source_class
                         answer._doc_ingested_at = row.ingested_at

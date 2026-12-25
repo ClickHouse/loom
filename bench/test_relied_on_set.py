@@ -14,8 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.relied_on_set import (
     NamespaceSet,
     dedupe_pairs,
+    document_pairs,
     pair_traces,
     propensity_by_rank,
+    read_queries,
     to_dataset,
 )
 
@@ -128,3 +130,74 @@ if __name__ == "__main__":
     import pytest
 
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def _served(run: str, keys: list[str], ns: str = "kb", dt: int = 0) -> dict:
+    return {
+        "namespace": ns,
+        "run_id": run,
+        "served_at": T0 + timedelta(seconds=dt),
+        "agent": "ask",
+        "returned_keys": keys,
+    }
+
+
+def _credited(run: str, keys: list[str], ns: str = "kb") -> dict:
+    return {"namespace": ns, "run_id": run, "relied_keys": keys}
+
+
+def test_a_run_becomes_a_document_pair_when_it_credited_a_document_it_was_served() -> None:
+    queries = {"r1": "what is the refund window?", "r2": "who approves refunds?"}
+    served = [
+        _served("r1", ["kb://acme/a.md", "kb://acme/b.md", "kb://acme/c.md"]),
+        _served("r2", ["kb://acme/d.md"], dt=5),
+    ]
+    # r1 credited two documents it was served and one it was not; r2 credited none.
+    credited = [_credited("r1", ["kb://acme/c.md", "kb://acme/a.md", "kb://acme/x.md"])]
+    by_ns, dropped = document_pairs(queries, served, credited)
+    [pair] = by_ns["kb"]
+    assert pair.query == "what is the refund window?"
+    # Gold in served order, with no shown ranks: a receipt holds none.
+    assert pair.relied_keys == ["kb://acme/a.md", "kb://acme/c.md"]
+    assert pair.returned_keys == ["kb://acme/a.md", "kb://acme/b.md", "kb://acme/c.md"]
+    assert pair.shown_ranks == {}
+    assert dropped == 1
+
+
+def test_a_document_pair_needs_a_question_and_min_relied_credits() -> None:
+    served = [_served("r1", ["kb://acme/a.md"]), _served("r2", ["kb://acme/a.md"])]
+    credited = [_credited("r1", ["kb://acme/a.md"]), _credited("r2", ["kb://acme/a.md"])]
+    # r2 asked nothing the file records.
+    by_ns, _ = document_pairs({"r1": "what is the refund window?"}, served, credited)
+    assert [p.query for p in by_ns["kb"]] == ["what is the refund window?"]
+    assert document_pairs({"r1": "q"}, served, credited, min_relied=2)[0] == {}
+    # A credit in a namespace the run was never served in is dropped.
+    _, dropped = document_pairs({"r1": "q"}, served, [_credited("r1", ["kb://acme/a.md"], "hr")])
+    assert dropped == 1
+
+
+def test_the_queries_file_keeps_the_last_question_of_each_run(tmp_path: Path) -> None:
+    path = tmp_path / "runs.jsonl"
+    path.write_text(
+        '{"run_id": "r1", "query": "first"}\n'
+        "\n"
+        '{"run_id": "r1", "query": " second "}\n'
+        '{"run_id": "r2", "query": ""}\n'
+        '{"query": "no run"}\n'
+    )
+    assert read_queries(path) == {"r1": "second"}
+
+
+def test_a_document_dataset_says_its_gold_is_credits() -> None:
+    by_ns, _ = document_pairs(
+        {"r1": "q"}, [_served("r1", ["kb://acme/a.md"])], [_credited("r1", ["kb://acme/a.md"])]
+    )
+    ds = to_dataset(
+        NamespaceSet("acme", "kb", by_ns["kb"]),
+        instrument={"kind": "document"},
+        window_seconds=0,
+        days=7,
+        kind="document",
+    )
+    assert "credited" in ds["_about"] and "--kind document" in ds["_about"]
+    assert ds["questions"][0]["gold_keys"] == ["kb://acme/a.md"]

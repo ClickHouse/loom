@@ -38,6 +38,8 @@ from server.erasure.store.predicates import (
     CORRECTION_DECIDED,
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
+    CREDIT_CITER,
+    CREDIT_CITER_UP_TO,
     DECISION_REVOKER,
     ERASED_SAVED_EMBEDDINGS,
     FEEDBACK_NS_EQ,
@@ -543,6 +545,50 @@ async def delete_read_receipts_by_user(
     return total
 
 
+# Citation credits: which item a checked citation credited against its run, and who
+# cited it (`server.knowledge.store.citation_credits.TABLE`). A namespace's go with the
+# namespace that holds the items, by the receipts' predicates; a user's are the citations
+# the user made. Both deletes are lightweight, run unbounded by the saga and bounded by a
+# re-verify of a completed erasure, as for receipts.
+CREDITS_TABLE = "loom.citation_credits"
+
+
+def _credit_citers(spellings: Sequence[str], up_to_recorded: bool) -> tuple[str, dict[str, Any]]:
+    """A citer's credits: all of them, or those stamped up to the second the erasure was
+    recorded in (`recorded_at`, as the census binds it)."""
+    params: dict[str, Any] = {"spellings": list(spellings)}
+    if not up_to_recorded:
+        return CREDIT_CITER, params
+    return CREDIT_CITER_UP_TO, {**params, "recorded_at": erasure_mutations.recorded_at()}
+
+
+async def delete_citation_credits_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    before: datetime | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    where, params = _namespace_receipts(namespace, before)
+    return await delete_scoped(CREDITS_TABLE, org=org, scope_where=where, params=params, ch=ch)
+
+
+async def delete_citation_credits_by_user(
+    org: str,
+    spellings: Sequence[str],
+    *,
+    up_to_recorded: bool = False,
+    ch: _CHClient | None = None,
+) -> int:
+    """The credits of the citations the user made under any of `spellings`, as the end
+    user or as the writer (`actor`); with `up_to_recorded`, only those a census counts.
+    The sort key does not order a citer's rows, so the step takes the DDL class's
+    deadline, as the receipts' does."""
+    where, params = _credit_citers(spellings, up_to_recorded)
+    with statement_timeout(class_timeout_s("ddl")):
+        return await delete_scoped(CREDITS_TABLE, org=org, scope_where=where, params=params, ch=ch)
+
+
 # An assistant answer's record and its labels (`server.assistant.store.feedback.TABLE`).
 ANSWER_FEEDBACK_TABLE = "loom.answer_feedback"
 
@@ -641,16 +687,49 @@ async def count_late_read_receipts(
     """The receipts of a completed erasure's scope that its bounded step deletes. A
     namespace's count stops before `verified_at`. A user's reads `spellings` and stops at
     `recorded_at()`, which the caller binds (`recorded_scope`)."""
+    return await _count_late(
+        org, scope_type, scope_value, spellings, verified_at, RECEIPT_TABLES, _reader_receipts, ch
+    )
+
+
+async def count_late_citation_credits(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    *,
+    spellings: Sequence[str],
+    verified_at: datetime,
+    ch: _CHClient | None = None,
+) -> int:
+    """The citation credits of a completed erasure's scope that its bounded step deletes,
+    bounded as `count_late_read_receipts` bounds the receipts."""
+    return await _count_late(
+        org, scope_type, scope_value, spellings, verified_at, (CREDITS_TABLE,), _credit_citers, ch
+    )
+
+
+async def _count_late(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    spellings: Sequence[str],
+    verified_at: datetime,
+    tables: Sequence[str],
+    user_scope: Callable[[Sequence[str], bool], tuple[str, dict[str, Any]]],
+    ch: _CHClient | None,
+) -> int:
+    """The rows of `tables` a completed erasure's bounded step deletes: a namespace's
+    stamped before `verified_at`, a user's as `user_scope` bounds them."""
     if scope_type == "namespace":
         where, params = _namespace_receipts(scope_value, verified_at)
         if not isinstance(scope_value, str):  # as the step's own count rewrites it
             where = ns_list_predicate(where)
             params["ns"] = [str(x) for x in scope_value]
     else:
-        where, params = _reader_receipts(spellings, up_to_recorded=True)
+        where, params = user_scope(spellings, True)
     total = 0
     with _count_deadline(scope_type):
-        for table in RECEIPT_TABLES:
+        for table in tables:
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
                 params={"org": org, **params},

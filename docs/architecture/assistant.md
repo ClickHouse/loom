@@ -940,6 +940,12 @@ the answer's hash and the namespaces it read, and keeps the fingerprint of the o
 judge's definition in force when it was stored, so a label is read against the answer
 and the judge it saw.
 
+A recorded answer credits each item it cited with a quote its reads verified against its
+run, and a person's `correct` or `partly_correct` credits the cited items, in the
+namespaces the answer read that the person reads now, that a read still finds
+([citation credits](read-receipts.md#citation-credits)). A later label takes no credit
+back, and an automation's label credits nothing.
+
 A note is trimmed and bounded by `answer_feedback_note_chars` (default 2,000, at most
 8,000; 0 refuses every note), refused with 422 `note_too_long` and the `limit`. Rows
 expire `answer_feedback_retention_days` after the answer (default 365); every read also

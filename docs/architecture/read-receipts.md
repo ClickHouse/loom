@@ -1753,6 +1753,71 @@ a request that names a `run_id` its op has no field for names that run while its
 receipts name the run bound to the request. No gate holds the rollout for this either,
 and the rows an older build wrote stay as they are.
 
+## Citation credits
+
+A receipt says what a run was served; a citation credit says which of those items the run
+cited and a check stood behind. `loom.citation_credits` holds one row per distinct item a
+citing call credited, against the citing run, on one of three bases:
+
+| Basis            | Written by                  | When                                                                                                                                          |
+| ---------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `quote_verified` | `assistant.ask`             | A recorded assistant answer cited the item with a quote that the item it read holds ([quotes](assistant.md#quotes)).                          |
+| `citation_check` | `knowledge.citations.check` | The check answered `found` for a citation of the document. A row that keeps references checks them through the same code and credits nothing. |
+| `person_label`   | `assistant.feedback.submit` | A person labelled the answer `correct` or `partly_correct`. An automation's label, any other label and the online judge credit nothing.       |
+
+A credit records that a call cited an item and that the check passed. It is not a
+judgement that the item answered the question, and it holds no text: the item's
+namespace, kind and key, the cited revision or memory version, the stored version of the
+document row a citation check compared, the chunk, the basis, the op, the request and the
+citer. A later `wrong` or `retracted` from the same person takes nothing back: credits are
+observations, and a count of them counts distinct citers.
+
+The run is the one the call declared (an assistant answer's own run, which its tool reads
+file their receipts under), else the run bound to the request, else `req:<request id>`.
+So a run's served items and its credits pair up: `uncited_for_run` in
+`server/knowledge/store/citation_credits.py` gives the items a run was served in a
+namespace that it credited none of, for tests and benchmarks
+(`bench/relied_on_set.py --kind document`). No op reads credits, and no answer carries a
+credit or a count of them.
+
+The citer is the caller: `actor` is `kind:subject` from the token, and the agent, user
+and session are read as a receipt reads them. `user_bound` is 1 when the credential
+vouches for the user: the user the token's read scope binds, the folded person who asked
+the answer, or the folded person who labelled it. A user the request only names to the
+transport is stored with 0, so that erasure finds the row. A count of distinct citers,
+`credit_counts`, counts the actor with the user only where `user_bound` is 1: one token
+that names five users counts once.
+
+A label credits a cited item only in a namespace the answer read that the labeler reads
+as a viewer now, and only when a read now still finds the item: a source with a live
+document, or a memory key the labeler reads a row of. The asker and an audience member
+may label an answer without reading every namespace it read, and a label can come long
+after the answer.
+
+A credit never fails its call, and is written like a receipt: it joins the process's read
+batch, so a slow store loses credits, never a call. None is written for an answer made
+under private work or for a mirrored session, and none for an item under a reserved name,
+which the table refuses with every row of its insert
+(`CONSTRAINT ordinary_namespaces_only`). Nothing is written until every live replica runs
+the table's migration (`409_citation_credits.sql`, `MIGRATION` in the store), since an
+older build's erasure has no step for it. `loom.citation.credits` counts each item by
+basis, kind and outcome (`written`, `mirror`, `private`, `gated`, `error`), and the gate
+and a failed credit are each logged at most once a minute.
+
+Credits are kept for `retention_read_receipts_days`, as the receipts they are read
+against are: the retention pass puts the same window on the table
+([retention](#retention)). A namespace erasure deletes the credits filed under the
+namespace, and a user erasure the citations the user made, as the end user (`user_id`) or
+the writer (`actor`), under any spelling the directory ties to the user
+(`CREDIT_CITER`), in one `citation_credits.delete` step in each scope; the census counts
+a user's credits stamped up to the second the erasure was recorded in, and a re-verify of
+a completed erasure deletes the late ones as it does receipts
+([erasure](#erasure)). Deleting a document is not an erasure scope: its credits stay until
+retention expires them, and nothing counts them, since a count of credits is asked only
+for items a read still serves. A label never writes a credit into an erased namespace:
+the namespace erasure removes every answer that read it, and a label of a removed answer
+answers as missing.
+
 ## Invariants
 
 - A receipt's revision is one a read of that request held. It is never looked up
@@ -1782,6 +1847,8 @@ and the rows an older build wrote stay as they are.
   process and send at most two inserts a second, so they do not take connections from
   reads. A catch-up position is the one row a request inserts itself, and only when the
   call asks.
+- A citation credit never fails the call that cites, names the caller from its token,
+  and counts a user as a citer only where the credential vouches for the user.
 
 ## Source entry points
 
@@ -1809,6 +1876,12 @@ and the rows an older build wrote stay as they are.
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
+- `server/knowledge/app/citation_credits.py` (`record`, `live_items`),
+  `server/knowledge/store/citation_credits.py` (`build_rows`, `credit_counts`,
+  `uncited_for_run`) and `server/knowledge/domain/citation_credits.py` (`CreditItem`,
+  `distinct`): the citation credits, written by `server/knowledge/app/citations.py`,
+  `server/assistant/app/answer_record.py` (`credit_quotes`) and
+  `server/assistant/app/feedback.py` (`label_credits`)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under

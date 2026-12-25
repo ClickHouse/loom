@@ -550,7 +550,7 @@ def test_revision_zero_document_gets_a_number_when_written_again(kb: Kb, ch_clie
     assert numbered == by_hash
 
 
-# Every table with a `request_id` column but the ledger itself.
+# Every table with a `request_id` column but the ledger and the citation credits.
 _OTHER_REQUEST_TABLES = (
     "agent_events_private",
     "audit_log",
@@ -563,9 +563,10 @@ _OTHER_REQUEST_TABLES = (
 )
 
 
-def test_check_leaves_no_row_but_the_ledger(kb: Kb, ch_client: Any) -> None:
+def test_check_leaves_the_ledger_and_a_credit_and_no_other_row(kb: Kb, ch_client: Any) -> None:
     """The request's `loom.agent_events` row carries the counts and a digest of the
-    citations. Nothing else is written, in a namespace that consents to the most capture."""
+    citations, and the found citation one credit of its document, with no text. Nothing
+    else is written, in a namespace that consents to the most capture."""
     kb.ok("namespace.register", {"owner_email": "cite@example.com", "capture_generation_io": True})
     assert kb.ok("namespace.get", {})["capture_generation_io"] is True
     nonce = _nonce()
@@ -623,6 +624,18 @@ def test_check_leaves_no_row_but_the_ledger(kb: Kb, ch_client: Any) -> None:
         ).result_rows[0][0]
 
     wait_until(_receipts, description="the receipt of the read made after the check")
+
+    def _credits() -> list[tuple[Any, ...]]:
+        return ch_client.query(
+            "SELECT basis, operation, namespace, kind, item_key, version, run_id"
+            " FROM loom.citation_credits WHERE org = {org:String} AND request_id = {rid:String}",
+            parameters={"org": kb.org, "rid": request_id},
+        ).result_rows
+
+    # Against the request, which named no run.
+    assert wait_until(_credits, description="the found citation's credit") == [
+        ("citation_check", OP, kb.ns, "document", uri, 1, f"req:{request_id}")
+    ]
     for table in _OTHER_REQUEST_TABLES:
         rows = ch_client.query(
             f"SELECT count() FROM loom.{table} WHERE request_id = {{rid:String}}",

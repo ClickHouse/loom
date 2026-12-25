@@ -381,6 +381,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     monkeypatch.setattr(steps_graph, "count_orphan_row_links", _orphans)
     monkeypatch.setattr(resting_documents, "erased_residue", _no_residue)
     monkeypatch.setattr(steps_ledgers, "count_late_read_receipts", _none_left)
+    monkeypatch.setattr(steps_ledgers, "count_late_citation_credits", _none_left)
     monkeypatch.setattr(steps_memory, "count_shared_versions_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_before", _none_left)
     monkeypatch.setattr(steps_living_documents, "count_drafts_before", _none_left)
@@ -394,7 +395,7 @@ def test_erasure_re_verify_of_a_completed_saga_reads_its_mirrors_links(
     assert asyncio.run(hygiene._re_verify_completed(None, row, resume=False)) == 0
     # Each check reads the namespace and its mirror, as the saga erased them, the decision
     # marks naming their addresses too.
-    assert scopes == [["team", MIRROR]] * 8
+    assert scopes == [["team", MIRROR]] * 9
 
 
 def test_a_listing_row_is_a_full_row(monkeypatch: pytest.MonkeyPatch) -> None:

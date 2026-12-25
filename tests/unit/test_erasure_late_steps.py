@@ -550,6 +550,105 @@ def test_a_users_census_counts_their_code_calls_up_to_the_second_the_erasure_was
     assert {t: out[t] for t in tables} == dict.fromkeys(tables, 2)
 
 
+def test_a_users_citation_credits_are_the_citations_they_made_under_any_spelling() -> None:
+    """As the end user the credit names or the token that cited, deleted whole by the saga
+    and up to the recorded second by a re-verify; the census counts the same citers, and
+    a namespace's go by the receipts' predicates, lightweight."""
+    spellings = ["alice", "alice@example.com"]
+    ch = _StubCH(count=2)
+    assert asyncio.run(ledger_steps.delete_citation_credits_by_user("o", spellings, ch=ch)) == 2
+    [(sql, params)] = ch.commands
+    assert _tables(ch) == [ledger_steps.CREDITS_TABLE]
+    assert predicates.CREDIT_CITER in sql and "recorded_at" not in sql
+    # The actor is a `kind:subject` principal: matched without its kind.
+    assert "lowerUTF8(user_id)" in sql and "lowerUTF8(replaceRegexpOne(actor," in sql
+    assert (params["org"], params["spellings"]) == ("o", spellings)
+    ch = _StubCH(count=2)
+    with erasure_mutations.recorded_scope(datetime(2026, 3, 4, 5, 6, 7, 890000, tzinfo=UTC)):
+        asyncio.run(
+            ledger_steps.delete_citation_credits_by_user("o", spellings, up_to_recorded=True, ch=ch)
+        )
+    [(sql, params)] = ch.commands
+    assert predicates.CREDIT_CITER_UP_TO in sql
+    assert params["recorded_at"] == datetime(2026, 3, 4, 5, 6, 7)
+    assert predicates.CREDIT_CITER in predicates.CREDIT_CITER_UP_TO
+    [row] = [s for s in erasure_census._CENSUS if s.table == ledger_steps.CREDITS_TABLE]
+    assert row.user_pred == predicates.CREDIT_CITER_UP_TO
+    assert (row.ns_step, row.user_step) == ("citation_credits.delete", "citation_credits.delete")
+    ch = _StubCH(count=3)
+    run = ledger_steps.delete_citation_credits_by_namespace("o", ["a", "b"], ch=ch)
+    assert asyncio.run(run) == 3
+    [(sql, params)] = ch.commands
+    assert sql.lstrip().startswith("DELETE FROM loom.citation_credits")
+    assert "(org = {org:String} AND namespace IN {ns:Array(String)})" in sql
+    assert ledger_steps.CREDITS_TABLE in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+
+
+def test_the_credit_table_is_the_knowledge_store() -> None:
+    from server.knowledge.store import citation_credits
+
+    assert ledger_steps.CREDITS_TABLE == citation_credits.TABLE
+
+
+def test_the_late_credit_count_reads_the_bounded_steps_predicate_in_each_scope() -> None:
+    """What a re-verify counts is what its bounded step deletes, as for the receipts."""
+    cut = datetime(2026, 3, 4, 5, 6, 7)
+    spellings = ["alice", "alice@example.com"]
+
+    def first_count(run: Any) -> tuple[str, dict[str, Any]]:
+        ch = _StubCH(count=1)
+        asyncio.run(run(ch))
+        sql, params = ch.counts[0]
+        return " ".join(sql.split()), params
+
+    def late(scope_type: str, scope_value: Any) -> tuple[str, dict[str, Any]]:
+        return first_count(
+            lambda ch: ledger_steps.count_late_citation_credits(
+                "o", scope_type, scope_value, spellings=spellings, verified_at=cut, ch=ch
+            )
+        )
+
+    for namespace in ("a", ["a", "b"]):
+        step = first_count(
+            lambda ch, ns=namespace: ledger_steps.delete_citation_credits_by_namespace(
+                "o", ns, before=cut, ch=ch
+            )
+        )
+        assert late("namespace", namespace) == step
+        assert "FROM loom.citation_credits" in step[0] and step[1]["verified_at"] == cut
+    with erasure_mutations.recorded_scope(datetime(2026, 3, 4, 5, 6, 7, 890000, tzinfo=UTC)):
+        step = first_count(
+            lambda ch: ledger_steps.delete_citation_credits_by_user(
+                "o", spellings, up_to_recorded=True, ch=ch
+            )
+        )
+        assert late("user_id", "alice") == step
+    assert predicates.CREDIT_CITER_UP_TO in step[0]
+    assert step[1]["recorded_at"] == cut and "verified_at" not in step[1]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_citer_is_matched_by_the_user_or_the_token_in_any_case(tmp_path: Path) -> None:
+    """The user the credit names and the subject of the token that cited, folded; another
+    citer's credit stays."""
+    rows = (("ALICE", "human:bob"), ("-", "human:Alice"), ("bob", "process:sa:triage"))
+    values = ", ".join(
+        f"('o', 'n', 'document', 'kb://acme/a.md', '{uid}', '{actor}')" for uid, actor in rows
+    )
+    insert = (
+        "INSERT INTO loom.citation_credits (org, namespace, kind, item_key, user_id, actor) "
+        f"VALUES {values}"
+    )
+    sql = (
+        "SELECT count() AS n FROM loom.citation_credits WHERE org = {org:String} AND "
+        + predicates.CREDIT_CITER
+    )
+    [row] = run(
+        [ddl("citation_credits"), insert], sql, {"org": "o", "spellings": ["alice"]}, path=tmp_path
+    )
+    assert int(row["n"]) == 2
+
+
 class _DeadlineCH(_StubCH):
     """A stub that finds no row and keeps the deadline each table's count was sent under."""
 

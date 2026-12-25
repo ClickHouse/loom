@@ -518,6 +518,14 @@ deletes the receipts it finds, and its census counts those stamped up to the sec
 erasure was requested in, so reads after that second do not fail it; their receipts
 expire with the table or leave with the user's next erasure.
 
+Citation credits go the same way
+([citation credits](../../architecture/read-receipts.md#citation-credits)): a `user_id`
+erasure deletes the credits of the citations the user made, a `namespace` erasure those
+of the namespace's items, and both are kept for `retention_read_receipts_days`. A credit
+that lands after the census stays until the same re-verify deletes it. Deleting a
+document is no erasure: its credits stay until the retention drops them, and nothing
+reads them.
+
 A `user_id` erasure also retires the consolidated summaries built from the user's
 memories, under whatever identity wrote them
 ([which ones](../../architecture/memory-architecture.md#background-passes)), with what

@@ -849,10 +849,11 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
 
 async def _record(ticket: Ticket, answer: Answer) -> None:
     """Write the record of an answer that streamed whole, so its run takes a label, and
-    note on `answer` whether it was written, with the note bound then. A mirrored answer
-    is private to its session and never recorded. A record lost to an unfolded asker, a
-    live replica below the table's migration, the time bound or a failed write is logged
-    and counted, and never fails the answer."""
+    note on `answer` whether it was written, with the note bound then. A recorded answer
+    credits the items it quoted against its run (`answer_record.credit_quotes`). A
+    mirrored answer is private to its session and never recorded. A record lost to an
+    unfolded asker, a live replica below the table's migration, the time bound or a failed
+    write is logged and counted, and never fails the answer."""
     if answer.mirrored:
         return
     recorded = False
@@ -866,7 +867,9 @@ async def _record(ticket: Ticket, answer: Answer) -> None:
                     recorded = await answer_record.record_answer(
                         event, asker=ticket.asker_labeler, answered_at=naive_utc_now_ms()
                     )
-            if not recorded:
+            if recorded:
+                answer_record.credit_quotes(event, asker=ticket.asker_labeler)
+            else:
                 metrics.record_answer_record_failure()
         except Exception as e:  # noqa: BLE001 — a lost answer record must not fail the answer
             log.warning("answer record not written: %s", type(e).__name__)

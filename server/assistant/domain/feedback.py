@@ -19,6 +19,8 @@ RUN_ID_PATTERN: Final = r"^assistant-[0-9a-f]{32}$"
 MAX_CITED_ITEMS: Final = 64  # not a setting: bounds one answer row's array
 MAX_NOTE_CHARS: Final = 8000  # the wire bound: the most answer_feedback_note_chars allows
 EPOCH: Final = datetime(1970, 1, 1)  # closed_at of an open label
+# A person's labels that credit the items the answer cited: their word that it is right.
+CREDITING_LABELS: Final = frozenset({"correct", "partly_correct"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +34,9 @@ class CitedItem:
     chunk_idx: int  # -1 for a whole item or a memory
     verified: bool
     doc_id: str = ""  # the copy knowledge.get served; '' when found by search only
+    # The citation carried a quote the item holds: verified when the answer completed, and
+    # what the answer's citation credits take. Not stored on the answer row.
+    quoted: bool = False
 
     def as_tuple(self) -> tuple[str, str, str, int, int, int, str]:
         """The stored tuple, in the column's field order."""

@@ -141,6 +141,7 @@ _auth_refusals: Any = None
 _assistant_refusals: Any = None
 _answer_record_failures: Any = None
 _quote_checks: Any = None
+_citation_credits: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _read_audience: Any = None
@@ -1282,8 +1283,8 @@ def _init_live_instruments(meter: Any) -> None:
 
 
 def _init_assistant_instruments(meter: Any) -> None:
-    """The native assistant's instruments."""
-    global _assistant_refusals, _answer_record_failures, _quote_checks
+    """The native assistant's instruments, and the credits of checked citations."""
+    global _assistant_refusals, _answer_record_failures, _quote_checks, _citation_credits
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -1310,6 +1311,17 @@ def _init_assistant_instruments(meter: Any) -> None:
             "Assistant citation quotes checked, by result (found, not_found, length, required)"
         ),
         unit="1",
+    )
+    # Each item a checked citation credited, or did not: `written` counts the credits of
+    # each basis (one op each), and a rise of `gated` or `error` says credits are lost.
+    _citation_credits = meter.create_counter(
+        name="loom.citation.credits",
+        description=(
+            "Checked citations credited to their run, by basis (quote_verified,"
+            " citation_check, person_label), kind (document, memory; none for error) and"
+            " outcome (written, mirror, private, gated, error)"
+        ),
+        unit="{credit}",
     )
 
 
@@ -1408,6 +1420,18 @@ def record_quote_check(result: str) -> None:
         return
     try:
         _quote_checks.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_citation_credit(*, basis: str, kind: str, outcome: str, n: int = 1) -> None:
+    """`n` ticks of `loom.citation.credits`; `basis`, `kind` and `outcome` are already
+    bounded labels. Never raises."""
+    if _citation_credits is None:
+        return
+    try:
+        _citation_credits.add(n, attributes={"basis": basis, "kind": kind, "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

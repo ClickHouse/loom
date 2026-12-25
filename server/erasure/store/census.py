@@ -39,6 +39,7 @@ from server.erasure.store.predicates import (
     CONSENT_NS,
     CONSENT_PERSON,
     CORRECTION_PERSON,
+    CREDIT_CITER_UP_TO,
     DECISION_PERSON,
     DOCUMENT_PERSON,
     DRAFT_PERSON,
@@ -576,6 +577,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "read_receipts.delete",
         "read_receipts.delete",
         speaker_step="speaker.receipts",
+    ),
+    # Which item a checked citation credited against its run: the namespace's credits, and
+    # in the user scope the citations the user made up to the second the erasure was
+    # recorded in.
+    Substrate(
+        "loom.citation_credits",
+        CREDIT_CITER_UP_TO,
+        "citation_credits.delete",
+        "citation_credits.delete",
     ),
     # An answer's record names its asker and audience, and every namespace it read with the
     # items it cited there; a label holds its labeler's words. The namespace scope counts

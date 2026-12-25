@@ -380,6 +380,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((D, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     _usage_events("memory_usage_events.delete", (D, "loom.memory_usage_events")),
@@ -728,6 +729,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ),
     ("memory_exposures.delete", ((L, "loom.memory_exposures"),)),
     ("read_receipts.delete", ((L, "loom.read_receipts"), (L, "loom.read_receipts_private"))),
+    ("citation_credits.delete", ((L, "loom.citation_credits"),)),
     ("run_reads.delete", ((D, "loom.run_reads"),)),
     ("answer_feedback.delete", ((L, "loom.answer_feedback"),)),
     (

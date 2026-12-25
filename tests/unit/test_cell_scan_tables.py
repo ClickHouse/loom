@@ -41,6 +41,7 @@ _DATA_TABLES = frozenset(
         "loom.chunk_vector_state",
         "loom.chunk_vectors",
         "loom.chunks",
+        "loom.citation_credits",
         "loom.code_answers",
         "loom.code_backport_gaps",
         "loom.code_call_sites_unresolved",

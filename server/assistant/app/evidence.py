@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from server.assistant.api.models import AssistantCitation
@@ -252,7 +252,8 @@ def cited_items(text: str, receipts: list[Receipt], *, home: str) -> tuple[Cited
     (kind, namespace, key, version), at most MAX_CITED_ITEMS, in citation order. A
     document's revision comes from the citation, else from the node that verified it, and
     its `doc_id` only from a `knowledge.get` read; a memory's version from the citation.
-    A version or revision that is no integer reads as 0, unknown."""
+    A version or revision that is no integer reads as 0, unknown. An item is `quoted` when
+    a citation of it carried a quote: the node that verified it holds the quote."""
     items: dict[tuple[str, str, str, int], CitedItem] = {}
     for citation in parse(text):
         if citation.kind not in ("memory", "doc"):
@@ -262,15 +263,22 @@ def cited_items(text: str, receipts: list[Receipt], *, home: str) -> tuple[Cited
             if node is None:
                 continue
             ns = str(node.get("namespace") or receipt.arguments.get("namespace") or home)
+            quoted = bool(citation.quote)
             if citation.kind == "memory":
                 version = _whole(citation.version, 0)
-                item = CitedItem("memory", ns, citation.key, version, -1, True)
+                item = CitedItem("memory", ns, citation.key, version, -1, True, quoted=quoted)
             else:
                 revision = _whole(citation.revision or node.get("revision"), 0)
                 doc_id = str(node.get("doc_id") or "") if receipt.op == "knowledge.get" else ""
                 chunk = _whole(node.get("chunk_idx", -1), -1)
-                item = CitedItem("document", ns, citation.source_uri, revision, chunk, True, doc_id)
-            items.setdefault((item.kind, item.namespace, item.item_key, item.version), item)
+                item = CitedItem(
+                    "document", ns, citation.source_uri, revision, chunk, True, doc_id, quoted
+                )
+            key = (item.kind, item.namespace, item.item_key, item.version)
+            held = items.setdefault(key, item)
+            if quoted and not held.quoted:
+                # A later citation of the item quoted it: the first one's fields stay.
+                items[key] = replace(held, quoted=True)
             break
         if len(items) == MAX_CITED_ITEMS:
             break

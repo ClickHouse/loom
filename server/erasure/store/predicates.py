@@ -388,6 +388,12 @@ RECEIPT_READER = (
 # erasure's to delete, so a re-verify of the completed erasure runs the step up to that
 # second.
 RECEIPT_READER_UP_TO = f"({RECEIPT_READER} AND ts <= {{recorded_at:DateTime}})"
+# A citation credit the user made: as the end user the call ran as, or as its writer
+# (`actor`, a `kind:subject` principal), under any of the user's spellings.
+CREDIT_CITER = f"(has({{spellings:Array(String)}}, lowerUTF8(user_id)) OR {names_user('actor')})"
+# What a census counts of them: the credits stamped up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`.
+CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
 # A run read by the user: as end user, token subject, run family or one of the request's
 # principals, each stamped lower-cased into `subjects` when the row is written, so
 # `user_bloom` serves the step and the census.

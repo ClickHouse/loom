@@ -1,0 +1,691 @@
+"""Citation credits: one row per distinct item a citing call cited and checked, against
+the citing run, written by the quote check's op, a recorded assistant answer's verified
+quotes and a person's `correct` label. A mirror's item takes none, nothing is written
+under private work or while a live replica lacks the table, a user counts as a citer only
+where the credential vouches for it, and a credit never fails its call. CH-free
+(`tests/unit/ch_fake.py`)."""
+
+from __future__ import annotations
+
+import contextvars
+import logging
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.assistant.app import agent, runtime
+from server.assistant.app.feedback import Labeler, label_credits
+from server.assistant.app.tools import Receipt
+from server.assistant.domain.feedback import AnswerRecord, CitedItem
+from server.assistant.store import feedback as feedback_store
+from server.auth import authz, fail_closed
+from server.auth import context as auth_context
+from server.core import instances, request_work
+from server.core.diagnostics import private_work
+from server.core.logging_config import request_id_var
+from server.identity.app import request_scope as scope_mod
+from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.api.models_citations import (
+    Citation,
+    CitationAnswer,
+    KnowledgeCitationsCheckInput,
+    KnowledgeCitationsCheckOutput,
+)
+from server.knowledge.app import citation_credits, citations, discussion_hits
+from server.knowledge.domain.citation_credits import BASIS_OPERATION, CreditItem, distinct
+from server.knowledge.store import citation_credits as store
+from server.knowledge.store import documents as documents_repo
+from server.memory.app import handlers
+from server.memory.app import read_receipts as receipts_app
+from server.memory.store import read_receipts as receipts_store
+from server.observability import genai, metrics, run_context
+from server.operations.base import Role
+from tests.unit import clickhouse_local
+from tests.unit.ch_fake import RecordingCH
+
+ROOT = Path(__file__).resolve().parents[2]
+ORG, HOME, READ = "acme", "support", "policies"
+MIRROR = "acl-" + "0" * 24
+DOC = CreditItem("document", HOME, "kb://acme/refunds.md", 4, 9, 2)
+MEMORY = CreditItem("memory", READ, "refunds/window", 3)
+
+
+@pytest.fixture
+def ticks(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str, int]]:
+    """Each `loom.citation.credits` tick: (basis, kind, outcome, n)."""
+    seen: list[tuple[str, str, str, int]] = []
+
+    def tick(*, basis: str, kind: str, outcome: str, n: int = 1) -> None:
+        seen.append((basis, kind, outcome, n))
+
+    monkeypatch.setattr(metrics, "record_citation_credit", tick)
+    return seen
+
+
+@pytest.fixture
+def queued(monkeypatch: pytest.MonkeyPatch) -> list[list[dict[str, Any]]]:
+    """The batches `record` queues for the sender."""
+    batches: list[list[dict[str, Any]]] = []
+    monkeypatch.setattr(citation_credits.CREDITS, "enqueue", batches.append)
+    return batches
+
+
+@pytest.fixture
+def fleet(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether every live replica runs the credits table; the answer table always."""
+    at = [True]
+
+    def every_live_replica_at(migration: int) -> bool:
+        if migration == feedback_store.ANSWER_FEEDBACK_MIGRATION:
+            return True
+        assert migration == store.MIGRATION
+        return at[0]
+
+    monkeypatch.setattr(instances, "every_live_replica_at", every_live_replica_at)
+    return at
+
+
+@pytest.fixture
+def caller(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Sets the request's token, the user its read scope binds and what the request named
+    to the transport; a person's token binding no user until a test says otherwise."""
+
+    def set_caller(
+        subject: str = "ada@example.com",
+        *,
+        service: bool = False,
+        scope_user: str | None = None,
+        named: dict[str, str] | None = None,
+    ) -> None:
+        token = SimpleNamespace(subject=subject, is_service_account=service, token_id="tok-1")
+        scope = ReadFilters(
+            scope="own_user" if scope_user else "namespace", user_id=scope_user, session_id=None
+        )
+        monkeypatch.setattr(auth_context, "current_auth", lambda: token)
+        monkeypatch.setattr(scope_mod, "request_scope", lambda: scope)
+        monkeypatch.setattr(genai, "admitted_identity", lambda: dict(named or {}))
+
+    set_caller()
+    return set_caller
+
+
+def _in_request(call: Callable[[], Any], *, run: str = "") -> Any:
+    """`call` inside a request with id `req-1` bound to the ledger run `run`."""
+
+    def go() -> Any:
+        request_id_var.set("req-1")
+        run_context.set_ledger_run(run)
+        return call()
+
+    return contextvars.copy_context().run(go)
+
+
+def _record(*items: CreditItem, ledger_run: str = "", **kw: Any) -> int:
+    return _in_request(
+        lambda: citation_credits.record("citation_check", items, org=ORG, **kw), run=ledger_run
+    )
+
+
+# ------------------------------------------------------------------ the table and rows
+
+
+def test_the_migration_constant_names_the_file_that_creates_the_table() -> None:
+    (path,) = (ROOT / "schemas" / "migrations").glob("*_citation_credits.sql")
+    assert int(path.name.split("_", 1)[0]) == store.MIGRATION
+    assert f"CREATE TABLE IF NOT EXISTS {store.TABLE}" in path.read_text()
+    assert store.RECEIPTS_TABLE == receipts_store.TABLE
+
+
+def test_a_row_carries_the_identity_tuple_with_sentinel_defaults_and_is_observed() -> None:
+    citer = store.Citer(
+        org=ORG,
+        operation="knowledge.citations.check",
+        run_id="r1",
+        request_id="req-1",
+        actor="human:ada@example.com",
+        agent="",
+        user_id="",
+        user_bound=False,
+        session_id="",
+    )
+    (row,) = store.build_rows(citer, "citation_check", [DOC])
+    assert isinstance(row.pop("ts"), datetime)
+    assert row == {
+        "org": ORG,
+        "namespace": HOME,
+        "kind": "document",
+        "item_key": "kb://acme/refunds.md",
+        "version": 4,
+        "doc_version": 9,
+        "chunk_idx": 2,
+        "run_id": "r1",
+        "basis": "citation_check",
+        "operation": "knowledge.citations.check",
+        "request_id": "req-1",
+        "actor": "human:ada@example.com",
+        "source_class": "observed",
+        "agent": "-",
+        "user_id": "-",
+        "user_bound": 0,
+        "session_id": "-",
+    }
+
+
+def test_distinct_keeps_the_first_of_equal_items_and_drops_an_unknown_version() -> None:
+    again = CreditItem("document", HOME, "kb://acme/refunds.md", 5, 0, 7)
+    unknown = CreditItem("memory", READ, "refunds/fees", 0)
+    assert distinct([DOC, unknown, MEMORY, again]) == [DOC, MEMORY]
+
+
+def test_each_basis_is_written_by_one_op() -> None:
+    assert BASIS_OPERATION == {
+        "quote_verified": "assistant.ask",
+        "citation_check": "knowledge.citations.check",
+        "person_label": "assistant.feedback.submit",
+    }
+
+
+# ------------------------------------------------------------------------ the writer
+
+
+def test_a_mirror_item_is_dropped_and_counted_and_the_others_are_queued(
+    caller: Any, fleet: list[bool], queued: list[Any], ticks: list[Any]
+) -> None:
+    """The table refuses a mirror's name with every row of its insert, so the item never
+    reaches the queue."""
+    mirrored = CreditItem("document", MIRROR, "kb://acme/private.md", 1)
+    assert _record(mirrored, DOC) == 1
+    [[row]] = queued
+    assert row["namespace"] == HOME
+    assert ticks == [
+        ("citation_check", "document", "mirror", 1),
+        ("citation_check", "document", "written", 1),
+    ]
+
+
+def test_nothing_is_queued_under_private_work_or_for_a_mirrored_session(
+    caller: Any,
+    fleet: list[bool],
+    queued: list[Any],
+    ticks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with private_work():
+        assert _record(DOC, MEMORY) == 0
+    monkeypatch.setattr(request_work, "mirror_marked", lambda: True)
+    assert _record(DOC) == 0
+    assert queued == []
+    # The metric is public-only: under private work it counts nothing, and the stub here
+    # sees each call.
+    assert ticks == [
+        ("citation_check", "document", "private", 1),
+        ("citation_check", "memory", "private", 1),
+        ("citation_check", "document", "private", 1),
+    ]
+
+
+def test_nothing_is_queued_while_a_live_replica_lacks_the_table(
+    caller: Any,
+    fleet: list[bool],
+    queued: list[Any],
+    ticks: list[Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fleet[0] = False
+    with caplog.at_level(logging.WARNING, logger=citation_credits.__name__):
+        assert _record(DOC) == 0
+        assert _record(MEMORY) == 0
+    assert queued == []
+    assert ticks == [
+        ("citation_check", "document", "gated", 1),
+        ("citation_check", "memory", "gated", 1),
+    ]
+    # Once a minute: the second refusal is counted and not logged.
+    assert [r.getMessage() for r in caplog.records] == [
+        f"citation credits not written: a live replica is older than migration {store.MIGRATION}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("declared", "ledger", "expected"),
+    [("r-declared", "r-ledger", "r-declared"), ("", "r-ledger", "r-ledger"), ("", "", "req:req-1")],
+    ids=["declared", "ledger", "request"],
+)
+def test_the_run_is_the_declared_one_then_the_ledger_run_then_the_request(
+    caller: Any, fleet: list[bool], queued: list[Any], declared: str, ledger: str, expected: str
+) -> None:
+    assert _record(DOC, run_id=declared, ledger_run=ledger) == 1
+    [[row]] = queued
+    assert (row["run_id"], row["request_id"]) == (expected, "req-1")
+
+
+def test_the_actor_is_the_tokens_principal_kind_and_subject(
+    caller: Callable[..., None], fleet: list[bool], queued: list[Any]
+) -> None:
+    caller("sa:triage", service=True)
+    _record(DOC)
+    caller("Ada@example.com")
+    _record(DOC)
+    assert [batch[0]["actor"] for batch in queued] == ["process:sa:triage", "human:Ada@example.com"]
+
+
+def test_a_user_is_bound_only_where_the_credential_vouches_for_it(
+    caller: Callable[..., None], fleet: list[bool], queued: list[Any]
+) -> None:
+    """The token's scope user is bound; a user a whole-namespace token names to the
+    transport is stored, unbound; a person the credential already vouched for is bound."""
+    caller(scope_user="u")
+    _record(DOC)
+    caller(named={"user_id": "v", "session_id": "s1", "agent": "planner"})
+    _record(DOC)
+    caller(named={"user_id": "v"})
+    _record(DOC, bound_user="p")
+    users = [(b[0]["user_id"], b[0]["user_bound"]) for b in queued]
+    assert users == [("u", 1), ("v", 0), ("p", 1)]
+    assert (queued[1][0]["session_id"], queued[1][0]["agent"]) == ("s1", "planner")
+
+
+def test_a_failure_is_counted_and_never_raised(
+    caller: Any,
+    fleet: list[bool],
+    queued: list[Any],
+    ticks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def refused(_: Any) -> Any:
+        raise RuntimeError("kb://acme/refunds.md was not readable")
+
+    monkeypatch.setattr(receipts_app, "request_reader", refused)
+    with caplog.at_level(logging.WARNING, logger=citation_credits.__name__):
+        assert _record(DOC) == 0
+    assert queued == [] and ticks == [("citation_check", "", "error", 1)]
+    # The log names the error's class, never a key or text.
+    assert [r.getMessage() for r in caplog.records] == [
+        "citation credits (citation_check) not recorded (non-fatal): RuntimeError"
+    ]
+
+
+# --------------------------------------------------------------------------- the reads
+
+
+async def test_the_citer_count_counts_a_user_only_where_the_credential_vouched() -> None:
+    ch = RecordingCH().on(
+        "FROM", [{"kind": "document", "namespace": HOME, "item_key": "kb://a", "n": 2}]
+    )
+    items = [("document", HOME, "kb://a"), ("memory", READ, "k")]
+    assert await store.credit_counts(ORG, items, days=190, ch=ch) == {
+        ("document", HOME, "kb://a"): 2
+    }
+    (read,) = ch.statements()
+    sql = " ".join(read.sql.split())
+    assert "uniqExact(actor, if(user_bound = 1, user_id, ''))" in sql
+    # The org first, then the sort-key prefix, within the receipts' window.
+    assert "WHERE org = {org:String} AND (kind, namespace, item_key) IN" in sql
+    assert "ts >= now() - toIntervalDay({days:UInt16})" in sql
+    assert read.params == {"org": ORG, "items": items, "days": 190}
+    assert await store.credit_counts(ORG, [], days=190, ch=ch) == {}
+    assert len(ch.statements()) == 1
+
+
+async def test_the_uncited_set_is_the_runs_receipts_less_its_credits() -> None:
+    ch = RecordingCH().on("FROM", [{"kind": "document", "item_key": "kb://b"}])
+    assert await store.uncited_for_run(ORG, HOME, "r1", ch=ch) == [("document", "kb://b")]
+    (read,) = ch.statements()
+    sql = " ".join(read.sql.split())
+    assert sql.startswith("SELECT kind, item_key FROM loom.read_receipts WHERE org = {org:String}")
+    assert (
+        "HAVING (kind, item_key) NOT IN ( SELECT kind, item_key FROM loom.citation_credits" in sql
+    )
+    assert sql.count("run_id = {run:String}") == 2
+    assert read.params == {"org": ORG, "ns": HOME, "run": "r1"}
+
+
+class _Local:
+    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
+    (`tests/unit/clickhouse_local.py`)."""
+
+    def __init__(self, setup: list[str], path: Path) -> None:
+        self.setup, self.path = setup, path
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        setup, self.setup = self.setup, []
+        return clickhouse_local.run(setup, sql, params, path=self.path)
+
+
+def _credit_values(*rows: tuple[str, str, str, int, str]) -> str:
+    """(item_key, actor, user_id, user_bound, run_id) rows of documents in HOME."""
+    return ", ".join(
+        f"('{ORG}', '{HOME}', 'document', '{key}', 4, '{actor}', '{user}', {bound}, '{run}')"
+        for key, actor, user, bound, run in rows
+    )
+
+
+_CREDIT_COLUMNS = "(org, namespace, kind, item_key, version, actor, user_id, user_bound, run_id)"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_one_token_naming_many_users_counts_once_on_clickhouse(tmp_path: Path) -> None:
+    """Five credits under five users the request named count one citer; two users the
+    credential bound under one token count two."""
+    named = [("kb://acme/a.md", "process:sa:bot", f"u{n}", 0, f"r{n}") for n in range(5)]
+    bound = [("kb://acme/b.md", "human:ada", user, 1, "r9") for user in ("ada", "bo")]
+    insert = f"INSERT INTO {store.TABLE} {_CREDIT_COLUMNS} VALUES " + _credit_values(*named, *bound)
+    ch = _Local([clickhouse_local.ddl("citation_credits"), insert], tmp_path)
+    items = [("document", HOME, "kb://acme/a.md"), ("document", HOME, "kb://acme/b.md")]
+    assert await store.credit_counts(ORG, items, days=190, ch=ch) == {  # type: ignore[arg-type]
+        ("document", HOME, "kb://acme/a.md"): 1,
+        ("document", HOME, "kb://acme/b.md"): 2,
+    }
+    assert await store.credit_counts("other", items, days=190, ch=ch) == {}  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_uncited_set_on_clickhouse(tmp_path: Path) -> None:
+    served = ", ".join(
+        f"('{ORG}', '{HOME}', 'document', 'kb://acme/{k}.md', 'knowledge.search', '{run}')"
+        for k, run in (("a", "r1"), ("b", "r1"), ("c", "r1"), ("b", "r1"), ("d", "r2"))
+    )
+    setup = [
+        clickhouse_local.ddl("read_receipts"),
+        clickhouse_local.ddl("citation_credits"),
+        "INSERT INTO loom.read_receipts (org, namespace, kind, item_key, operation, run_id) "
+        f"VALUES {served}",
+        f"INSERT INTO {store.TABLE} {_CREDIT_COLUMNS} VALUES "
+        + _credit_values(("kb://acme/b.md", "human:ada", "ada", 1, "r1")),
+    ]
+    ch = _Local(setup, tmp_path)
+    assert await store.uncited_for_run(ORG, HOME, "r1", ch=ch) == [  # type: ignore[arg-type]
+        ("document", "kb://acme/a.md"),
+        ("document", "kb://acme/c.md"),
+    ]
+
+
+# ------------------------------------------------------------- the quote check's op
+
+
+def _check_input(*refs: tuple[str, int]) -> KnowledgeCitationsCheckInput:
+    """A check of one citation per (namespace, version) of `refs`, of `kb://acme/<n>.md`."""
+    return KnowledgeCitationsCheckInput(
+        org=ORG,
+        namespace=HOME,
+        citations=[
+            Citation.model_validate(
+                {
+                    "ref": {"namespace": ns, "key": f"kb://acme/{n}.md", "version": version},
+                    "quote": "Refunds are accepted within thirty days.",
+                }
+            )
+            for n, (ns, version) in enumerate(refs)
+        ],
+    )
+
+
+def _answer(verdict: str, revision: int = 0, version: int = 0) -> CitationAnswer:
+    """An answer compared with the row of `revision` stored as `version`."""
+    answer = CitationAnswer.model_validate({"verdict": verdict})
+    answer._doc_revision, answer._doc_version = revision, version
+    return answer
+
+
+def _checked(*answers: CitationAnswer) -> Callable[..., Any]:
+    async def check_citations(*_: Any, **__: Any) -> KnowledgeCitationsCheckOutput:
+        return KnowledgeCitationsCheckOutput(citations=list(answers), verdict_counts={}, note="")
+
+    return check_citations
+
+
+@pytest.fixture
+def credited(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[CreditItem], str]]:
+    """Each `record` call of the quote check: (basis, items, org)."""
+    calls: list[tuple[str, list[CreditItem], str]] = []
+
+    def record(basis: str, items: Any, *, org: str, **_: Any) -> int:
+        calls.append((basis, list(items), org))
+        return 0
+
+    async def no_discussion(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(citation_credits, "record", record)
+    monkeypatch.setattr(discussion_hits, "attach_discussion", no_discussion)
+    return calls
+
+
+async def test_a_found_citation_credits_its_document_and_no_other_verdict_does(
+    credited: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = (_answer("found", 7, 70), _answer("not_in_cited_revision", 3, 30))
+    monkeypatch.setattr(citations, "check_citations", _checked(*answers, _answer("found", 5, 50)))
+    monkeypatch.setattr(citations, "current_auth", lambda: None)
+    out = await citations.handle_knowledge_citations_check(
+        _check_input(("", 4), (READ, 3), (HOME, 0))
+    )
+    assert [a.verdict for a in out.citations] == ["found", "not_in_cited_revision", "found"]
+    # The cited revision when the reference names one, else the one compared; the
+    # namespace the check resolved, the request's for a reference that names none.
+    assert credited == [
+        (
+            "citation_check",
+            [
+                CreditItem("document", HOME, "kb://acme/0.md", 4, 70),
+                CreditItem("document", HOME, "kb://acme/2.md", 5, 50),
+            ],
+            ORG,
+        )
+    ]
+
+
+async def test_a_row_that_keeps_references_credits_nothing(
+    credited: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`cite` and `recheck_pointers` check a stored reference through the same code, for
+    the row and not for a run."""
+    citing = _check_input((HOME, 1)).citations
+    monkeypatch.setattr(citations, "check_citations", _checked(_answer("found", 1, 10)))
+    monkeypatch.setattr(citations, "current_auth", lambda: None)
+    await citations.cite(ORG, HOME, citing)
+    token = {"ref": citing[0].ref.model_dump(), "recheck": "12:40:" + "a" * 64}
+    monkeypatch.setattr(citations.citation_pointer, "rechecks", lambda _: [token])
+    await citations.recheck_pointers(ORG, HOME, [{"stored": True}])
+    assert credited == []
+
+
+# --------------------------------------------------------------- an answer's quotes
+
+ASKER = Labeler(key="ada@example.com", kind="person", user_id="ada@example.com", actor="human:ada")
+WINDOW = "Refunds are accepted within thirty days of purchase, with a receipt."
+QUOTED_TEXT = (
+    'Thirty days [memory:refunds/window@v3 | "accepted within thirty days of purchase"], '
+    'per [doc:kb://acme/refunds.md, revision 4 | "thirty days of purchase, with a receipt"], '
+    "and no fee [memory:refunds/fees@v2]."
+)
+
+
+def _receipt(op: str, arguments: dict[str, Any], result: dict[str, Any]) -> Receipt:
+    return Receipt(op, arguments, result, "model_tool", 1)
+
+
+QUOTE_RECEIPTS = [
+    _receipt(
+        "memory.get",
+        {"namespace": READ, "memory_key": "refunds/window"},
+        {"found": True, "memory_key": "refunds/window", "version": 3, "value": WINDOW},
+    ),
+    _receipt(
+        "memory.get",
+        {"namespace": READ, "memory_key": "refunds/fees"},
+        {"found": True, "memory_key": "refunds/fees", "version": 2, "value": "No fee applies."},
+    ),
+    _receipt(
+        "knowledge.get",
+        {"namespace": HOME, "source_uri": "kb://acme/refunds.md"},
+        {"found": True, "source_uri": "kb://acme/refunds.md", "revision": 4, "content": WINDOW},
+    ),
+]
+
+
+def _quoting_answer(**kw: Any) -> runtime.Answer:
+    state = agent.State(receipts=list(QUOTE_RECEIPTS))
+    return runtime.Answer(run_id=state.run_id, text=[QUOTED_TEXT], state=state, **kw)
+
+
+def _quoting_ticket(**kw: Any) -> runtime.Ticket:
+    from server.assistant.domain.answer_set import AnswerSet
+
+    base: dict[str, Any] = {
+        "org": ORG,
+        "namespace": HOME,
+        "token": "t",
+        "slot": 1,
+        "asker": "",
+        "answer_set": AnswerSet(HOME, (HOME, READ)),
+        "asker_labeler": ASKER,
+    }
+    return runtime.Ticket(**{**base, **kw})
+
+
+async def test_a_recorded_answer_credits_the_items_it_quoted_under_its_asker(
+    caller: Any, fleet: list[bool], queued: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    RecordingCH().install(monkeypatch)
+    answer = _quoting_answer()
+    await runtime._record(_quoting_ticket(), answer)
+    assert answer.feedback_recorded
+    [rows] = queued
+    assert [(r["kind"], r["namespace"], r["item_key"], r["version"]) for r in rows] == [
+        ("memory", READ, "refunds/window", 3),
+        ("document", HOME, "kb://acme/refunds.md", 4),
+    ]
+    assert {(r["basis"], r["operation"], r["run_id"]) for r in rows} == {
+        ("quote_verified", "assistant.ask", answer.run_id)
+    }
+    assert {(r["user_id"], r["user_bound"]) for r in rows} == {("ada@example.com", 1)}
+
+
+async def test_an_unrecorded_or_mirrored_answer_credits_nothing(
+    caller: Any, queued: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    RecordingCH().install(monkeypatch)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda _: False)
+    gated = _quoting_answer()
+    await runtime._record(_quoting_ticket(), gated)
+    mirrored = _quoting_answer(mirrored=True)
+    await runtime._record(_quoting_ticket(mirrored=True, asker_labeler=None), mirrored)
+    assert (gated.feedback_recorded, mirrored.feedback_recorded, queued) == (False, False, [])
+
+
+def test_an_item_cited_bare_then_quoted_is_quoted() -> None:
+    from server.assistant.app import evidence
+
+    text = (
+        "Thirty days [memory:refunds/window@v3], "
+        'as [memory:refunds/window@v3 | "accepted within thirty days of purchase"] says.'
+    )
+    (item,) = evidence.cited_items(text, QUOTE_RECEIPTS, home=HOME)
+    assert (item.item_key, item.quoted) == ("refunds/window", True)
+
+
+# ----------------------------------------------------------------- a person's label
+
+
+def _record_of(*citations: CitedItem, read: tuple[str, ...]) -> AnswerRecord:
+    return AnswerRecord(
+        org=ORG,
+        home=HOME,
+        run_id="assistant-" + "a" * 32,
+        answered_at=datetime(2026, 3, 1, 12, 0),
+        answer_sha256="c" * 64,
+        namespaces_read=read,
+        citations=citations,
+        audience="",
+        user_id="ada@example.com",
+        actor="human:ada@example.com",
+        retention_days=365,
+    )
+
+
+async def test_a_label_credits_only_what_the_labeler_reads_now_in_the_namespaces_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored citation is never credited as it stands: its namespace must be one the
+    answer read, the labeler must read it as a viewer now, its version be known, and a
+    read now find the item."""
+    gone = CitedItem("document", HOME, "kb://acme/gone.md", 2, -1, True)
+    kept = CitedItem("document", HOME, "kb://acme/refunds.md", 4, 3, True)
+    unknown = CitedItem("memory", HOME, "refunds/draft", 0, -1, True)
+    unread = CitedItem("memory", READ, "refunds/window", 3, -1, True)
+    unverified = CitedItem("memory", "billing", "refunds/fees", 2, -1, True)
+    outside = CitedItem("memory", "elsewhere", "refunds/other", 1, -1, True)
+    reach: dict[str, bool | None] = {HOME: True, READ: False, "billing": None, "elsewhere": True}
+    asked: list[tuple[str, list[CreditItem]]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        assert (org, role) == (ORG, Role.VIEWER)
+        return reach[namespace]
+
+    async def live_items(org: str, namespace: str, items: Any) -> set[tuple[str, str]]:
+        asked.append((namespace, list(items)))
+        return {(i.kind, i.item_key) for i in items if i.item_key != "kb://acme/gone.md"}
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(citation_credits, "live_items", live_items)
+    request_work.begin()
+    record = _record_of(
+        gone, kept, unknown, unread, unverified, outside, read=(HOME, READ, "billing")
+    )
+    assert await label_credits(ORG, record) == [
+        CreditItem("document", HOME, "kb://acme/refunds.md", 4, chunk_idx=3)
+    ]
+    # One read in the one namespace the labeler reads, without the unknown version.
+    assert asked == [
+        (
+            HOME,
+            [
+                CreditItem("document", HOME, "kb://acme/gone.md", 2),
+                CreditItem("document", HOME, "kb://acme/refunds.md", 4, chunk_idx=3),
+            ],
+        )
+    ]
+    # A reach that could not be verified credits nothing and leaves the label answered.
+    assert not fail_closed.answered_unverified()
+
+
+async def test_live_items_reads_each_kind_once_for_the_kinds_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[tuple[str, str, list[str]]] = []
+
+    async def live_versions(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+        reads.append(("documents", namespace, uris))
+        return {"kb://acme/refunds.md": 9}
+
+    async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+        reads.append(("memory", namespace, keys))
+        return [SimpleNamespace(memory_key="refunds/window")]
+
+    monkeypatch.setattr(documents_repo, "live_versions", live_versions)
+    monkeypatch.setattr(handlers, "rows_by_keys", rows_by_keys)
+    items = [
+        CreditItem("document", HOME, "kb://acme/refunds.md", 4),
+        CreditItem("document", HOME, "kb://acme/gone.md", 2),
+        CreditItem("memory", HOME, "refunds/window", 3),
+        CreditItem("memory", HOME, "refunds/fees", 1),
+    ]
+    assert await citation_credits.live_items(ORG, HOME, items) == {
+        ("document", "kb://acme/refunds.md"),
+        ("memory", "refunds/window"),
+    }
+    assert reads == [
+        ("documents", HOME, ["kb://acme/refunds.md", "kb://acme/gone.md"]),
+        ("memory", HOME, ["refunds/window", "refunds/fees"]),
+    ]
+    reads.clear()
+    assert await citation_credits.live_items(ORG, HOME, items[:1]) == {
+        ("document", "kb://acme/refunds.md")
+    }
+    assert [kind for kind, _, _ in reads] == ["documents"]

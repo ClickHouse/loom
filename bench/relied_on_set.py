@@ -30,6 +30,18 @@ Only namespaces that consented to capture (`capture_generation_io`) carry
 query text; the rest log a blank query and are skipped (usually most of
 them — turn it on for bench namespaces). Reads ClickHouse
 directly through `server.core.ch` (the server's own `.env`), read-only.
+
+`--kind document --queries FILE` labels documents instead, by their citation
+credits (`loom.citation_credits`: a checked citation of the document, against
+the run that cited it). Loom stores no question text for a document read, so
+FILE is the caller's JSONL of `{"run_id", "query"}`, such as a bench harness's
+log of the questions it asked with their run ids. A run's question becomes a
+pair when the run credited at least `--min-relied` of the documents its read
+receipts say it was served; a credit for a document the run was not served is
+dropped and counted.
+
+    python bench/relied_on_set.py --org <org> --days 7 --kind document \\
+        --queries runs.jsonl --out-dir bench/datasets/relied_on_documents
 """
 
 from __future__ import annotations
@@ -165,6 +177,68 @@ def propensity_by_rank(pairs: list[Pair]) -> dict[str, float]:
     return {str(r): round(relied[r] / shown[r], 4) for r in sorted(shown) if shown[r]}
 
 
+def read_queries(path: Path) -> dict[str, str]:
+    """The question each run of a `--queries` JSONL file asked, by run id. A line with no
+    run id or a blank query is skipped; a later line of a run replaces an earlier one."""
+    queries: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        run_id, query = str(row.get("run_id") or ""), str(row.get("query") or "").strip()
+        if run_id and query:
+            queries[run_id] = query
+    return queries
+
+
+def document_pairs(
+    queries: dict[str, str],
+    served: list[dict[str, Any]],
+    credited: list[dict[str, Any]],
+    *,
+    min_relied: int = 1,
+) -> tuple[dict[str, list[Pair]], int]:
+    """Pure core of `--kind document`. `served`: rows with namespace, run_id, served_at,
+    agent and returned_keys (the run's served documents, in served order); `credited`: rows
+    with namespace, run_id and relied_keys (the documents the run credited). Gold is the
+    credits the run was served, in served order. The pairs by namespace, and how many
+    credits named a document the run was not served (dropped). Read receipts hold no
+    rank, so a pair carries no shown ranks."""
+    credits = {
+        (str(c["namespace"]), str(c["run_id"])): {str(k) for k in c["relied_keys"]}
+        for c in credited
+    }
+    pairs: dict[str, list[Pair]] = defaultdict(list)
+    dropped = 0
+    for row in served:
+        namespace, run_id = str(row["namespace"]), str(row["run_id"])
+        query = queries.get(run_id)
+        relied_set = credits.pop((namespace, run_id), set())
+        returned = [str(k) for k in row["returned_keys"] if k]
+        relied = [k for k in returned if k in relied_set]
+        dropped += len(relied_set) - len(relied)
+        if not query or len(relied) < max(1, int(min_relied)):
+            continue
+        pairs[namespace].append(
+            Pair(query, returned, relied, row["served_at"], agent=str(row.get("agent") or ""))
+        )
+    # A run credited in a namespace its receipts never served there.
+    dropped += sum(len(keys) for keys in credits.values())
+    return dict(pairs), dropped
+
+
+# What a dataset's gold is, by the kind of item it labels.
+_ABOUT = {
+    "memory": "Relevance set labelled by USE, not by a judge: each gold key was "
+    "returned by memory.search and then relied on (a `used` usage event "
+    "within the pairing window). Built by bench/relied_on_set.py.",
+    "document": "Relevance set labelled by USE, not by a judge: each gold key is the "
+    "source URI of a document a run was served and then credited, by document credits "
+    "(a checked citation: a verified quote, a found citation check or a person's "
+    "correct label). Built by bench/relied_on_set.py --kind document.",
+}
+
+
 def to_dataset(
     ns_set: NamespaceSet,
     *,
@@ -172,6 +246,7 @@ def to_dataset(
     window_seconds: int,
     days: int,
     propensity: dict[str, float] | None = None,
+    kind: str = "memory",
 ) -> dict[str, Any]:
     """The `retrieval_recall.py` dataset shape, plus provenance fields."""
     qs = [
@@ -189,9 +264,7 @@ def to_dataset(
         for p in ns_set.pairs
     ]
     return {
-        "_about": "Relevance set labelled by USE, not by a judge: each gold key was "
-        "returned by memory.search and then relied on (a `used` usage event "
-        "within the pairing window). Built by bench/relied_on_set.py.",
+        "_about": _ABOUT[kind],
         "_caveat": "Gold is what an answer cited or an agent reported relying on — "
         "a lower bound on relevance (a relevant key that was never cited is "
         "not gold) and biased toward what the current ranking surfaced. Use it "
@@ -259,12 +332,86 @@ async def _fetch(
     return [dict(t) for t in traces], [dict(u) for u in used], instrument
 
 
+async def _fetch_documents(
+    org: str, namespaces: list[str] | None, days: int, runs: list[str], ch: Any
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """For each run of `runs`, by namespace: the documents its read receipts say it was
+    served, distinct in served order, and the documents it credited."""
+    ns_clause = " AND namespace IN {nss:Array(String)}" if namespaces else ""
+    params: dict[str, Any] = {"org": org, "days": int(days), "runs": runs}
+    if namespaces:
+        params["nss"] = namespaces
+    served = await ch.query_all(
+        f"""
+        SELECT namespace, run_id, min(ts) AS served_at, any(agent) AS agent,
+               arrayDistinct(arrayMap(x -> x.2, arraySort(groupArray((ts, item_key)))))
+                   AS returned_keys
+        FROM loom.read_receipts
+        WHERE org = {{org:String}} AND kind = 'document' AND run_id IN {{runs:Array(String)}}
+          AND ts > now() - INTERVAL {{days:UInt32}} DAY{ns_clause}
+        GROUP BY namespace, run_id
+        ORDER BY served_at
+        """,
+        params=params,
+    )
+    credited = await ch.query_all(
+        f"""
+        SELECT namespace, run_id, groupUniqArray(item_key) AS relied_keys
+        FROM loom.citation_credits
+        WHERE org = {{org:String}} AND kind = 'document' AND run_id IN {{runs:Array(String)}}
+          AND ts > now() - INTERVAL {{days:UInt32}} DAY{ns_clause}
+        GROUP BY namespace, run_id
+        """,
+        params=params,
+    )
+    health = await ch.query_one("SELECT version() AS ch_version")
+    instrument = {"ch_version": str((health or {}).get("ch_version") or ""), "kind": "document"}
+    return [dict(r) for r in served], [dict(c) for c in credited], instrument
+
+
+async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None, ch: Any) -> int:
+    queries = read_queries(Path(args.queries))
+    served, credited, instrument = await _fetch_documents(
+        args.org, namespaces, args.days, sorted(queries), ch
+    )
+    by_ns, dropped = document_pairs(queries, served, credited, min_relied=args.min_relied)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(
+        f"relied-on documents: org={args.org} days={args.days} runs={len(queries)} "
+        f"served_runs={len(served)} credited_runs={len(credited)} "
+        f"credits_not_served={dropped} namespaces={len(by_ns)}"
+    )
+    total = 0
+    for ns, raw_pairs in sorted(by_ns.items(), key=lambda kv: -len(kv[1])):
+        pairs = dedupe_pairs(raw_pairs)
+        if len(pairs) < args.min_questions:
+            print(f"  {ns:<40} questions={len(pairs):>5}  (below --min-questions, skipped)")
+            continue
+        ds = to_dataset(
+            NamespaceSet(args.org, ns, pairs),
+            instrument=instrument,
+            window_seconds=0,
+            days=args.days,
+            kind="document",
+        )
+        path = out_dir / f"{args.org}__{ns}.json"
+        path.write_text(json.dumps(ds, indent=1, default=str))
+        total += len(pairs)
+        avg_gold = sum(len(p.relied_keys) for p in pairs) / len(pairs)
+        print(f"  {ns:<40} questions={len(pairs):>5} avg_gold={avg_gold:.2f}  -> {path.name}")
+    print(f"wrote {total} questions under {out_dir}")
+    return 0 if total else 1
+
+
 async def main_async(args: argparse.Namespace) -> int:
     from server.core.ch import get_client
 
     ch = get_client()
     await ch.connect()
     namespaces = [n for n in (args.namespace or "").split(",") if n.strip()] or None
+    if args.kind == "document":
+        return await _documents_main(args, namespaces, ch)
     traces, used, instrument = await _fetch(args.org, namespaces, args.days, ch)
     by_ns_t: dict[str, list[dict[str, Any]]] = defaultdict(list)
     by_ns_u: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -333,7 +480,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip namespaces with fewer questions than this (too small to sweep).",
     )
     p.add_argument("--out-dir", default="bench/datasets/relied_on")
+    p.add_argument(
+        "--kind",
+        choices=("memory", "document"),
+        default="memory",
+        help="memory: used events joined to searches by time; document: citation credits "
+        "of the runs in --queries.",
+    )
+    p.add_argument(
+        "--queries",
+        default="",
+        help="With --kind document: JSONL of {run_id, query}, the question each run asked.",
+    )
     args = p.parse_args(argv)
+    if args.kind == "document" and not args.queries:
+        p.error("--kind document needs --queries")
     return asyncio.run(main_async(args))
 
 

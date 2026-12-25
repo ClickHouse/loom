@@ -445,6 +445,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
         "loom.read_receipts_private",
+        # A namespace's or a citer's credits sit in every monthly part, as receipts do.
+        "loom.citation_credits",
         "loom.memory_exposures",
         "loom.memory_embeddings",
         "loom.memory_chunks",

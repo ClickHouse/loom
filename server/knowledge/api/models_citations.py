@@ -122,8 +122,8 @@ class KnowledgeCitationsCheckInput(ReplyChars, AudienceInput):
     answer per citation is `found`, `not_in_cited_revision`, or `unchecked` with a reason.
     The quote is matched exactly, on whole words at its edges, in the live document's
     text after whitespace and Unicode compatibility forms are normalised. `found` says
-    the words are there, not that they support the claim. No source text is returned and
-    nothing is stored."""
+    the words are there, not that they support the claim. No source text is returned. A
+    found citation records a credit of its document against the caller's run (no text)."""
 
     org: str
     namespace: str = Field(
@@ -195,6 +195,8 @@ class CitationAnswer(BaseModel):
     # rests on. A reference that carries a text hash is compared with any revision that
     # holds that text, so the revision tells whether the writer is the cited one's.
     _doc_revision: int = PrivateAttr(default=0)
+    # The stored version of that row, which tells apart two writes of one revision.
+    _doc_version: int = PrivateAttr(default=0)
     _doc_actor: str = PrivateAttr(default="")
     _doc_source_class: str = PrivateAttr(default="")
     _doc_ingested_at: datetime | None = PrivateAttr(default=None)
