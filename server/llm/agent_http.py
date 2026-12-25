@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from typing import Any, ClassVar, Final
 
@@ -16,7 +17,6 @@ from server.core.errors import AssistantUpstreamError
 from server.core.provider_keys import provider_key
 from server.llm import customer, gateway, traits
 from server.llm.agent import (
-    EFFORT_PROVIDERS,
     CitationSpan,
     SearchResult,
     ToolCall,
@@ -41,6 +41,10 @@ _CONTEXT_MANAGEMENT_BETA: Final = "context-management-2025-06-27"
 # The fields of an answer's request a model may refuse, by route: the reasoning effort's,
 # on each route of `EFFORT_PROVIDERS`, and the anthropic route's thinking.
 _OPTIONAL: Final = {"anthropic": ("output_config", "thinking"), "openai": ("reasoning",)}
+# A refusal of `thinking` names it at the start of its message ("thinking.type: ...",
+# "thinking: ..."); one that only mentions thinking, as a replayed block's invalid
+# signature does, refuses something else, and leaves thinking on.
+_THINKING_REFUSED_RE: Final = re.compile(r"\s*thinking[.:]")
 
 
 def _clearing() -> dict[str, Any]:
@@ -402,8 +406,10 @@ async def _note_refusal(
     (OpenAI's `error.param`), read from a bounded prefix. Not its message, which can quote
     part of the key, and nothing to the caller. A 400 also teaches what the model does not
     take of the request `sent`, which carried the reasoning effort `effort`
-    (`traits.learn_refusal`). The request is not sent again, so an effort the model takes
-    none of is left out of later answers, and one out of its range fails only this one."""
+    (`traits.learn_refusal`), on a route of `_OPTIONAL`; a field learned is logged. The
+    request is not sent again, so an effort the model takes none of is left out of later
+    answers, and one out of its range fails only this one. `thinking` is learned only from
+    a refusal that names it first (`_THINKING_REFUSED_RE`)."""
     data: Any = None
     with contextlib.suppress(ValueError, UnicodeError):
         data = json.loads(await _body_prefix(response))
@@ -420,8 +426,21 @@ async def _note_refusal(
         response.status_code,
         json.dumps(fields)[:300],
     )
-    if response.status_code == 400 and provider in EFFORT_PROVIDERS:
-        traits.learn_refusal(model, data, sent, _OPTIONAL[provider], effort, resend=False)
+    if response.status_code == 400 and provider in _OPTIONAL:
+        message = error.get("message") if isinstance(error, dict) else None
+        optional = tuple(
+            name
+            for name in _OPTIONAL[provider]
+            if name != "thinking"
+            or (isinstance(message, str) and _THINKING_REFUSED_RE.match(message))
+        )
+        refused = traits.traits(model).refused
+        before = set(refused)
+        traits.learn_refusal(model, data, sent, optional, effort, resend=False)
+        for name in sorted(refused - before):
+            log.warning(
+                "the %s model %s refuses %s: later answers leave it out", provider, model, name
+            )
 
 
 class ChatCompletionsStream:
@@ -699,8 +718,13 @@ class AnthropicStream:
             self.blocks[index] = None
         elif kind == "tool_use" and not block.get("input"):
             self.blocks[index] = ToolCall(str(block["id"]), str(block["name"]), "")
-        elif kind == "thinking" and not block.get("thinking") and not block.get("signature"):
-            self.blocks[index] = {"type": "thinking", "thinking": "", "signature": ""}
+        elif (
+            kind == "thinking"
+            and (thought := self._reasoning(block.get("thinking") or "")) is not None
+            and (signature := self._reasoning(block.get("signature") or "")) is not None
+        ):
+            # What the start carries is kept, and the block's deltas append to it.
+            self.blocks[index] = {"type": "thinking", "thinking": thought, "signature": signature}
         elif kind == "redacted_thinking" and (data := self._reasoning(block.get("data"))):
             self.blocks[index] = {"type": "redacted_thinking", "data": data}
         else:

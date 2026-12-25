@@ -225,11 +225,10 @@ class BedrockAgentModel:
             parser.finish()
 
 
-# Most reasoning blocks one turn may carry; past it the stream is refused.
-_MAX_REASONING_BLOCKS: Final = 64  # not a setting: a parser bound, as the anthropic route's
-# The field of a reasoning block, in the anthropic route's shape, each Converse reasoning
-# delta appends to: its text and signature to a thinking block's, its redacted content to
-# a redacted thinking block's data.
+# Most reasoning blocks one turn may carry; past it the stream is refused. Not a setting:
+# a parser bound, as the anthropic route's bound of 64 on all of a turn's content blocks.
+_MAX_REASONING_BLOCKS: Final = 64
+# Each Converse reasoning delta's key, and the field of the anthropic-shaped block it fills.
 _REASONING_FIELDS: Final = {"text": "thinking", "signature": "signature", "redactedContent": "data"}
 
 

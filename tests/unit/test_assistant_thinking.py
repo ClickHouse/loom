@@ -6,12 +6,13 @@ place, and never into the answer's text (docs/architecture/assistant.md#thinking
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 import httpx
 import pytest
 
-from server.assistant.app import runtime
+from server.assistant.app import ledger_facts, runtime
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
 from server.llm import agent_bedrock, traits
@@ -62,22 +63,6 @@ def test_the_anthropic_route_asks_for_adaptive_thinking_only_when_it_is_set(
         assert body["output_config"] == {"effort": "medium"}
 
 
-@pytest.mark.parametrize("redacted", [False, True])
-def test_a_tool_turn_that_thought_goes_back_unchanged_and_outside_the_answer(
-    monkeypatch: pytest.MonkeyPatch, redacted: bool
-) -> None:
-    wire = Wire(_reasoned_call(redacted=redacted), ANTHROPIC_TEXT)
-    answer, events, _ = _answer(monkeypatch, wire, assistant_thinking="adaptive")
-    _, second = wire.bodies
-    blocks = [THINKING, *([REDACTED] if redacted else []), TOOL_USE]
-    assert second["messages"][1] == {"role": "assistant", "content": blocks}
-    # The signed block goes back byte for byte, and the answer is its text block alone.
-    assert json.dumps(second["messages"][1]["content"][0]) == json.dumps(THINKING)
-    assert "".join(answer.text) == ABSTAIN
-    for reasoning in (SENTINEL, THINKING["signature"], REDACTED["data"]):
-        assert reasoning not in _shown(answer, events)
-
-
 def test_reasoning_between_two_calls_keeps_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each reasoning block goes back where it stood among the turn's tool calls."""
     second_use = {**TOOL_USE, "id": "toolu-2", "input": {"memory_key": "deploy/window"}}
@@ -101,21 +86,77 @@ def test_reasoning_between_two_calls_keeps_its_place(monkeypatch: pytest.MonkeyP
     assert "".join(answer.text) == ABSTAIN and SENTINEL not in _shown(answer, events)
 
 
-def test_a_model_that_refuses_thinking_is_sent_none_in_later_answers(
+def test_a_thinking_start_that_carries_its_signature_keeps_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    error = {
-        "type": "invalid_request_error",
-        "message": "thinking.type: Input tag 'adaptive' found using 'type' does not match "
-        "any of the expected tags: 'disabled', 'enabled'",
-    }
-    wire = Wire(httpx.Response(400, json={"type": "error", "error": error}), ANTHROPIC_TEXT)
+    """A thinking block's start may carry part of its signature, which its deltas extend."""
+    signature = THINKING["signature"]
+    thought = (
+        {"type": "thinking", "thinking": "", "signature": signature[:8]},
+        [
+            {"type": "thinking_delta", "thinking": THINKING["thinking"]},
+            {"type": "signature_delta", "signature": signature[8:]},
+        ],
+    )
+    call = (
+        {**TOOL_USE, "input": {}},
+        [{"type": "input_json_delta", "partial_json": json.dumps(TOOL_USE["input"])}],
+    )
+    wire = Wire(_anthropic(thought, call, stop="tool_use"), ANTHROPIC_TEXT)
+    answer, events, _ = _answer(monkeypatch, wire, assistant_thinking="adaptive")
+    assert wire.bodies[1]["messages"][1]["content"] == [THINKING, TOOL_USE]
+    assert "".join(answer.text) == ABSTAIN and signature not in _shown(answer, events)
+
+
+def _refusal(message: str) -> httpx.Response:
+    error = {"type": "invalid_request_error", "message": message}
+    return httpx.Response(400, json={"type": "error", "error": error})
+
+
+THINKING_REFUSED = (
+    "thinking.type: Input tag 'adaptive' found using 'type' does not match any of the "
+    "expected tags: 'disabled', 'enabled'"
+)
+
+
+def test_a_model_that_refuses_thinking_is_sent_none_in_later_answers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    wire = Wire(_refusal(THINKING_REFUSED), ANTHROPIC_TEXT)
     _, events = _stream(monkeypatch, wire, assistant_thinking="adaptive")
-    # Not sent again: the answer ends as the provider's refusal.
+    # Not sent again: the answer ends as the provider's refusal, and the field is logged.
     assert len(wire.requests) == 1 and events[-1]["error"]["reason"] == "provider_refused"
     assert "thinking" in traits.traits(MODELS["anthropic"]).refused
+    assert f"the anthropic model {MODELS['anthropic']} refuses thinking" in caplog.text
     answer, _, _ = _answer(monkeypatch, wire, assistant_thinking="adaptive")
     assert "thinking" not in wire.bodies[1] and "".join(answer.text) == ABSTAIN
+
+
+def test_a_refusal_that_only_mentions_thinking_leaves_it_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 400 about something else that names a thinking block, as a replayed block's
+    invalid signature does, is no refusal of the field."""
+    refused = _refusal("messages.1.content.0: Invalid `signature` in `thinking` block")
+    wire = Wire(refused, ANTHROPIC_TEXT)
+    _, events = _stream(monkeypatch, wire, assistant_thinking="adaptive")
+    assert events[-1]["error"]["reason"] == "provider_refused"
+    assert "thinking" not in traits.traits(MODELS["anthropic"]).refused
+    _answer(monkeypatch, wire, assistant_thinking="adaptive")
+    assert wire.bodies[1]["thinking"] == ADAPTIVE
+
+
+def test_a_refusal_of_thinking_teaches_only_the_model_that_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wire = Wire(_refusal(THINKING_REFUSED), ANTHROPIC_TEXT)
+    _stream(monkeypatch, wire, assistant_thinking="adaptive")
+    answer, _, _ = _answer(
+        monkeypatch, wire, model_name="claude-opus-4-8", assistant_thinking="adaptive"
+    )
+    assert wire.bodies[1]["model"] == "claude-opus-4-8"
+    assert wire.bodies[1]["thinking"] == ADAPTIVE and "".join(answer.text) == ABSTAIN
+    assert "thinking" not in traits.traits("claude-opus-4-8").refused
 
 
 @pytest.mark.parametrize("route", ["openai", "local"])
@@ -145,25 +186,52 @@ def _stop(index: int) -> tuple[str, dict[str, Any]]:
     return "contentBlockStop", {"contentBlockIndex": index}
 
 
+def _reasoning(index: int) -> list[tuple[str, dict[str, Any]]]:
+    """A Converse reasoning block at `index`: its text in pieces, then its signature."""
+    return [
+        _delta(index, {"reasoningContent": {"text": "Weigh the freeze policy first. "}}),
+        _delta(index, {"reasoningContent": {"text": SENTINEL}}),
+        _delta(index, {"reasoningContent": {"signature": THINKING["signature"]}}),
+        _stop(index),
+    ]
+
+
+def _redacted(index: int) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        _delta(index, {"reasoningContent": {"redactedContent": REDACTED["data"]}}),
+        _stop(index),
+    ]
+
+
+def _tool_use(index: int, use: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    start = {"toolUse": {"toolUseId": use["id"], "name": use["name"]}}
+    return [
+        ("contentBlockStart", {"contentBlockIndex": index, "start": start}),
+        _delta(index, {"toolUse": {"input": json.dumps(use["input"])}}),
+        _stop(index),
+    ]
+
+
 def _reasoned_converse(*, redacted: bool) -> bytes:
     """A Converse turn that reasons (in pieces, then signs), then calls a tool."""
-    frames = [
-        _delta(0, {"reasoningContent": {"text": "Weigh the freeze policy first. "}}),
-        _delta(0, {"reasoningContent": {"text": SENTINEL}}),
-        _delta(0, {"reasoningContent": {"signature": THINKING["signature"]}}),
-        _stop(0),
-    ]
-    if redacted:
-        frames += [_delta(1, {"reasoningContent": {"redactedContent": REDACTED["data"]}}), _stop(1)]
-    index = 2 if redacted else 1
-    start = {"toolUse": {"toolUseId": TOOL_USE["id"], "name": TOOL_USE["name"]}}
-    frames += [
-        ("contentBlockStart", {"contentBlockIndex": index, "start": start}),
-        _delta(index, {"toolUse": {"input": json.dumps(TOOL_USE["input"])}}),
-        _stop(index),
-        ("messageStop", {"stopReason": "tool_use"}),
-    ]
-    return _converse(*frames)
+    blocks = [*_reasoning(0), *(_redacted(1) if redacted else [])]
+    tool_stop = ("messageStop", {"stopReason": "tool_use"})
+    return _converse(*blocks, *_tool_use(2 if redacted else 1, TOOL_USE), tool_stop)
+
+
+SECOND_USE = {**TOOL_USE, "id": "toolu-2", "input": {"memory_key": "deploy/window"}}
+
+
+def _converse_use(use: dict[str, Any]) -> dict[str, Any]:
+    return {"toolUse": {"toolUseId": use["id"], "name": use["name"], "input": use["input"]}}
+
+
+REASONING_CONTENT = {
+    "reasoningContent": {
+        "reasoningText": {"text": THINKING["thinking"], "signature": THINKING["signature"]}
+    }
+}
+REDACTED_CONTENT = {"reasoningContent": {"redactedContent": REDACTED["data"]}}
 
 
 CONVERSE_TEXT = _converse(
@@ -218,25 +286,86 @@ def test_the_bedrock_route_asks_for_adaptive_thinking_only_when_it_is_set(
 
 
 @pytest.mark.parametrize("redacted", [False, True])
-def test_bedrock_sends_a_turns_reasoning_back_unchanged_and_outside_the_answer(
+def test_bedrock_sends_a_turns_reasoning_back_unchanged(
     monkeypatch: pytest.MonkeyPatch, redacted: bool
 ) -> None:
     wire = Wire(_reasoned_converse(redacted=redacted), CONVERSE_TEXT)
-    answer, events = _bedrock(monkeypatch, wire, assistant_thinking="adaptive")
-    first, second = wire.bodies
-    reasoned = {"reasoningText": {"text": THINKING["thinking"], "signature": THINKING["signature"]}}
-    use = {"toolUseId": TOOL_USE["id"], "name": TOOL_USE["name"], "input": TOOL_USE["input"]}
-    assert second["messages"][1] == {
-        "role": "assistant",
-        "content": [
-            {"reasoningContent": reasoned},
-            *([{"reasoningContent": {"redactedContent": REDACTED["data"]}}] if redacted else []),
-            {"toolUse": use},
-        ],
-    }
+    answer, _ = _bedrock(monkeypatch, wire, assistant_thinking="adaptive")
+    blocks = [REASONING_CONTENT, *([REDACTED_CONTENT] if redacted else [])]
+    content = [*blocks, _converse_use(TOOL_USE)]
+    assert wire.bodies[1]["messages"][1] == {"role": "assistant", "content": content}
     assert "".join(answer.text) == ABSTAIN
+
+
+@pytest.mark.parametrize("thinking", ["", "adaptive"])
+def test_bedrock_reasoning_between_two_calls_keeps_its_place_and_is_shown_nowhere(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, thinking: str
+) -> None:
+    """Asked for or by the model's default, each reasoning block goes back where it stood
+    among the turn's tool calls, and no frame, answer text, ledger fact, log line or the
+    answer's state holds any of it."""
+    caplog.set_level(logging.DEBUG)
+    turn = _converse(
+        *_reasoning(0),
+        *_tool_use(1, TOOL_USE),
+        *_redacted(2),
+        *_tool_use(3, SECOND_USE),
+        ("messageStop", {"stopReason": "tool_use"}),
+    )
+    wire = Wire(turn, CONVERSE_TEXT)
+    answer, events = _bedrock(monkeypatch, wire, assistant_thinking=thinking)
+    first, second = wire.bodies
+    assert second["messages"][1]["content"] == [
+        REASONING_CONTENT,
+        _converse_use(TOOL_USE),
+        REDACTED_CONTENT,
+        _converse_use(SECOND_USE),
+    ]
+    assert answer.state is not None and "".join(answer.text) == ABSTAIN
+    facts = ledger_facts.facts(
+        answer.state,
+        searched=answer.searched,
+        coverage=answer.coverage,
+        completion=answer.completion,
+    )
+    shown = [_shown(answer, events), json.dumps(facts), caplog.text, repr(answer.state)]
     for reasoning in (SENTINEL, THINKING["signature"], REDACTED["data"]):
-        assert reasoning not in _shown(answer, events) and reasoning not in json.dumps(first)
+        assert not [text for text in shown if reasoning in text]
+        assert reasoning not in json.dumps(first)
+
+
+def test_a_final_bedrock_turn_that_reasoned_streams_its_text_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = _converse(
+        *_reasoning(0),
+        _delta(1, {"text": ABSTAIN}),
+        _stop(1),
+        ("messageStop", {"stopReason": "end_turn"}),
+    )
+    wire = Wire(text)
+    answer, events = _bedrock(monkeypatch, wire, assistant_thinking="adaptive")
+    assert len(wire.requests) == 1 and "".join(answer.text) == ABSTAIN
+    chunks = [
+        e for e in events if isinstance(e, dict) and e.get("object") == "chat.completion.chunk"
+    ]
+    streamed = "".join(
+        c["choices"][0]["delta"].get("content") or "" for c in chunks if c.get("choices")
+    )
+    assert streamed == ABSTAIN
+    for reasoning in (SENTINEL, THINKING["signature"]):
+        assert reasoning not in _shown(answer, events)
+
+
+def test_bedrock_refuses_a_turn_past_64_reasoning_blocks() -> None:
+    parser = agent_bedrock.BedrockStream(model.Turn())
+    parser.feed("messageStart", {"role": "assistant"})
+    delta = {"reasoningContent": {"signature": "c2ln"}}
+    for index in range(64):
+        parser.feed("contentBlockDelta", {"contentBlockIndex": index, "delta": delta})
+        parser.feed("contentBlockStop", {"contentBlockIndex": index})
+    with pytest.raises(AssistantUpstreamError):
+        parser.feed("contentBlockDelta", {"contentBlockIndex": 64, "delta": delta})
 
 
 @pytest.mark.parametrize(

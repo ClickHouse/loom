@@ -116,13 +116,16 @@ every model turn of an answer ([thinking](../architecture/assistant.md#thinking)
 Opus 4.8 and 4.7 reason only with it, as do Claude Opus 4.6 and Claude Sonnet 4.6. Models
 that think by default (Claude Opus 5 and 5.5, Claude Sonnet 5 and 5.5, Claude Haiku 5.5
 and the Claude Fable models) need none, and think as they do without it. Leave it empty for
-Claude Haiku 4.5 and older models: they take thinking only with a token budget, which
-Loom does not send, and refuse `adaptive`. On `anthropic` the refused answer fails with
-`provider_refused` and later answers to that model go without thinking until a restart;
-on `bedrock` every answer fails until the setting is cleared. The other providers ignore
-it. Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, so raise
-it with thinking on. In a rolling upgrade, set it once every replica runs a build that
-knows it.
+Claude 4.5 models (Opus, Sonnet, Haiku) and older: they take thinking only with a token
+budget, which Loom does not send, and refuse `adaptive`. On `anthropic` the refused answer
+fails with `provider_refused` and later answers to that model go without thinking until a
+restart; on `bedrock` every answer fails until the setting is cleared. The other providers
+ignore it. In a rolling upgrade, set it once every replica runs a build that knows it.
+Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, and a turn
+whose thinking uses up that cap fails as `model_failed`. The cap changes only at a
+restart, while `LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a
+starting figure), restart, then turn thinking on. Each turn reserves its whole cap against
+`LOOM_ASSISTANT_ANSWER_CEILING_USD`, so a larger cap needs a ceiling that holds it.
 
 A model turn's tool calls are sent together, at most `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS`
 at a time (4 by default, from 1 to 16, a live setting), under the answer's one cost

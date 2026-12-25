@@ -1874,13 +1874,14 @@ Claude Opus 4.8, 4.7 and 4.6 and Claude Sonnet 4.6 run without thinking unless t
 request asks for it, and on Opus 4.8 and 4.7 `{"type": "adaptive"}` is the only way to
 ask. Models that think by default (Claude Opus 5 and 5.5, Claude Sonnet 5 and 5.5, Claude
 Haiku 5.5 and the Claude Fable models) take the field and think as they do without it.
-Claude Haiku 4.5 and older models take thinking only with a token budget, which Loom does
-not send, and do not take `adaptive`. On the `anthropic` route a 400 that refuses the
+Claude 4.5 models (Opus, Sonnet, Haiku) and older take thinking only with a token budget,
+which Loom does not send, and do not take `adaptive`. On the `anthropic` route a 400 that refuses the
 field ends its answer as `provider_refused`, and Loom then leaves `thinking` out of that
 model's later answers until a restart, as it does a refused effort field. The `bedrock`
 route learns nothing from a refusal, so every answer to such a model fails until the
 setting is cleared. Thinking spends output tokens: `assistant_max_output_tokens` bounds a
-turn's thinking and its text together, as it bounds an effort's reasoning.
+turn's thinking and its text together, as it bounds an effort's reasoning, and a turn
+whose thinking uses up the cap is cut, which fails the answer as `model_failed`.
 
 A turn that reasons before calling tools returns its thinking and redacted thinking
 blocks, with their signatures: content blocks on the `anthropic` route, reasoning content
