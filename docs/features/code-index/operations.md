@@ -1795,7 +1795,14 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
-Attached file lessons use `code_result_lessons_tokens`, also unlimited by default.
+Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
+`code.search` call's `token_budget` caps its lessons too: they take at most what its page
+leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its
+places leave of it, and `lessons_left_out` counts the others. The lessons an answer lists
+beside its rows take only the room the rest of the reply leaves: a reply with no room for
+all of them holds the first that fit and counts the others in `lessons_left_out` when it has
+room for that too, so they never fail a call. A task briefing's lessons are instead the
+items its cut pages, and a symbol's are fitted to its own budget.
 The internal code grounding reads for memory questions likewise default to no token cap.
 
 For search and grep matches, a file with a lesson linked to a returned definition

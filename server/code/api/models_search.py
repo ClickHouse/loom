@@ -109,7 +109,8 @@ class CodeSearchInput(
     # At most this many results per page (1-25).
     top_k: int = Field(default=5, ge=1, le=25)
     # Response budget in tokens; 0 = unlimited, omitted = LOOM_CODE_SEARCH_TOKEN_BUDGET
-    # (default 0). Whole unit bodies that exceed a finite budget are elided.
+    # (default 0). Whole unit bodies that exceed a finite budget are elided, and `lessons`
+    # take at most what the page leaves of it.
     token_budget: int | None = Field(default=None, ge=0)
     # Keep only units whose path starts with this prefix; "" = the whole namespace. A prefix
     # outside the indexed prefixes abstains with `abstain_code=not_covered`.
