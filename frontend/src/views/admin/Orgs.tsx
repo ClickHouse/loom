@@ -386,8 +386,9 @@ export function Orgs() {
                 label: "Delete",
                 icon: "trash",
                 danger: true,
-                // The server refuses it: the suspension would refuse the token's cancel. Its
-                // org admin deletes it from Users › Operator access, with the grace.
+                // The page leaves the token's own org to Users › Operator access, where the
+                // delete takes an org admin's grace. The server refuses it only from a
+                // token that is not the org's org admin.
                 reason:
                   o.name === own
                     ? "Your token acts in this org; delete it from Users › Operator access as its org admin, or with a token of another org."

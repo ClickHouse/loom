@@ -10,13 +10,14 @@ authority with no router, org.delete answers 503. Needs LOOM_CH_HOST."""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
 
-from server.auth import org_claims, revocation, tenancy
+from server.auth import local_orgs, org_claims, revocation, tenancy
 from server.core import instances, org_admins, org_registry, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import OrgRegistryUnavailableError, OrgSuspendedError
@@ -207,8 +208,25 @@ async def test_the_operator_cancels_a_scheduled_deletion_and_the_orgs_tokens_wor
     await tenancy.ensure_held(org, None)
     assert org not in await org_registry._read_local_states()
     assert (await org_claims.directory_row(org))["delete_receipt_sha256"] is None
-    # The receipt answers no deletion, and the job starts none.
+    # The receipt answers no deletion.
     assert (await _link(org, row.receipt)).status_code == 404
+    # A suspension leaves no schedule, whatever the active row held: the org is not due.
+    active = await local_orgs._read(org)
+    assert active is not None
+    stale = {
+        "version": back.version + 1,
+        "delete_after": local_orgs._now() - timedelta(days=1),
+        "delete_requested_by": "ann",
+        "delete_reason": "moving off",
+        "delete_receipt_sha256": "ab" * 32,
+    }
+    await ch.insert(local_orgs.TABLE, [{**active, **stale}])
+    with acting_as(ADMIN):
+        held = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=back.version + 1, state="suspended")
+        )
+    assert held.state == "suspended" and held.delete_after is None and held.delete_reason == ""
+    # The job starts no deletion.
     await org_delete.run(300)
     assert await org_deletions.record(org) is None
 

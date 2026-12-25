@@ -276,9 +276,9 @@ def audit_subject(inp: OrgCreateInput | OrgUpdateInput, response: Any) -> dict[s
     return subject
 
 
-# An org admin's deletion leaves the operator at least this long to cancel it, whatever
-# LOOM_ORG_DELETE_GRACE_DAYS says, so one stolen sign-in never loses the org at once.
-ORG_ADMIN_GRACE_FLOOR_DAYS = 1  # not a setting
+# not a setting: the operator's window to cancel an org admin's deletion, whatever
+# LOOM_ORG_DELETE_GRACE_DAYS says; a stolen sign-in must not lose the org at once.
+ORG_ADMIN_GRACE_FLOOR_DAYS = 1
 
 
 async def _deleter(inp: OrgDeleteInput) -> tuple[str, dict[str, Any], int]:
