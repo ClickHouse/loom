@@ -9271,6 +9271,7 @@ export interface LiveOperationView {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
   example: NextCall;
 }
 
@@ -17399,9 +17400,9 @@ export interface LiveSourceAddInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The engine: clickhouse or postgres for a database, or promql for a Prometheus-compatible query API; default clickhouse. */
-  engine?: "clickhouse" | "postgres" | "promql";
-  /** Whose credential the source reads with; default service. */
+  /** The engine: clickhouse or postgres for a database, promql for a Prometheus-compatible query API, or mapped for operations the source worker runs; default clickh */
+  engine?: "clickhouse" | "postgres" | "promql" | "mapped";
+  /** Whose credential the source reads with, default service; a mapped source's operations each run under the mode they name (service when none), and `connected` or  */
   credential_mode?: "service" | "connected" | "obo" | "none";
   /** The database's host name or IP literal. */
   host?: string | null;
@@ -17431,6 +17432,14 @@ export interface LiveSourceAddInput {
   ad_hoc_sql?: boolean | null;
   /** A promql source's options; required on its first add, kept when a re-add leaves it out. */
   promql?: PromqlOptions | null;
+  /** A mapped source's source worker, by worker id. */
+  worker_id?: string | null;
+  /** The live profile a mapped source's operations run from, by its digest. */
+  profile_digest?: string | null;
+  /** The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. */
+  account_profile_digest?: string | null;
+  /** The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. */
+  placement_values?: string[] | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -17446,6 +17455,8 @@ export interface LiveOperationCard {
   probe_state?: "ok" | "failing" | "unknown";
   probed_at?: string | null;
   probe_reason?: string;
+  credential_mode?: "service" | "connected" | "obo" | "none";
+  attested?: boolean;
 }
 
 export interface LiveParamIn {
@@ -17541,6 +17552,10 @@ export interface LiveSourceRow {
   hop_grant_public_key?: string | null;
   hop_grant_issuer?: string | null;
   promql?: PromqlOptions | null;
+  worker_id?: string | null;
+  profile_digest?: string | null;
+  account_profile_digest?: string | null;
+  placement_values?: string[] | null;
   ad_hoc_sql_stored?: boolean | null;
   ad_hoc_sql_off?: "deployment" | "role" | null;
   pending?: LivePendingSpec | null;
@@ -17630,8 +17645,10 @@ export interface LiveSourceSetSpecInput {
   namespace: string;
   /** The source's name in the namespace. */
   name: string;
-  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`; */
+  /** The spec: `operations`, each with its statement or view, typed parameters, declared columns and golden parameters, and the card texts `description` and `cards`, */
   spec: Record<string, unknown>;
+  /** A mapped source's operations sending a POST that the admin attests only read; an operation sending a POST is refused without it. */
+  attest_read_posts?: string[];
 }
 
 export interface LiveSourceSetSpecOutput {

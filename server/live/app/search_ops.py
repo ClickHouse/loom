@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -44,9 +43,9 @@ from server.core.read_envelope import SERVED_STATES
 from server.live.app import broker, engines, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards
+from server.live.domain.jsonrows import value_text
 from server.live.domain.model import (
     EngineAnswer,
-    JsonValue,
     Leg,
     LegContext,
     LegFailure,
@@ -88,8 +87,11 @@ async def _searched(runner: Runner, leg: Leg, ctx: LegContext, /) -> EngineAnswe
 def _leg(
     reg: Registration, op: Operation, params: Mapping[str, Any], runner: Runner, *, bodies: bool
 ) -> Leg:
-    """The leg of `op`'s search, run by `runner` through `_searched`, reading the hit
-    columns, and the excerpt when `bodies` asks for it and `op` answers one."""
+    """The leg of `op`'s search, run by `runner` through `_searched`, reading its hit
+    columns (`cards.hit_columns`) as id, title and url, in that order, then the excerpt
+    when `bodies` asks for it and `op` answers one: the order `rows_to_hits` reads."""
+    hit = cards.hit_columns(op)
+    assert hit is not None  # only an operation that joins a search has a leg
     excerpt = bodies and any(name == cards.EXCERPT_COLUMN for name, _ in op.columns)
     return Leg(
         id=f"live:{reg.namespace}/{reg.source_name}",
@@ -98,7 +100,7 @@ def _leg(
         runner=functools.partial(_searched, runner),
         operation=op,
         params=params,
-        fields=(*cards.SEARCH_COLUMNS, cards.EXCERPT_COLUMN) if excerpt else cards.SEARCH_COLUMNS,
+        fields=(*hit, cards.EXCERPT_COLUMN) if excerpt else hit,
     )
 
 
@@ -204,20 +206,19 @@ def _fill(results: Sequence[LegResult], budget: int) -> tuple[list[LiveRowHit], 
 def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
     """The rows of a search leg as hits, in order, and how many were dropped: a row whose
     id is empty or longer than `cards.HIT_ID_MAX`, or whose URL is not an http or https
-    URL (`linkable`). A title is cut to `cards.HIT_TITLE_MAX` characters and the excerpt to
-    `cards.HIT_EXCERPT_MAX`."""
+    URL (`linkable`). Each row holds the id, the title and the url, then the excerpt when
+    the leg read one (`_leg`). A title is cut to `cards.HIT_TITLE_MAX` characters and the
+    excerpt to `cards.HIT_EXCERPT_MAX`."""
     from server.memory.api.models_loom_search import LiveRowHit
 
     table = result.table
     if table is None:
         return [], 0
-    at = {name: i for i, (name, _) in enumerate(table.columns)}
-    id_at, title_at, url_at = (at[c] for c in cards.SEARCH_COLUMNS)
-    excerpt_at = at.get(cards.EXCERPT_COLUMN)
+    excerpt = len(table.columns) > len(cards.SEARCH_COLUMNS)
     address = f"{result.namespace}/{result.source_name}/{result.operation_id}"
     hits: list[LiveRowHit] = []
     for row in table.rows:
-        row_id, url = _text(row[id_at]), _text(row[url_at])
+        row_id, title, url = (value_text(v) for v in row[:3])
         if not 0 < len(row_id) <= cards.HIT_ID_MAX or not linkable(url):
             continue
         hits.append(
@@ -226,21 +227,12 @@ def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
                 namespace=result.namespace,
                 source=result.source_name,
                 id=row_id,
-                title=_text(row[title_at])[: cards.HIT_TITLE_MAX],
+                title=title[: cards.HIT_TITLE_MAX],
                 url=url,
-                content=_text(row[excerpt_at])[: cards.HIT_EXCERPT_MAX]
-                if excerpt_at is not None
-                else "",
+                content=value_text(row[3])[: cards.HIT_EXCERPT_MAX] if excerpt else "",
             )
         )
     return hits, len(table.rows) - len(hits)
-
-
-def _text(value: JsonValue) -> str:
-    """A row value as a hit's text: a string as it is, null as "", any other as JSON."""
-    if isinstance(value, str):
-        return value
-    return "" if value is None else json.dumps(value, ensure_ascii=False)
 
 
 def linkable(url: str) -> bool:

@@ -321,13 +321,13 @@ module ClickHouse
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
         "live.query" => OpSpec.new("live.query", "live", "query", true, true, "viewer", "experimental", %w[audience reply_chars org calls handle offset limit format reduce handle_ttl_s deadline_ms max_age_s include_per_item].freeze, %w[org].freeze),
-        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql promql include_per_item].freeze, %w[org namespace name].freeze),
+        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[audience org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters ad_hoc_sql promql worker_id profile_digest account_profile_digest placement_values include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.approve" => OpSpec.new("live.source.approve", "live", "source_approve", false, false, "admin", "experimental", %w[audience org namespace name digest include_per_item].freeze, %w[org namespace name digest].freeze),
         "live.source.check" => OpSpec.new("live.source.check", "live", "source_check", false, false, "admin", "experimental", %w[audience org namespace name include_per_item].freeze, %w[org namespace name].freeze),
         "live.source.list" => OpSpec.new("live.source.list", "live", "source_list", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set fields org namespace limit include_per_item].freeze, %w[org namespace].freeze),
         "live.source.remove" => OpSpec.new("live.source.remove", "live", "source_remove", false, false, "admin", "experimental", %w[org namespace name apply].freeze, %w[org namespace name].freeze),
         "live.source.rotate" => OpSpec.new("live.source.rotate", "live", "source_rotate", false, false, "admin", "experimental", %w[audience org namespace name credential login include_per_item].freeze, %w[org namespace name credential].freeze),
-        "live.source.set_spec" => OpSpec.new("live.source.set_spec", "live", "source_set_spec", true, false, "admin", "experimental", %w[org namespace name spec].freeze, %w[org namespace name spec].freeze),
+        "live.source.set_spec" => OpSpec.new("live.source.set_spec", "live", "source_set_spec", true, false, "admin", "experimental", %w[org namespace name spec attest_read_posts].freeze, %w[org namespace name spec].freeze),
         "memory.agents_list" => OpSpec.new("memory.agents_list", "memory", "agents_list", true, true, "viewer", "stable", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id].freeze, %w[org namespace].freeze),
         "memory.aggregate" => OpSpec.new("memory.aggregate", "memory", "aggregate", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id agg_func agg_field group_by filter limit include_per_item].freeze, %w[org namespace agent].freeze),
         "memory.amend" => OpSpec.new("memory.amend", "memory", "amend", false, false, "writer", "experimental", %w[org namespace memory_key value valid_from valid_to agent user_id session_id reason source_trace if_match_sha256].freeze, %w[org namespace memory_key value valid_from valid_to].freeze),
@@ -3235,7 +3235,7 @@ module ClickHouse
         end
 
         # `live.source.add` (admin, experimental).
-        # Register a ClickHouse or Postgres database, or a Prometheus-compatible API, for
+        # Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a
         # Required: org, namespace, name.
         def source_add(body = nil, request_options: nil, **fields)
           call_op("live.source.add", body, fields, request_options)

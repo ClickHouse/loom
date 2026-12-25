@@ -27,6 +27,7 @@ from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import ch
+from server.core.background import gather_or_cancel
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
 
@@ -94,27 +95,49 @@ def _roots(
     # A compound identifier contributes one concept, even when several definitions
     # match its parts. Two overloads of a spelling cannot start a walk.
     terms = [word for word in re.findall(r"[A-Za-z_]\w+", query) if len(word) >= 3]
-    concepts = {token: word.lower() for word in terms for token in code_tokens(word)}
+    # A subtoken can belong to several terms. An exact match may have already
+    # claimed one of them when a partial name needs the other.
+    concepts: dict[str, list[str]] = {}
+    for word in sorted(set(terms), key=lambda w: (len(w), w)):
+        for token in code_tokens(word):
+            concepts.setdefault(token, []).append(word.lower())
     whole = {word.lower() for word in terms}
     exact: set[str] = set()
     used: set[str] = set()
     names: set[str] = set()
     seeds: dict[str, CodeUnit] = {}
+    # Reserve an explicit name before a leading partial match can spend its concept.
+    literal: list[tuple[str, str, CodeUnit]] = []
+    partial: list[tuple[str, str, CodeUnit]] = []
     for unit in ranked:
         name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
-        if name.lower() in whole:
+        named = name.lower() in whole
+        if named:
             exact.add(unit.unit_id)
         sid = ids.get(unit.unit_id)
-        if not sid or sid in seeds or unit.kind != "function" or name.lower() in names:
+        if sid and unit.kind == "function":
+            (literal if named else partial).append((name, sid, unit))
+    for name, sid, unit in literal + partial:
+        if len(seeds) == _MAX_SEEDS:
+            break
+        if sid in seeds or name.lower() in names or not allowed(unit.path):
             continue
-        if len(seeds) == _MAX_SEEDS or not allowed(unit.path):
-            continue
-        matches = [
-            concepts[t] for t in code_tokens(name) if t in concepts and concepts[t] not in used
-        ]
-        if matches:
+        concept = (
+            name.lower()
+            if name.lower() in whole
+            else next(
+                (
+                    term
+                    for token in code_tokens(name)
+                    for term in concepts.get(token, [])
+                    if term not in used
+                ),
+                "",
+            )
+        )
+        if concept and concept not in used:
             seeds[sid] = unit
-            used.add(matches[0])
+            used.add(concept)
             names.add(name.lower())
     return seeds, exact
 
@@ -122,8 +145,9 @@ def _roots(
 async def _edges(
     repo: CodeRepo, org: str, ns: str, frontier: list[str], remaining: int
 ) -> list[_Row]:
-    rows = []
-    for direction, key in (("callers", "to_symbol_id"), ("callees", "from_symbol_id")):
+    per_symbol = _MAX_NEIGHBORS + 1
+
+    async def fetch(direction: str, key: str, room: int) -> list[_Row]:
         # One spare site makes a truncated read distinguishable from a complete one.
         batch = await repo.edges_for_symbols(
             org,
@@ -133,16 +157,27 @@ async def _edges(
             edge_kinds=["calls"],
             with_revision=True,
             min_confidence=0.8,
-            per_match=_MAX_NEIGHBORS + 1,
-            limit=remaining + 1,
+            per_match=per_symbol,
+            limit=room + 1,
         )
-        if len(batch) > remaining or any(
+        if len(batch) > room or any(
             n > _MAX_NEIGHBORS for n in Counter(r[key] for r in batch).values()
         ):
             raise _Gap("edge limit")
-        rows.extend(batch)
-        remaining -= len(batch)
-    return rows
+        return batch
+
+    # Only overlap reads when even both per-symbol limits fit. On a wide
+    # frontier the first read decides how much room remains for the second.
+    if len(frontier) * per_symbol * 2 <= remaining:
+        room = len(frontier) * per_symbol
+        incoming, outgoing = await gather_or_cancel(
+            fetch("callers", "to_symbol_id", room),
+            fetch("callees", "from_symbol_id", room),
+        )
+    else:
+        incoming = await fetch("callers", "to_symbol_id", remaining)
+        outgoing = await fetch("callees", "from_symbol_id", remaining - len(incoming))
+    return incoming + outgoing
 
 
 async def _definitions(
@@ -204,7 +239,8 @@ async def _walk(
         if len(seen) > _MAX_NODES:
             raise _Gap("node limit")
         new = sorted(seen - nodes.keys())
-        nodes.update(await _definitions(repo, org, ns, new, allowed))
+        if new:
+            nodes.update(await _definitions(repo, org, ns, new, allowed))
         _record(rows, nodes, calls)
         graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
         frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())

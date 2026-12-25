@@ -51,7 +51,7 @@ ROWS = {
         (32, "on", "closed", "src.billing.refunds::notify", "events", ""),
         (33, "on", "click", "src.billing.refunds::notify", "$(el)", ""),
         (34, "on", "exit", "src.billing.refunds::notify", "process", ""),
-        (35, "on", "resize", "src.billing.refunds::notify", "window", ""),
+        (35, "listen", "resize", "src.billing.refunds::notify", "window", ""),
     ],
     "app/signals.py": [
         (13, "list_add", "add_callback()", "", "Hooks.callbacks", "type:Hooks"),
@@ -732,3 +732,98 @@ def install():
 """
     guarded = f"conditional:{BUS}"
     assert _receivers(source, "src/pay.py") == [BUS, guarded, guarded, BUS, guarded]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import { Event } from './other';",
+        "class Event {}",
+        "function Event(kind) { this.type = 'other'; }",
+        "const Event = CustomEvent;",
+    ],
+)
+def test_shadowed_event_constructor_keeps_only_the_unresolved_dispatch(source: str) -> None:
+    source += "\nfunction pay() { bus.dispatchEvent(new Event('paid')); }\n"
+    [fact] = _facts(source, "src/pay.ts")
+    assert (fact.role, fact.key, fact.symbol, fact.line) == ("dispatch", "", "src.pay::pay", 2)
+
+
+def test_nested_listener_and_literal_event_target_channel_are_independent_facts() -> None:
+    source = """import { bus } from './bus';
+function start() {
+    if (!enabled) return;
+    const change = () => {};
+    bus.addEventListener(kind, change);
+}
+function pay() { bus.dispatchEvent(new CustomEvent<string>(`paid`, {detail: "x"})); }
+"""
+    first, second = _facts(source, "src/pay.ts")
+    assert first == Registration("listen", "", 5, "", "bus", "conditional:" + BUS)
+    assert second == Registration("dispatch", "paid", 7, "src.pay::pay", "bus", BUS)
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+@pytest.mark.parametrize(
+    ("expression", "scope"),
+    [
+        ("class Event { pay() { %s } }", "Other::pay"),
+        ("function Event() { %s }", "Other"),
+        ("function* Event() { %s }", "Other"),
+    ],
+)
+def test_constructor_binding_of_an_expression_stays_inside_it(
+    path: str, expression: str, scope: str
+) -> None:
+    call = "bus.dispatchEvent(new Event('paid'));"
+    source = f"import {{bus}} from './bus';\nconst Other = {expression % call};\nfunction next() {{ {call} }}"
+    inside, outside = _facts(source, path)
+    assert (inside.key, inside.symbol, inside.line) == ("", f"src.pay::{scope}", 2)
+    assert (outside.key, outside.symbol, outside.line) == ("paid", "src.pay::next", 3)
+
+
+@pytest.mark.parametrize(
+    ("statement", "key"),
+    [
+        ("import { Event as Other } from './lib';", "paid"),
+        ("import { bus } from './Event';", "paid"),
+        ("import { Other as Event } from './lib';", ""),
+    ],
+)
+def test_only_local_import_bindings_shadow_the_event_constructor(statement: str, key: str) -> None:
+    source = statement + "\nfunction pay() { bus.dispatchEvent(new Event('paid')); }"
+    [fact] = _facts(source, "src/pay.ts")
+    assert fact.key == key
+
+
+@pytest.mark.parametrize(
+    ("owner", "name"),
+    [
+        ("class Checkout {\n  @Start()\n  pay() { %s }\n}", "Checkout::pay"),
+        ("class Checkout {\n  @Start()\n  pay = () => { %s };\n}", "Checkout::pay"),
+        ("export\nfunction pay() { %s }", "pay"),
+        ("export const\npay = () => { %s };", "pay"),
+    ],
+)
+def test_dispatch_uses_the_owner_including_export_and_decorator_spans(
+    owner: str, name: str
+) -> None:
+    source = owner % "bus.dispatchEvent(new Event('paid'));"
+    [fact] = _facts(source, "src/pay.ts")
+    assert (fact.key, fact.symbol) == ("paid", f"src.pay::{name}")
+
+
+@pytest.mark.parametrize("path", ["src/pay.js", "src/pay.ts"])
+@pytest.mark.parametrize("separator", [" ", "\n"])
+def test_event_target_dispatch_does_not_guess_between_methods_on_one_line(
+    path: str, separator: str
+) -> None:
+    source = (
+        "import { bus } from './bus';\n"
+        "class A { pay() { bus.dispatchEvent(new Event('paid')); } }"
+        + separator
+        + "class B { pay() {} }"
+    )
+    [site] = _facts(source, path)
+    owner = "src.pay::A::pay" if separator == "\n" else ""
+    assert site == Registration("dispatch", "paid", 2, owner, "bus", BUS)

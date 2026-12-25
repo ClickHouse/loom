@@ -1447,6 +1447,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.live.api.models_sources:LiveSourceRow.objects": "config",
     "server.live.api.models_sources:LiveSourceRow.outcomes_24h": "count",
     "server.live.api.models_sources:LiveSourceRow.pending_spec": "hash",
+    "server.live.api.models_sources:LiveSourceRow.placement_values": "config",
     "server.live.api.models_sources:LiveSourceRow.replica_hosts": "config",
     "server.live.api.models_sources:LiveSourceRow.required_filters": "config",
     "server.live.api.models_sources:LiveSourceRow.value_columns": "config",

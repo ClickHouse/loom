@@ -10,6 +10,8 @@ import {
   KEEP_CREDENTIAL,
   LIMIT_DEFAULTS,
   LIMIT_LABELS,
+  MAPPED_LABELS,
+  MAPPED_LINE,
   MATCHERS_LINE,
   MAY_HAVE_FINISHED,
   NOTHING_REGISTERED,
@@ -519,6 +521,83 @@ describe("a PromQL live source", () => {
       limits: { ...LIMIT_DEFAULTS, min_step_s: 30 },
       promql: { ...PROMQL, enforced_matchers: [{ label: "tenant", op: "=", value: "b" }] },
     });
+  });
+});
+
+const WORKER = "83d061b4-2542-4db7-adc0-4b81b3280c08";
+const PROFILE = "ab".repeat(32);
+
+const mappedRow = (over: Partial<LiveSourceRow> = {}) =>
+  liveRow({
+    name: "status",
+    engine: "mapped",
+    objects: [],
+    host: "",
+    login: "",
+    port: null,
+    database: null,
+    worker_id: WORKER,
+    profile_digest: PROFILE,
+    account_profile_digest: null,
+    placement_values: ["team-a"],
+    ...over,
+  });
+
+describe("a mapped live source", () => {
+  // Fails when the form asks a mapped source for a host, a credential or a table, which the
+  // server refuses for it, or sends one.
+  it("takes the source worker and the live profile in place of a host and a credential", async () => {
+    add.mockResolvedValue(mappedRow());
+    const { onSaved } = dialog();
+    await choose("Engine", "mapped");
+    for (const gone of ["Host", "Port", "Database", "Login", "Credential", "Table 1"])
+      expect(screen.queryByLabelText(gone)).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Use TLS" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Ad hoc SQL" })).toBeNull();
+    expect(screen.queryByLabelText(LIMIT_LABELS.estimate_max_rows)).toBeNull();
+    expect(screen.getByText(MAPPED_LINE)).toBeInTheDocument();
+    type("Name", "status");
+    type(MAPPED_LABELS.workerId, WORKER);
+    type(MAPPED_LABELS.profileDigest, PROFILE);
+    type(MAPPED_LABELS.placementValues, "team-a\nteam-b");
+    submit("Add");
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith("status"));
+    expect(body(add)).toEqual({
+      ...ID,
+      name: "status",
+      engine: "mapped",
+      worker_id: WORKER,
+      profile_digest: PROFILE,
+      placement_values: ["team-a", "team-b"],
+    });
+  });
+
+  // Fails when a worker id or a digest the server refuses is sent.
+  it("shows a bad worker id or digest at its field and sends nothing", async () => {
+    dialog();
+    await choose("Engine", "mapped");
+    type("Name", "status");
+    type(MAPPED_LABELS.workerId, "worker-1");
+    type(MAPPED_LABELS.profileDigest, PROFILE.toUpperCase());
+    submit("Add");
+    expect(await screen.findByText("Use the worker's UUID")).toBeInTheDocument();
+    expect(screen.getByText("Use the 64 hex characters of the digest")).toBeInTheDocument();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  // Fails when Edit loses the stored options, or re-sends one that did not change.
+  it("pre-fills its fields, and a change of placement values sends only that field", async () => {
+    add.mockResolvedValue(mappedRow());
+    dialog({ mode: "edit", row: mappedRow() });
+    expect(screen.getByLabelText(MAPPED_LABELS.workerId)).toHaveValue(WORKER);
+    expect(screen.getByLabelText(MAPPED_LABELS.profileDigest)).toHaveValue(PROFILE);
+    expect(screen.getByLabelText(MAPPED_LABELS.accountProfileDigest)).toHaveValue("");
+    expect(screen.getByLabelText(MAPPED_LABELS.placementValues)).toHaveValue("team-a");
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    type(MAPPED_LABELS.placementValues, "team-a\nteam-c");
+    submit("Save");
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    expect(body(add)).toEqual({ ...ID, name: "status", placement_values: ["team-a", "team-c"] });
   });
 });
 

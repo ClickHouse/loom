@@ -1,5 +1,5 @@
 // Optional compact pointers. A finished tool call may break a search tie.
-// Only an inline Read result followed by an assistant turn can retire a
+// Only verified inline source in a completed turn can retire a
 // location pointer. Neither case decides whether a tool may run.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -17,6 +17,7 @@ import {
   resolveServerUrl,
   resolveToken,
 } from "./loom-client.mjs";
+import { bareEdit, requestsRecheck } from "./prompt-pack.mjs";
 import { CACHE_TTL_MS } from "./repo-due.mjs";
 import { lastLookup, namesRemote, ownIndexed, remoteAt } from "./repo-scope.mjs";
 import { callFiles } from "./session-paths.mjs";
@@ -27,6 +28,7 @@ import { parseLines, readRange, readTail } from "./transcript.mjs";
 
 const focusOn = () => process.env.LOOM_PROMPT_FOCUS === "on";
 const overlapOn = () => process.env.LOOM_PROMPT_OVERLAP === "on";
+const reuseOn = () => process.env.LOOM_PROMPT_REUSE === "on";
 const KIND = "prompt-focus";
 const LIMIT = 8;
 const TTL = 10 * 60 * 1000;
@@ -35,7 +37,7 @@ const hash = (value) => createHash("sha256").update(JSON.stringify(value)).diges
 function enabled(payload, view) {
   return (
     process.env.LOOM_PROMPT_PLAN === "compact" &&
-    (focusOn() || overlapOn()) &&
+    (focusOn() || overlapOn() || reuseOn()) &&
     planeEnabled("code") &&
     promptPointersMode() !== "off" &&
     typeof payload.session_id === "string" &&
@@ -77,6 +79,7 @@ function identity(root, repo, token, sessionId, deadline) {
     hookClient(),
     focusOn(),
     overlapOn(),
+    reuseOn(),
     root,
     origin,
     head,
@@ -135,7 +138,7 @@ function readReceipt(payload, at) {
   )
     return;
   const call = hash([payload.transcript_path, id]);
-  if (hookClient() === "codex" && overlapOn() && normalizeToolName(payload.tool_name) === "Bash") {
+  if (hookClient() === "codex" && (overlapOn() || reuseOn()) && normalizeToolName(payload.tool_name) === "Bash") {
     const command = commandText(payload.tool_input).trim();
     if (!/^(?:cat|sed)\s/.test(command) || /[\n\r]/.test(command)) return;
     const part = parseBashBulk(command);
@@ -179,9 +182,17 @@ export function noteFocus(event, payload, view) {
   try {
     const session = payload.session_id;
     if (["SessionStart", "PreCompact", "SessionEnd"].includes(event)) return clearFocus(session);
-    if (event !== "PostToolUse" || !enabled(payload, view) || !payload.cwd) return;
+    if (!["PostToolUse", "PostToolUseFailure"].includes(event) || !enabled(payload, view) || !payload.cwd) return;
     const result = payload.tool_response;
-    if (payload.tool_name === "Read" && !result?.file) return;
+    const attemptedRead =
+      payload.tool_name === "Read" ||
+      (hookClient() === "codex" &&
+        normalizeToolName(payload.tool_name) === "Bash" &&
+        /^(?:cat|sed)\s/.test(commandText(payload.tool_input).trim()));
+    const forget = () => {
+      if (reuseOn() && attemptedRead) clearFocus(session);
+    };
+    if (payload.tool_name === "Read" && !result?.file) return forget();
     if (
       !result ||
       payload.error ||
@@ -191,9 +202,10 @@ export function noteFocus(event, payload, view) {
       result.exit_code ||
       result.exitCode
     )
-      return;
+      return forget();
     const at = Date.now();
     const read = readReceipt(payload, at);
+    if (!read) forget();
     if (!read && !focusOn()) return;
     const cwd = path.resolve(payload.cwd, payload.tool_input?.workdir || payload.tool_input?.cwd || ".");
     const deadline = Date.now() + 1500;
@@ -209,7 +221,7 @@ export function noteFocus(event, payload, view) {
     // actual excerpt of this file shows it was read.
     const shell = normalizeToolName(payload.tool_name) === "Bash";
     const output = typeof result === "string" ? result : result.stdout || result.output;
-    if (shell && (!output || typeof output !== "string")) return;
+    if (shell && (!output || typeof output !== "string")) return forget();
 
     const accepted = new Map();
     collect: for (; files && Date.now() < deadline; files = batches.next().value) {
@@ -222,11 +234,10 @@ export function noteFocus(event, payload, view) {
         if (accepted.size === LIMIT) break collect;
       }
     }
-    if (!accepted.size) return;
+    if (!accepted.size) return forget();
     const previous = recent(session, scope);
-    // A new read may add a disjoint range. Only its latest receipt can
-    // qualify for the bare edit shortcut, even when overlap is on.
-    if (read && overlapOn()) {
+    // Keep disjoint reads only while the file identity is unchanged.
+    if (read && (overlapOn() || reuseOn())) {
       for (const old of previous) {
         const next = accepted.get(old.path);
         if (next?.stamp === old.stamp && old.read) {
@@ -273,16 +284,20 @@ function containsLine(file, output) {
   );
 }
 
-// Follow the completed conversation branch. A bare edit still requires
-// the immediately preceding result. Older turns qualify only for ranking.
+// Without explicit reuse, a bare edit requires the immediately preceding result.
 function claudeResults(rows, session, latest, add) {
-  const main = rows.filter((r) => r?.sessionId === session && !r.isSidechain && r.uuid);
+  // Some boundary records have no conversation ID or parent link.
+  const main = [];
+  for (const row of rows) {
+    if (row?.isCompactSummary || ["compact_boundary", "context_reset", "permission_revoked"].includes(row?.subtype)) {
+      main.length = 0;
+    } else if (row?.sessionId === session && !row.isSidechain && row.uuid) main.push(row);
+  }
   let reply = main.pop();
   // A Stop hook can leave its summary after the reply. It belongs to
   // that reply only when the parent link reaches it directly.
   if (reply?.type === "system" && reply.subtype === "stop_hook_summary") {
     if (
-      reply.isCompactSummary ||
       reply.isApiErrorMessage ||
       reply.preventedContinuation ||
       reply.hookErrors?.length ||
@@ -294,14 +309,7 @@ function claudeResults(rows, session, latest, add) {
   }
   if (reply?.type !== "assistant" || reply.isApiErrorMessage || reply.message?.stop_reason !== "end_turn") return;
   for (let row = main.pop(); row; row = main.pop()) {
-    if (
-      row.uuid !== reply.parentUuid ||
-      row.isCompactSummary ||
-      row.isApiErrorMessage ||
-      row.message?.stop_reason === "max_tokens" ||
-      row.subtype === "compact_boundary"
-    )
-      break;
+    if (row.uuid !== reply.parentUuid || row.isApiErrorMessage || row.message?.stop_reason === "max_tokens") break;
     reply = row;
     if (row.type === "attachment") continue;
     if (row.type === "user" && Array.isArray(row.message?.content)) {
@@ -323,23 +331,36 @@ function claudeResults(rows, session, latest, add) {
 
 // A Codex tool event has no exit status. Require the inline result in
 // a completed turn of this rollout, including a successful process exit.
-function codexResults(rows, payload, add) {
+function codexResults(rows, payload, add, proof) {
   const head = readRange(payload.transcript_path, 0, 64 * 1024).toString("utf8");
   const end = head.indexOf("\n");
   if (end < 0) return;
   const meta = parseLines(head.slice(0, end))[0];
   if (meta?.type !== "session_meta" || meta.payload?.id !== payload.session_id) return;
-  let completed = false;
+  let completed = null;
+  const pending = [];
   for (const row of rows.reverse()) {
     const item = row?.payload;
     if (
       ["compacted", "session_meta"].includes(row?.type) ||
-      ["context_compacted", "thread_rolled_back"].includes(item?.type)
+      ["context_compacted", "context_reset", "permission_revoked", "thread_rolled_back"].includes(item?.type)
     )
       break;
     if (row?.type === "event_msg") {
-      if (item?.type === "task_complete") completed = true;
-      if (item?.type === "turn_aborted" || item?.type === "task_started") completed = false;
+      if (item?.type === "task_complete") {
+        if (completed && proof) return;
+        completed = item;
+      }
+      if (item?.type === "turn_aborted" && proof) break;
+      if (item?.type === "turn_aborted" || item?.type === "task_started") {
+        // An older read used to skip a lookup needs both boundaries in the tail.
+        if (proof && completed) {
+          if (item.turn_id !== completed.turn_id) break;
+          for (const [id, output] of pending) add(id, output);
+        }
+        pending.length = 0;
+        completed = null;
+      }
     }
     if (
       !completed ||
@@ -356,11 +377,14 @@ function codexResults(rows, payload, add) {
       /^(?:Chunk ID: [^\n]+\n)?(?:Wall time: [^\n]+\n)?Process exited with code 0\n(?:Original token count: \d+\n)?Output:\n([\s\S]*)$/.exec(
         item.output,
       );
-    if (match) add(item.call_id, match[1]);
+    if (match) {
+      if (proof) pending.push([item.call_id, match[1]]);
+      else add(item.call_id, match[1]);
+    }
   }
 }
 
-function inlineResults(payload, latest) {
+function inlineResults(payload, latest, proof) {
   const results = new Map();
   const add = (id, text) => {
     if (typeof id === "string" && id && typeof text === "string")
@@ -368,8 +392,12 @@ function inlineResults(payload, latest) {
   };
   const tail = readTail(payload.transcript_path, 128 * 1024);
   const rows = parseLines(tail.slice(0, tail.lastIndexOf("\n") + 1));
+  // A cut or corrupt row might hide a reset. Ranking can tolerate uncertainty,
+  // skipping the only automatic lookup cannot.
+  if (proof && (!tail.endsWith("\n") || rows.length !== tail.split("\n").filter((s) => s.trim()).length))
+    return results;
   if (hookClient() === "claude-code") claudeResults(rows, payload.session_id, latest, add);
-  else if (!latest && hookClient() === "codex") codexResults(rows, payload, add);
+  else if (!latest && hookClient() === "codex") codexResults(rows, payload, add, proof);
   return results;
 }
 
@@ -391,13 +419,19 @@ function verifiedLines(read, content, source) {
 
 // Neither the transcript nor source text goes in the session cache.
 // Count each delivered line once, even for intersecting reads.
-function delivered(payload, root, active, files, deadline, latest = false) {
+function delivered(payload, root, active, files, deadline, { latest = false, line = 0 } = {}) {
   const spans = new Map();
   if (!payload.transcript_path || !active.some((e) => e.read)) return spans;
-  const results = inlineResults(payload, latest);
+  const results = inlineResults(payload, latest, line > 0);
   for (const entry of active) {
     if (Date.now() >= deadline) break;
-    const reads = [entry.read, ...(latest ? [] : entry.earlier || [])].filter(
+    const receipts = [entry.read, ...(latest ? [] : entry.earlier || [])];
+    // If the latest attempt at this line was cut, retry. A disjoint
+    // newer read cannot invalidate verified evidence for this line.
+    const eligible = line
+      ? [receipts.find((r) => r && r.first <= line && (r.count == null || line < r.first + r.count))]
+      : receipts;
+    const reads = eligible.filter(
       (read) => read && results.has(read.call) && read.at <= Date.now() && Date.now() - read.at < TTL,
     );
     if (!reads.length) continue;
@@ -430,12 +464,9 @@ export function promptFocus(payload, view, root, repo, lookup, token, deadline) 
   try {
     if (!lookup.compact || !enabled(payload, view)) return {};
     const search = lookup.op === "code.search";
-    if (
-      !search &&
-      !(lookup.op === "code.symbol" && /^(fix|edit|change|update) [\w./-]+:\d+[.!]?$/i.test(payload.prompt))
-    )
-      return {};
-    if (!search && (!focusOn() || hookClient() !== "claude-code")) return {};
+    if (search && !focusOn() && !overlapOn()) return {};
+    if (!search && !(lookup.op === "code.symbol" && bareEdit(payload.prompt))) return {};
+    if (!search && !reuseOn() && (!focusOn() || hookClient() !== "claude-code")) return {};
     const scope = identity(root, repo, token, payload.session_id, deadline);
     if (!scope) return {};
     const entries = recent(payload.session_id, scope);
@@ -449,13 +480,7 @@ export function promptFocus(payload, view, root, repo, lookup, token, deadline) 
     const active = entries.filter((e) => files.get(e.path)?.stamp === e.stamp && e.stamp);
     if (search) {
       const out = focusOn() ? { paths: active.map((e) => e.path) } : {};
-      if (
-        overlapOn() &&
-        !view.everOff &&
-        !/\b(?:verify|verification|confirm|check|re-?(?:check|read|view|visit|verify)|read|inspect|again|repeat|independent(?:ly)?)\b/i.test(
-          payload.prompt,
-        )
-      ) {
+      if (overlapOn() && !view.everOff && !requestsRecheck(payload.prompt)) {
         const spans = delivered(payload, root, active, files, deadline);
         if (spans.size) out.overlap = { spans, commit: repo.asOf };
       }
@@ -463,9 +488,9 @@ export function promptFocus(payload, view, root, repo, lookup, token, deadline) 
     }
     const [p, line] = lookup.name.split(":");
     const entry = active.find((e) => e.path === p);
-    const read = entry?.read;
-    if (!read || line < read.first || line >= read.first + read.count || view.everOff) return {};
-    return { visible: delivered(payload, root, [entry], files, deadline, true).get(p)?.has(Number(line)) };
+    if (!entry?.read || view.everOff) return {};
+    const lines = delivered(payload, root, [entry], files, deadline, { latest: !reuseOn(), line: Number(line) });
+    return { visible: lines.get(p)?.has(Number(line)) };
   } catch {
     return {};
   }

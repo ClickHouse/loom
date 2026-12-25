@@ -8,8 +8,9 @@ projection: one that ended before the deployment moved from the ClickHouse autho
 ClickHouse alone holds open is never offered, run or answered: Postgres holds every job a
 Postgres-mode build accepted, and the authority move switches only once no ClickHouse job is
 unfinished (`authority_mover.check_ingestions_drained`), so such a row is one an erasure
-removed from Postgres, which the erasure's ClickHouse step deletes next, or one the expiry
-deleted, which ClickHouse's TTL drops at a later merge.
+or a privacy purge of every version of its address removed from Postgres, which the same
+erasure's or purge's ClickHouse step deletes next, or one the expiry deleted, which
+ClickHouse's TTL drops at a later merge.
 """
 
 from __future__ import annotations

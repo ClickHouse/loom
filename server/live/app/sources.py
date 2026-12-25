@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
 from server.auth.jwt import AuthInfo
+from server.auth.reader_identity import signed_in_subject
 from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.errors import (
@@ -84,9 +85,9 @@ from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
-from server.live.domain import checks, hop_grant, schema_text, spec
+from server.live.domain import checks, hop_grant, mapped, schema_text, spec
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant
+from server.live.domain.model import SYSTEM_ACTOR, Limits, SourceRow, Spec, instant, op_mode
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.sources import CREDENTIAL_PURPOSE
@@ -304,7 +305,7 @@ def view(
             "required_filters": row.required_filters,
             **(a.option_fields_of(row.engine_json) if a is not None else {}),
         }
-        if row.credential_mode == "obo":
+        if engines.holds_signing_key(row.engine, row.credential_mode):
             out |= {
                 "hop_grant_public_key": json.loads(row.engine_json or "{}").get(PUBLIC_KEY_FIELD),
                 "hop_grant_issuer": hop_grant.issuer(),
@@ -410,7 +411,8 @@ def _candidate(
     input: LiveSourceAddInput, a: EngineAdapter, engine: str, *, sent: AbstractSet[str]
 ) -> Candidate:
     """The candidate a merged add would store, refused before any connection when the
-    engine does not take it. `sent`: the fields the caller wrote, before the merge."""
+    engine does not take it or this deployment cannot serve it (`EngineAdapter.admits`).
+    `sent`: the fields the caller wrote, before the merge."""
     mode: str = input.credential_mode
     if a.mode_of is not None:
         mode = a.mode_of(input)
@@ -436,7 +438,7 @@ def _candidate(
                 f"required filter on {obj}: the table is not one of objects; send "
                 "required_filters without it"
             )
-    return Candidate(
+    candidate = Candidate(
         org=input.org,
         engine=engine,
         credential_mode=mode,
@@ -452,6 +454,9 @@ def _candidate(
         limits=Limits(**input.limits.model_dump()),
         attested_objects=tuple(input.attested_objects or ()),
     )
+    if a.admits is not None:
+        a.admits(candidate)
+    return candidate
 
 
 def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, moved: bool) -> str:
@@ -595,7 +600,11 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
     needed = _needs_secret(a, candidate)
     secret = _secret(merged, live, needed, moved=moved)
-    key_pair = _signing_key_pair(live, candidate) if candidate.credential_mode == "obo" else None
+    key_pair = (
+        _signing_key_pair(live, candidate)
+        if engines.holds_signing_key(engine, candidate.credential_mode)
+        else None
+    )
     results, version, objects_json = await _checked(a, candidate, secret)
     async with registrations.writing(org, ns):
         head = await registrations.row(org, ns, name, fresh=True)
@@ -650,7 +659,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     old = await _live_head(org, ns, name)
     a = _adapter(old.engine)
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
-    if candidate.credential_mode == "obo":
+    if engines.holds_signing_key(old.engine, candidate.credential_mode):
         raise ValidationError(_OBO_ROTATE)
     if not a.needs_secret(candidate):
         raise ValidationError("this source holds no credential")
@@ -692,7 +701,8 @@ async def _rechecked(a: EngineAdapter, head: SourceRow) -> tuple[list[CheckResul
     needed = _needs_secret(a, c)
     secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc) if needed else ""
     if (needed and not secret) or (
-        c.credential_mode == "obo" and _opened_key(head.credential_enc) is None
+        engines.holds_signing_key(head.engine, c.credential_mode)
+        and _opened_key(head.credential_enc) is None
     ):
         return [checks.credential_unopened(head.engine)], "", ""
     try:
@@ -968,25 +978,25 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
 
 
 async def _operation_cards(
-    ns: str, name: str, ops: Iterable[ActiveOp], reach: LiveReach
+    row: SourceRow, ops: Iterable[ActiveOp], reach: LiveReach
 ) -> list[LiveOperationCard]:
     """The approved operations of one registration that the caller's role and subject
     admit: an operation whose audience the caller is not in, or whose verdict could not
     be read, is left out."""
     return [
-        _operation_card(ns, name, a)
+        _operation_card(row, a)
         for a in ops
-        if await reach.audience_admits(ns, a.operation.audience)
+        if await reach.audience_admits(row.namespace, a.operation.audience)
     ]
 
 
-def _operation_card(ns: str, name: str, active: ActiveOp) -> LiveOperationCard:
+def _operation_card(row: SourceRow, active: ActiveOp) -> LiveOperationCard:
     op = active.operation
     form = spec.canonical_operation(op)
     return LiveOperationCard.model_validate(
         {
             "id": op.id,
-            "address": f"{ns}/{name}/{op.id}",
+            "address": f"{row.namespace}/{row.source_name}/{op.id}",
             "kind": op.kind,
             "title": op.title,
             "description": op.description,
@@ -996,6 +1006,10 @@ def _operation_card(ns: str, name: str, active: ActiveOp) -> LiveOperationCard:
             "probe_state": active.shown_state,
             "probed_at": active.probed_at,
             "probe_reason": active.probe_reason,
+            "credential_mode": op_mode(op, row),
+            # An approved POST is one the admin attested: a spec with an unattested one
+            # is never stored.
+            "attested": "live_op" in op.body and mapped.sends_post(op.body["live_op"]),
         }
     )
 
@@ -1003,10 +1017,9 @@ def _operation_card(ns: str, name: str, active: ActiveOp) -> LiveOperationCard:
 async def _answer(row: SourceRow, ops: Iterable[ActiveOp] | None = None) -> LiveSourceRow:
     """A namespace admin's answer to a change of `row`, with every operation of its
     approved spec: `ops`, or read when the caller does not hold them."""
-    ns, name = row.namespace, row.source_name
     if ops is None:
-        ops = await spec_store.active_ops(row.org, ns, name, row.active_spec)
-    return view(row, admin=True, operations=[_operation_card(ns, name, a) for a in ops])
+        ops = await spec_store.active_ops(row.org, row.namespace, row.source_name, row.active_spec)
+    return view(row, admin=True, operations=[_operation_card(row, a) for a in ops])
 
 
 # The columns of a namespace admin's list row that the namespace's leg states fill.
@@ -1166,9 +1179,7 @@ async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
         view(
             r,
             admin=admin,
-            operations=await _operation_cards(
-                r.namespace, r.source_name, active.get(r.key[1:], ()), reach
-            ),
+            operations=await _operation_cards(r, active.get(r.key[1:], ()), reach),
         )
         for r in rows
     ]
@@ -1194,14 +1205,15 @@ def set_spec_audit_subject(
     input: LiveSourceSetSpecInput, response: Mapping[str, Any]
 ) -> dict[str, Any]:
     """What an audit row of a spec set records: its digest, how many operations it holds
-    and the state it left, never its text, which its stored rows hold. `response` is the
-    answer as the transport dumped it."""
+    (a database's `operations` or a mapped source's `live_ops`) and the state it left,
+    never its text, which its stored rows hold. `response` is the answer as the transport
+    dumped it."""
     return {
         "org": input.org,
         "namespace": input.namespace,
         "name": input.name,
         "digest": response["digest"],
-        "operations": len(input.spec["operations"]),
+        "operations": len(input.spec.get("operations") or input.spec.get("live_ops") or ()),
         "state": response["state"],
     }
 
@@ -1221,16 +1233,16 @@ def approve_audit_subject(
     }
 
 
-def _spec_engine(engine: str) -> tuple[SpecParser, SpecCheck]:
-    """How an engine parses a spec and proves it with golden parameters; an engine
-    without both serves no spec."""
+def _spec_engine(engine: str) -> tuple[SpecParser, SpecCheck, EngineAdapter]:
+    """How an engine parses a spec and proves it with golden parameters, and its
+    adapter; an engine without both serves no spec."""
     a = engines.adapter(engine)
     if a is None or a.parse_spec is None or a.check_spec is None:
         raise ValidationError(
             f"this deployment does not serve specs for {engine} sources",
             reason="engine_unavailable",
         )
-    return a.parse_spec, a.check_spec
+    return a.parse_spec, a.check_spec, a
 
 
 async def _live_head(org: str, ns: str, name: str) -> SourceRow:
@@ -1249,7 +1261,7 @@ def _check_card_tables(parsed: Spec, head: SourceRow) -> None:
         raise ValidationError(refusal.sentence, reason="card_unknown", field=refusal.field)
 
 
-def _lint_cards(parsed: Spec) -> None:
+def _lint_cards(parsed: Spec, a: EngineAdapter) -> None:
     """The card lint of every agent-facing text of the spec: the source's description,
     each table's card text, each operation's title, description and tags, and each
     parameter's description. A refusing finding answers 422 `description_lint` with every
@@ -1278,13 +1290,14 @@ def _lint_cards(parsed: Spec) -> None:
         for column, said in sorted(text.columns.items()):
             found += lint(said, f"{at}.columns.{column}", spec.CARD_COLUMN_TEXT_MAX)
     # A parsed spec holds its operations in the order sent, which each path counts.
+    # The engine names each path by the key its set sent (`EngineAdapter.op_field`).
     for i, op in enumerate(parsed.operations.values()):
-        at = f"operations[{i}]"
-        found += lint(op.title, f"{at}.title", card.DESCRIPTION_MAX)
-        found += lint(op.description, f"{at}.description", card.DESCRIPTION_MAX)
-        found += card.check_tags(op.tags, field=f"{at}.tags")
+        found += lint(op.title, a.op_field(i, op, ("title",)), card.DESCRIPTION_MAX)
+        found += lint(op.description, a.op_field(i, op, ("description",)), card.DESCRIPTION_MAX)
+        found += card.check_tags(op.tags, field=a.op_field(i, op, ("tags",)))
         for j, p in enumerate(op.params):
-            found += lint(p.description, f"{at}.params[{j}].description", card.ITEM_DESCRIPTION_MAX)
+            at = a.op_field(i, op, ("params", j, "description"))
+            found += lint(p.description, at, card.ITEM_DESCRIPTION_MAX)
     if refused := card.refusing(found):
         first = refused[0]
         raise ValidationError(
@@ -1335,7 +1348,7 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
     await registrations.require_fleet()
     org, ns, name = input.org, input.namespace, input.name
     head = await _live_head(org, ns, name)
-    parse, _ = _spec_engine(head.engine)
+    parse, _, a = _spec_engine(head.engine)
     parsed = parse(
         input.spec,
         namespace=ns,
@@ -1343,11 +1356,12 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
         limits=head.limits,
         now=utc_now(),
         cluster_reads=head.cluster_reads,
+        attest_read_posts=input.attest_read_posts,
     )
     if isinstance(parsed, list):
         raise _spec_refusal(parsed)
     _check_card_tables(parsed, head)
-    _lint_cards(parsed)
+    _lint_cards(parsed, a)
     active = await spec_store.read(org, ns, name, head.active_spec)
     async with registrations.writing(org, ns):
         cur = await registrations.row(org, ns, name, fresh=True)
@@ -1379,7 +1393,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     await registrations.require_fleet()
     org, ns, name = input.org, input.namespace, input.name
     head = await _live_head(org, ns, name)
-    parse, check = _spec_engine(head.engine)
+    parse, check, a = _spec_engine(head.engine)
     if head.pending_spec != input.digest:
         raise ValidationError(
             "this digest is not the source's pending spec; approve the digest "
@@ -1393,21 +1407,27 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
             "the pending spec is incomplete; set it again", reason="spec_incomplete"
         )
     # Checked again against the source as it is now: a re-add may have narrowed its limits.
+    again, attested = a.spec_input(pending)
     checked = parse(
-        spec.canonical(pending),
+        again,
         namespace=ns,
         source_name=name,
         limits=head.limits,
         now=utc_now(),
         cluster_reads=head.cluster_reads,
+        attest_read_posts=attested,
     )
     if isinstance(checked, list):
         raise _spec_refusal(checked)
+    auth = current_auth()
     result = await check(
         registrations.engine_row(head),
         pending,
         deadline=time.monotonic() + APPROVE_CHECK_S,
-        principal=principal_of(current_auth()),
+        principal=principal_of(auth),
+        # A person's operation runs with the approving person's own account, read only in
+        # their own sign-in session: a bot, and a token minted by the person, have none.
+        approver=signed_in_subject(auth),
     )
     if not result.ok:
         raise ValidationError(
