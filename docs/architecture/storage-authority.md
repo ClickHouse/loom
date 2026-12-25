@@ -1393,7 +1393,8 @@ landed, since the embedding worker fills a stub by the head ClickHouse holds.
 Read-your-writes: `memory.get` and the other point reads answer from Postgres, current
 at the commit. A `memory.search` scores the revisions the lanes have not sent yet from
 Postgres, beside what ClickHouse holds ([search](#search)), so it waits for no lane.
-`memory.list`, `memory.history`, `memory.definitions.disputes`, a `memory.get` or
+`memory.list`, `memory.history`, `memory.proposals` (including counts),
+`memory.definitions.disputes`, a `memory.get` or
 `memory.get_by_id` past-time read and `namespace.rollback`'s plan wait at the barrier
 for the lanes, at most a lane pass and an insert after the write. The graph's fences
 project a write's edges and facts only while the row holds its value (`graph_holders`):

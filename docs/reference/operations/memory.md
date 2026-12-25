@@ -2380,7 +2380,8 @@ Accept, reject or reopen pending proposals by key, only with a decision the user
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_keys` | `list[str]` | required | Keys of the proposals to decide, one pending row per key; a key that is not a proposal is left as is and reported. |
 | `decision` | `Literal['accept', 'reject', 'reopen']` | required | `accept` makes each proposal live (`active`, or `conflicted` when contradicted on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting again. |
-| `approved_sha256` | `dict[str, str]` | *(computed)* | Required to decide a key: its `content_sha256` for the text the reviewer read, as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
+| `approved_sha256` | `dict[str, str]` | *(computed)* | Unless using `approved_rows`, send each key's `content_sha256` as `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left undecided (`hash_required`). |
+| `approved_rows` | `dict[str, ReviewedProposal]` | *(computed)* | To hold every decision to the exact version reviewed, send this map instead of approved_sha256. |
 | `reason` | `str` | `''` | Why; stored as the rejection reason on `reject` ("proposal rejected" when empty). |
 
 | Output field | Type | Meaning |
@@ -3457,7 +3458,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 
 ## `memory.touch`
 
-Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`), without rewriting its value, entities, conflict state or…
+Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear_expiry`), for one key or up to 1,000 (`memory_keys`).
 
 `POST /v1/memory.touch` · not served over MCP · role `writer` · write · experimental
 
@@ -3471,8 +3472,9 @@ Change only a memory's expiry: set a new TTL (`ttl_seconds`) or clear it (`clear
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | `''` | One key to touch; send it or `memory_keys`, not both. |
 | `memory_keys` | `list[str]` | *(computed)* | Many keys of the same identity in one call — one read, one loom.memory insert, one batched embedding re-emit. |
-| `ttl_seconds` | `int \| None` | `None` | New expiry this many seconds from now; send it or `clear_expiry: true`, not both. |
+| `ttl_seconds` | `int \| None` | `None` | Send one of ttl_seconds, clear_expiry or clear_expiry_at_version. |
 | `clear_expiry` | `bool` | `False` | "never expire" — expires_at becomes NULL, and the row's `on_expire` and `expire_reason` go with it. |
+| `clear_expiry_at_version` | `int \| str \| None` | `None` | Clear only the named version of one memory_key. |
 | `on_expire` | `Literal['', 'tombstone', 'demote', 'anonymize']` | `''` | Optionally re-declare the post-action alongside the new expiry. |
 | `expire_reason` | `str` | `''` | Why the new expiry is set (at most 512 chars, not starting with `blacklist.sweep:`); '' keeps the row's reason, unless `clear_expiry` drops it. |
 

@@ -7,12 +7,13 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
 from server.core import ch_params, label_scope
-from server.core.ch import get_client
+from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import parse_iso_dt
@@ -236,7 +237,8 @@ def _refuse_a_paged_count(input: MemoryProposalsInput) -> None:
 
 
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
-    from server.memory.app import proposals as _p
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
 
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     _refuse_a_paged_count(input)
@@ -248,16 +250,32 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     if input.mine and not me:
         # No writer behind the call: no session memory waits for its review.
         return MemoryProposalsOutput()
-    ch = get_client()
     scope = request_scope()
+    # Refuse a bad cursor before waiting for the namespace's writes.
+    bound = _cursor_scope(input, scope, asked_keys, me)
+    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
+    # A proposal can answer at commit, before its row reaches the queue.
+    sequential = await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    with sequential_reads() if sequential else nullcontext():
+        return await _read_proposals(input, asked_keys, scope, me, bound, after)
+
+
+async def _read_proposals(
+    input: MemoryProposalsInput,
+    asked_keys: list[str],
+    scope: ReadFilters,
+    me: str,
+    bound: tuple[str, ...],
+    after: tuple[datetime, str] | None,
+) -> MemoryProposalsOutput:
+    from server.memory.app import proposals as _p
+
+    ch = get_client()
     # A capture waits for its own writer's review: it is hidden from anyone else, unless
     # the namespace is the caller's own.
     visible_to = await capture_review.visible_to(input.org, input.namespace)
     if input.count_only:
         return await _count(ch, input, asked_keys, scope, me, visible_to)
-    # Before any read of proposals: a cursor that does not verify reads no page.
-    bound = _cursor_scope(input, scope, asked_keys, me)
-    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
     cap = settings.memory_proposals_scan_cap
     located = await proposals_repo.locate_pending(
         ch,
@@ -298,6 +316,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         proposal = MemoryProposal(
             memory_key=key,
             memory_id=mid,
+            version_text=str(r["version"]),
             # A short secret's hash can be guessed, and this read leaves no audit row.
             content_sha256="" if sensitivity == "high" else stored[mid],
             agent=str(r.get("agent") or ""),
@@ -634,7 +653,10 @@ async def handle_memory_proposal_decide(
         actor=actor,
         decider=decider,
         reason=input.reason,
-        approved_sha256=input.approved_sha256,
+        approved_sha256={k: r.content_sha256 for k, r in input.approved_rows.items()}
+        or input.approved_sha256,
+        reviewed_heads={k: (r.memory_id, int(r.version)) for k, r in input.approved_rows.items()}
+        or None,
     )
     # The cached review counts hold the proposals: they are stale now.
     forget_review_counts(input.org, input.namespace)
@@ -656,6 +678,7 @@ async def handle_memory_proposal_decide(
                 reason=r.reason,
                 code=r.code,
                 memory_id=r.memory_id,
+                version_text=r.version_text,
                 self_accepted=r.self_accepted,
                 citation_check=check,
             )

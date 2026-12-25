@@ -5921,6 +5921,9 @@ type RetirementCount = wire.RetirementCount
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
 
+// ReviewedProposal is a model used by Loom operations.
+type ReviewedProposal = wire.ReviewedProposal
+
 // RevisionView is a model used by Loom operations.
 type RevisionView = wire.RevisionView
 

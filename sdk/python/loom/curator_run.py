@@ -216,7 +216,7 @@ async def _check(agent: Any, row: Row) -> Row:
     return dict(head)
 
 
-async def _expire(agent: Any, item: Row, preview: bool) -> bool:
+async def _expire(agent: Any, item: Row, preview: bool) -> Row | None:
     data = await agent.call(
         "memory.apply",
         {
@@ -230,29 +230,42 @@ async def _expire(agent: Any, item: Row, preview: bool) -> bool:
         },
     )
     if len(data["rows"]) != 1:
-        return False
+        return None
     row = data["rows"][0]
-    return (
+    if (
         row["status"] == ("would_apply" if preview else "applied")
         and row["memory_id"] == item["memory_id"]
         and not any(row[k] for k in ("verified", "pinned", "has_files"))
-    )
+    ):
+        return dict(row)
+    return None
 
 
 async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
     items = []
     withheld = 0
+    missing_versions = 0
     for p in await _pages(agent, "memory.proposals", "proposals"):
         if p["sensitivity"] == "high" or not p["content_sha256"]:
             withheld += 1
+            continue
+        if not p.get("version_text"):
+            missing_versions += 1
             continue
         row = await agent.call("memory.get_by_id", {"memory_id": p["memory_id"]})
         if (
             not row.get("found")
             or row.get("namespace") != agent.namespace
             or not _shared(row)
-            or row["content_sha256"] != p["content_sha256"]
+            or not row.get("content_sha256")
+            or row.get("value_truncated")
+            or row.get("memory_id") != p["memory_id"]
+            or row.get("memory_key") != p["memory_key"]
+            # Listing hashes cover storage. A full read can omit null fields or
+            # render a whole float as an integer. Match the revision instead.
+            or str(row["version"]) != p.get("version_text")
         ):
+            withheld += 1
             continue
         action = "trial"
         reason = "Await usage or review"
@@ -277,6 +290,11 @@ async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
         elif now - _time(p["created_at"]) >= GRACE:
             reason = "Waiting at least two weeks. Review the evidence"
         items.append(_item(row, action, reason, passes=p["graded_passes"], fails=p["graded_fails"]))
+    if missing_versions:
+        notes.append(
+            f"Skipped {missing_versions} proposals without versions. "
+            "Check the server version before reviewing them."
+        )
     if withheld:
         notes.append(f"Hidden proposals requiring manual review in Proposals: {withheld}")
     return items
@@ -448,20 +466,31 @@ async def _fresh(agent: Any, item: Row) -> Row:
     return dict(head)
 
 
-async def _decision(agent: Any, item: Row) -> None:
-    await _fresh(agent, item)
+async def _decision(agent: Any, item: Row) -> str:
+    if item["action"] == "reopen":
+        await _check_recovery(agent, item)
+    else:
+        await _fresh(agent, item)
     key = item["memory_key"]
     result = await agent.call(
         "memory.proposal_decide",
         {
             "memory_keys": [key],
             "decision": item["action"],
-            "approved_sha256": {key: item["content_sha256"]},
+            "approved_rows": {
+                key: {k: item[k] for k in ("memory_id", "version", "content_sha256")}
+            },
             "reason": EXPIRY + " - " + item["reason"],
         },
     )
+    decision = result["results"][0]
     if result["decided"] != 1:
+        if decision.get("code") == "changed":
+            raise ValueError("The proposal changed. Review it again.")
+        if decision.get("code") == "hash_required":
+            raise ValueError("Check that this server supports approved_rows before retrying.")
         raise ValueError("Decision refused. Check the proposal's review requirements.")
+    return str(decision["version_text"])
 
 
 async def _set_pin(
@@ -969,18 +998,53 @@ async def _check_recovery(agent: Any, item: Row) -> None:
     ):
         raise ValueError("Expiry changed")
 
+    # Some receipts recorded the next read, which could already see another
+    # decision. A timer or review between the two versions belongs to someone else.
+    rows = (await agent.call("memory.history", {**_identity(item), "limit": 2}))["rows"]
+    reviewed = int(item["reviewed_version"])
+    if (
+        len(rows) != 2
+        or any(r.get("withheld") or r["memory_id"] != item["memory_id"] for r in rows)
+        or str(rows[0]["version"]) != str(item["version"])
+        # The history can omit a copy that only updates entities.
+        or not int(rows[1]["version"]) <= reviewed < int(rows[0]["version"])
+    ):
+        raise ValueError(
+            "Cannot verify the saved change. Check the last two versions before recovery."
+        )
+
 
 async def _change(agent: Any, item: Row, revision: int) -> int:
     action = item["action"]
     if action in ("accept", "reject", "reopen"):
-        await _decision(agent, item)
+        saved = await _decision(agent, item)
+        if action == "reject":
+            if not saved:
+                raise ValueError("Check the rejected proposal before attempting recovery.")
+            item["saved_version"] = saved
     elif action == "expire":
         await _check(agent, item)
-        if not await _expire(agent, item, False):
+        change = await _expire(agent, item, False)
+        if change is None:
             raise ValueError("Expiry refused")
+        # A fresh read here could capture another reviewer's timer.
+        if change.get("version") is None:
+            raise ValueError("Check the scheduled expiry before attempting recovery.")
+        item["saved_version"] = str(change["version"])
     elif action == "clear_expiry":
         await _check_recovery(agent, item)
-        result = await agent.call("memory.touch", {**_identity(item), "clear_expiry": True})
+        try:
+            result = await agent.call(
+                "memory.touch", {**_identity(item), "clear_expiry_at_version": item["version"]}
+            )
+        except LoomError as error:
+            if error.status == 409:
+                raise ValueError("The expiry changed. Review the current version.") from error
+            if error.status == 422:
+                raise ValueError(
+                    "Check that this server supports clear_expiry_at_version before retrying."
+                ) from error
+            raise
         if not result["touched"] or result.get("expires_at"):
             raise ValueError("Could not clear expiry")
     elif action == "pin":
@@ -991,11 +1055,6 @@ async def _change(agent: Any, item: Row, revision: int) -> int:
         await _merge(agent, item)
     else:
         raise ValueError("No automatic change for this action")
-    if action in ("reject", "expire"):
-        head = await agent.call("memory.get_by_id", {"memory_id": item["memory_id"]})
-        if not head["found"] or head["content_sha256"] != item["content_sha256"]:
-            raise ValueError("Check the saved version before recovery")
-        item["saved_version"] = str(head["version"])
     return revision
 
 
@@ -1069,6 +1128,7 @@ async def run(
             choices = [
                 {
                     **row,
+                    "reviewed_version": row["version"],
                     "version": row["saved_version"],
                     "action": undo[row["action"]],
                     "result": "preview",

@@ -109604,6 +109604,8 @@ pub struct MemoryProposalDecision {
     pub code: String,
     #[serde(default = "default_memory_proposal_decision_memory_id")]
     pub memory_id: String,
+    #[serde(default = "default_memory_proposal_decision_version_text")]
+    pub version_text: String,
     #[serde(default = "default_memory_proposal_decision_self_accepted")]
     pub self_accepted: bool,
     #[serde(default = "default_memory_proposal_decision_citation_check")]
@@ -109628,6 +109630,49 @@ pub enum MemoryProposalDecideInputDecision {
     Reject,
     #[serde(rename = "reopen")]
     Reopen,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum ReviewedProposalVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for ReviewedProposalVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for ReviewedProposalVersion",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReviewedProposal {
+    pub memory_id: String,
+    pub version: ReviewedProposalVersion,
+    pub content_sha256: String,
+}
+impl ReviewedProposal {
+    pub fn new(
+        memory_id: impl Into<String>,
+        version: ReviewedProposalVersion,
+        content_sha256: impl Into<String>,
+    ) -> Self {
+        Self {
+            memory_id: memory_id.into(),
+            version,
+            content_sha256: content_sha256.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109658,6 +109703,12 @@ pub struct MemoryProposalDecideInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub approved_rows: Option<std::collections::HashMap<String, ReviewedProposal>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub reason: Option<String>,
 }
 impl MemoryProposalDecideInput {
@@ -109671,6 +109722,7 @@ impl MemoryProposalDecideInput {
             memory_keys: memory_keys.into_iter().map(Into::into).collect(),
             decision,
             approved_sha256: None,
+            approved_rows: None,
             reason: None,
         }
     }
@@ -109687,6 +109739,13 @@ impl MemoryProposalDecideInput {
         approved_sha256: std::collections::HashMap<String, String>,
     ) -> Self {
         self.approved_sha256 = Some(approved_sha256);
+        self
+    }
+    pub fn approved_rows(
+        mut self,
+        approved_rows: std::collections::HashMap<String, ReviewedProposal>,
+    ) -> Self {
+        self.approved_rows = Some(approved_rows);
         self
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
@@ -109832,6 +109891,8 @@ pub enum MemoryProposalStage {
 pub struct MemoryProposal {
     pub memory_key: String,
     pub memory_id: String,
+    #[serde(default = "default_memory_proposal_version_text")]
+    pub version_text: String,
     #[serde(default = "default_memory_proposal_content_sha256")]
     pub content_sha256: String,
     #[serde(default = "default_memory_proposal_agent")]
@@ -116637,6 +116698,28 @@ pub struct MemoryTouchOutput {
     pub skipped_protected: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum MemoryTouchInputClearExpiryAtVersion {
+    Variant0(Integer),
+    Variant1(String),
+}
+impl<'de> Deserialize<'de> for MemoryTouchInputClearExpiryAtVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for MemoryTouchInputClearExpiryAtVersion",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum MemoryTouchInputOnExpire {
@@ -116716,6 +116799,12 @@ pub struct MemoryTouchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub clear_expiry_at_version: Option<Option<MemoryTouchInputClearExpiryAtVersion>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub on_expire: Option<MemoryTouchInputOnExpire>,
@@ -116744,6 +116833,7 @@ impl MemoryTouchInput {
             memory_keys: None,
             ttl_seconds: None,
             clear_expiry: None,
+            clear_expiry_at_version: None,
             on_expire: None,
             expire_reason: None,
         }
@@ -116790,6 +116880,17 @@ impl MemoryTouchInput {
     }
     pub fn clear_expiry(mut self, clear_expiry: bool) -> Self {
         self.clear_expiry = Some(clear_expiry);
+        self
+    }
+    pub fn clear_expiry_at_version(
+        mut self,
+        clear_expiry_at_version: MemoryTouchInputClearExpiryAtVersion,
+    ) -> Self {
+        self.clear_expiry_at_version = Some(Some(clear_expiry_at_version));
+        self
+    }
+    pub fn clear_expiry_at_version_null(mut self) -> Self {
+        self.clear_expiry_at_version = Some(None);
         self
     }
     pub fn on_expire(mut self, on_expire: MemoryTouchInputOnExpire) -> Self {
@@ -174062,6 +174163,9 @@ fn default_memory_proposal_decision_code() -> String {
 fn default_memory_proposal_decision_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_proposal_decision_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_proposal_decision_self_accepted() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -174094,6 +174198,9 @@ fn default_memory_proposal_decide_output_results() -> Vec<MemoryProposalDecision
 }
 fn default_memory_proposals_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_proposal_version_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposal_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")

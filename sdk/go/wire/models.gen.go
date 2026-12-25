@@ -19317,6 +19317,7 @@ type MemoryPromoteOutput struct {
 type MemoryProposal struct {
 	MemoryKey      string                          `json:"memory_key"`
 	MemoryID       string                          `json:"memory_id"`
+	VersionText    *string                         `json:"version_text,omitempty"`
 	ContentSHA256  *string                         `json:"content_sha256,omitempty"`
 	Agent          *string                         `json:"agent,omitempty"`
 	Actor          *string                         `json:"actor,omitempty"`
@@ -19356,12 +19357,13 @@ type MemoryProposal struct {
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
 type MemoryProposalDecideInput struct {
-	Org            string             `json:"org"`
-	Namespace      string             `json:"namespace"`
-	MemoryKeys     []string           `json:"memory_keys"`
-	Decision       string             `json:"decision"`
-	ApprovedSHA256 *map[string]string `json:"approved_sha256,omitempty"`
-	Reason         *string            `json:"reason,omitempty"`
+	Org            string                       `json:"org"`
+	Namespace      string                       `json:"namespace"`
+	MemoryKeys     []string                     `json:"memory_keys"`
+	Decision       string                       `json:"decision"`
+	ApprovedSHA256 *map[string]string           `json:"approved_sha256,omitempty"`
+	ApprovedRows   *map[string]ReviewedProposal `json:"approved_rows,omitempty"`
+	Reason         *string                      `json:"reason,omitempty"`
 }
 
 // MemoryProposalDecideOutput is the response from memory.proposal_decide.
@@ -19382,6 +19384,7 @@ type MemoryProposalDecision struct {
 	Reason        *string                         `json:"reason,omitempty"`
 	Code          *string                         `json:"code,omitempty"`
 	MemoryID      *string                         `json:"memory_id,omitempty"`
+	VersionText   *string                         `json:"version_text,omitempty"`
 	SelfAccepted  *bool                           `json:"self_accepted,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
 }
@@ -20685,18 +20688,19 @@ type MemoryTimelineOutput struct {
 
 // MemoryTouchInput is the request to memory.touch.
 type MemoryTouchInput struct {
-	Org          string          `json:"org"`
-	Namespace    string          `json:"namespace"`
-	Agent        string          `json:"agent"`
-	UserID       *string         `json:"user_id,omitempty"`
-	SessionID    *string         `json:"session_id,omitempty"`
-	RunID        *string         `json:"run_id,omitempty"`
-	MemoryKey    *string         `json:"memory_key,omitempty"`
-	MemoryKeys   *[]string       `json:"memory_keys,omitempty"`
-	TTLSeconds   Optional[int64] `json:"ttl_seconds,omitempty"`
-	ClearExpiry  *bool           `json:"clear_expiry,omitempty"`
-	OnExpire     *string         `json:"on_expire,omitempty"`
-	ExpireReason *string         `json:"expire_reason,omitempty"`
+	Org                  string          `json:"org"`
+	Namespace            string          `json:"namespace"`
+	Agent                string          `json:"agent"`
+	UserID               *string         `json:"user_id,omitempty"`
+	SessionID            *string         `json:"session_id,omitempty"`
+	RunID                *string         `json:"run_id,omitempty"`
+	MemoryKey            *string         `json:"memory_key,omitempty"`
+	MemoryKeys           *[]string       `json:"memory_keys,omitempty"`
+	TTLSeconds           Optional[int64] `json:"ttl_seconds,omitempty"`
+	ClearExpiry          *bool           `json:"clear_expiry,omitempty"`
+	ClearExpiryAtVersion json.RawMessage `json:"clear_expiry_at_version,omitempty"`
+	OnExpire             *string         `json:"on_expire,omitempty"`
+	ExpireReason         *string         `json:"expire_reason,omitempty"`
 }
 
 // MemoryTouchOutput is the response from memory.touch.
@@ -25861,6 +25865,13 @@ type ReviewEntry struct {
 	Note        *string          `json:"note,omitempty"`
 	Withdraws   *string          `json:"withdraws,omitempty"`
 	SourceClass *string          `json:"source_class,omitempty"`
+}
+
+// ReviewedProposal is a model used by Loom operations.
+type ReviewedProposal struct {
+	MemoryID      string          `json:"memory_id"`
+	Version       json.RawMessage `json:"version"`
+	ContentSHA256 string          `json:"content_sha256"`
 }
 
 // RevisionView is a model used by Loom operations.

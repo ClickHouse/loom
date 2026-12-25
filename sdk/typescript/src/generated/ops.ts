@@ -21212,12 +21212,19 @@ export interface MemoryPromoteOutput {
   ignored_args?: string[];
 }
 
+export interface ReviewedProposal {
+  memory_id: string;
+  version: number | string;
+  content_sha256: string;
+}
+
 export interface MemoryProposalDecideInput {
   org: string;
   namespace: string;
   memory_keys: string[];
   decision: "accept" | "reject" | "reopen";
   approved_sha256?: Record<string, string>;
+  approved_rows?: Record<string, ReviewedProposal>;
   reason?: string;
 }
 
@@ -21228,6 +21235,7 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  version_text?: string;
   self_accepted?: boolean;
   citation_check?: ProposalCitationCheck | null;
 }
@@ -21281,6 +21289,7 @@ export interface MemoryProposalsInput {
 export interface MemoryProposal {
   memory_key: string;
   memory_id: string;
+  version_text?: string;
   content_sha256?: string;
   agent?: string;
   actor?: string;
@@ -22444,6 +22453,7 @@ export interface MemoryTouchInput {
   memory_keys?: string[];
   ttl_seconds?: number | null;
   clear_expiry?: boolean;
+  clear_expiry_at_version?: number | string | null;
   on_expire?: "" | "tombstone" | "demote" | "anonymize";
   expire_reason?: string;
 }

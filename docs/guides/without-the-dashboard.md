@@ -717,9 +717,16 @@ originals again.
 
 A recovery preview checks the saved version of each rejected or expiring memory.
 A changed version or an expiry set for a different reason shows as `check`.
-Review that memory directly. Run one review at a time. A change after the version
-check can race with clearing the timer or reopening a proposal. Read the current
-version again after recovery.
+Review that memory directly. A receipt records the version that each rejection or
+timer wrote. The server checks that version again when reopening a proposal or
+clearing an expiry. The command also checks the last two versions in the history.
+If another change came between the reviewed and saved versions, or the history is
+incomplete, it leaves the key alone. A decision with identical text still counts.
+
+Upgrade the server before using the updated command. It sends `approved_rows` to
+decide a proposal and `clear_expiry_at_version` to cancel a timer. An older server
+leaves these rows alone. Check the receipt and review any other rows that succeeded
+before retrying.
 
 The expiry count is the number of timers, not a count of deletions. At expiry,
 the worker lowers confidence and clears the timer. The next preview skips the

@@ -730,6 +730,40 @@ class _CountingCH:
         return [{"n": self.n}] if "count()" in sql else []
 
 
+@pytest.mark.parametrize("count_only", [True, False])
+@pytest.mark.parametrize("sequential", [True, False])
+async def test_a_proposal_read_waits_for_committed_rows(monkeypatch, count_only, sequential):
+    from server.core.ch import sequential_reads_active
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    calls = []
+
+    async def admit(org, namespaces, *, owed):
+        calls.append((org, namespaces, owed))
+        return sequential
+
+    class CheckingCH(_CountingCH):
+        async def query_all(self, *args, **kwargs):
+            assert calls == [("o", ["n"], pg_memory.MEMORY_ROW)]
+            assert sequential_reads_active() == sequential
+            return await super().query_all(*args, **kwargs)
+
+    async def policy(*args, **kwargs):
+        return pp.ProposalPolicy()
+
+    ch = CheckingCH()
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
+    monkeypatch.setattr(p, "policy_for", policy)
+    await proposals_ops.handle_memory_proposals(
+        MemoryProposalsInput(org="o", namespace="n", count_only=count_only)
+    )
+    assert ch.calls and not sequential_reads_active()
+
+
 async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops
