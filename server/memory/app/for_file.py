@@ -190,7 +190,7 @@ _ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
-# The end of a read's statement: which of its namespaces' rows it keeps, their order and
+# The tail of a read's statement: which of its namespaces' rows it keeps, their order and
 # their limit. `_naming_file` keeps those naming the file; this, those its code links name.
 _LINKED = f"  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
 _ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
@@ -201,21 +201,22 @@ _IN_REPO = (
 )
 
 
-def _naming_file(keys: str, end: str = _ORDER) -> str:
+def _naming_file(keys: str, order: str = _ORDER) -> str:
     """The rows that name the file, of the keys under `keys`, the namespace names alone
-    (`label_scope.key_sql`) with the read's tag terms, and the statement's `end`. `FINAL`
-    reads each selected column of every row in scope before it filters on `files`, so the
-    keys of the rows that name the file are read first, without `FINAL`, from `files`, the
-    sort key and the columns `keys` tests, and the merged read takes only those keys. A key
-    is kept when any of its versions names the file, so the merged read judges each kept
-    key's newest version on its whole condition, the label's terms included. Past
-    `INDEX_SET_CAP` keys, the set filters the merged read without pruning it."""
+    (`label_scope.key_sql`) with the read's tag terms, ordered and limited by `order`: the
+    statement's tail. `FINAL` reads each selected column of every row in scope before it
+    filters on `files`, so the keys of the rows that name the file are read first, without
+    `FINAL`, from `files`, the sort key and the columns `keys` tests, and the merged read
+    takes only those keys. A key is kept when any of its versions names the file, so the
+    merged read judges each kept key's newest version on its whole condition, the label's
+    terms included. Past `INDEX_SET_CAP` keys, the set filters the merged read without
+    pruning it."""
     return (
         f"  AND arrayExists(f -> {_FILE_MATCH}, files)\n"
         "  AND (org, namespace, agent, user_id, session_id, memory_key) IN (\n"
         "    SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory\n"
         f"    WHERE org = {{org:String}} AND {keys} AND arrayExists(f -> {_FILE_MATCH}, files))"
-        f"{end}{INDEX_SET_CAP}\n"
+        f"{order}{INDEX_SET_CAP}\n"
     )
 
 
@@ -238,15 +239,16 @@ def _own_sql(names: str, tail: str) -> str:
 
 def _taken_up_sql(names: str, keys: str) -> str:
     """The namespaces the caller took up, or the home of their private notes, in one
-    statement, under `names`, the condition on which of their rows are read, and `keys`, its
-    namespace names alone with the read's tag terms, each with the row bound of its own:
-    every writer's rows, as a team's are read. A row tagged for a repository is that
-    repository's alone, so it is read only for a request that carries its tag, never for one
-    that names none; a row with no `repo:` tag is read by its path."""
-    end = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
+    statement, under `names`, the condition on which of their rows are read, each with the
+    row bound of its own: every writer's rows, as a team's are read. `keys` is their
+    namespace names alone with the private-note term, for the read of the keys first
+    (`_naming_file`); the repository term is added to both. A row tagged for a repository is
+    that repository's alone, so it is read only for a request that carries its tag, never
+    for one that names none; a row with no `repo:` tag is read by its path."""
+    order = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
     return (
         f"{_select(f'{names} AND {_IN_REPO}', _ROW_NAMESPACE)}"
-        f"{_naming_file(f'{keys} AND {_IN_REPO}', end)}"
+        f"{_naming_file(f'{keys} AND {_IN_REPO}', order)}"
     )
 
 

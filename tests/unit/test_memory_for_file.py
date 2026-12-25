@@ -270,11 +270,10 @@ def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
 def test_the_reads_by_file_cap_the_keys_they_hand_the_primary_index() -> None:
     """A read by file hands the primary index the keys its pre-read found, at most
     `INDEX_SET_CAP` of them: past it the set filters the merged read without pruning it."""
-    scope = "namespace = {ns:String}"
     capped = [
-        mff._namespace_sql(scope, mff._naming_file(scope)),
-        mff._own_sql(scope, mff._naming_file(scope)),
-        mff._taken_up_sql(scope, scope),
+        mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)),
+        mff._own_sql(_SCOPE, mff._naming_file(_SCOPE)),
+        mff._taken_up_sql(_SCOPE, _SCOPE),
     ]
 
     assert all(sql.rstrip().endswith(INDEX_SET_CAP) for sql in capped)
