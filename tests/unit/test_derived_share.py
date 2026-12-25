@@ -18,6 +18,7 @@ from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import leader, pass_context
 from server.workers.status_store import counts
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import ddl
 from tests.unit.clock_fake import ManualClock
 
@@ -37,24 +38,15 @@ def test_every_derived_table_is_in_the_schema_with_its_tombstone_column() -> Non
             assert re.search(r"`state` Enum8\([^)]*'retired'", body), table
 
 
-class _Recorder:
-    def __init__(self) -> None:
-        self.calls: list[str] = []
-
-    async def query_one(self, sql: str, params: Any = None) -> Any:
-        self.calls.append(sql)
-        return None
-
-
 async def test_a_table_outside_the_list_sends_nothing() -> None:
-    ch = _Recorder()
+    ch = RecordingCH(strict=False)
     with pytest.raises(KeyError):
         await table_share("documents", ch=ch)
     assert ch.calls == []
 
 
 async def test_a_table_with_no_answer_reads_zero() -> None:
-    got = await table_share("item_links", ch=_Recorder())
+    got = await table_share("item_links", ch=RecordingCH(strict=False))
     assert got == TableShare("item_links", 0, 0) and got.share == 0.0
 
 
