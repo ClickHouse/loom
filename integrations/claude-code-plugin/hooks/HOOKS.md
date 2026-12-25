@@ -751,6 +751,13 @@ in.
   before it reads the payload. The agent has the code tools either way, and
   where prompts get no pointers the instruction block says when to search
   (**loom-session-start, setup line**, below).
+- **Compact code pointers.** Set `LOOM_PROMPT_PLAN=compact` to ask for at
+  most one pointer. The hook drops code context over 480 UTF-8 bytes.
+  In this mode, `LOOM_PROMPT_FOCUS=on` lets up to eight recently read or
+  edited files break ties in the checkout's own index. Set
+  `LOOM_PROMPT_CONNECTIVITY` to `support`, `pagerank` or `weighted` to
+  rank results by graph connections on structural questions. Both options
+  are off by default and work independently.
 - **`prompt_context` off is for a session whose prompt already carries
   Loom's answer**: a pipeline that calls Loom through the SDK, puts the
   pointers or the records into the prompt and then starts the agent. Set
