@@ -3937,6 +3937,52 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     assert len(counted) == 2 and len(inserted) == 4
 
 
+def test_a_mirrored_turn_records_unread_when_it_dates_its_last_full_listing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the unread record of a mirrored source tests a walk time against a row
+    other than the mirror row `last_full_at` is dated from: the namespace row keeps no
+    `full_listed_at`, so every turn would record while `last_full_at` stays."""
+    src = _source(access=MIRRORED_ACCESS)
+    world.sources = [src]
+    walked, later = "2026-03-01T10:00:00+00:00", "2026-03-01T11:00:00+00:00"
+    world.states[src.name] = {"state_value": "", "detail": json.dumps({})}
+    world.states[src.source_id] = {
+        "state_value": "",
+        "detail": json.dumps({"full_listed_at": walked, "last_full_at": walked}),
+    }
+    counted: list[str] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    async def insert(rows: list[dict[str, Any]]) -> None:
+        return None
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.store, "insert", insert)
+    monkeypatch.setattr(
+        source_unread, "recorded", lambda summary: counted.append(summary.listing_id)
+    )
+
+    def _end(at: str) -> dict[str, Any]:
+        turn = source_sync.TurnResult(documents_seen=1, mirror="mirror-1")
+        turn.kind_state["full_listed_at"] = at
+        with source_unread.collecting(src) as unread:
+            source_unread.note("excluded", "https://docs.example.com/a", rule_id="r-1")
+        state = world.states[src.name]
+        asyncio.run(source_sync._end_turn(src, state, None, turn, unread=unread, wait_s=1.0))
+        return _detail(world, src.source_id)
+
+    # The walk time the mirror row holds ends no listing: no record, no new date.
+    kept = _end(walked)
+    assert "unread" not in kept and kept["last_full_at"] == walked and counted == []
+    # A later one ends a listing: the record and `last_full_at` move together.
+    moved = _end(later)
+    assert moved["unread"]["private"]["counts"] == {"excluded": 1}
+    assert moved["last_full_at"] != walked and len(counted) == 1
+
+
 @pytest.mark.parametrize(
     ("kind", "provider", "status", "expected_failures"),
     [

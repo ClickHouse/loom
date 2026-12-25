@@ -19,7 +19,11 @@ class UnreadItem(BaseModel):
     A keep-out line has `reason` `excluded`, `rule_id` `person`, no address, and the
     entry's id, date and document count."""
 
-    reason: str = Field(..., description="Why the item was not read: one of the reason ids.")
+    reason: str = Field(
+        ...,
+        description="Why the item was not read: `excluded`, `not_member`, `pending_notice`, "
+        "`acl_stale`, `shared_channel`, `over_cap`, `too_large` or `over_budget`.",
+    )
     address: str = Field(
         default="", description="The item's address as its source names it; '' on a keep-out line."
     )
@@ -64,7 +68,9 @@ class KnowledgeSourceUnread(BaseModel):
         default_factory=list, description="The reasons whose count could not be read."
     )
     truncated: bool = Field(
-        default=False, description="Whether the sample leaves out an item the listing did not read."
+        default=False,
+        description="Whether the sample leaves out an address the listing noted; counts with no "
+        "address never set it.",
     )
     items: list[UnreadItem] = Field(
         default_factory=list,

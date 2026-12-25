@@ -3029,16 +3029,16 @@ Each complete full listing of a source records what it saw and did not read, and
 the namespace; anyone else gets `null`. A delta pass changes nothing, so the record always
 describes the last complete full listing.
 
-| Reason           | What was not read                                                                                                                     |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `excluded`       | An item a rule or the retention kept out, a Slack channel the follow item's patterns refuse, or a document a person erasure keeps out |
-| `not_member`     | A Slack channel the app is not in                                                                                                     |
-| `shared_channel` | A Slack channel shared with another organisation                                                                                      |
-| `pending_notice` | A followed Slack channel waiting for its notice                                                                                       |
-| `over_cap`       | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                              |
-| `acl_stale`      | Documents a worker did not send because their access list was read longer ago than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`          |
-| `too_large`      | Documents a worker did not send because they are over the size a copy may have                                                        |
-| `over_budget`    | Documents not imported because the model gateway refused the embedding call for the namespace's identity                              |
+| Reason           | What was not read                                                                                                                                                                              |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`       | An item a rule or the retention kept out, a Slack channel the follow item's patterns refuse, or a document a person erasure keeps out                                                          |
+| `not_member`     | A Slack channel the app is not in                                                                                                                                                              |
+| `shared_channel` | A Slack channel shared with another organisation                                                                                                                                               |
+| `pending_notice` | A followed Slack channel waiting for its notice                                                                                                                                                |
+| `over_cap`       | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                                                                                       |
+| `acl_stale`      | Documents a worker did not send because their access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` |
+| `too_large`      | Documents a worker did not send because they are over the size a copy may have                                                                                                                 |
+| `over_budget`    | Documents not imported because the model gateway refused the embedding call for the namespace's identity                                                                                       |
 
 `unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
 reason, `uncounted` for a reason whose count could not be read, and `items`: on list and

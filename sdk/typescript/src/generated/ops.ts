@@ -11201,7 +11201,7 @@ export interface KnowledgeSourceUnread {
   counts?: Record<string, number>;
   /** The reasons whose count could not be read. */
   uncounted?: string[];
-  /** Whether the sample leaves out an item the listing did not read. */
+  /** Whether the sample leaves out an address the listing noted; counts with no address never set it. */
   truncated?: boolean;
   /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
   items?: UnreadItem[];
@@ -11210,7 +11210,7 @@ export interface KnowledgeSourceUnread {
 }
 
 export interface UnreadItem {
-  /** Why the item was not read: one of the reason ids. */
+  /** Why the item was not read: `excluded`, `not_member`, `pending_notice`, `acl_stale`, `shared_channel`, `over_cap`, `too_large` or `over_budget`. */
   reason: string;
   /** The item's address as its source names it; '' on a keep-out line. */
   address?: string;

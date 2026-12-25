@@ -1268,13 +1268,31 @@ async def _end_turn(
     pass keeps the turn's result through the next turn."""
     await _close_gate(gate, turn)
     summary = None
-    if _ends_full_listing(turn, json_object(state.get("detail", ""))):
+    if await _ended_full_listing(src, state, turn):
         summary = await _record_unread(unread, turn)
     recorded = await _write_state(src, state, turn, wait_s=wait_s)
     if summary is not None and recorded:
         source_unread.recorded(summary)
     turn.copies = None
     return recorded
+
+
+async def _ended_full_listing(
+    src: KnowledgeSource, state: dict[str, str], turn: TurnResult
+) -> bool:
+    """`_ends_full_listing` against the row `_date_last_full` tests, the one the turn's sync
+    state is written to: the namespace row `state`, or a mirrored source's mirror row, read
+    only when a walk time decides it. A mirrored turn that knew no mirror records no
+    listing (`_write_mirrored_state`)."""
+    if not _mirrored(src):
+        return _ends_full_listing(turn, json_object(state.get("detail", "")))
+    if not turn.mirror:
+        return False
+    row: dict[str, str] = {}
+    if not (turn.full and turn.complete) and turn.kind_state.get("full_listed_at"):
+        with sequential_reads():
+            row = await mirror_state(src, turn.mirror)
+    return _ends_full_listing(turn, json_object(row.get("detail", "")))
 
 
 async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> Summary | None:
