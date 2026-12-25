@@ -661,3 +661,19 @@ async def test_destination_preview_does_not_turn_an_exhausted_search_into_a_limi
     result = await run()
     assert result["status"] == "no_path"
     assert result["symbols"][-1]["source_unavailable"]
+
+
+async def test_local_read_flow_preserves_all_hop_witnesses_without_the_previews(graph):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink")
+    inline = await run()
+    assert all("source" in entry for entry in inline["symbols"])
+    plan = await run(source_mode="local_read")
+    assert plan["status"] == "found" and plan["hops"] == inline["hops"]
+    assert plan["source_mode"] == "local_read"
+    assert [s["indexed_commit"] for s in plan["symbols"]] == [SHA] * 3
+    for entry in plan["symbols"]:
+        assert "source" not in entry
+        assert entry["omitted_lines"] == [[entry["start_line"], entry["end_line"]]]

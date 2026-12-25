@@ -527,7 +527,10 @@ class ErasureStatusOutput(BaseModel):
     # person's words, by kind. None for other scopes.
     derived_scrubbed: dict[str, int] | None = None
     # A `speaker` erasure's derived rows that quote or name the person outside its reach,
-    # left in place. None for other scopes.
+    # left in place; a `namespace` or `namespace_list` erasure's rows of other namespaces
+    # labelled with an erased name, or carrying a removal of one, that it left in place,
+    # outside its requester's reach, each version its table keeps once merged counted.
+    # None for other scopes.
     derived_outside_scope: int | None = None
     # The derived documents a legal hold keeps from this erasure, in namespaces you
     # administer, until the hold is released.

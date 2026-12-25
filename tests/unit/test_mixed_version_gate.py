@@ -3258,7 +3258,7 @@ def test_a_card_write_is_checked_as_the_base_build_holds_the_card_table(
         pytest.param((), [_ROLLOUT, _ROLLOUT, (200, {})], "production", 0, id="waits"),
         pytest.param((), [(200, {})], "production", 1, id="stored-beside-n-1"),
         pytest.param((), [_ROLLOUT, (200, {})], "", 1, id="not-stored-once-n-1-stops"),
-        pytest.param(("420_knowledge_source_tier.sql",), [], "", 0, id="base-stores-one"),
+        pytest.param(("421_knowledge_source_tier.sql",), [], "", 0, id="base-stores-one"),
     ],
 )
 def test_n_stores_no_source_tier_until_every_process_runs_the_migration(

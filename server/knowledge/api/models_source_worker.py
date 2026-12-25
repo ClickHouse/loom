@@ -45,6 +45,7 @@ from server.knowledge.domain.source_worker_observations import (
 )
 from server.knowledge.domain.source_worker_schedule import (
     CURSOR_HOLD_PASSES,
+    DROPPED_KINDS,
     FAILED_REASONS,
     MAX_CHECKPOINT_BYTES,
 )
@@ -749,6 +750,17 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         fail_fast=True,
         description="Why the turn's `failed` documents failed so far, documents by reason, "
         f"each one of {', '.join(FAILED_REASONS)}; another reason refuses the commit.",
+    )
+    dropped_elements: dict[
+        Annotated[str, StringConstraints(max_length=32)], Annotated[int, Field(ge=0)]
+    ] = Field(
+        default_factory=dict,
+        max_length=len(DROPPED_KINDS),
+        fail_fast=True,
+        description="The elements the HTML conversion of the documents the turn fetched left "
+        "out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server "
+        "does not count refuses the commit. Stored with each commit and shown on the source "
+        "as `sync.dropped_elements`; empty when the turn left none out.",
     )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

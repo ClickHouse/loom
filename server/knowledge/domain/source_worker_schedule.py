@@ -93,6 +93,31 @@ EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list cou
 # `qualify`): it waits until a turn claimed after it reports on the assigned digest
 # (`server.knowledge.app.conformance.requested`).
 QUALIFY_REQUESTED_KEY = "qualify_requested_at"
+# The kinds of element a worker's HTML conversion leaves out and counts, which a commit's
+# `dropped_elements` names; a commit that names another is refused. A new kind joins this
+# set a release before the worker's converter counts it, so a server one release behind
+# a worker never refuses its commits, and leaves it a release after the converter stops.
+DROPPED_KINDS = frozenset(
+    {
+        "script",
+        "style",
+        "nav",
+        "header",
+        "footer",
+        "aside",
+        "form",
+        "img",
+        "iframe",
+        "video",
+        "audio",
+        "svg",
+        "canvas",
+        "object",
+        "embed",
+        # A table inside a table cell, read as the cell's text.
+        "table_in_cell",
+    }
+)
 # The turns in a row that may keep the cursor on a page where a document failed for a
 # reason the next pass may not meet (`upstream_unavailable`, `timeout`); the turn after
 # them moves on, the document counted failed.
@@ -675,9 +700,10 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     copies were last retired for their age, when a full listing last completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
-    names them, why its failed documents failed, the counts its reader last reported,
-    whether a changed profile is still to be rewritten, what the turn's field profile did
-    (None for nothing), and with `upstream_disabled` what an admin of the upstream does."""
+    names them, why its failed documents failed, the counts its reader last reported, the
+    elements the HTML conversion of the turn's documents left out, whether a changed
+    profile is still to be rewritten, what the turn's field profile did (None for
+    nothing), and with `upstream_disabled` what an admin of the upstream does."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -710,6 +736,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "unconverted_reasons": refused,
         "failed_reasons": failed_reasons(detail),
         "reader_stats": reader_stats(detail),
+        "dropped_elements": _whole_counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
@@ -1053,6 +1080,7 @@ __all__ = [
     "BLOCKED",
     "CURSOR_HOLD_PASSES",
     "CURSOR_HOLD_WAIT_SECONDS",
+    "DROPPED_KINDS",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",

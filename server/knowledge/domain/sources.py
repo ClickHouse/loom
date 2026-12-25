@@ -1429,7 +1429,7 @@ ASSIGNED_SOURCE_MIGRATION = 124
 # The migration that adds a source's `tier` and `tier_override`: a source takes a tier
 # only once every live process runs it, since an older build's rewrite of the row drops
 # both and would let a held source sync.
-TIER_MIGRATION: Final = 420
+TIER_MIGRATION: Final = 421
 # The fields that name the source an update addresses, not a change of it.
 SOURCE_KEY_FIELDS: Final = frozenset({"org", "namespace", "name"})
 

@@ -12782,6 +12782,7 @@ class CodeEditContextInput(TypedDict, total=False):
     flow_to: NotRequired[str]
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
+    source_mode: NotRequired[Literal["inline", "local_read"]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
@@ -12806,6 +12807,7 @@ class CodeEditContextBody(TypedDict, total=False):
     flow_to: NotRequired[str]
     clues: NotRequired[list[str]]
     names: NotRequired[list[str]]
+    source_mode: NotRequired[Literal["inline", "local_read"]]
     include_related_source: NotRequired[bool]
     at_commit: NotRequired[str]
     diff: NotRequired[str]
@@ -28508,6 +28510,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
     reader_stats: NotRequired[dict[str, int]]
+    dropped_elements: NotRequired[dict[str, int]]
     profile_changed: NotRequired[bool]
     fields: NotRequired[Optional["KnowledgeSourceSyncFields"]]
     slack_changes_reflected_at: NotRequired[str]
@@ -30076,6 +30079,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     revision_contract: NotRequired[Optional["DeclaredContract"]]
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
+    dropped_elements: NotRequired[dict[str, int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30215,6 +30219,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     revision_contract: NotRequired[Optional["DeclaredContract"]]
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
+    dropped_elements: NotRequired[dict[str, int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -41530,6 +41535,8 @@ class SnapshotMemoryRow(TypedDict, total=False):
     expire_reason: NotRequired[str]
     files: NotRequired[list[str]]
     concepts: NotRequired[list[str]]
+    input_namespaces: NotRequired[list[str]]
+    reach_removed: NotRequired[list[str]]
 
 
 class SnapshotTypeRow(TypedDict, total=False):

@@ -146,6 +146,12 @@ whose record the profile could not be applied to: each counts `profile_refused`.
 revision is compared and put with the profile folded in (`field_profile.revision`), so a
 changed profile sends each document again at the next pass that lists it. Each commit
 of such a turn carries what the profile dropped and redacted.
+
+A reader that converts a document's HTML counts the elements the conversion left out,
+by kind (`SyncDocument.dropped`). Each commit once the turn has counted one carries the
+turn's total so far as `dropped_elements`. It needs no feature word: a server that does
+not read the field names it ignored, and the next commit to one that does carries the
+whole total.
 """
 
 from __future__ import annotations
@@ -941,6 +947,8 @@ class _Turn(_Paced):
         # documents of the turn that did not pass it.
         self._profiled: Profiled | None = None
         self._profile_refused = 0
+        # The elements the HTML conversion of the documents the turn fetched left out, by kind.
+        self._dropped: Counter[str] = Counter()
         # The digest of the field profile the bound reader reads through, '' for none;
         # None until a reader is bound, so a turn that bound none names no profile.
         self._fields_digest: str | None = None
@@ -1259,9 +1267,10 @@ class _Turn(_Paced):
         end, `absence_retires` false when the turn retires no copy by absence
         (`_absence_retires`), and `held` when the turn kept its cursor on a page with a
         document that may read at the next pass. Each commit once the reader is bound
-        names the digest of its field profile, '' for none (`fields_digest`), and each
-        once a document failed says why the turn's failed so far (`failed_reasons`). A
-        server that does not read these names them ignored and records the rest.
+        names the digest of its field profile, '' for none (`fields_digest`), each once a
+        document failed says why the turn's failed so far (`failed_reasons`), and each
+        once a conversion left an element out carries the turn's `dropped_elements` so
+        far. A server that does not read these names them ignored and records the rest.
         `disabled_action`, sent only when set, says what an upstream admin does to turn
         the API on again after `upstream_disabled`."""
         if checkpoint is None:
@@ -1309,6 +1318,8 @@ class _Turn(_Paced):
             arguments["disabled_action"] = disabled_action
         if self._fields_digest is not None and not self._revision_turn:
             arguments["fields_digest"] = self._fields_digest
+        if self._dropped:
+            arguments["dropped_elements"] = dict(self._dropped)
         # The last commit releases the share: it asks for none.
         answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
@@ -1736,6 +1747,7 @@ class _Turn(_Paced):
                 self._profile_refused += 1
                 return "", ""
             document = dataclasses.replace(document, revision=self._revision(document.revision))
+        self._dropped.update(dict(document.dropped))
         if document.id == item.id:
             await self._put(document, held)
             return "", ""

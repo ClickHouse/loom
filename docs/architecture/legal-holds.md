@@ -110,6 +110,25 @@ answers `mirrored: true` on that target: the copies in the mirror are kept and n
 counted, and their deferred retirements are not counted on the hold. No namespace admin's
 read reaches a mirror.
 
+### In the namespace's derived shadow
+
+A labelled document of the namespace is stored in its derived shadow
+(`<namespace>~derived`, [labels](labels.md)). It is the namespace's own document, stored
+apart under a label, so every target of the namespace's holds keeps it: a source, an
+address and a repository alike (`held_set_in`). A shadow holds no holds of its own, and its
+namespace is its name less the suffix, so no registry is read: the hold reads of a shadow
+(`active_rows`, `holds_versions`, `active_namespaces`, the erasure's held reads) take its
+namespace's active holds, and each statement built on the fragments binds the
+(shadow, namespace) pairs as `{held_shadows}` (`held_params`) beside `{held_mirrors}`. A
+namespace erasure, whose scope names the shadow, and a user's erasure, which reaches every
+held namespace's shadow, keep a held shadow document with a wait row as any held
+document, and the funnel refuses its tombstone. Unlike a mirror's, a shadow's documents
+are the namespace's own, so its wait rows count under the namespace for whoever reads the
+namespace's holds: an erasure's `held_skipped` and `waiting_on_holds`, a hold's
+`waiting_erasures` and a release's `would_run.erasures`, where a shadow document counts
+apart from the namespace's document at the same address. A hold's coverage counts the
+namespace's own documents alone.
+
 ## Three layers
 
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
@@ -456,7 +475,10 @@ at that migration (`machines.fleet_at`). The erasure's waits are migration
 rollback below either leaves rows nothing reads and documents deletable, so release holds
 before rolling back. Before `273_legal_hold_targets.sql` no hold names a mirrored source
 or a repository, so every statement reads what the build before it reads; release such
-holds before rolling back below it. The rules are in [rolling upgrades](rolling-upgrades.md).
+holds before rolling back below it. A build that reads no hold for a derived shadow
+deletes a held shadow document as it always did, so during an upgrade a shadow's
+documents are kept only by the newer build's reads. The rules are in
+[rolling upgrades](rolling-upgrades.md).
 
 ## A restore
 
@@ -599,7 +621,9 @@ erasure's second. After a Postgres restore it writes no wait row, since ClickHou
 them, and reads them to keep the held documents the erasure waits on (the filter by
 address, below), so a held head the record left out after a ClickHouse restore is not
 among them. A mirror is a held namespace while its namespace has an active hold,
-and its held documents are the copies its namespace's source targets cover.
+and its held documents are the copies its namespace's source targets cover. So is a
+derived shadow, whose held documents are those any target of its namespace's holds
+covers.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer

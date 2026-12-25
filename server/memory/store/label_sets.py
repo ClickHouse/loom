@@ -9,11 +9,11 @@ as decision statements. `label_sets_pg` keeps both under the Postgres memory aut
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch
+from server.core import ch, label_scope
 from server.core.datetimes import naive_utc_now_ms
 
 SETS: Final = "loom.label_sets"
@@ -133,3 +133,87 @@ async def insert_removals(
     ]
     if rows:
         await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))
+
+
+def _carrying_tables() -> list[str]:
+    """Every table whose rows carry removal entries: the heads, their versions, the rows
+    beside them and the derived rows."""
+    return sorted(
+        {
+            *label_scope.LABELLED_TABLES,
+            *label_scope.LABELLED_HISTORY,
+            *label_scope.DEPENDENT_TABLES,
+            *label_scope.CARRYING_DERIVED,
+        }
+    )
+
+
+async def carried_removals() -> list[tuple[str, str, str]]:
+    """Each distinct (org, namespace, removal entry) a stored row of any version carries,
+    in every carrying table: what the summary must hold for the rows to be read as they
+    were written. An operator's read of the whole store (`loom reconcile`), and a decision
+    statement: an entry it misses leaves a row it carries readable by every reader its
+    removal leaves out."""
+    rows = " UNION DISTINCT ".join(
+        f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
+        "WHERE notEmpty(reach_removed)"
+        for t in _carrying_tables()
+    )
+    with ch.query_tag("labels.carried_removals"), ch.sequential_reads():
+        found: Iterable[dict[str, Any]] = await ch.get_client().query_all(
+            f"SELECT DISTINCT org, namespace, entry FROM ({rows}) ORDER BY org, namespace, entry",
+            {},
+            settings=ch.decision_settings(),
+        )
+    return [(str(r["org"]), str(r["namespace"]), str(r["entry"])) for r in found]
+
+
+# The label sets that name one of `names` at an incarnation below `before`, in any shadow
+# but those of `names`: an entry is `<namespace>#<incarnation>`, a person's has no '#'.
+_SETS_NAMING: Final = f"""
+SELECT namespace, label_set_id
+FROM {SETS} FINAL
+WHERE org = {{org:String}} AND namespace NOT IN {{shadows:Array(String)}}
+  AND arrayExists(
+    e -> splitByChar('#', e)[1] IN {{names:Array(String)}}
+      AND toUInt64OrZero(splitByChar('#', e)[2]) < {{before:UInt64}},
+    input_namespaces)
+ORDER BY namespace, label_set_id
+"""
+# The removal entries that name one of `names` at an incarnation below `before`, in any
+# target but `names`.
+_ENTRIES_NAMING: Final = f"""
+SELECT namespace, removed_namespace, incarnation, rule
+FROM {REMOVALS} FINAL
+WHERE org = {{org:String}} AND removed_namespace IN {{names:Array(String)}}
+  AND incarnation < {{before:UInt64}} AND namespace NOT IN {{names:Array(String)}}
+ORDER BY namespace, removed_namespace, incarnation, rule
+"""
+
+
+async def sets_naming(
+    org: str, names: Sequence[str], shadows: Sequence[str], before: int
+) -> list[tuple[str, int]]:
+    """(shadow, label_set_id) of each label set, removed or live, with an entry naming one
+    of `names` at an incarnation below `before`, outside `shadows`; read with sequential
+    consistency."""
+    with ch.query_tag("labels.sets_naming"), ch.sequential_reads():
+        rows = await ch.get_client().query_all(
+            _SETS_NAMING,
+            {"org": org, "names": list(names), "shadows": list(shadows), "before": before},
+        )
+    return [(str(r["namespace"]), int(r["label_set_id"])) for r in rows]
+
+
+async def entries_naming(org: str, names: Sequence[str], before: int) -> list[tuple[str, str]]:
+    """(target, '<ns>#<inc>:<rule>') of each removal entry, cleared or live, naming one of
+    `names` at an incarnation below `before`, in any other target; read with sequential
+    consistency."""
+    with ch.query_tag("labels.entries_naming"), ch.sequential_reads():
+        rows = await ch.get_client().query_all(
+            _ENTRIES_NAMING, {"org": org, "names": list(names), "before": before}
+        )
+    return [
+        (str(r["namespace"]), f"{r['removed_namespace']}#{int(r['incarnation'])}:{r['rule']}")
+        for r in rows
+    ]

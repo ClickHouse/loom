@@ -157,11 +157,16 @@ async def ready_namespaces(org: str, *, limit: int, ch: _CHClient | None = None)
 
 
 async def ready_heads(
-    org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    limit: int,
+    skip_modes: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """The ready registrations with an approved spec in `namespaces`, the first `limit` by
-    namespace and name (`namespace`, `source_name`, `active_spec`), and how many there are
-    in all."""
+    """The ready registrations with an approved spec in `namespaces`, but those whose
+    credential mode is one of `skip_modes`, the first `limit` by namespace and name
+    (`namespace`, `source_name`, `active_spec`), and how many there are in all."""
     if not namespaces:
         return [], 0
     rows = await (ch or _default_client()).query_all(
@@ -169,8 +174,9 @@ async def ready_heads(
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND deleted = 0 "
         "AND check_state = 'ready' AND active_spec != '' "
+        "AND credential_mode NOT IN {skip:Array(String)} "
         "ORDER BY namespace, source_name LIMIT {lim:UInt32}",
-        params={"org": org, "nss": list(namespaces), "lim": limit},
+        params={"org": org, "nss": list(namespaces), "skip": list(skip_modes), "lim": limit},
     )
     return rows, int(rows[0]["total"]) if rows else 0
 

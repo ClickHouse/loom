@@ -1215,11 +1215,11 @@ claim a handler reads from the token itself (the membership ops, the new name of
 a token with no role map), the join rule of `namespace.join`, the right of the owner a
 first write named to complete a registration, a collection a handler reads through the
 sharing reads (`sharing.readable`, `sharing.roles`) and a collection's `owner` record
-nothing. A stored answer whose handler admitted the caller by one of
-these is served to any token of the same org, subject and pinned end user that passes
-the role gate and the checks the answer records: a token whose role map does not reach
-the namespace reads the answer the first call was given, and so does a repeat of a join
-once its grant is revoked or the namespace closed; nothing is written for either.
+nothing. A stored answer whose handler admitted the caller by one of these is served to
+any token of the same org, subject and pinned end user through the same parties that
+passes the role gate and the checks the answer records: a token whose role map does not
+reach the namespace reads the answer the first call was given, and so does a repeat of a
+join once its grant is revoked or the namespace closed; nothing is written for either.
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
@@ -3883,9 +3883,13 @@ duplicate check) serves no hit and makes no lookup. Besides the document hits:
   `internal`: a client posts `internal` to any audience of the request's org, whose
   members need not be the other org's. An issue whose namespace is not known reads
   `unknown`;
-- a catalogue card by its namespace. A live source's operation reads `item_access`: its
-  card lists the operation only to the roles and subjects it admits, not to every reader
-  of the namespace;
+- a catalogue card by its namespace. A live source's operation reads `item_access` for a
+  read under no audience that narrows it: its card lists the operations the caller's role
+  and subject admit, which may be fewer readers than the namespace's, and the hit does
+  not say which. Under an audience that narrows the read, the card lists only an
+  operation whose spec keeps it to no role or subject, of a source that reads no
+  person's account, which every reader of the namespace may call, so the operation reads
+  its namespace's label as the card does, refined for the audience as below;
 - a row stored for one user (`user_id` other than `-`), a profile section among them,
   reads `personal`;
 - a live hit, of `search.query` or `knowledge.search`, reads `personal`: it is read

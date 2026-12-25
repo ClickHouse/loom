@@ -797,13 +797,13 @@ def _erasure_step(
 def test_the_erasure_step_recomputes_each_namespace_of_the_user(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASURE_ACTOR
 
     recomputed, changed = _erasure_step(monkeypatch, {"b": RuntimeError("a bug")})
     # A failure no retry clears never stops the others, nor the erasure; the process
     # actor, never a token's.
     assert changed == 3
-    actor = saga_steps._INDEX_RESET_ACTOR
+    actor = ERASURE_ACTOR
     assert recomputed == [
         ("a", ["exp:1", "exp:2"], actor),
         ("b", ["exp:3"], actor),

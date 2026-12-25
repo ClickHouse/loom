@@ -1310,9 +1310,9 @@ async def handle_knowledge_source_worker_commit(
 
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
-    """Refuse a commit whose error code, failure reason, checkpoint or count of
-    observations is out of bounds, or whose report names a reason only the server's leak
-    probe gives, before any read."""
+    """Refuse a commit whose error code, failure reason, dropped element kind, checkpoint
+    or count of observations is out of bounds, or whose report names a reason only the
+    server's leak probe gives, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     report = input.qualification
@@ -1325,6 +1325,9 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
         )
     if not input.failed_reasons.keys() <= set(schedule.FAILED_REASONS):
         raise ValidationError(f"failed_reasons: each one of {', '.join(schedule.FAILED_REASONS)}")
+    if not input.dropped_elements.keys() <= schedule.DROPPED_KINDS:
+        kinds = ", ".join(sorted(schedule.DROPPED_KINDS))
+        raise ValidationError(f"dropped_elements: each key one of {kinds}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -1434,6 +1437,7 @@ async def _commit(
             turn_done=input.done,
             counts=input.counts.model_dump(),
             failed_reasons=input.failed_reasons,
+            dropped_elements=input.dropped_elements,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check did not run to its end clears no held count,

@@ -168,8 +168,8 @@ burst raised with the rate cut records both.
 | `loom.knowledge_sources` | `pending_delete` | `flag_on_restrictive` | namespace | `knowledge.source.add` | 279 |
 | `loom.knowledge_sources` | `reads_as` | `set_diff` (an added item widens) | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `sync_paused` | `flag_on_restrictive` | namespace | `knowledge.source.update` | 365 |
-| `loom.knowledge_sources` | `tier` | `per_value` ('' both, development both, production both, staging both; another value unclassified) | namespace | `knowledge.source.update` | 420 |
-| `loom.knowledge_sources` | `tier_override` | `presence` (set widens) | namespace | `knowledge.source.update` | 420 |
+| `loom.knowledge_sources` | `tier` | `per_value` ('' both, development both, production both, staging both; another value unclassified) | namespace | `knowledge.source.update` | 421 |
+| `loom.knowledge_sources` | `tier_override` | `presence` (set widens) | namespace | `knowledge.source.update` | 421 |
 | `loom.legal_holds` | the row | `presence` (set restricts; while `state` = `active`) | namespace | `knowledge.legal_hold.release` | 279 |
 | `loom.legal_holds` | `state` | `per_value` (active restrictive, released widening; another value unclassified) | namespace | `knowledge.legal_hold.release` | 279 |
 | `loom.legal_holds` | `targets` | `set_diff` (an added item restricts) | namespace | `knowledge.legal_hold.update` | 279 |

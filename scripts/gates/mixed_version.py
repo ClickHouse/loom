@@ -8636,7 +8636,7 @@ class Scenario:
             )
 
     def source_tier_across(self) -> None:
-        """A document source's environment tier on a mixed fleet (rule 846 of
+        """A document source's environment tier on a mixed fleet (rule 849 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
         a source row drops the tier, so N stores none while N-1 serves. N answers an
         update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second

@@ -79,6 +79,11 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
         default_factory=list,
         max_length=EDIT_CONTEXT_MAX_NAMES,
     )
+    source_mode: Literal["inline", "local_read"] = Field(
+        default="inline",
+        description="Return bodies by default or locations for a required local read.",
+        json_schema_extra=MCP_HIDDEN,
+    )
     # Set false to omit related bodies.
     include_related_source: bool = Field(
         default=True,
