@@ -690,6 +690,36 @@ async def derivation_records(
     return out
 
 
+class Derivation(NamedTuple):
+    """A derivation record as a writer outside the derive reads its own back."""
+
+    revision: int
+    digest: str  # `profile_digest`
+    state: str
+
+
+async def derivations_by_prefix(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> dict[str, Derivation]:
+    """The derivation record of every owner of `namespace` whose address starts with
+    `prefix`, by address: one range of the table's key."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, revision, profile_digest, toString(state) AS state "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix},
+    )
+    return {
+        str(r["source_uri"]): Derivation(
+            int(r["revision"]), str(r["profile_digest"]), str(r["state"])
+        )
+        for r in rows
+    }
+
+
 # The items a removal of a source retracts: those whose record the source wrote and that
 # are not retracted yet.
 _OF_SOURCE: Final = (

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
@@ -27,7 +28,7 @@ from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
-from server.code.app import pr_decision_queue, run_links
+from server.code.app import closing, pr_decision_queue, run_links
 from server.code.app.index.entry_lock import EntryLockHeld, pass_lease
 from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.domain.index import git_history
@@ -176,6 +177,7 @@ async def _run(result: CodePrHistoryResult) -> None:
                     await _fill_pr_heads(cfg, repo, result)
                 # After the ledger and the PR heads are current; the trunk entry's alone.
                 await run_links.resolve_pending(cfg, repo, result)
+                await closing.catch_up(cfg, repo, _refetch(cfg))
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
@@ -363,13 +365,14 @@ async def walk_window(
         except GitHubError as e:
             out.error = e
         if read:
-            rows = await pr_rows(repo, org, ns, read, repository=cfg.repo)
+            rows, bodies = await pr_rows(repo, org, ns, read, repository=cfg.repo)
             await keep.blank("code_pr_history", rows)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
             marks = await run_links.record_trailers(cfg, read)
             queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(read))
             await repo.insert_rows("code_pr_history", rows)
+            await closing.record(cfg, rows, bodies)
             await keep.audit()
             out.trailer_markers += marks.written
             out.trailers_ambiguous += marks.ambiguous
@@ -399,20 +402,22 @@ def _pass_budget() -> Any:
 
 async def pr_rows(
     repo: Any, org: str, ns: str, prs: list[Any], *, repository: str
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[int, str]]:
     """Full code_pr_history rows for fetched PRs of `repository` (the entry's
     `owner/name`; `repo` is the store), lexemes included: title +
     description with the template stripped + the titles of
-    the linked issues the items sync already holds. The title lookup is one
-    read; a missing title leaves the numbers in linked_issues regardless.
-    The numbers are the issues the full description without its Loom block closes in
-    `repository`, not the capped excerpt's."""
-    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS, linked_issues
+    the linked issues the items sync already holds, and each PR's full description
+    without its Loom block, by number, which the closing links read. The title lookup
+    is one read; a missing title leaves the numbers in linked_issues regardless.
+    The numbers are the issues the full description closes in `repository`
+    (`pr_links.closing_numbers`), not the capped excerpt's."""
+    from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
+    from server.code.domain.pr_links import closing_numbers
     from server.code.store.index.rows import pr_history_row
     from server.memory.domain.pr_block import strip_block
 
     bodies = {pr.number: strip_block(pr.body) for pr in prs}
-    linked = {n: linked_issues(body, repo=repository) for n, body in bodies.items()}
+    linked = {n: closing_numbers(body, repository=repository) for n, body in bodies.items()}
     wanted = sorted({n for numbers in linked.values() for n in numbers})
     titles: dict[int, str] = {}
     if wanted:
@@ -420,7 +425,7 @@ async def pr_rows(
             titles = await repo.gh_item_titles(org, ns, wanted)
         except Exception as e:  # noqa: BLE001 — titles enrich, never gate
             logger.debug("code_pr_history: linked-issue titles skipped: %s", e)
-    return [
+    rows = [
         pr_history_row(
             org=org,
             namespace=ns,
@@ -443,6 +448,7 @@ async def pr_rows(
         )
         for pr in prs
     ]
+    return rows, bodies
 
 
 def _forge_repo(cfg: Any) -> tuple[ModuleType, str]:
@@ -477,6 +483,15 @@ async def merged_pr(cfg: Any, number: int) -> MergedPR | None:
     client, repo = _forge_repo(cfg)
     pr: MergedPR | None = await client.merged_pr(repo, cfg.github_token, number)
     return pr
+
+
+def _refetch(cfg: Any) -> closing.Refetch | None:
+    """How the closing links' catch-up reads a change's full description again: from the
+    entry's forge with its token; none for an entry read from its mirror's history, or
+    one with no token, whose anonymous requests belong to the sync."""
+    if cfg.pr_source not in ("github", "forgejo") or not cfg.github_token:
+        return None
+    return functools.partial(merged_pr, cfg)
 
 
 def no_source_note(cfg: Any) -> str:
@@ -528,10 +543,11 @@ async def sync_git(
     since = naive_utc_now() - timedelta(days=30 * months)
     changes = await git_changes(git_dir, head=head, last=last, since=since, on_trunk=on_trunk)
     async for prs in git_merged_prs(cfg, repo, git_dir, changes):
-        rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+        rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
         pass_context.check_stop()  # after the git reads: a lost lease writes nothing
         marks = await run_links.record_trailers(cfg, prs)
         await repo.insert_rows("code_pr_history", rows)
+        await closing.record(cfg, rows, bodies)
         result.trailer_markers += marks.written
         result.trailers_ambiguous += marks.ambiguous
         result.prs_upserted += len(rows)
@@ -722,13 +738,14 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
         result.cursor = cursor_raw
         return True
 
-    rows = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+    rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
     await keep.blank("code_pr_history", rows)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
     marks = await run_links.record_trailers(cfg, prs)
     queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(prs))
     await repo.insert_rows("code_pr_history", rows)
+    await closing.record(cfg, rows, bodies)
     await keep.audit()
     result.trailer_markers += marks.written
     result.trailers_ambiguous += marks.ambiguous

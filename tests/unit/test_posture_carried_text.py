@@ -917,7 +917,7 @@ class _NumberedItems:
     async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: object) -> dict:
         return {}
 
-    async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: object) -> list:
+    async def prs_among(self, org: str, ns: str, nums: list[int], **_: object) -> list:
         return []
 
 

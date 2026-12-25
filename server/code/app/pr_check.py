@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.api.models_review import CodePrCheckOutput
+from server.code.app import closing
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -127,15 +129,23 @@ async def _merged_candidates(
             status["merged_text"] = f"unavailable: {type(e).__name__}"
             degradations.partial("code_index", "merged_text_leg_dropped", e)
     if draft.issues:
-        for r in await _leg(
-            status,
-            "merged_issues",
-            repo.prs_linking_issue(org, ns, draft.issues, limit=_ISSUE_POOL, within_head=False),
-        ):
+        for r in await _leg(status, "merged_issues", _closing_prs(repo, org, ns, draft.issues)):
             legs.setdefault(int(r["pr_number"]), set()).add("issue")
     # merged PRs older than the window are history, not a duplicate (the paths
     # leg is newest-first already; the text and issue legs are not)
     return legs, idf
+
+
+async def _closing_prs(
+    repo: CodeRepo, org: str, ns: str, issues: list[int]
+) -> list[dict[str, Any]]:
+    """The merged PRs with a strong `fixes` link to one of `issues`, newest first, from the
+    whole ledger."""
+    closers = await closing.closing_changes(org, ns, issues)
+    among = sorted({c for changes in closers.values() for c in changes})
+    if not among:
+        return []
+    return await repo.prs_among(org, ns, among, limit=_ISSUE_POOL, within_head=False)
 
 
 def _item(
@@ -160,6 +170,15 @@ def _item(
         "backport_of": cand.backport()[0] or None,
         "features": {k: f[k] for k in ("text", "body", "paths", "symbols", "issue")},
     }
+
+
+async def _hydrated(
+    repo: CodeRepo, org: str, ns: str, numbers: Iterable[int]
+) -> list[dict[str, Any]]:
+    """The ledger rows of the merged candidates, each with the issues it closes."""
+    rows = await repo.merged_prs_full(org, ns, list(numbers))
+    await closing.attach(org, ns, rows)
+    return rows
 
 
 async def handle_code_pr_check(input: Any) -> Any:
@@ -220,9 +239,7 @@ async def handle_code_pr_check(input: Any) -> Any:
         for r in closed_rows:
             c = _cand_from_item(r, "closed", "closed")
             cands.setdefault(("closed", c.number), c)
-        hydrated = await _leg(
-            status, "merged_hydrated", repo.merged_prs_full(org, ns, list(merged_legs))
-        )
+        hydrated = await _leg(status, "merged_hydrated", _hydrated(repo, org, ns, merged_legs))
         for r in hydrated:
             c = _cand_from_merged(r, merged_legs.get(int(r["pr_number"]), set()))
             if (

@@ -15,6 +15,7 @@ import pytest
 
 import server.code.app.pr_check as h
 from server.code.api.models_review import CodePrCheckInput
+from server.code.app import closing
 from server.code.domain import pr_check as pc
 from server.core.errors import ValidationError
 from server.memory.domain import pr_block
@@ -267,12 +268,12 @@ class _Repo:
         self._maybe("text")
         return [{"pr_number": 700}]
 
-    async def prs_linking_issue(
+    async def prs_among(
         self, org: str, ns: str, numbers: list[int], *, limit: int, within_head: bool
     ) -> list[dict[str, Any]]:
         self.within_head.append(within_head)
         self._maybe("issues")
-        return [{"pr_number": 600}]
+        return [{"pr_number": n} for n in numbers]
 
     async def merged_prs_full(self, org: str, ns: str, numbers: list[int]) -> list[dict[str, Any]]:
         self._maybe("hydrate")
@@ -285,7 +286,6 @@ class _Repo:
                 "files": ["pkg/store/quota.go", "pkg/store/quota_test.go"],
                 "merged_at": datetime(2026, 9, 1),
                 "opened_at": datetime(2026, 8, 30),
-                "linked_issues": [],
                 "lexemes": "fix double count in quotastore quota store reserve",
             },
             600: {
@@ -296,15 +296,32 @@ class _Repo:
                 "files": ["pkg/store/quota.go"],
                 "merged_at": datetime(2024, 1, 1),
                 "opened_at": datetime(2023, 12, 20),
-                "linked_issues": [120],
                 "lexemes": "quota reservations fix double count reserve quotastore store",
             },
         }
         return [rows[n] for n in numbers if n in rows]
 
 
+# change -> the issues its strong `fixes` links close
+_CLOSES = {600: [120]}
+
+
+def _closure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The closing links as `closing` reads them, without a link store."""
+
+    async def changes(org: str, ns: str, issues: list[int]) -> dict[int, list[int]]:
+        return {i: [c for c, closed in _CLOSES.items() if i in closed] for i in issues}
+
+    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+        return {p: _CLOSES.get(p, []) for p in prs}
+
+    monkeypatch.setattr(closing, "closing_changes", changes)
+    monkeypatch.setattr(closing, "closed_issues", closed)
+
+
 @pytest.fixture
 def stub(monkeypatch):
+    _closure(monkeypatch)
     repo = _Repo()
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
@@ -377,6 +394,7 @@ async def test_handler_none_carries_no_items_and_needs_a_draft(stub) -> None:
 
 @pytest.mark.asyncio
 async def test_unavailable_legs_are_stated_never_a_500(monkeypatch) -> None:
+    _closure(monkeypatch)
     repo = _Repo(fail={"open", "closed", "merged_paths", "corpus", "issues", "hydrate"})
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     monkeypatch.setattr(h, "require_code_intel", lambda: None)
@@ -385,6 +403,7 @@ async def test_unavailable_legs_are_stated_never_a_500(monkeypatch) -> None:
     assert out.verdict == "none" and out.epistemic == "unavailable"
     assert out.legs["open"].startswith("unavailable: RuntimeError")
     assert out.legs["merged_text"].startswith("unavailable")
+    assert out.legs["merged_issues"].startswith("unavailable")
     repo = _Repo(fail={"closed"})
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     out = await h.handle_code_pr_check(_input())

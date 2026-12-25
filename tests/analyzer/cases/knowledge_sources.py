@@ -215,6 +215,8 @@ async def _links(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await item_links.alias_rows(ORG, [1], [NS], ch=ch)
     await item_links.owned_alias_addresses(ORG, {(NS, _PUBLIC_URI): [_PUBLIC_URI]}, ch=ch)
+    # a writer outside the derive reads its own owners' derivation records back
+    await item_links.derivations_by_prefix(ORG, NS, "code:closing/", ch=ch)
 
 
 async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:

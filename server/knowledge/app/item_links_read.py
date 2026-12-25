@@ -843,6 +843,18 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
     return {k: tuple(sorted(hs, key=lambda h: h.namespace)) for k, hs in found.items()}
 
 
+Derivation = store.Derivation
+
+
+async def derivations(org: str, namespace: str, prefix: str) -> dict[str, Derivation]:
+    """The derivation record of each owner of `namespace` whose address starts with
+    `prefix`, by address: a writer that owns its own owners (`code:closing/`) reads its
+    records back to find the owners it has not derived. ValueError for an empty prefix,
+    which would read every writer's."""
+    with query_step_tag("knowledge.links.derivations"):
+        return await store.derivations_by_prefix(org, namespace, prefix)
+
+
 # --- The paged end read ------------------------------------------------------------------
 
 

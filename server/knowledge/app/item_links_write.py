@@ -970,6 +970,7 @@ class Asserted:
 
     item: ItemRef
     assertions: Sequence[LinkAssertion]
+    content_sha256: str = ""  # the text hash its derivation record keeps
 
 
 def _summed(counts: Iterable[WriteCounts]) -> WriteCounts:
@@ -983,15 +984,21 @@ def _summed(counts: Iterable[WriteCounts]) -> WriteCounts:
 
 
 async def assert_batch(
-    owned: Sequence[Asserted], *, writer: Writer, asserters: AsserterClass
+    owned: Sequence[Asserted],
+    *,
+    writer: Writer,
+    asserters: AsserterClass,
+    record_digests: Mapping[str, str] | None = None,
 ) -> WriteCounts:
     """`assert_links` for many owners of one (org, namespace), every row written as
     `writer`: ASSERT_BATCH_OWNERS owners at a time, each chunk one `plan` (one keyed read
     of its owners' live rows) and one `_write`, so its rows, versions and counters are
     `assert_links`'s. Each owner's `ItemRef` carries its head's label columns, and a live
-    row of the class written under others is written again with them (`relabel`). The
-    counts summed. Raises OverloadedError(rollout_incomplete) before the gate, and any
-    store error, as `assert_links` does."""
+    row of the class written under others is written again with them (`relabel`). With
+    `record_digests` (class -> digest), a writer outside a source's derive then records
+    each owner of the chunk (`_batch_records`). The counts summed. Raises
+    OverloadedError(rollout_incomplete) before the gate, and any store error, as
+    `assert_links` does."""
     if not owned:
         return WriteCounts()
     if not await links_open():
@@ -1002,7 +1009,10 @@ async def assert_batch(
     counts: list[WriteCounts] = []
     with query_step_tag("knowledge.links.assert"):
         for chunk in batched(owned, ASSERT_BATCH_OWNERS):
-            entries = [Entry(o.item, writer, links=tuple(o.assertions)) for o in chunk]
+            entries = [
+                Entry(o.item, writer, links=tuple(o.assertions), content_sha256=o.content_sha256)
+                for o in chunk
+            ]
             p = await plan(
                 org,
                 namespace,
@@ -1013,8 +1023,29 @@ async def assert_batch(
                 relabel=True,
             )
             await _write(p, records=None)
+            if record_digests:
+                await store.insert_derivations(_batch_records(p, record_digests))
             counts += p.counts.values()
     return _summed(counts)
+
+
+def _batch_records(p: Plan, digests: Mapping[str, str]) -> list[dict[str, Any]]:
+    """One derivation record per owner of `p`, written after its rows: at the item's
+    revision, text hash and source name, with `digests` as its classes and the owner's
+    counts; `retracted` for an owner that states nothing and lost rows. A failure between
+    the rows and the records leaves an owner's record behind, so its writer derives it
+    again, where the diff writes nothing and the record lands."""
+    version = time.time_ns()
+    return [
+        _record_row(
+            o.entry,
+            o.counts,
+            "retracted" if not o.entry.links and o.links.tombstones else "current",
+            version,
+            digests,
+        )
+        for o in p.owners
+    ]
 
 
 async def assert_exact(

@@ -58,13 +58,8 @@ and from the trailer. Which clients begin a run at all is in the runs page's
 | `loom.code_backport_gaps`     | the nightly set-wide backport report                                                                               | the `code_backport_gaps` worker                                                                                                                                                                                                  |
 | `loom.code_run_links`         | the commits runs made and the pull requests they resolved to, one row a commit                                     | `run.progress` and `run.complete`; the `code_pr_history` worker resolves pending commits to merged PRs and records the runs a PR's `Loom-Run:` trailer names ([commits and pull requests](../runs.md#commits-and-pull-requests)) |
 
-A PR's linked issues are the issues its description closes in the entry's repository: a
-closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved),
-then `#123`, or `owner/name#123` or `https://github.com/owner/name/issues/123` when
-`owner/name` is the entry's `repo`, ignoring case. An entry whose `repo` is
-`host/owner/name` links `#123` alone. A reference with no keyword before it, or inside a
-fenced block, a code span or an HTML comment, links nothing; one in an indented code block
-or in a fence inside a blockquote still links.
+A PR's linked issues are the issues its description closes in the entry's repository
+([which changes close an issue](#which-changes-close-an-issue)).
 
 The worker uses `LOOM_CODE_GITHUB_TOKEN` or the entry's `github_token`, else GitHub's
 anonymous rate limit. A release-branch namespace holds the PRs merged into that branch,
@@ -96,6 +91,45 @@ references, mentions, URLs and emoji shortcodes are written with a zero-width sp
 them, and each dollar sign inside a `<span>`, which keeps GitHub from rendering math. The
 anchor parser reads the block's markers as Loom's, with no `unknown_marker` warning
 ([code anchors](../knowledge.md#code-anchors)).
+
+### Which changes close an issue
+
+The issues a merged PR closes are links. When the worker writes a PR's ledger row, Loom's
+shipped `closing_references` rule
+([shipped rules](../../architecture/links.md#shipped-rules)) reads the PR's full
+description without its Loom decisions block, and each reference it accepts becomes a
+`fixes` link from the PR to the issue, stored in the code namespace. The rule accepts a
+closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved, in
+any case) that starts its line, after blanks or a list bullet, then an optional colon, a
+blank and `#123`, `owner/name#123` or `https://github.com/owner/name/issues/123`. A
+reference closes nothing when it:
+
+- stands inside a sentence: `This does not fix #123`, `see fixture #123`;
+- sits in a fenced code block, a code span or an HTML comment;
+- sits on a quoted line: `> Fixes #123`.
+
+`#123` names an issue of the entry's own `repo`, and only a reference into that repository
+closes one of its issues: it is a strong link. `Fixes other/name#123` is a lead to that
+repository's issue 123, never closure of issue 123 of this one.
+
+`code.history` with `numbers`, the history section of `code.search`, `code.pr_check`,
+`code.symbol_history`, the `introduced` stage of `code.blame_range` and the PR records
+`memory.ask` grounds on read closure from these links, and fill their `linked_issues`
+fields from them. For a caller they also read the strong `fixes` links a `github` source
+states for its pull requests
+([a GitHub source's links](../../guides/source-profiles.md#a-github-sources-links)) in the
+namespaces the caller reads; a link whose pull request the caller cannot read is left out
+and counted nowhere. A PR counts only when the namespace's ledger holds it.
+
+Each pass of the worker also derives the PRs whose links are missing or were derived under
+another version of the rule, at most 500 per entry: rows an earlier release wrote, rows a
+backfill rewrote, and a removed PR, whose links it retracts. The ledger keeps the first
+2,000 characters of a description; when that excerpt was cut, the pass reads the full
+description again from the forge with the entry's token, at most 50 per entry, and the rest
+wait for the next pass. An entry read from its mirror's history, or one without a token,
+derives from the stored text. Until an entry's catch-up completes, an older PR may be
+missing from closure. The ledger's `linked_issues` column keeps the same numbers, which an
+earlier release reads during an upgrade.
 
 ### History stays inside the indexed head
 

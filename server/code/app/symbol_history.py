@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from server.code.api.models_history import CodeSymbolHistoryOutput
+from server.code.app import closing
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -133,6 +134,12 @@ def _same_repo(edge: dict[str, Any]) -> bool:
     return str(edge.get("src_ref")).partition("#")[0] == str(edge.get("dst_ref")).partition("#")[0]
 
 
+async def _closed_issues(org: str, ns: str, prs: list[dict[str, Any]]) -> list[int]:
+    """The issues the PRs close, sorted, each PR's set on its row (`closing.attach`)."""
+    await closing.attach(org, ns, prs)
+    return sorted({int(x) for r in prs for x in r["linked_issues"]})
+
+
 async def _empty() -> list[Any]:
     return []
 
@@ -196,7 +203,7 @@ async def handle_code_symbol_history(input: Any) -> Any:
             ),
         )
     pr_numbers = [int(r.get("pr_number") or 0) for r in prs]
-    linked = sorted({int(x) for r in prs for x in (r.get("linked_issues") or []) if int(x) > 0})
+    linked = await _closed_issues(org, ns, prs)
     with code_span("symbol_history.facts", seeds=len(pr_numbers)):
         gathered = await asyncio.gather(
             repo.items_by_number(org, ns, linked[:64]) if linked else _empty_dict(),

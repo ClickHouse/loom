@@ -1,5 +1,5 @@
 """A PR question the memory pool cannot answer is answered
-from the merged-PR record, linked issues included."""
+from the merged-PR record, with the issues its closing links name."""
 
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from server.code.app import closing
 from server.memory.app import code_grounding as g
 from server.memory.app.ask import records
 
@@ -29,17 +32,32 @@ def test_describe_pr_renders_state_title_and_linked_issues() -> None:
     assert g._linked_issue_numbers({"linked_issues": ["5", None, 0, 7]}) == [5, 7]
 
 
-def test_injected_pr_fact_carries_linked_issues(monkeypatch) -> None:
+@pytest.fixture
+def closes(monkeypatch: pytest.MonkeyPatch) -> dict[int, list[int]]:
+    """change -> the issues its closing links name, as `closing` reads them."""
+    by: dict[int, list[int]] = {}
+
+    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+        return {p: by.get(p, []) for p in prs}
+
+    monkeypatch.setattr(closing, "closed_issues", closed)
+    return by
+
+
+def test_injected_pr_fact_carries_linked_issues(monkeypatch, closes) -> None:
+    closes[119663] = [119651, 119652]
+
     class _Repo:
         async def prs_by_number(
             self, org: str, ns: str, nums: list[int], **k: Any
         ) -> dict[int, Any]:
             return {
                 119663: {
+                    "pr_number": 119663,
                     "author": "a",
                     "title": "t",
                     "merged_at": datetime(2026, 9, 14),
-                    "linked_issues": [119651, 119652],
+                    "linked_issues": [3],  # the column's numbers: never served
                 }
             }
 
@@ -57,7 +75,9 @@ def test_injected_pr_fact_carries_linked_issues(monkeypatch) -> None:
     assert "links issues #119651, #119652" in hits[0].content_excerpt
 
 
-def test_fallback_answers_from_the_pr_record_before_the_items_row(monkeypatch) -> None:
+def test_fallback_answers_from_the_pr_record_before_the_items_row(monkeypatch, closes) -> None:
+    closes[119663] = [119651]
+
     class _Repo:
         async def items_by_number(self, org: str, ns: str, nums: list[int]) -> dict[int, Any]:
             return {
@@ -75,10 +95,10 @@ def test_fallback_answers_from_the_pr_record_before_the_items_row(monkeypatch) -
         ) -> dict[int, Any]:
             return {
                 119663: {
+                    "pr_number": 119663,
                     "author": "dev-river",
                     "title": "t",
                     "merged_at": datetime(2026, 9, 14),
-                    "linked_issues": [119651],
                 }
             }
 
