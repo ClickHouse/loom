@@ -49,11 +49,13 @@ document is put again only at its next revision, so it would keep neither until 
 A put, or a batch's entry, carries a document's `partition`, the container or region its
 reader names, only to a server that judges the absent share per partition, one whose
 claim answer lists `partitions`; to such a server a copy put with another partition than
-the one listed is changed, and is put again. The commits that report a complete listing's
-absent copies declare how many each partition lost (`counts.absent_by_partition`). The
-server reads each observation's partition from the copy and holds the partitions over
-their share by name: the turn sends no further observation of a held partition, and goes
-on with the others.
+the one listed is changed, and is put again within `documents_per_turn`. The commits that
+report a complete listing's absent copies declare how many each partition lost
+(`counts.absent_by_partition`). The server reads each observation's partition from the
+copy and holds the groups over their share by name: the turn sends no further
+observation of a copy stored with a held name, and goes on with the others. The pooled
+group '' stops only the copies of no partition: the server also pools the copies of small
+partitions, which the turn goes on reporting and the server goes on holding.
 
 A server whose claim answer lists `put_batch` takes the turn's uploads in batches: each
 waits in the batch until it holds `SyncLimits.batch_entries` of them or the next would

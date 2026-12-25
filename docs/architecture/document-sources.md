@@ -1833,7 +1833,10 @@ partition. The worker sends `partition`, on a put or a batch's entry, and
 another partition rewrites the copy's row alone and is answered `unchanged`; a batch's
 entry under another partition is written whole and answered `stored`, as at another
 revision. The engine sends that put once, when the partition its reader names differs
-from the stored copy's.
+from the stored copy's, and counts it within the turn's `documents_per_turn` as any
+change. A `partition` column added to a source's reader therefore puts every copy again
+once, `documents_per_turn` a turn: a put embeds nothing for it, and a batch writes the
+copy whole.
 
 The share is judged per group of documents, counted as the share above counts them: an
 email thread once and the turn's access probe never. Each partition of 20 documents or
@@ -1852,14 +1855,17 @@ partitions pooled) and the observations of its documents the turn's commits have
 its observations, and the other groups' are retired in the same commit. The answer's
 `absent_held` is the sum of the held groups' totals and `held_partitions` names each held
 group with its absent count and its documents; an engine that reads a partition there
-sends no further observation of its copies and goes on with the others. For a source
-judged whole `held_partitions` is empty, and `absent_held` names the hold as before. The
-state row keeps the held groups in `held_partitions`, which `knowledge.source.list` shows
-as `sync.held_partitions` and the source's overview lists line by line. `ops.incidents`
-counts the held partitions of the org's worker sources in `sources.partitions_held` and
-names the latest few in `sources.partitions_held_sample`; neither makes the answer
-`degraded`. A held partition does not fail its source, and `accept_absent` accepts every
-held group's loss for the next turn.
+sends no further observation of its copies and goes on with the others. The pooled
+group's name stops only the copies of no partition: the engine does not know which
+smaller partitions the server pools with them, so it goes on reporting their copies and
+the server holds each of them. For a source judged whole `held_partitions` is empty, and
+`absent_held` names the hold as before. The state row keeps the held groups in
+`held_partitions`, which `knowledge.source.list` shows as `sync.held_partitions` and the
+source's overview lists line by line. `ops.incidents` counts the held partitions of the
+org's worker sources in `sources.partitions_held` and names the latest few in
+`sources.partitions_held_sample`; neither makes the answer `degraded`. A held partition
+does not fail its source, and `accept_absent` accepts every held group's loss for the
+next turn.
 
 **A put a required suite holds.** A put of new text under an address a
 [required regression suite](regression-suites.md#every-write-of-a-document) covers is
@@ -7695,6 +7701,9 @@ statements and census keys against these, and its tests pin each one:
   commit of a turn whose earlier commits that build answered finds no groups of the turn
   in the state row and measures them again, which can only hold more. A copy that build
   wrote has no partition and is pooled, which is the rule for a source of no partition.
+  A `stored` page that build answers names no partition, so the worker puts each
+  partitioned copy on it again, within `documents_per_turn`, and is answered `unchanged`,
+  or `stored` in a batch.
 - **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns

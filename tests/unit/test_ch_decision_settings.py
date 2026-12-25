@@ -3494,6 +3494,23 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         500,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The partition groups a worker source's absent documents are judged in, and the group
+    # of each copy a commit reports absent.
+    "source documents by partition": lambda c: source_store.count_assigned_documents_by_partition(
+        "acme",
+        "docs",
+        "s1",
+        besides="",
+        limit=257,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "partitions of reported copies": lambda c: source_store.assigned_partitions(
+        "acme",
+        "docs",
+        "s1",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]

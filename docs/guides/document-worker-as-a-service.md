@@ -1183,7 +1183,10 @@ it says who reads the copies and how a document leaves the table.
 The left column is the profile's name for the column; the table names it as it likes.
 Every write of a row must move `updated_at` forward, or the edit is listed in the past
 and missed until the next full listing. On a `ReplacingMergeTree`, map `updated_at` to
-the version column and set `final`.
+the version column and set `final`. A `partition` column mapped for a source that
+already holds copies puts each of them again once, under its partition and within
+`documents_per_turn` a turn: a put rewrites the copy's row alone and embeds nothing,
+and a batch writes the copy whole.
 
 Each listing statement orders the item's rows by `(updated_at, id)`, newest first or
 oldest first, and each read finds one row by its id. A large table needs a sort key or

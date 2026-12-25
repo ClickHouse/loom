@@ -3849,22 +3849,24 @@ async def count_assigned_documents_by_partition(
     later parts of its email threads, so a thread counts once, as a listing names it. And
     how many of them each partition holds: the `limit` largest partitions, the documents
     of no partition under ''. One statement over the source's key range: the total is
-    summed over every partition before the limit."""
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT {_PARTITION} AS partition, count() AS n, sum(count()) OVER () AS total "
-        f"{_ASSIGNED_COPIES} AND source_uri != {{besides:String}} AND NOT {_LATER_PART} "
-        "GROUP BY partition ORDER BY n DESC, partition LIMIT {limit:UInt32}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "besides": besides,
-            **_THREAD_KEYS,
-            "thread": email_thread.FORMAT,
-            "limit": limit,
-        },
-    )
+    summed over every partition before the limit. A decision statement: the counts
+    decide which absent copies a turn retires."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {_PARTITION} AS partition, count() AS n, sum(count()) OVER () AS total "
+            f"{_ASSIGNED_COPIES} AND source_uri != {{besides:String}} AND NOT {_LATER_PART} "
+            "GROUP BY partition ORDER BY n DESC, partition LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "besides": besides,
+                **_THREAD_KEYS,
+                "thread": email_thread.FORMAT,
+                "limit": limit,
+            },
+        )
     total = int(rows[0]["total"]) if rows else 0
     return total, {str(r["partition"]): int(r["n"]) for r in rows}
 
@@ -3873,22 +3875,24 @@ async def assigned_partitions(
     org: str, namespace: str, source_id: str, uris: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
     """The partition of each live copy among `uris` that the assigned source `source_id`
-    owns (`assigned_held`), by address; '' for a copy of no partition."""
+    owns (`assigned_held`), by address; '' for a copy of no partition. A decision
+    statement: the partition decides whether a copy reported absent is retired."""
     wanted = sorted(set(uris))
     if not wanted:
         return {}
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT source_uri, {_PARTITION} AS partition "
-        f"{_ASSIGNED_COPIES} AND source_uri IN {{uris:Array(String)}} LIMIT {{limit:UInt32}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "prefix": assigned_prefix(source_id),
-            "actor": SYNC_WORKER_ACTOR,
-            "uris": wanted,
-            "limit": len(wanted),
-        },
-    )
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri, {_PARTITION} AS partition {_ASSIGNED_COPIES} "
+            "AND source_uri IN {uris:Array(String)} LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "uris": wanted,
+                "limit": len(wanted),
+            },
+        )
     return {str(r["source_uri"]): str(r["partition"]) for r in rows}
 
 
