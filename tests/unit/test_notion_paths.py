@@ -161,11 +161,19 @@ def test_past_the_cap_the_largest_roots_are_kept_and_the_rest_counted() -> None:
 
 def test_the_confirmation_hash_ignores_counts_and_titles_and_not_a_new_root() -> None:
     first = kind.exposure_tree({R1: "", oid(1): R1}, {}, complete=True)
-    grown = kind.exposure_tree({R1: "", oid(1): R1, oid(2): R1}, {}, complete=False)
+    grown = kind.exposure_tree({R1: "", oid(1): R1, oid(2): R1}, {}, complete=True)
     assert first.roots[0].items != grown.roots[0].items
     assert first.hash_parts() == grown.hash_parts() == first.titled({R1: "Plan"}).hash_parts()
     added = kind.exposure_tree({R1: "", R2: "", oid(1): R1}, {}, complete=True)
     assert added.hash_parts() != first.hash_parts()
+
+
+def test_a_reading_that_stopped_short_hashes_no_root_only_that_it_did() -> None:
+    short = kind.exposure_tree({R1: "", oid(1): R1}, {}, complete=False)
+    added = kind.exposure_tree({R1: "", R2: "", oid(1): R1}, {}, complete=False)
+    whole = kind.exposure_tree({R1: "", oid(1): R1}, {}, complete=True)
+    assert short.roots_digest == added.roots_digest == ""
+    assert short.hash_parts() == added.hash_parts() != whole.hash_parts()
 
 
 def test_a_root_that_moves_across_the_cap_leaves_the_hash_unchanged() -> None:
@@ -245,6 +253,8 @@ async def test_a_source_that_names_its_pages_exposes_them_uncounted(
     assert asked == [[R1]] and fake.paths() == [f"/databases/{R2}"]
     assert not found.complete
     assert _rooted(await notion_paths.preview(items, TOKEN)) == _rooted(found)
+    # Every root is named though none is counted, so another item moves the hash.
+    assert kind.items_exposure(items[:1]).hash_parts() != found.hash_parts()
 
 
 # -- what a source being added would expose -------------------------------------------
@@ -283,6 +293,26 @@ async def test_a_preview_counts_the_search_under_its_roots_and_leaves_out_exclus
 
 
 @pytest.mark.asyncio
+async def test_a_preview_of_partial_objects_keeps_out_by_data_source_alone(
+    fake: PageStore,
+) -> None:
+    # The search answers partial objects: no creator, which only a read of the page gives.
+    top, excluded_source = oid(1), oid(4, "3")
+    fake.add_page(top, creator=CREATOR)
+    fake.add_page(oid(2), under_page(top), creator=CREATOR)
+    fake.add_database(oid(8, "2"), top, [excluded_source])
+    fake.add_row(oid(20), excluded_source)
+    items = [
+        {"type": "workspace"},
+        {"type": "exclude_data_source", "id": excluded_source},
+        {"type": "exclude_creator", "id": CREATOR},
+    ]
+    found = await notion_paths.preview(items, TOKEN)
+    assert (_rooted(found), found.counted) == ([(top, "page", 1)], 2)
+    assert fake.paths("GET") == []
+
+
+@pytest.mark.asyncio
 async def test_a_preview_stops_at_its_bound_and_counts_pages_whose_parents_it_missed(
     fake: PageStore,
 ) -> None:
@@ -297,6 +327,24 @@ async def test_a_preview_stops_at_its_bound_and_counts_pages_whose_parents_it_mi
     # One result page of no data sources, then nineteen of pages, the newest first.
     assert (found.complete, found.counted, found.other) == (False, 1_900, 50)
     assert found.more_roots == 1_850 - EXPOSURE_ROOTS_MAX
+
+
+@pytest.mark.asyncio
+async def test_a_page_added_under_a_root_leaves_a_bounded_preview_s_hash_unchanged(
+    fake: PageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One result page of no data sources, then one of the hundred newest pages.
+    monkeypatch.setattr(notion_paths, "EXPOSURE_PREVIEW_PAGES", 2)
+    roots = [oid(n, "a") for n in range(101)]
+    for root in roots:
+        fake.add_page(root)
+    first = await notion_paths.preview([{"type": "workspace"}], TOKEN)
+    fake.add_page(oid(1, "b"), under_page(roots[50]), edited="2026-02-01T00:00:00.000Z")
+    grown = await notion_paths.preview([{"type": "workspace"}], TOKEN)
+    # The new page, edited last, moved a root out of what the bound reads.
+    assert [len(e.roots) + e.more_roots for e in (first, grown)] == [100, 99]
+    assert not first.complete and not grown.complete
+    assert first.hash_parts() == grown.hash_parts()
 
 
 @pytest.mark.asyncio
@@ -455,6 +503,9 @@ async def test_a_page_the_sync_writes_no_copy_of_is_not_fetched(
     fake: PageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _people(fake)
+    fake.blocks[Q] = []
+    with pytest.raises(notion_paths.NoText, match="no_text"):
+        await notion_paths.fetch(X, _url(Q, "Notes"))
     monkeypatch.setattr(settings, "knowledge_source_sync_max_file_bytes", 10)
     with pytest.raises(notion.TooLarge, match="too_large"):
         await notion_paths.fetch(X, _url(P))
