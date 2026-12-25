@@ -722,17 +722,17 @@ time breaking a tie. A version said before the current one but mined after it (a
 changed its decision) takes its place by said time and holds no memory version, since it was never the decision's
 text.
 
-| Field             | What it holds                                                                                                              |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `version_id`      | The version's record id                                                                                                    |
-| `said_at`         | When it was said; null for a record that stores no said time                                                               |
-| `current`         | The version the decision serves now                                                                                        |
-| `superseded`      | A later version replaced it                                                                                                |
-| `statement`       | The version as one statement; empty where its text is not returned (an expiry anonymized it, or it matches a deletion)     |
-| `changed_by`      | Who wrote it: the writer of its first memory version, `worker:knowledge-source-sync` for a version mined after a later one |
-| `lineage`         | The documents that said it, by said time                                                                                   |
-| `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                  |
-| `source_gone`     | A person stood behind the version and its only source was removed                                                          |
+| Field             | What it holds                                                                                                                                                                       |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version_id`      | The version's record id                                                                                                                                                             |
+| `said_at`         | When it was said; null for a record that stores no said time                                                                                                                        |
+| `current`         | The version the decision serves now                                                                                                                                                 |
+| `superseded`      | A later version replaced it                                                                                                                                                         |
+| `statement`       | The version as its memory row states it, a recorded outcome and a proposed stage included; empty where its text is not returned (an expiry anonymized it, or it matches a deletion) |
+| `changed_by`      | Who wrote it: the writer of its first memory version, `worker:knowledge-source-sync` for a version mined after a later one                                                          |
+| `lineage`         | The documents that said it, by said time                                                                                                                                            |
+| `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                                                                           |
+| `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
 
 Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
 recording or the transcript), `offset_ms` (how far into the recording the quoted turn starts) and `address`, and its
@@ -744,9 +744,16 @@ version a person erasure scrubbed names no speaker.
 
 The versions come under the checks the page's rows passed: they are served only when the page lists a decision row of
 the decision's writer, so a key whose history lists no version (gone, past its retention window, reached by an
-unfinished erasure) or whose writer the caller's history does not read answers none. A later page answers none. A
-server a release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows
-are: each served statement is a `memory.sensitive_read`, on the page's rows or not.
+unfinished erasure) or whose writer the caller's history does not read answers none. A decision deleted and recorded
+again lists only the versions written since, whatever its earlier life left. A later page answers none. A server a
+release behind answers without `decision_versions`. A decision with a `high` version is audited as its rows are: each
+served statement is a `memory.sensitive_read`, on the page's rows or not. Past a reply budget the oldest `rows` are cut
+first, then the newest versions.
+
+When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
+history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
+namespaces the caller reads cannot be read, no source serves a title, address or link, and the history names
+`decision_history: source_reach_unread`.
 
 ### Check flags
 

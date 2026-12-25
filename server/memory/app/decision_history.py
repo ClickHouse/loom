@@ -5,8 +5,9 @@ by said time, each with the sources that said it, who wrote it and whether it is
 the decision serves now. It answers beside the page's rows and under the page's checks: a
 key the page lists no decision row of, because the head check, the erasure fence or the
 retention window hides it or the caller's history does not read its writer, has none; a
-version an expiry anonymized, or whose statement matches a deletion, serves no statement.
-A source's title, address and link are served only to a caller who reads its namespace.
+key deleted and written again lists the versions of its current life alone; a version an
+expiry anonymized, or whose statement matches a deletion, serves no statement. A source's
+title, address and link are served only to a caller who reads its namespace.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ from server.memory.app import decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs, cited_documents
 from server.memory.app.decision_versions_read import EdgeRead, VersionRead
 from server.memory.domain.decision_schema import DECISION_TAG
-from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.lineage import Quote
 from server.memory.domain.quote_turns import quote_link
 from server.memory.store.history import HistoryVersion
@@ -38,11 +38,13 @@ _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 class DecisionHistory(NamedTuple):
-    """A decision's versions as `memory.history` serves them, and the id of the writer's
-    row the page lists ('' with no version)."""
+    """A decision's versions as `memory.history` serves them, the id of the writer's row
+    the page lists ('' with no version), and the record id and memory versions of each
+    version whose statement is served: what a `high` decision audits."""
 
     memory_id: str
     versions: tuple[DecisionVersionOut, ...]
+    stated: tuple[tuple[str, tuple[int, ...]], ...] = ()
 
 
 NO_HISTORY: Final = DecisionHistory("", ())
@@ -57,28 +59,41 @@ async def versions(
 ) -> DecisionHistory:
     """The versions of the decision at `key`, oldest said first, when `listed`, the rows a
     `memory.history` page lists past its `guard`, holds a decision row of the writer whose
-    records they are; `NO_HISTORY` otherwise."""
+    records they are; `NO_HISTORY` otherwise. A key deleted and written again keeps the
+    closed records of its earlier lives, which no version of its current life is: only the
+    records written since its head's life began are listed, so a life a delete ended, or
+    the retention window removed, lists none."""
     shown = {
         (r.agent, r.user_id, r.session_id): r.memory_id for r in listed if DECISION_TAG in r.tags
     }
     if not shown:
         return NO_HISTORY
     found = (await decision_versions_read.versions_with_writer(org, namespace, [key])).get(key)
-    if found is None or found.writer not in shown or not found.versions:
+    if found is None or found.writer not in shown:
         return NO_HISTORY
     (agent, user_id, session_id), read = found
-    statements = [memory_value(dict(v.texts)) for v in read]
+    began = guard.life_began.get((agent, user_id, session_id, key))
+    if began is None:
+        return NO_HISTORY
+    read = [v for v in read if as_aware_utc(v.ingested_at) >= began]
+    if not read:
+        return NO_HISTORY
+    statements = [v.statement for v in read]
     refused, docs = await asyncio.gather(
         past_time.refused_texts(org, namespace, user_id, statements, erasure_only=False),
         _cited(org, namespace, read),
     )
     mark = guard.anonymized.get((agent, user_id, session_id, key))
     through = mark[0] if mark is not None else None
-    served = tuple(
-        version_out(v, "" if at in refused or _anonymized(v, through) else statement, docs)
-        for at, (v, statement) in enumerate(zip(read, statements, strict=True))
+    served = [
+        (v, "" if at in refused or _anonymized(v, through) else v.statement)
+        for at, v in enumerate(read)
+    ]
+    return DecisionHistory(
+        str(shown[found.writer]),
+        tuple(version_out(v, statement, docs) for v, statement in served),
+        tuple((v.version_id, v.memory_versions) for v, statement in served if statement),
     )
-    return DecisionHistory(str(shown[found.writer]), served)
 
 
 def audit_subjects(
@@ -90,12 +105,10 @@ def audit_subjects(
     named = {"memory_key": key, "memory_id": history.memory_id}
     seen = set(audited)
     out: list[dict[str, Any]] = []
-    for v in history.versions:
-        if not v.statement:
-            continue
-        if not v.memory_versions:
-            out.append({**named, "version_id": v.version_id})
-        for m in map(int, v.memory_versions):
+    for version_id, memory_versions in history.stated:
+        if not memory_versions:
+            out.append({**named, "version_id": version_id})
+        for m in memory_versions:
             if m not in seen:
                 seen.add(m)
                 out.append({**named, "version": m})
@@ -114,8 +127,10 @@ def _anonymized(v: VersionRead, through: int | None) -> bool:
 
 async def _cited(org: str, namespace: str, read: Iterable[VersionRead]) -> CitedDocs:
     """The documents the versions' sources cite that the caller may read, with their facts.
-    Unread is unreadable: a failed read serves no title, address or link, and is named in
-    `degraded`."""
+    A failed facts read of a namespace leaves its sources their address and chat link, with
+    no title or document link (`decision_trust: item_facts_unread`). Unread is unreadable: a
+    failed read of the namespaces the caller reads serves no title, address or link for
+    any source (`decision_history: source_reach_unread`)."""
     cited: dict[str, set[str]] = {}
     for v in read:
         for e in v.edges:
@@ -125,7 +140,7 @@ async def _cited(org: str, namespace: str, read: Iterable[VersionRead]) -> Cited
     try:
         return await cited_documents(org, cited, {namespace}, with_facts=True, for_emails=False)
     except Exception as e:  # noqa: BLE001 — source titles degrade, never fail the history
-        degradations.partial("decision_history", "item_facts_unread", e)
+        degradations.partial("decision_history", "source_reach_unread", e)
         return CitedDocs(set(), {}, set(cited))
 
 

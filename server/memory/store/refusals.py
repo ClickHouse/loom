@@ -1125,25 +1125,28 @@ def _scopes_params(probes: Sequence[ReadProbe], uids: Sequence[str]) -> dict[str
     return {"org": org, "ns": ns, "uids": list(uids), "max": longest, "anchor": refusals.ANCHOR}
 
 
+# Each literal length, anchor and whole-value hash the refusal scopes of the users
+# `{uids}` hold, with the scope that holds it, in four columns (`units` and three strings).
+# A literal too long to look for everywhere is found through its anchor once it carries
+# the `anchored` mark (`refusals.literal`). The filter names the table's `units`: the bare
+# name is the Int64 output alias.
+_SCOPE_SIZES = (
+    f"SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
+    f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
+    "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
+    "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
+    "memory_refusals.units, digest) NOT IN (SELECT scope_kind, scope_value, user_id, "
+    f"units, digest {_IN_SCOPES} AND kind='anchored' AND units <= {{max:UInt32}}))"
+)
+
+
 def read_sizes_leg(probes: Sequence[ReadProbe], uids: Sequence[str]) -> tuple[str, dict[str, Any]]:
     """One ` UNION ALL` leg for a statement of four columns (`units` and three strings)
-    and what it binds: each literal length, anchor and whole-value hash the refusal
-    scopes of the users `uids` hold, with the scope that holds it. `sizes_of` gives
-    each of `probes` the rows of its own scope. The leg reads one range of the table
-    for any number of users: a leg for each probe costs a page of many users more
-    than its other statements together."""
-    # A literal too long to look for everywhere is found through its anchor once it
-    # carries the `anchored` mark (`refusals.literal`). The filter names the table's
-    # `units`: the bare name is the Int64 output alias.
-    leg = (
-        f" UNION ALL SELECT DISTINCT toInt64(units) AS units, {_HOLDER}, "
-        f"toString(kind) AS held {_IN_SCOPES} AND (kind = 'value' OR (kind IN ('literal', "
-        "'anchor') AND memory_refusals.units <= {max:UInt32})) AND (kind != 'literal' OR "
-        "memory_refusals.units <= {anchor:UInt32} OR (scope_kind, scope_value, user_id, "
-        "memory_refusals.units, digest) NOT IN (SELECT scope_kind, scope_value, user_id, "
-        f"units, digest {_IN_SCOPES} AND kind='anchored' AND units <= {{max:UInt32}}))"
-    )
-    return leg, _scopes_params(probes, uids)
+    and what it binds: `_SCOPE_SIZES` for the users `uids`. `sizes_of` gives each of
+    `probes` the rows of its own scope. The leg reads one range of the table for any
+    number of users: a leg for each probe costs a page of many users more than its other
+    statements together."""
+    return " UNION ALL " + _SCOPE_SIZES, _scopes_params(probes, uids)
 
 
 def sizes_of(
@@ -1255,6 +1258,25 @@ async def refused_sized(
     for at, position in enumerate(scans):
         matched[position] = at in found
     return matched
+
+
+async def refused_each(
+    ch: _CHClient, key: tuple[str, str, str], values: Sequence[Any], *, erasure_only: bool
+) -> list[bool]:
+    """For each of `values`, whether the refusal policy of `key` (org, namespace, user_id)
+    matches it: `refused_values` with each value its own probe, all matched at once. Under
+    Postgres one `refused_values_many`; under ClickHouse one read of the scope's sizes,
+    then `refused_sized`, a few statements for any number of values. Like
+    `refused_values`, it does not wait on an unfinished erasure."""
+    probes = [read_probe(key, [value], erasure_only=erasure_only) for value in values]
+    if not probes:
+        return []
+    if pg.enabled():
+        return await refused_values_many(probes)
+    with sequential_reads():
+        rows = await ch.query_all(_SCOPE_SIZES, _scopes_params(probes, [key[2]]))
+    held = [(str(r["held_kind"]), str(r["holder"]), str(r["held"]), int(r["units"])) for r in rows]
+    return await refused_sized(ch, list(zip(probes, sizes_of(probes, held), strict=True)))
 
 
 # Under the Postgres authority a read of the past probes every served key at once

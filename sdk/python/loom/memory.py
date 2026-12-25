@@ -23,7 +23,7 @@ import asyncio
 import builtins
 import contextvars
 import json
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
@@ -695,7 +695,10 @@ class HistoryRows(list[dict[str, Any]]):
     oldest said first, on the first page of a decision key ([] otherwise)."""
 
     next_cursor: str | None = None
-    decision_versions: list[DecisionVersionOut]
+
+    def __init__(self, rows: Iterable[dict[str, Any]] = ()) -> None:
+        super().__init__(rows)
+        self.decision_versions: list[DecisionVersionOut] = []
 
 
 class MemorySetResult(MemorySetOutput, total=False):

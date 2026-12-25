@@ -1005,16 +1005,28 @@ states the decision otherwise never revises it in place (`not_ours`).
 ## A decision's history
 
 `memory.history` of a decision key answers the decision's versions beside the page's rows
-(`server/memory/app/decision_history.py`), on its first page only. The versions come from
+(`server/memory/app/decision_history.py`), on its first page only, read with the
+consistency the page's rows were read with. The versions come from
 `decision_versions_read.versions_with_writer`, oldest said first, with the identity of the
 writer whose records they are, and are served only when the page lists a decision row of
 that writer: the head check, the erasure fence, the retention window and the caller's
 history scope already decided which rows the page lists, so a key whose rows they hide
-answers no version either. Each version's statement goes through the page's two other
-checks: the refusal probe the rows take (`past_time.refused_texts`: one probe of every
-statement, then the halves of a span that matches, at once), and the key's anonymized
-marker, under which a version whose memory versions are all at or below the anonymized
-one, or that holds none and was written before it, serves no statement.
+answers no version either. A delete closes only a key's active record, so a key deleted
+and written again still holds the closed records of its earlier lives: only the records
+written since its current life began (the head's `created_at`, which the guard reads
+with the head and every version of that life carries) are its versions, so a life a
+delete ended, or the retention window removed, lists none.
+
+A version's statement is the text its memory row stores: `memory_value` of the version's
+whole record, so a version an outcome wrote carries its `Realized:` clause, in the form,
+decided or proposed, that the content hash of its newest memory version has. The stage is
+on the row's tag, not the record, so a version that holds no memory version takes the
+stage of the decision's live row. Each statement goes through the page's two other checks:
+the refusal probe the rows take (`past_time.refused_texts`: each text its own probe, all
+matched at once by `refusal_store.refused_each`, one batch under Postgres and a few
+statements under ClickHouse however many texts match), and the key's anonymized marker,
+under which a version whose memory versions are all at or below the anonymized one, or
+that holds none and was written before it, serves no statement.
 
 `changed_by` is the actor of the version's first memory version, which the version read
 takes with each memory version's content hash; a version that holds none is a closed
@@ -1022,16 +1034,22 @@ record the mining worker wrote, so it names that worker. `memory_versions` names
 memory versions as decimal strings, each a row's `version_text`. Each version's sources
 are its edges, a folded one left out, ordered by said time. The documents they cite go
 through one readability and facts read (`decision_trust.cited_documents`): a source in a
-namespace the caller does not read serves no title, address or link, and a failed read
-serves none for any source and names the history degraded. The speaker, said time and
-offset are the edge's own copy and follow the decision; a version a person erasure
-scrubbed serves no speaker.
+namespace the caller does not read serves no title, address or link. A failed facts read
+of a namespace leaves its sources their address and chat link, with no title or document
+link, and is named `decision_trust: item_facts_unread`; a failed read of the namespaces
+the caller reads serves no title, address or link for any source, and is named
+`decision_history: source_reach_unread`. The speaker, said time and offset are the edge's
+own copy and follow the decision; a version a person erasure scrubbed serves no speaker.
 
 A decision row with a `high` version is audited as its rows are: every served statement
 adds a `memory.sensitive_read` subject (`decision_history.audit_subjects`), one for each
 memory version that holds it and that the page's rows did not already name, and one by
 record id (`version_id`) for a version that holds no memory version. A version whose
 statement is withheld adds none.
+
+Past a reply budget the transport cuts the page's oldest rows first, then the decision's
+newest versions (`memory.history`'s reply shape), so a small budget keeps the versions
+over the rows.
 
 ## Storage and rolling upgrades
 

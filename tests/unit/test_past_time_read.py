@@ -490,9 +490,9 @@ async def _guard(
     async def _no_fence(*_a: Any, **_k: Any) -> past_time.Fence:
         return past_time.Fence()
 
-    async def _probe(_ch: Any, _scope: Any, values: list[Any], *, erasure_only: bool) -> bool:
+    async def _probe(_ch: Any, _scope: Any, values: list[Any], *, erasure_only: bool) -> list[bool]:
         probed.extend(values)
-        return False
+        return [False] * len(values)
 
     monkeypatch.setattr(past_time, "utc_now", lambda: NOW)
     monkeypatch.setattr(past_time.pg, "enabled", lambda: False)
@@ -500,7 +500,7 @@ async def _guard(
     monkeypatch.setattr(past_time.store, "bounds_and_heads", _bounds_heads)
     monkeypatch.setattr(past_time, "_fence", _no_fence)
     monkeypatch.setattr(past_time, "get_client", lambda: None)
-    monkeypatch.setattr(past_time.refusal_store, "refused_values", _probe)
+    monkeypatch.setattr(past_time.refusal_store, "refused_each", _probe)
     return await past_time.history_guard("o", "ns", "k", rows, 0), probed
 
 
@@ -550,7 +550,8 @@ async def test_the_history_lists_no_version_of_an_earlier_life_the_window_remove
     """A key deleted and written again holds an earlier life. Once the retention window
     has removed that life, a read of one of its versions serves nothing, and
     `memory.history` lists the versions of the later life alone and probes only their
-    texts. With no window every version is listed."""
+    texts. With no window every version is listed. Either way the guard names when the
+    key's current life began, its head's `created_at`."""
     old, alive = NOW - timedelta(days=60), NOW - timedelta(days=5)
     first, deleted, again = _ns(old), _ns(old) + 5, _ns(alive)
     earlier = old.replace(tzinfo=None)
@@ -570,9 +571,11 @@ async def test_the_history_lists_no_version_of_an_earlier_life_the_window_remove
     guard, probed = await _guard(monkeypatch, listed, bounds, head, retention_days=30)
     assert [guard.hides(r) for r in listed] == [False, True, True]
     assert probed == [f"text of {again}"]
+    assert guard.life_began == {KEY: alive}
     unbounded, probed = await _guard(monkeypatch, listed, bounds, head)
     assert [unbounded.hides(r) for r in listed] == [False, False, False]
     assert probed == [f"text of {again}", f"text of {first}"]
+    assert unbounded.life_began == {KEY: alive}
 
 
 # ------------------------------------------------------------------ the label of a key
@@ -3472,25 +3475,62 @@ async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     assert ch.calls == []
 
 
-async def test_refused_texts_probes_the_halves_of_a_matching_span(
+async def test_refused_texts_matches_every_value_in_one_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """One refused value among eight costs the probe of all eight and two probes at each of
-    three depths, not one probe per value; values that match nothing take the one probe."""
-    probed: list[list[Any]] = []
+    """Each value is its own probe and every probe is matched at once: on ClickHouse one
+    read of the scope's sizes and one digest match, as many statements when every value
+    is refused as when one is; under the Postgres authority one batch on one connection.
+    `refused_texts` answers the positions that matched."""
+    from server.core.hashing import sha256_value
+    from server.memory.store import refusals as refusal_store
 
-    async def _values(_ch: Any, _key: Any, values: list[Any], *, erasure_only: bool) -> bool:
-        probed.append(list(values))
-        return "refused" in values
+    values = [f"text {n}" for n in range(8)]
+
+    class _CH:
+        def __init__(self, refused: set[str]) -> None:
+            self.refused = {sha256_value(v) for v in refused}
+            self.sent: list[str] = []
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            self.sent.append(sql)
+            if "candidates" not in params:
+                # The sizes of the user's scope: it holds the hash of a whole value.
+                return [{"units": 0, "held_kind": "identity", "holder": "u", "held": "value"}]
+            return [
+                {"held_kind": "identity", "holder": "u", "held": "value", "size": 0, "hash": h}
+                for kind, size, h in params["candidates"]
+                if h in self.refused
+            ]
+
+    monkeypatch.setattr(refusal_store.pg, "enabled", lambda: False)
+    for refused in ({values[5]}, set(values), set()):
+        ch = _CH(refused)
+        matched = await refusal_store.refused_each(ch, ("o", "ns", "u"), values, erasure_only=False)
+        assert matched == [v in refused for v in values]
+        assert len(ch.sent) == 2, refused
+    assert (
+        await refusal_store.refused_each(_CH(set()), ("o", "ns", "u"), [], erasure_only=False) == []
+    )
+
+    batches: list[int] = []
+
+    async def _many(probes: list[Any]) -> list[bool]:
+        batches.append(len(probes))
+        return [True] * len(probes)
+
+    monkeypatch.setattr(refusal_store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(refusal_store, "refused_values_many", _many)
+    assert await refusal_store.refused_each(None, ("o", "ns", "u"), values, erasure_only=True) == [
+        True
+    ] * len(values)
+    assert batches == [len(values)]
+
+    async def _each(_ch: Any, key: Any, probed: list[Any], *, erasure_only: bool) -> list[bool]:
+        assert key == ("o", "ns", "u") and erasure_only
+        return [v == values[5] for v in probed]
 
     monkeypatch.setattr(past_time, "get_client", lambda: None)
-    monkeypatch.setattr(past_time.refusal_store, "refused_values", _values)
-    values = [f"text {i}" for i in range(8)]
-    values[5] = "refused"
-    assert await past_time.refused_texts("o", "ns", "u", values, erasure_only=False) == {5}
-    assert len(probed) == 1 + 2 * 3 and probed[0] == values
-    probed.clear()
-    assert await past_time.refused_texts("o", "ns", "u", values[:5], erasure_only=False) == set()
-    assert probed == [values[:5]]
-    assert await past_time.refused_texts("o", "ns", "u", [], erasure_only=False) == set()
-    assert len(probed) == 1
+    monkeypatch.setattr(past_time.refusal_store, "refused_each", _each)
+    assert await past_time.refused_texts("o", "ns", "u", values, erasure_only=True) == {5}
+    assert await past_time.refused_texts("o", "ns", "u", [], erasure_only=True) == set()

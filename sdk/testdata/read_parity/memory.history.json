@@ -104,7 +104,7 @@
             "said_at": "2026-12-18T09:00:00Z",
             "link": "https://files.example.com/storage-review",
             "offset_ms": 65000,
-            "address": "knowledge:team/storage-review.md",
+            "address": "storage-review.md",
             "stance": "states"
           }
         ],
@@ -126,7 +126,7 @@
             "said_at": "2026-12-19T09:00:00Z",
             "link": "https://chat.example.com/archives/C0123/p1797721688",
             "offset_ms": null,
-            "address": "knowledge:team/export-channel.md",
+            "address": "export-channel.md",
             "stance": "changes"
           }
         ],

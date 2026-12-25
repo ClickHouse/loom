@@ -670,12 +670,14 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     next_cursor = None
     if more and listed:
         next_cursor = encode_bound_cursor(cursor_scope, bound_time(last), str(last))
-    # A decision's versions come with the first page alone, under the checks its rows passed.
-    decided = (
-        await decision_history.versions(input.org, input.namespace, input.memory_key, listed, guard)
-        if input.cursor is None
-        else decision_history.NO_HISTORY
-    )
+    # A decision's versions come with the first page alone, under the checks its rows
+    # passed, read as its rows were.
+    decided = decision_history.NO_HISTORY
+    if input.cursor is None:
+        with sequential_reads() if sequential else nullcontext():
+            decided = await decision_history.versions(
+                input.org, input.namespace, input.memory_key, listed, guard
+            )
     await _audit_high_history(input, listed, guard, decided)
     return MemoryHistoryOutput(
         rows=[history_row(r, guard) for r in listed],

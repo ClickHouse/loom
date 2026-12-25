@@ -10,30 +10,55 @@ from typing import Any
 
 import pytest
 
+from server.core.hashing import sha256_value
 from server.core.past_time import bound_time
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.memory.app import decision_history, decision_versions_read, past_time
+from server.memory.app import decision_history, decision_trust, decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs
 from server.memory.app.decision_versions_read import KeyVersions, key_versions
 from server.memory.app.past_time import HistoryGuard
 from server.memory.domain.decision_schema import DECISION_TAG
+from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.domain.redaction_lineage import Version
 from server.memory.store.history import HistoryVersion
 from server.memory.store.records import KindRecord
+from server.observability import degradations
 
 KEY = "decision:" + "b" * 32
 WRITER = (EXTRACTOR_AGENT, "-", "-")
 T0 = datetime(2031, 3, 2, 9, 0, tzinfo=UTC)
+# When the key's current life began: before every record a case writes in it.
+BORN = T0 - timedelta(days=1)
 PERSON = "user:ana@example.com"
 
 
 def _record(
-    rid: str, outcome: str, *, said: datetime | None, at: datetime, status: str = "superseded"
+    rid: str,
+    outcome: str,
+    *,
+    said: datetime | None,
+    at: datetime,
+    status: str = "superseded",
+    **fields: Any,
 ) -> KindRecord:
-    payload = {"category": "storage", "scenario": "Which queue backs the jobs", "outcome": outcome}
+    payload = {
+        "category": "storage",
+        "scenario": "Which queue backs the jobs",
+        "outcome": outcome,
+        **fields,
+    }
     return KindRecord(KEY, WRITER, rid, json.dumps(payload), at, status, said)
+
+
+def _text(record: KindRecord, *, proposed: bool = False) -> str:
+    """The memory row's text a decision write of `record` stores."""
+    return memory_value(json.loads(record.record_json), proposed=proposed)
+
+
+def _sha(record: KindRecord, *, proposed: bool = False) -> str:
+    return sha256_value(_text(record, proposed=proposed))
 
 
 def _gone(record: KindRecord) -> KindRecord:
@@ -51,6 +76,7 @@ def _edge(
     namespace: str = "team",
     speaker: str = "Ana",
     quotes: tuple[Quote, ...] = (),
+    origin: str = "meeting",
 ) -> LineageEdge:
     return LineageEdge(
         org="acme",
@@ -60,7 +86,7 @@ def _edge(
         memory_id="00000000-0000-0000-0000-000000000001",
         section="",
         doc_revision=1,
-        origin="meeting",
+        origin=origin,
         item_type="meeting_transcript",
         item_time=None,
         quotes=quotes,
@@ -77,8 +103,12 @@ def _edge(
     )
 
 
-def _quote(speaker: str, record_id: str = "", offset: int | None = 65_000) -> Quote:
-    return Quote("we use the stream", 3, speaker, offset, None, None, "", record_id=record_id)
+def _quote(
+    speaker: str, record_id: str = "", offset: int | None = 65_000, permalink: str = ""
+) -> Quote:
+    return Quote(
+        "we use the stream", 3, speaker, offset, None, None, permalink, record_id=record_id
+    )
 
 
 def _facts(uri: str, title: str) -> ItemFacts:
@@ -112,8 +142,10 @@ def _row(
     )
 
 
-def _guard(anonymized: dict[Any, Any] | None = None) -> HistoryGuard:
-    return HistoryGuard(KEY, frozenset(), anonymized or {}, frozenset())
+def _guard(anonymized: dict[Any, Any] | None = None, *, began: datetime = BORN) -> HistoryGuard:
+    return HistoryGuard(
+        KEY, frozenset(), anonymized or {}, frozenset(), life_began={(*WRITER, KEY): began}
+    )
 
 
 class _Reads:
@@ -129,9 +161,13 @@ class _Reads:
         readable: frozenset[str] = frozenset({"team"}),
         facts: dict[tuple[str, str], ItemFacts] | None = None,
         refused: frozenset[int] = frozenset(),
+        proposed: bool = False,
     ) -> None:
         self.calls = 0
-        read = key_versions(EXTRACTOR_AGENT, list(records), list(edges), list(history), {})
+        self.probed: list[str] = []
+        read = key_versions(
+            EXTRACTOR_AGENT, list(records), list(edges), list(history), {}, proposed=proposed
+        )
 
         async def versions_with_writer(
             org: str, namespace: str, keys: Sequence[str]
@@ -143,6 +179,7 @@ class _Reads:
             org: str, namespace: str, user_id: str, values: Sequence[Any], *, erasure_only: bool
         ) -> set[int]:
             assert not erasure_only
+            self.probed.extend(values)
             return set(refused)
 
         async def cited_documents(org: str, cited: Any, page: Any, **_: Any) -> CitedDocs:
@@ -389,3 +426,118 @@ async def test_a_high_decisions_served_statements_are_audited_past_the_page(
     monkeypatch.setattr("server.memory.store.high_memory_ids", plain)
     await curation._audit_high_history(asked, page, _guard(), decided)
     assert emitted == []
+
+
+async def test_a_version_states_its_whole_record_as_its_row_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A version's statement is the text its memory row stores: an outcome recorded on the
+    decision is a version of its own whose statement carries the realized outcome, and
+    that whole text is what the refusal probe reads."""
+    made = _record("v1", "Use the stream", said=T0, at=T0)
+    realized = {"realized_outcome": "Jobs drain in a minute", "success": True}
+    outcome = _record(
+        "v2", "Use the stream", said=T0, at=T0 + timedelta(days=5), status="active", **realized
+    )
+    history = [Version(100, _sha(made)), Version(200, _sha(outcome))]
+    reads = _Reads(monkeypatch, [made, outcome], [], history)
+    first, second = await _versions()
+    assert first.statement == "Which queue backs the jobs. Decided Use the stream."
+    assert second.statement == (
+        "Which queue backs the jobs. Decided Use the stream. "
+        "Realized: Jobs drain in a minute (succeeded)."
+    )
+    assert (first.memory_versions, second.memory_versions) == (["100"], ["200"])
+    assert reads.probed == [first.statement, second.statement]
+
+
+async def test_a_proposed_decision_reads_as_proposed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage rides the row, not the record: a version reads as proposed when its
+    memory versions hold the proposed text, as decided when they hold the decided one,
+    and a version no row states takes the stage of the decision's live row."""
+    found_late = _record("v0", "Use files", said=T0 - timedelta(days=1), at=T0 + timedelta(days=1))
+    decided = _record("v1", "Use cron", said=T0, at=T0)
+    current = _record("v2", "Use the stream", said=T0 + timedelta(days=1), at=T0, status="active")
+    history = [Version(100, _sha(decided)), Version(200, _sha(current, proposed=True))]
+    _Reads(monkeypatch, [found_late, decided, current], [], history, proposed=True)
+    assert [v.statement for v in await _versions()] == [
+        "Which queue backs the jobs. Proposed Use files.",
+        "Which queue backs the jobs. Decided Use cron.",
+        "Which queue backs the jobs. Proposed Use the stream.",
+    ]
+
+
+async def test_a_key_written_again_lists_the_versions_of_its_current_life(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision deleted and recorded again keeps its earlier life's closed records. Once
+    the retention window has removed that life the page lists none of its rows, and none
+    of its versions either: a version is listed only when its record was written since
+    the head's life began, the life's first record in that second among them."""
+    old, alive = T0 - timedelta(days=60), T0 - timedelta(days=5)
+    earlier = _record("v0", "Use files", said=old, at=old)
+    first = _record("v1", "Use cron", said=alive, at=alive)
+    current = _record("v2", "Use the stream", said=T0, at=T0, status="active")
+    reads = _Reads(monkeypatch, [earlier, first, current], [])
+    out = await _versions(guard=_guard(began=alive))
+    assert [v.version_id for v in out] == ["v1", "v2"]
+    assert reads.probed == [_text(first), _text(current)]
+    # A guard that read no head for the key lists none.
+    no_head = HistoryGuard(KEY, frozenset(), {}, frozenset())
+    assert await _versions(guard=no_head) == []
+
+
+async def test_a_failed_reach_read_serves_no_title_address_or_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When which namespaces the caller reads cannot be read, no source serves its title,
+    address or link, and the history names the failed read in `degraded`; the decision's
+    own copy of who said it stays."""
+    only = _record("v1", "Use the stream", said=T0, at=T0, status="active")
+    chat = _quote("Ben", permalink="https://chat.example.com/p/1")
+    _Reads(monkeypatch, [only], [_edge("own.md", said=T0, origin="chat", quotes=(chat,))])
+
+    async def unread(*_a: Any, **_k: Any) -> CitedDocs:
+        raise RuntimeError("grants unavailable")
+
+    monkeypatch.setattr(decision_history, "cited_documents", unread)
+    with degradations.scoped() as noted:
+        ((source,),) = [v.lineage for v in await _versions()]
+    assert (source.source_title, source.address, source.link) == ("", "", "")
+    assert source.speaker == "Ben"
+    assert any("decision_history: source_reach_unread" in n for n in noted)
+
+
+async def test_a_failed_facts_read_keeps_a_sources_address_and_chat_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failed read of a readable namespace's document facts serves its sources with no
+    title or document link, while their address and chat link, which need only that the
+    caller reads the namespace, stay; the read is named in `degraded`."""
+    only = _record("v1", "Use the stream", said=T0, at=T0, status="active")
+    chat = _quote("Ben", permalink="https://chat.example.com/p/1")
+    edges = [
+        _edge("own.md", said=T0, origin="chat", quotes=(chat,)),
+        _edge("call.md", said=T0 + timedelta(hours=1), quotes=(_quote("Cy"),)),
+    ]
+    _Reads(monkeypatch, [only], edges)
+
+    async def facts_down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("documents unavailable")
+
+    monkeypatch.setattr(decision_history, "cited_documents", decision_trust.cited_documents)
+    monkeypatch.setattr(decision_trust.discussion_reads, "item_facts", facts_down)
+    with degradations.scoped() as noted:
+        ((chat_source, meeting_source),) = [v.lineage for v in await _versions()]
+    assert (chat_source.source_title, chat_source.address, chat_source.link) == (
+        "",
+        "own.md",
+        "https://chat.example.com/p/1",
+    )
+    assert (meeting_source.source_title, meeting_source.address, meeting_source.link) == (
+        "",
+        "call.md",
+        "",
+    )
+    assert any("decision_trust: item_facts_unread" in n for n in noted)
+    assert not any("decision_history" in n for n in noted)
