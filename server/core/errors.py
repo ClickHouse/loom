@@ -2143,7 +2143,9 @@ class OverloadedError(LoomServerError):
     into service while another such change of the namespace did (`reason: "composite_busy"`,
     `retry_after_s` 1; nothing was written), and `knowledge.composite.set` while a live
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
-    `retry_after_s` 30; nothing was written); the
+    `retry_after_s` 30; nothing was written); `erasure.suppressions_remove` while another
+    Remove of the same keep-out entry held its claim past the 5 s wait (`retry_after_s` 1;
+    nothing was removed); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
     runs a build that does not read an answer token's audience (`reason:
@@ -2416,8 +2418,6 @@ class BackendUnavailableError(LoomServerError):
     `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
     namespace's vocabulary or its entity types could not be read: nothing was filtered,
     so resend the call.
-    `erasure.suppressions_remove` with `address` answers it when more entries hold the
-    address than `erasure_keep_out_max_entries`: nothing was removed.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.

@@ -38,6 +38,7 @@ from server.observability import degradations
 from server.observability.audit import audit_row
 from server.operations.base import Role
 from tests.unit import speaker_world as sw
+from tests.unit.claims_fake import memory_claims
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.code_fixtures import repo_config
 
@@ -216,6 +217,7 @@ async def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     )
     await ch.insert("loom.erasure_requests", [_ledger(ANA, [NS]), _ledger(BEN, [NS, "vault"])])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    memory_claims(monkeypatch)  # a Remove's claim on the entry, without a lease table
     monkeypatch.setattr(auth_context, "current_auth", _auth)
 
     async def _hidden(org: str) -> list[str]:

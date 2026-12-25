@@ -10,14 +10,17 @@ and its erasure's requester only for a caller who may read that erasure.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from server.auth import context as auth_context
+from server.core import leases
 from server.core.ch import class_timeout_s, statement_timeout, stops_when_cut
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
+from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
     ErasureSuppressionsListOutput,
@@ -26,7 +29,6 @@ from server.erasure.api.models_speaker import (
     SuppressionEntryOut,
     SuppressionIdentifierCounts,
 )
-from server.erasure.app import speaker_entries
 from server.erasure.app.speaker_authz import SagaScope, visible_scopes
 from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import person_hash
@@ -50,8 +52,8 @@ LET_BACK = (
     "Loom stores this document again at its next sync, as its source then has it, unless "
     "another erasure's entry also keeps it out. The entry's other documents stay out."
 )
-# More entries hold the address than one read answers: nothing partial is decided.
-_HOLDERS_PAST = "more keep-out entries hold this address than one read answers; nothing was removed"
+# Another Remove of the same entry held its claim past the wait.
+_BUSY = "another Remove of this keep-out entry is being saved; retry shortly"
 _NO_DROPS = store.Dropped(0, 0, 0, None)
 # The longest the held-out count beside a page may run, all its statements together: it
 # hashes every address of the namespace, and the page answers without it rather than wait.
@@ -94,9 +96,10 @@ async def _held_out(
     org: str, namespace: str, rows: Sequence[Mapping[str, Any]]
 ) -> dict[str, int | None]:
     """Per entry of the page that keeps documents out whole, how many of them the namespace
-    does not store, from one read of the documents at all their hashes. A read that fails
-    or runs past `_HELD_OUT_READ_S` leaves each such count None, noted in `degraded`, so
-    the entries and their Remove stay listed."""
+    does not store, from the reads of the documents at all their hashes
+    (`document_state.stored_at`). A count that fails or runs past `_HELD_OUT_READ_S` leaves
+    each such count None, noted in `degraded`, so the entries and their Remove stay
+    listed."""
     added = {str(r["entry_id"]): r["added_sha256"] for r in rows if r["added_sha256"]}
     if not added:
         return {}
@@ -179,12 +182,11 @@ async def handle_erasure_suppressions_remove(
         raise ValidationError(
             f"{RETURNS} Type the entry id in confirm to remove it.", code="CONFIRM_REQUIRED"
         )
-    row = await store.entry(input.org, input.namespace, input.entry_id)
-    if row is None:
-        raise NotFoundError("entry not found")
-    if row["state"] == "removed":
-        return ErasureSuppressionsRemoveOutput(removed=False, returns=RETURNS)
-    await store.mark_removed(input.org, input.namespace, row, by=writer_actor())
+    async with _entry_claim(input):
+        row = await _active_entry(input)
+        if row is None:
+            return ErasureSuppressionsRemoveOutput(removed=False, returns=RETURNS)
+        await store.mark_removed(input.org, input.namespace, row, by=writer_actor())
     return ErasureSuppressionsRemoveOutput(removed=True, returns=RETURNS)
 
 
@@ -208,17 +210,43 @@ async def _let_back(
         )
     if await _active_entry(input) is None:
         return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
-    address, tested = await _held_whole(input.org, input.namespace, input.entry_id, given)
-    at = address_sha256(tested)
-    # Read again: the version is built from the entry as it stands after the reads above,
-    # so an entry write that landed during them is carried, never overwritten.
-    row = await _active_entry(input)
-    if row is None:
-        return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
-    if at not in row["added_sha256"]:
-        raise _not_kept_out(input.entry_id)
-    await store.remove_address(input.org, input.namespace, row, at, by=writer_actor())
+    address = await _resolved(input.org, input.namespace, given)
+    # The hash the entries hold the document by: a mirrored worker copy's without its suffix.
+    at = address_sha256(source_locate.tested_at(address))
+    async with _entry_claim(input):
+        # Read again under the claim: the version is built from the entry as it stands
+        # after the link's reads, and no other Remove of it writes before this one does.
+        row = await _active_entry(input)
+        if row is None:
+            return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
+        if at not in row["added_sha256"]:
+            if at in row["unit_sha256"]:
+                raise ValidationError(
+                    keep_out.ADDRESS_KEEPS_UNITS,
+                    reason="address_keeps_units",
+                    entry_id=input.entry_id,
+                )
+            raise ValidationError(
+                keep_out.NOT_KEPT_OUT.format(entry_id=input.entry_id),
+                reason="address_not_kept_out",
+                entry_id=input.entry_id,
+            )
+        await store.remove_address(input.org, input.namespace, row, at, by=writer_actor())
     return ErasureSuppressionsRemoveOutput(removed=True, returns=LET_BACK, address=address)
+
+
+@asynccontextmanager
+async def _entry_claim(input: ErasureSuppressionsRemoveInput) -> AsyncIterator[None]:
+    """The deployment-wide claim on one entry for a Remove's read and insert, so no two
+    Removes build their versions from the same row: the later insert would win and revive
+    a removed entry or keep a let-back's address out. OverloadedError when another Remove
+    of the entry holds it past the wait; nothing is written."""
+    name = "speaker-suppression:" + json.dumps([input.org, input.namespace, input.entry_id])
+    # A Remove is one read and one insert; the TTL is margin for a slow insert.
+    async with leases.holding(name, ttl_s=30, wait_s=5.0) as held:
+        if not held:
+            raise OverloadedError(_BUSY, retry_after_s=1)
+        yield
 
 
 async def _active_entry(input: ErasureSuppressionsRemoveInput) -> dict[str, Any] | None:
@@ -230,21 +258,11 @@ async def _active_entry(input: ErasureSuppressionsRemoveInput) -> dict[str, Any]
     return None if row["state"] == "removed" else row
 
 
-def _not_kept_out(entry_id: str) -> ValidationError:
-    return ValidationError(
-        keep_out.NOT_KEPT_OUT.format(entry_id=entry_id),
-        reason="address_not_kept_out",
-        entry_id=entry_id,
-    )
-
-
-async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> tuple[str, str]:
-    """The one address `given` resolves to, as Check a link resolves it, and the address
-    the entries hold it at (`source_locate.tested_at`: a mirrored worker copy's without its
-    suffix), when entry `entry_id` keeps that document out whole. A match answered by its
-    listing state alone (an item the caller is not admitted to) carries no address, so a
-    link with only such matches is not recognised, in the words of one nothing resolves.
-    More holders than `erasure_keep_out_max_entries` answers 503: never a partial answer."""
+async def _resolved(org: str, namespace: str, given: str) -> str:
+    """The one address `given` resolves to, as Check a link resolves it. A match answered
+    by its listing state alone (an item the caller is not admitted to) carries no address,
+    so a link with only such matches is not recognised, in the words of one nothing
+    resolves."""
     resolved = await source_locate.resolve_entry(org, namespace, given)
     addresses = sorted({a for _, a in resolved.addresses})
     if not addresses:
@@ -253,20 +271,7 @@ async def _held_whole(org: str, namespace: str, entry_id: str, given: str) -> tu
         raise ValidationError(
             keep_out.link_ambiguous(addresses), reason="link_ambiguous", addresses=addresses
         )
-    [address] = addresses
-    tested = source_locate.tested_at(address)
-    try:
-        holders = (await speaker_entries.holding(org, namespace, [tested])).get(tested, ())
-    except ValueError as e:  # more holders than one read answers whole
-        raise BackendUnavailableError(_HOLDERS_PAST) from e
-    mine = next((h for h in holders if h.entry_id == entry_id), None)
-    if mine is None:
-        raise _not_kept_out(entry_id)
-    if not mine.whole:
-        raise ValidationError(
-            keep_out.ADDRESS_KEEPS_UNITS, reason="address_keeps_units", entry_id=entry_id
-        )
-    return address, tested
+    return addresses[0]
 
 
 def remove_audit_subject(
