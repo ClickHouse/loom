@@ -19,7 +19,9 @@
 // session's context resolves, unless LOOM_SHUNT_REPORT is off: that switch
 // ties none of the developer's lookups to the session. Claude Code's entry
 // also names the session's run (`X-Loom-Run-Id: cc-<session>`), whatever that
-// switch says: the run is the session's own. It also names the checkout's
+// switch says: the run is the session's own. The helper notes the run it named
+// under that session, so the hooks' writes cite the run the connection reads
+// under (`runCitation`, lib/run-citation.mjs). It also names the checkout's
 // repository (`X-Loom-Repo`): the agent's own memory searches then leave out
 // what the repository's instruction file already says, as the hooks' requests
 // do (`repoHeader`, lib/loom-client.mjs; the client alone hides nothing), and
@@ -70,6 +72,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, projectContextOn } from "../lib/plugin-options.mjs";
+import { noteConnectionRun } from "../lib/run-citation.mjs";
 import { runIdFor } from "../lib/run-hook.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
@@ -230,17 +233,20 @@ export async function connectionScope(project, { token, fixed = entryIsFixed(), 
 
 /** The connection's headers for the session context `project` (null: none):
  *  the bearer, the checkout's code scope, its repository, the client, the
- *  session and its run. No repository while the index lookup is unanswered:
- *  the checkout may be a fork whose upstream is indexed, and its own remote
- *  would read as a repository with no index. */
+ *  session and its run, which is noted under the session for its hooks. No
+ *  repository while the index lookup is unanswered: the checkout may be a fork
+ *  whose upstream is indexed, and its own remote would read as a repository
+ *  with no index. */
 export async function connectionHeaders(token, project, { fixed = entryIsFixed(), env = process.env } = {}) {
   const scope = await connectionScope(project, { token, fixed, env });
   const dir = scope?.unresolved ? "" : repoDir(project, { fixed, env });
   const repo = dir ? repoIdentity(resolveRemote(dir)) : null;
+  const run = runHeader(project, { fixed });
+  if (project && !fixed) noteConnectionRun(project.session, run["X-Loom-Run-Id"]);
   return {
     ...headersFor(token, scope, repo, { fixed }),
     ...conversationHeader(project, env),
-    ...runHeader(project, { fixed }),
+    ...run,
   };
 }
 

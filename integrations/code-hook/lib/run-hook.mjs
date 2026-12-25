@@ -208,10 +208,11 @@ export function promptHookWired(client) {
  * of it got no final answer. A begin may commit before its answer arrives,
  * so `body` is the first one kept, which every retry re-sends, marked for
  * `view` (`markedBegin`). Null when the session's run is begun or refused.
- * `scopeOf` is called only for a first body.
+ * `scopeOf` is called only for a first body. A resumed session's prompt asks
+ * again, so the mark of an end that asked it with no answer (`ended`) goes.
  */
 export function keepRunBegin(payload, scopeOf, { tmp = os.tmpdir(), now = Date.now(), view = null } = {}) {
-  const prior = readRunState(payload.session_id, tmp);
+  const { ended: _ended, ...prior } = readRunState(payload.session_id, tmp);
   if (prior.begun || prior.refused) return null;
   const body =
     prior.attempted && prior.body

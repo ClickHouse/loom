@@ -73,13 +73,29 @@
       "category": "bootstrap",
       "reason": "Registers the plugin identity through the signup endpoint; no session text is selected."
     },
-    "integrations/claude-code-plugin/lib/flush-job.mjs:<dynamic>:7473a3e0e85b7897cf71:1": {
+    "integrations/claude-code-plugin/lib/flush-job.mjs:<dynamic>:baf609f7ce698514f38c:1": {
       "category": "delivery",
       "reason": "Forwards a supplied operation or callable; its producers in this client are scanned separately."
     },
-    "integrations/claude-code-plugin/lib/flush-job.mjs:<dynamic>:581d60a49735c8e47b32:1": {
+    "integrations/claude-code-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:1": {
       "category": "delivery",
-      "reason": "Forwards the conversation.append bodies appendInOrder sends, which hooks/loom-conversation.mjs builds and the census scans there; it reads each reply's body."
+      "reason": "sendCited forwards a hook write's supplied operation and body through its caller's post; the producers in this client are scanned separately, and each later send drops one field of that body."
+    },
+    "integrations/claude-code-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:2": {
+      "category": "delivery",
+      "reason": "The second send of sendCited: the same operation and body without derived_from_run, after the server answered derivation_unknown for the run it cited."
+    },
+    "integrations/claude-code-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:3": {
+      "category": "delivery",
+      "reason": "The third send of sendCited: the same operation and body without its labels: [] declaration, after the server refused that declaration with derivation_required naming no setting."
+    },
+    "integrations/claude-code-plugin/hooks/loom-capture.mjs:<dynamic>:fc1b85bd069af7a99984:1": {
+      "category": "delivery",
+      "reason": "Hands the observe.record and observe.crystallize bodies this hook builds to sendCited (lib/run-citation.mjs) with a fire-and-forget post; both ops are marked session_content."
+    },
+    "integrations/claude-code-plugin/hooks/loom-working-memory.mjs:<dynamic>:a6852c930a37179d2c3b:1": {
+      "category": "delivery",
+      "reason": "Hands the working_memory.set and working_memory.append bodies this hook builds to sendCited (lib/run-citation.mjs) with a fire-and-forget post; both ops are marked session_content."
     },
     "integrations/claude-code-plugin/lib/flush-job.mjs:memory.extraction_status_mine:cd75ba8560a778d4a5cf:1": {
       "category": "scope",
@@ -245,13 +261,29 @@
       "category": "bootstrap",
       "reason": "Registers the plugin identity through the signup endpoint; no session text is selected."
     },
-    "integrations/codex-plugin/lib/flush-job.mjs:<dynamic>:7473a3e0e85b7897cf71:1": {
+    "integrations/codex-plugin/lib/flush-job.mjs:<dynamic>:baf609f7ce698514f38c:1": {
       "category": "delivery",
       "reason": "Forwards a supplied operation or callable; its producers in this client are scanned separately."
     },
-    "integrations/codex-plugin/lib/flush-job.mjs:<dynamic>:581d60a49735c8e47b32:1": {
+    "integrations/codex-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:1": {
       "category": "delivery",
-      "reason": "Forwards the conversation.append bodies appendInOrder sends, which hooks/loom-conversation.mjs builds and the census scans there; it reads each reply's body."
+      "reason": "sendCited forwards a hook write's supplied operation and body through its caller's post; the producers in this client are scanned separately, and each later send drops one field of that body."
+    },
+    "integrations/codex-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:2": {
+      "category": "delivery",
+      "reason": "The second send of sendCited: the same operation and body without derived_from_run, after the server answered derivation_unknown for the run it cited."
+    },
+    "integrations/codex-plugin/lib/run-citation.mjs:<dynamic>:e7f30021e43fe92d63d2:3": {
+      "category": "delivery",
+      "reason": "The third send of sendCited: the same operation and body without its labels: [] declaration, after the server refused that declaration with derivation_required naming no setting."
+    },
+    "integrations/codex-plugin/hooks/loom-capture.mjs:<dynamic>:fc1b85bd069af7a99984:1": {
+      "category": "delivery",
+      "reason": "Hands the observe.record and observe.crystallize bodies this hook builds to sendCited (lib/run-citation.mjs) with a fire-and-forget post; both ops are marked session_content."
+    },
+    "integrations/codex-plugin/hooks/loom-working-memory.mjs:<dynamic>:a6852c930a37179d2c3b:1": {
+      "category": "delivery",
+      "reason": "Hands the working_memory.set and working_memory.append bodies this hook builds to sendCited (lib/run-citation.mjs) with a fire-and-forget post; both ops are marked session_content."
     },
     "integrations/codex-plugin/lib/flush-job.mjs:memory.extraction_status_mine:cd75ba8560a778d4a5cf:1": {
       "category": "scope",
@@ -599,12 +631,14 @@
     }
   },
   "reviewed_source_sha256": {
+    "integrations/claude-code-plugin/hooks/loom-capture.mjs": "e63bc57d564f0eacd05e3073062ded11c54c980cc97f108f5ef173333e46457f",
     "integrations/claude-code-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
-    "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "a459849ae5c24f59ad0266ea67dd7df74272f4dc3ae734b4beda6e612674df17",
+    "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "6e1934357c4720dd77b26be456a69df99fab071bd5b7c7f98bb048b049797c02",
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
-    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "1053d8c543f7cfb6db29a742b5ae94d8a709c191770eaa11b1647c520981cfa2",
+    "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "37432a23ef2deea27e94cec12681e92233c191b73a5cc60900ab4d61951bfa17",
+    "integrations/claude-code-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/claude-code-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/claude-code-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
     "integrations/claude-code-plugin/lib/code-note.mjs": "1688ccf1d7ffc4432f5c9ddc09c6566d0bc8990af888c0548c3c78347e0fff6c",
@@ -613,16 +647,17 @@
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/claude-code-plugin/lib/command-flags.mjs": "70c9b4b303f71353475e2c55a3d28b6c65676e3298b1671e88c7599e6a9dc9cb",
     "integrations/claude-code-plugin/lib/first-session.mjs": "3d32c0c4ad0bc9d45e11d0c9b757390c8d3f83f5d59c8081238a1c711da11434",
-    "integrations/claude-code-plugin/lib/flush-job.mjs": "a84d8c5ad1507cf991ebfdb882b473f0758d72e348cdf1cd95a7404ad52d7b49",
+    "integrations/claude-code-plugin/lib/flush-job.mjs": "d0ddb8333b5d08733afcf945b0e03d0be7ed610506f72a3ad6f80c1cfd8ba5bc",
     "integrations/claude-code-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/claude-code-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/claude-code-plugin/lib/loom-client.mjs": "c1b8be143e6efc3cd2b50ddb3fbf9f8b70b19c0072f2544c2f70c7d83a09d198",
+    "integrations/claude-code-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
     "integrations/claude-code-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
     "integrations/claude-code-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
     "integrations/claude-code-plugin/lib/prompt-pack.mjs": "3d0666b27d15f2268a6f38540ba897d7fa41838f37b1a7f4d17b2012d4027110",
-    "integrations/claude-code-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
+    "integrations/claude-code-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
     "integrations/claude-code-plugin/lib/repo-scope.mjs": "d06fd757c99bef9ae35c73bf434e1e898ceccb9e96d25993c2b7174fe7614f20",
-    "integrations/claude-code-plugin/lib/session-brief.mjs": "95d86824facbf6fcf43cca2917c4c36e662971c1f3f6d3ce032abcf732f17f16",
+    "integrations/claude-code-plugin/lib/run-citation.mjs": "a9d683dd340fee624fdfcfd506559d0d608a78fcff18d746a1a0a2a753f374cc",
+    "integrations/claude-code-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/claude-code-plugin/lib/session-start.mjs": "464ab53dd80e669e4d0be65adf7778bd868a7f93780d00a73ee29e047cc3e323",
     "integrations/claude-code-plugin/lib/switch-actions.mjs": "3ab9c521ed1761651ffc089c1e1a5dcc81321376d17d78fca31666c668ff57af",
     "integrations/claude-code-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",
@@ -630,12 +665,14 @@
     "integrations/claude-code-plugin/lib/tracker-shunt.mjs": "003cd08a2d97d0ed12bdeeaad0bc5039bcea4a694fe55677cfc5d495499c6206",
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
     "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
+    "integrations/codex-plugin/hooks/loom-capture.mjs": "e63bc57d564f0eacd05e3073062ded11c54c980cc97f108f5ef173333e46457f",
     "integrations/codex-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
-    "integrations/codex-plugin/hooks/loom-file-context.mjs": "a459849ae5c24f59ad0266ea67dd7df74272f4dc3ae734b4beda6e612674df17",
+    "integrations/codex-plugin/hooks/loom-file-context.mjs": "6e1934357c4720dd77b26be456a69df99fab071bd5b7c7f98bb048b049797c02",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
-    "integrations/codex-plugin/hooks/loom-session-start.mjs": "1053d8c543f7cfb6db29a742b5ae94d8a709c191770eaa11b1647c520981cfa2",
+    "integrations/codex-plugin/hooks/loom-session-start.mjs": "37432a23ef2deea27e94cec12681e92233c191b73a5cc60900ab4d61951bfa17",
+    "integrations/codex-plugin/hooks/loom-working-memory.mjs": "95e81f401145498fb16dab49d38f8562d33247384a40987717ffb71fa9d22df2",
     "integrations/codex-plugin/lib/capture-review.mjs": "eef9e45355f8d1708b6e19cf40df2786d96a6616eef7736329d7d4f4a78a027b",
     "integrations/codex-plugin/lib/code-answer.mjs": "af2198acdc332c16be4b3840d97245bf2b1886cafec89d1599fa3b9ad23911e7",
     "integrations/codex-plugin/lib/code-note.mjs": "1688ccf1d7ffc4432f5c9ddc09c6566d0bc8990af888c0548c3c78347e0fff6c",
@@ -644,16 +681,17 @@
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
     "integrations/codex-plugin/lib/command-flags.mjs": "70c9b4b303f71353475e2c55a3d28b6c65676e3298b1671e88c7599e6a9dc9cb",
     "integrations/codex-plugin/lib/first-session.mjs": "3d32c0c4ad0bc9d45e11d0c9b757390c8d3f83f5d59c8081238a1c711da11434",
-    "integrations/codex-plugin/lib/flush-job.mjs": "a84d8c5ad1507cf991ebfdb882b473f0758d72e348cdf1cd95a7404ad52d7b49",
+    "integrations/codex-plugin/lib/flush-job.mjs": "d0ddb8333b5d08733afcf945b0e03d0be7ed610506f72a3ad6f80c1cfd8ba5bc",
     "integrations/codex-plugin/lib/instructions.mjs": "814e685ed68b0f584352a19cd0801c27159f35b6031e7f08a0ae69fa127e5196",
     "integrations/codex-plugin/lib/link-suggestions.mjs": "6829fa96bf928ffca6fd0ec8c6b05846030615678742f4faad9e636e552bd9cb",
-    "integrations/codex-plugin/lib/loom-client.mjs": "c1b8be143e6efc3cd2b50ddb3fbf9f8b70b19c0072f2544c2f70c7d83a09d198",
+    "integrations/codex-plugin/lib/loom-client.mjs": "a14efd1b22b86e4ba35042c433b57e9955bbea5e34d72ec8f2d44be64bccc41b",
     "integrations/codex-plugin/lib/namespace-health.mjs": "c0f47c3ad2f6e438177bc8f62b3ccf3a06671a69c1c4478c117415d8f7e2f8dd",
     "integrations/codex-plugin/lib/pr-offer.mjs": "236d791d66e88624ce354d8c23d5496627eeccc49e8f71547be74e2b927a1982",
     "integrations/codex-plugin/lib/prompt-pack.mjs": "3d0666b27d15f2268a6f38540ba897d7fa41838f37b1a7f4d17b2012d4027110",
-    "integrations/codex-plugin/lib/repo-row.mjs": "18a7332f82d8589e5ba3d3ca2601815aaf7c297cadecadb6e5238a7a7abb5605",
+    "integrations/codex-plugin/lib/repo-row.mjs": "70d5c23c697a64650ed2a1625ff66ddb806eaa37410089963dc533175867ab87",
     "integrations/codex-plugin/lib/repo-scope.mjs": "d06fd757c99bef9ae35c73bf434e1e898ceccb9e96d25993c2b7174fe7614f20",
-    "integrations/codex-plugin/lib/session-brief.mjs": "95d86824facbf6fcf43cca2917c4c36e662971c1f3f6d3ce032abcf732f17f16",
+    "integrations/codex-plugin/lib/run-citation.mjs": "a9d683dd340fee624fdfcfd506559d0d608a78fcff18d746a1a0a2a753f374cc",
+    "integrations/codex-plugin/lib/session-brief.mjs": "9c80fa343fcd31419a845f0d3a2921422f9bbabf896dcff6a2c34c9f9018e778",
     "integrations/codex-plugin/lib/session-start.mjs": "464ab53dd80e669e4d0be65adf7778bd868a7f93780d00a73ee29e047cc3e323",
     "integrations/codex-plugin/lib/switch-actions.mjs": "3ab9c521ed1761651ffc089c1e1a5dcc81321376d17d78fca31666c668ff57af",
     "integrations/codex-plugin/lib/task-inbox.mjs": "affe67093395a8d1f9def48b3a2f5d5e4913fcce315ac29e8a85b2bf5e356f53",

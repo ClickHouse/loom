@@ -172,6 +172,7 @@ import { hookClient } from "../lib/hook-client.mjs";
 import { answeredCall, likelyUsedLib, mayRecall, noteAdded, noteCall, recallHeaders } from "../lib/recall-gate.mjs";
 import { readCache } from "../lib/repo-due.mjs";
 import { resolveIndexedRepo } from "../lib/repo-scope.mjs";
+import { runLabelHeaders } from "../lib/run-citation.mjs";
 import { runLedgerEnabled } from "../lib/run-hook.mjs";
 import { firstEditIntent } from "../lib/run-intent.mjs";
 import { offView } from "../lib/session-switches.mjs";
@@ -559,7 +560,7 @@ async function memoryAfterRead(payload, token, { wait, files, started, checkout 
     const bound = { token, serverUrl: resolveServerUrl(), timeoutMs: Math.min(READ_LOOKUP_TIMEOUT_MS, leftMs) };
     const answers = await Promise.all(
       unseen.map(({ rel }) => {
-        const headers = recallHeaders(payload, { trigger: "file", cause: rel });
+        const headers = { ...recallHeaders(payload, { trigger: "file", cause: rel }), ...runLabelHeaders(sessionId) };
         return lookupFileContext({ ...ask, rel, bound: { ...bound, headers } });
       }),
     );
@@ -631,7 +632,10 @@ async function editLookups(payload, token, checkout, lookups, key) {
       // and no cause names it.
       const inside = pathUnder(root, t.abs);
       const documents = inside ? documentFields : {};
-      const headers = recallHeaders(payload, { trigger: "file", cause: inside ? rel : "" });
+      const headers = {
+        ...recallHeaders(payload, { trigger: "file", cause: inside ? rel : "" }),
+        ...runLabelHeaders(sessionId),
+      };
       return { ...t, rel, answer: await lookupFileContext({ ...ask, rel, documents, bound: { ...bound, headers } }) };
     }),
   );

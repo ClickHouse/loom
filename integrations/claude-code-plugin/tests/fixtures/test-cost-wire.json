@@ -17,6 +17,7 @@
       "files": [],
       "entities": ["tests/test_big.py"],
       "source_class": "external",
+      "labels": [],
       "if_match_sha256": "absent"
     }
   },

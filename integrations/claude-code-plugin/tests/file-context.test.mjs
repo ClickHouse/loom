@@ -26,6 +26,7 @@ import {
   withHeld,
   withoutHeld,
 } from "../lib/file-context.mjs";
+import { runLabelHeaders } from "../lib/run-citation.mjs";
 import { readSessionState } from "../lib/tmp-state.mjs";
 import { withTmpdir } from "./host-env.mjs";
 

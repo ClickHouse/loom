@@ -399,13 +399,15 @@ export async function afterToolProgress(
   // process exits a grace after its scripts return (runHooksTogether), which
   // would cut short the resend of a report the run's limit of checks refused.
   const wait = !inHook;
-  // The intent and the decisions go as a report with no checks does (sendProgress).
+  const progress = sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), { token, serverUrl, wait });
+  // The intent and the decisions go as a report with no checks does (sendProgress): in
+  // the hook, detached, so the hook waits for none of their answers.
   const post = wait ? postBoundedResult : postFireAndForget;
-  await Promise.all([
-    sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), { token, serverUrl, wait }),
+  const sent = [
     intent && post("run.intent", intent, { token, serverUrl }),
     ...decisions.map((body) => post("decision.record", body, { token, serverUrl })),
-  ]);
+  ];
+  await Promise.all(wait ? [progress, ...sent] : [progress]);
 }
 
 /** The context line that gives a Codex agent its session's run id: Codex's

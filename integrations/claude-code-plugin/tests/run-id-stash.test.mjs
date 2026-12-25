@@ -191,10 +191,12 @@ test("a begin answered after a SessionEnd that got no answer does not mark the r
     await prompt;
     assert.equal(seen.filter((r) => r.url.endsWith("/run.complete")).length, 0, "nothing was closed");
   });
-  // Not begun with no close to come: a resumed session's next prompt asks again.
+  // Not begun with no close to come: a resumed session's next prompt asks again. Marked
+  // ended, so a session that keeps the connection cites no run of it.
   withTmpdir(tmp, () => {
     assert.equal(readRunState("s4c").begun, undefined);
     assert.equal(readRunState("s4c").attempted, true);
+    assert.equal(readRunState("s4c").ended, true);
   });
 });
 
