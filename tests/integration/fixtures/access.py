@@ -13,8 +13,8 @@ identical org that holds no copy, but for the memory search's time-bound notes
 pair compared.
 
 `sso_account` and `sso_group` store a person and a group as single sign-on provisions
-them, on the stores of the server in this process; `bot_token` mints a token as the bot
-exchange mints one."""
+them, on the stores of the server in this process; `bot_exchange_token` mints a token as
+the bot exchange mints one."""
 
 from __future__ import annotations
 
@@ -111,7 +111,7 @@ async def sso_group(org: str, group: str, emails: Iterable[str]) -> None:
     await scim_groups._write(row, event="scim.group.create", actor="scim")
 
 
-def bot_token(org: str, name: str, namespaces: list[str]) -> str:
+def bot_exchange_token(org: str, name: str, namespaces: list[str]) -> str:
     """A token as the bot exchange mints one for the bot `name` registered as a viewer of
     `namespaces`: its namespace roles and no other."""
     from server.auth.jwt import mint_token
@@ -574,8 +574,12 @@ __all__ = [
     "access",
     "assert_invisible",
     "assert_unnamed",
+    "bot_exchange_token",
     "fake_worker",
     "leak_probe",
     "probe_reads",
     "session",
+    "sso_account",
+    "sso_group",
+    "sso_user",
 ]

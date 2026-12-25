@@ -238,9 +238,10 @@ class Delivery:
     log: Callable[[str], None]  # the run's log
 
 
-def _title(hit: Mapping[str, Any]) -> str:
-    # An untitled document is named by its address.
-    return str(hit.get("title") or hit["source_uri"])
+def _line(hit: Mapping[str, Any]) -> str:
+    # A hit's title and address; an untitled document's address alone.
+    uri = hit["source_uri"]
+    return f"{hit['title']} ({uri})" if hit.get("title") else str(uri)
 
 
 async def answer_in_conversation(
@@ -252,7 +253,7 @@ async def answer_in_conversation(
         try:
             members_ok = await agent.audience.check_members(conv.group, conv.members)
         except LoomError:
-            members_ok = None  # a failed check is not a yes
+            pass  # a failed check is not a yes
     chosen = choose_audience(
         group=conv.group,
         members_ok=members_ok,
@@ -270,7 +271,7 @@ async def answer_in_conversation(
         )
     # The hits alone: never a count, a namespace or the coverage summary.
     hits = (reply.get("knowledge") or {}).get("results", [])
-    text = "\n".join(f"{_title(hit)} ({hit['source_uri']})" for hit in hits) or NOTHING_FOUND
+    text = "\n".join(map(_line, hits)) or NOTHING_FOUND
     await send(text)
     if shared:
         await _tell_withheld(agent, reply, delivery)
@@ -283,7 +284,9 @@ async def answer_in_conversation(
 audience. `_tell_withheld` sends the note `agent.coverage.asker_note` returns to the
 asker. A headless run logs the count instead, or that a leg was narrowed when the coverage
 counts no item. A headless run whose answer would go to the asker alone raises
-`ValueError` before it reads.
+`ValueError` before it reads. The whole file,
+[`migrate_agent_framework.py`](../../sdk/python/examples/migrate_agent_framework.py), holds
+these helpers and the imports.
 
 **Surface:** `identity.members_in`, `ops.capabilities`, `agent.with_audience`,
 `agent.audience.check_members`, `agent.coverage.asker_note` and
@@ -396,7 +399,9 @@ def _require_checked(reply: Mapping[str, Any]) -> None:
 
 The client is built with `require_write_labels`, so neither stage stores a write
 unlabelled while a server of an older build answers. `_require_checked` treats a stored
-write whose `label_checked` is not true as the refusal it stands for.
+write whose `label_checked` is not true as the refusal it stands for. `_ledger_line`, which
+names what stage one found, is in the
+[same file](../../sdk/python/examples/migrate_agent_framework.py).
 
 Record what an answer rests on:
 
@@ -405,7 +410,9 @@ async def answer_with_citations(
     agent: Agent, *, memory_key: str, answer: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> Mapping[str, Any]:
     # `cited` holds the (namespace, source_uri) of each item the answer cites. They join
-    # the label beside the run's reads, and the links are what a person's erasure follows.
+    # the label beside the run's reads, and the links are what a person's erasure follows,
+    # so they go first: a link from a key with no row is harmless, a row with none is not.
+    await _link_cited(agent, memory_key, cited, run_id)
     reply = await agent.client.memory.set(
         {
             "memory_key": memory_key,
@@ -414,19 +421,29 @@ async def answer_with_citations(
         },
         run_id=run_id,
     )
+    held = reply.get("merged_into_key")
+    if held:  # the store holds this text under another key, which needs the links too
+        await _link_cited(agent, held, cited, run_id)
     _require_checked(reply)
+    return reply
+
+
+async def _link_cited(
+    agent: Agent, key: str, cited: Sequence[tuple[str, str]], run_id: str
+) -> None:
     for _, uri in cited:
         await agent.client.memory.link(
-            {"from_key": memory_key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+            {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
         )
-    return reply
 ```
 
 An answer, report or summary that cites cases, threads, issues, incidents or changes
 sends them as `derived_from`, even when its run already carries the label, and a
-memory links to each with a `memory.link` edge of relation `derived_from`. A person's
-erasure finds a derived memory only through those edges, and lists it where it quotes
-or names the person
+memory links to each with a `memory.link` edge of relation `derived_from`. The edges go
+before the write, so a run that stops between them leaves no stored answer out of reach,
+and a write the store merges into another key (`merged_into_key`) links that key too. A
+person's erasure finds a derived memory only through those edges, and lists it where it
+quotes or names the person
 ([a person's words and items across sources](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)).
 An answer stored with only its run, or with `derived_from_run`, is not found.
 

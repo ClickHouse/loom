@@ -5,9 +5,13 @@ fails. Without LOOM_NAMESPACE it registers a new namespace with no owner first, 
 refused registration ends the run.
 
 `answer_in_conversation`, in a public conversation on a server that enforces the
-audience, posts `Nothing found.` for no hit and names an untitled hit by its address. A
-headless run logs a leg narrowed for the audience that counts no item, and refuses an
-answer for the asker alone before it reads."""
+audience, posts `Nothing found.` for no hit and names an untitled hit by its address alone.
+A headless run logs a leg narrowed for the audience that counts no item, and refuses an
+answer for the asker alone before it reads.
+
+`answer_with_citations` links the answer's key to each cited item before it stores the
+answer, links the key a merge stored the text under too, and stops on a write whose label
+was not checked with its links in place."""
 
 from __future__ import annotations
 
@@ -254,7 +258,7 @@ async def test_a_headless_run_logs_a_narrowed_leg_that_counts_no_item() -> None:
 async def test_an_answer_for_the_asker_alone_names_an_untitled_hit_by_its_address() -> None:
     chat = Chat()
     assert await _answer(chat, _search({**HIT, "title": ""}), open_principal=None) == ASKER
-    assert (chat.posted, chat.told) == ([], ["docs/handbook.md (docs/handbook.md)"])
+    assert (chat.posted, chat.told) == ([], ["docs/handbook.md"])
 
 
 async def test_a_headless_answer_for_the_asker_alone_is_refused_before_the_read() -> None:
@@ -263,3 +267,58 @@ async def test_a_headless_answer_for_the_asker_alone_is_refused_before_the_read(
         await _answer(chat, _search(HIT), open_principal=None, headless=True)
     assert chat.sent == ["ops.capabilities"]
     assert (chat.posted, chat.told, chat.logged) == ([], [], [])
+
+
+KEY = "answers/renewal"
+HELD = "answers/renewal-date"
+CITED = [("support", "threads/t-1"), ("support", "threads/t-2")]
+Sent = list[tuple[str, dict[str, Any]]]
+
+
+async def _cite(stored: dict[str, Any], sent: Sent) -> Any:
+    """`answer_with_citations` on a server that answers `memory.set` with `stored`; each op
+    it sends, with its body, goes to `sent`."""
+    example = load_example(MODULE)
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        sent.append((op, json.loads(request.content)))
+        return httpx.Response(200, json=stored if op == "memory.set" else {"linked": True})
+
+    agent = Agent("acme", "support", "answers", api_key="k", base_url="http://loom.test")
+    agent.transport._client._transport = httpx.MockTransport(serve)
+    try:
+        return await example.answer_with_citations(
+            agent, memory_key=KEY, answer="Due Friday.", cited=CITED, run_id="run-1"
+        )
+    finally:
+        await agent.close()
+
+
+def _links(sent: Sent) -> list[tuple[str, str, str]]:
+    return [(b["from_key"], b["to_key"], b["relation"]) for op, b in sent if op == "memory.link"]
+
+
+async def test_an_answer_is_linked_to_what_it_cites_before_it_is_stored() -> None:
+    stored = {"memory_key": KEY, "label_checked": True}
+    sent: Sent = []
+    assert await _cite(stored, sent) == stored
+    assert [op for op, _ in sent] == ["memory.link", "memory.link", "memory.set"]
+    assert _links(sent) == [(KEY, uri, "derived_from") for _, uri in CITED]
+    refs = ["knowledge:support/threads/t-1", "knowledge:support/threads/t-2"]
+    assert sent[-1][1]["derived_from"] == refs
+
+
+async def test_an_answer_merged_into_another_key_links_that_key_too() -> None:
+    sent: Sent = []
+    await _cite({"memory_key": KEY, "merged_into_key": HELD, "label_checked": True}, sent)
+    assert [op for op, _ in sent] == ["memory.link"] * 2 + ["memory.set"] + ["memory.link"] * 2
+    assert _links(sent) == [(k, uri, "derived_from") for k in (KEY, HELD) for _, uri in CITED]
+
+
+async def test_an_unchecked_answer_is_refused_with_its_links_in_place() -> None:
+    stored = {"merged_into_key": HELD, "label_checked": False, "label_unchecked_reason": "x"}
+    sent: Sent = []
+    with pytest.raises(RuntimeError, match="unlabelled write: x"):
+        await _cite(stored, sent)
+    assert {key for key, _, _ in _links(sent)} == {KEY, HELD}

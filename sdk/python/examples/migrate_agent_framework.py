@@ -21,8 +21,9 @@ them:
   second begins its run under the first's (`parent_run`), so what it writes carries what
   the first read. Each refuses a reply whose label was not checked.
 - `publish_unlabelled` stores content from outside Loom with an empty label under a run.
-- `answer_with_citations` stores an answer with the items it cites as `derived_from` and
-  links the memory to each, so a person's erasure finds it through them.
+- `answer_with_citations` links the answer's key to each item it cites, then stores the
+  answer with them as `derived_from`, and links the key a merge stored it under too, so a
+  person's erasure finds it through them.
 """
 
 from __future__ import annotations
@@ -71,9 +72,10 @@ class Delivery:
     log: Callable[[str], None]  # the run's log
 
 
-def _title(hit: Mapping[str, Any]) -> str:
-    # An untitled document is named by its address.
-    return str(hit.get("title") or hit["source_uri"])
+def _line(hit: Mapping[str, Any]) -> str:
+    # A hit's title and address; an untitled document's address alone.
+    uri = hit["source_uri"]
+    return f"{hit['title']} ({uri})" if hit.get("title") else str(uri)
 
 
 async def answer_in_conversation(
@@ -85,7 +87,7 @@ async def answer_in_conversation(
         try:
             members_ok = await agent.audience.check_members(conv.group, conv.members)
         except LoomError:
-            members_ok = None  # a failed check is not a yes
+            pass  # a failed check is not a yes
     chosen = choose_audience(
         group=conv.group,
         members_ok=members_ok,
@@ -103,7 +105,7 @@ async def answer_in_conversation(
         )
     # The hits alone: never a count, a namespace or the coverage summary.
     hits = (reply.get("knowledge") or {}).get("results", [])
-    text = "\n".join(f"{_title(hit)} ({hit['source_uri']})" for hit in hits) or NOTHING_FOUND
+    text = "\n".join(map(_line, hits)) or NOTHING_FOUND
     await send(text)
     if shared:
         await _tell_withheld(agent, reply, delivery)
@@ -179,6 +181,11 @@ def _ledger_line(found: Mapping[str, Any]) -> str:
     return "Read: " + ("; ".join(map(_title, found.get("results", []))) or "nothing")
 
 
+def _title(hit: Mapping[str, Any]) -> str:
+    # An untitled document is named by its address.
+    return str(hit.get("title") or hit["source_uri"])
+
+
 async def publish_unlabelled(
     agent: Agent, source_uri: str, body: str, *, run_id: str
 ) -> Mapping[str, Any]:
@@ -193,7 +200,9 @@ async def answer_with_citations(
     agent: Agent, *, memory_key: str, answer: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> Mapping[str, Any]:
     # `cited` holds the (namespace, source_uri) of each item the answer cites. They join
-    # the label beside the run's reads, and the links are what a person's erasure follows.
+    # the label beside the run's reads, and the links are what a person's erasure follows,
+    # so they go first: a link from a key with no row is harmless, a row with none is not.
+    await _link_cited(agent, memory_key, cited, run_id)
     reply = await agent.client.memory.set(
         {
             "memory_key": memory_key,
@@ -202,12 +211,20 @@ async def answer_with_citations(
         },
         run_id=run_id,
     )
+    held = reply.get("merged_into_key")
+    if held:  # the store holds this text under another key, which needs the links too
+        await _link_cited(agent, held, cited, run_id)
     _require_checked(reply)
+    return reply
+
+
+async def _link_cited(
+    agent: Agent, key: str, cited: Sequence[tuple[str, str]], run_id: str
+) -> None:
     for _, uri in cited:
         await agent.client.memory.link(
-            {"from_key": memory_key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+            {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
         )
-    return reply
 
 
 async def run(agent: Agent, source_uri: str) -> list[str]:

@@ -24,7 +24,7 @@ import pytest_asyncio
 from server.core.ch import get_client, set_query_tag
 from tests.integration import _in_process
 from tests.integration._resources import register_rows, unique_org
-from tests.integration.fixtures.access import bot_token, sso_account, sso_group, sso_user
+from tests.integration.fixtures.access import bot_exchange_token, sso_account, sso_group, sso_user
 
 pytestmark = pytest.mark.asyncio
 
@@ -86,7 +86,7 @@ class World:
     def bot_token(self, bot: str = "", org: str = "", namespace: str = "") -> str:
         """A token as the bot exchange mints one for a bot registered `<namespace>=viewer`:
         its namespace roles and no other, which the gate must admit with no namespace named."""
-        return bot_token(org or self.org, bot or self.bot, [namespace or self.support])
+        return bot_exchange_token(org or self.org, bot or self.bot, [namespace or self.support])
 
     def person_token(self, person: str) -> str:
         return str(

@@ -28,9 +28,10 @@ from server.core.errors import DerivationPendingError
 from tests.integration._eventually import eventually
 from tests.integration._migration_guide import Refusing, Spy, load_example
 from tests.integration.label_world import BASE_URL, World
+from tests.integration.label_world import labelled_reads as labelled_reads
 from tests.integration.label_world import world as world
 
-pytestmark = [pytest.mark.slow, pytest.mark.asyncio]
+pytestmark = [pytest.mark.slow, pytest.mark.asyncio, pytest.mark.usefixtures("labelled_reads")]
 
 example = load_example("migrate_agent_framework_labels")
 
@@ -39,19 +40,6 @@ READ_URI = "kb/export-retries.md"
 LEDGER = "ledger/export-retries"
 SUMMARY_URI = "kb/export-retries-summary.md"
 SUMMARY = "Summary: the export retry policy pages the data team after the third failure."
-
-
-@pytest.fixture(autouse=True)
-def labelled_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The label scope loader boot installs, with the memory plane's writer rules; put
-    back after."""
-    from server.auth import namespace_labels
-    from server.core import label_scope
-    from server.memory.app import run_reads
-
-    monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
-    namespace_labels.install(bot_of=run_reads.bot_family)
 
 
 @pytest_asyncio.fixture

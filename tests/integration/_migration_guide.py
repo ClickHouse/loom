@@ -34,7 +34,7 @@ import httpx
 
 from server.core.errors import LoomServerError, classified
 from tests.integration._resources import past_rate_limit, unique_org
-from tests.integration.fixtures.access import bot_token, sso_account, sso_group
+from tests.integration.fixtures.access import bot_exchange_token, sso_account, sso_group
 from tests.unit._docs_tables import section as page_section
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -187,7 +187,7 @@ async def _bot(org: str, name: str, namespaces: list[str], group: str) -> str:
         audience_groups=[group],
     )
     await account_admin.create_bot(bot, by="migration-guide", replace=False)
-    return bot_token(org, name, namespaces)
+    return bot_exchange_token(org, name, namespaces)
 
 
 async def served_call(
