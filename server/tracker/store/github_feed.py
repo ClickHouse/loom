@@ -229,9 +229,10 @@ async def clock(ch: _CHClient) -> datetime:
 
 
 async def server_version(ch: _CHClient) -> str:
-    """The record server's ClickHouse version, empty when it is not answered."""
     row = await ch.query_one("SELECT version() AS version")
-    return str(row["version"]) if row else ""
+    if not row:
+        raise ValueError("record server version is unavailable")
+    return str(row["version"])
 
 
 async def database_uuid(ch: _CHClient) -> str:
@@ -651,27 +652,31 @@ async def put_retention(ch: _CHClient, row: dict[str, Any]) -> None:
     )
 
 
-async def stored_streams(ch: _CHClient, org: str, repo: str) -> frozenset[str]:
-    """The streams whose rows the repository holds a version of: `items` for an item or
-    change request row, `comments` and `review_comments` for a comment row of each kind.
-    It merges nothing and stops at the first row of each."""
-    rows = await ch.query_all(
-        """SELECT DISTINCT stream FROM (
-    SELECT 'items' AS stream FROM feed_issues
-    WHERE org = {org:String} AND repository = {repo:String} LIMIT 1
-    UNION ALL
-    SELECT 'items' AS stream FROM feed_prs
-    WHERE org = {org:String} AND repository = {repo:String} LIMIT 1
-    UNION ALL
-    SELECT 'comments' AS stream FROM feed_comments
-    WHERE org = {org:String} AND repository = {repo:String} AND review = 0 LIMIT 1
-    UNION ALL
-    SELECT 'review_comments' AS stream FROM feed_comments
-    WHERE org = {org:String} AND repository = {repo:String} AND review = 1 LIMIT 1
-)
-SETTINGS select_sequential_consistency = 1""",
-        {"org": org, "repo": repo},
+# The rows each provider stream writes (`_github_fetch`, the Linear fetch): a table and,
+# for a comment table, the `review` value of its rows.
+STREAM_ROWS: dict[str, tuple[tuple[str, int | None], ...]] = {
+    "items": (("feed_issues", None), ("feed_prs", None)),
+    "comments": (("feed_comments", 0),),
+    "review_comments": (("feed_comments", 1),),
+}
+_STORED_STREAMS = (
+    "SELECT DISTINCT stream FROM (\n"
+    + "\nUNION ALL\n".join(
+        f"SELECT '{stream}' AS stream FROM {table} "
+        "WHERE org = {org:String} AND repository = {repo:String}"
+        + ("" if review is None else f" AND review = {review}")
+        + " LIMIT 1"
+        for stream, rows in STREAM_ROWS.items()
+        for table, review in rows
     )
+    + "\n) SETTINGS select_sequential_consistency = 1"
+)
+
+
+async def stored_streams(ch: _CHClient, org: str, repo: str) -> frozenset[str]:
+    """The streams of `STREAM_ROWS` whose rows the repository holds a version of. It
+    merges nothing and stops at the first row of each."""
+    rows = await ch.query_all(_STORED_STREAMS, {"org": org, "repo": repo})
     return frozenset(str(row["stream"]) for row in rows)
 
 

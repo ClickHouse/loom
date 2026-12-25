@@ -640,9 +640,11 @@ registered trackers are unchanged until an operator initializes and schedules a 
   `document_sources`, `put_documents`, `mark_documents_private` and
   `private_documents` read and write the issue documents; `filters`, `put_filters`,
   `hidden_counts` and `hidden_comment_counts` read and write the ignore lists;
-  `retention_binding` and `put_retention` read and write the binding, and
-  `has_rows`, `expired_items`, `document_items`, `tombstone_documents` and
-  `delete_items` retire items.
+  `retention_binding` and `put_retention` read and write the binding,
+  `server_version` reads the record server's release for the version check,
+  `stored_streams` reads before the first request which streams hold rows, where
+  `STREAM_ROWS` says each stream writes them, and `has_rows`, `expired_items`,
+  `document_items`, `tombstone_documents` and `delete_items` retire items.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities,

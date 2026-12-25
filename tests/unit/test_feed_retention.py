@@ -829,12 +829,11 @@ async def test_a_record_server_older_than_the_decision_settings_is_refused(world
     await _follow(world)
     before = await _versions(world.record)
     refusal = "following a source needs ClickHouse 25.3 or later on the record"
-    for version in ("25.2.4.1", ""):
-        monkeypatch.setattr(store, "server_version", AsyncMock(return_value=version))
-        with pytest.raises(domain.FeedInputError, match=refusal):
-            await _sync(world)
-        with pytest.raises(domain.FeedInputError, match=refusal):
-            await _follow(world)
+    monkeypatch.setattr(store, "server_version", AsyncMock(return_value="25.2.4.1"))
+    with pytest.raises(domain.FeedInputError, match=refusal):
+        await _sync(world)
+    with pytest.raises(domain.FeedInputError, match=refusal):
+        await _follow(world)
     world.metadata.assert_not_awaited()
     assert world.since == {} and await _versions(world.record) == before
     monkeypatch.setattr(store, "server_version", AsyncMock(return_value="25.3.1.1"))
@@ -1044,6 +1043,8 @@ async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body(
     ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4", "deleted": 0}])
     after = (OLD, 3)
     assert await store.server_version(ch) == "25.3.1.1"
+    with pytest.raises(ValueError, match="record server version is unavailable"):
+        await store.server_version(RecordingCH(strict=False))
     assert await store.stored_streams(ch, "team", REPO) == {"items", "review_comments"}
     assert await store.has_rows(ch, "team", REPO, CUTOFF)
     await store.expired_items(ch, "team", REPO, CUTOFF, after, 500)
@@ -1089,3 +1090,54 @@ async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body(
     await store.delete_items(empty, "team", REPO, [], [])
     assert await store.document_items(empty, "team", REPO, []) == {}
     assert empty.calls == []
+
+
+@pytest.mark.asyncio
+async def test_stored_streams_reads_each_stream_where_its_fetch_writes(monkeypatch):
+    """Every row a provider's fetch writes is in the table, and of the `review` value,
+    that `store.STREAM_ROWS` names for its stream, and every entry there is written, so
+    a stream whose rows the repository holds starts at the cut-off
+    (`FeedRetention.floor_of`)."""
+    pull = f"https://api.github.com/repos/{REPO}/pulls/3"
+    github = {
+        "items": [_raw(1, NEW), _raw(3, NEW) | {"pull_request": {"url": pull}}],
+        "comments": [_raw_comment(10, 1, NEW)],
+        "review_comments": [_raw_comment(30, 3, NEW) | {"pull_request_url": pull}],
+    }
+    parent = {"number": 6, "team": {"id": TEAM_ID}}
+    reply = dict(
+        id="7b0e5a52-6c2f-4f0e-9a51-3d7c2f9e1b20",
+        issue=parent,
+        createdAt=NEW.isoformat(),
+        updatedAt=NEW.isoformat(),
+    )
+    linear = {"items": [_linear_issue(6, NEW)], "comments": [reply]}
+
+    async def github_pages(repo, token, stream, since, *, max_pages):
+        return app.provider.Batch(github[stream], True)
+
+    async def pull_request(repo, token, number):
+        return next(item for item in github["items"] if item["number"] == number)
+
+    async def linear_pages(api_key, stream, team_id, since, until, *, max_pages):
+        return app.provider.Batch(linear[stream], True)
+
+    monkeypatch.setattr(app.provider, "pages", github_pages)
+    monkeypatch.setattr(app.provider, "pull_request", pull_request)
+    monkeypatch.setattr(app.linear_feed.client, "pages", linear_pages)
+    written = set()
+    for name, repo in (("github", REPO), ("linear", TEAM)):
+        spec = app._PROVIDERS[name]
+        for stream in spec.streams:
+            row = dict(repository=repo, max_pages=10)
+            scan = await spec.fetch(row, stream, None, "read-only-secret", TEAM_ID)
+            written |= {
+                (stream, table, record.get("review"))
+                for table, records in scan.records.items()
+                for record in records
+            }
+    assert written == {
+        (stream, table, review)
+        for stream, rows in store.STREAM_ROWS.items()
+        for table, review in rows
+    }

@@ -924,8 +924,9 @@ async def _require_decision_reads(ch: _CHClient) -> None:
     """Refuse a record server older than `_DECISION_READS_RELEASE`: the reads that decide
     a bound repository's scans and deletes send the decision settings."""
     if version_key(await store.server_version(ch))[:2] < _DECISION_READS_RELEASE:
+        release = ".".join(map(str, _DECISION_READS_RELEASE))
         raise domain.FeedInputError(
-            "following a source needs ClickHouse 25.3 or later on the record"
+            f"following a source needs ClickHouse {release} or later on the record"
         )
 
 
