@@ -163,13 +163,14 @@ class _Repo:
         self, org, ns, ids, *, tier="treesitter", edge_kinds=None, max_confidence=None, limit=5000
     ):
         self.calls.append(("edges_to", list(ids), tuple(edge_kinds or ()), max_confidence))
-        return [
+        rows = [
             r
-            for i in ids
+            for i in ids[:1000]
             for r in self.edges_to.get(i, [])
             if (max_confidence is None or r["confidence"] <= max_confidence)
             and (edge_kinds is None or r["edge_kind"] in edge_kinds)
         ]
+        return sorted(rows, key=lambda r: (r["path"], r["line"]))[:limit]
 
     async def insert_rows(self, table, rows):
         self.inserts.append((table, rows))
@@ -353,18 +354,39 @@ def test_changed_imports_repair_existing_callers_with_no_symbol_delta(module: st
     assert all(opts["edges_only"] and opts["embedder"] is None for _, opts in seen)
 
 
-def test_changed_modules_use_separate_bounded_reads_from_removed_symbols() -> None:
+def test_a_module_past_the_first_thousand_still_repairs_its_importer() -> None:
     from server.code.domain.extract.treesitter import file_symbol_id
 
     paths = [f"pkg/m{i:04}.ts" for i in range(1001)]
     last = file_symbol_id(paths[-1])
-    repo = _Repo(edges_to={last: [_edge("app.ts", last, 1, "includes")]})
+    repo = _Repo(
+        edges_to={
+            last: [_edge("app.ts", last, 1, "includes")],
+            "gone": [_edge("caller.cpp", "gone")],
+        }
+    )
     delta = d.CommitDelta(touched_paths=set(paths), symbols_tombstoned={"gone"})
     (_, deps), seen = _run(repo, delta, closure_enabled=False)
-    assert [path for path, _ in seen] == ["app.ts"]
-    assert deps.reingested == 1
-    reads = [ids for op, ids, *_ in repo.calls if op == "edges_to"]
-    assert reads == [["gone"], [file_symbol_id(p) for p in paths[:1000]], [last]]
+    assert {path for path, _ in seen} == {"app.ts", "caller.cpp"}
+    assert deps.reingested == 2
+
+
+def test_a_full_page_of_imports_does_not_hide_a_python_type_reader() -> None:
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    # The same 100 clients import all 50 modules. Their 5,000 rows sort before the reader.
+    modules = {f"lib/m{i}.ts" for i in range(50)}
+    clients = {f"app/client{i}.ts" for i in range(100)}
+    edges = {
+        key: [_edge(client, key, 1, "includes") for client in clients]
+        for key in map(file_symbol_id, modules)
+    }
+    provider = file_symbol_id("a_provider.py")
+    edges[provider] = [_edge("zreader.py", provider, 1, "uses_type")]
+    delta = d.CommitDelta(touched_paths=modules | {"a_provider.py"})
+    (_, deps), seen = _run(_Repo(edges_to=edges), delta, closure_enabled=False)
+    assert {path for path, _ in seen} == clients | {"zreader.py"}
+    assert deps.reingested == 101
 
 
 @pytest.mark.asyncio

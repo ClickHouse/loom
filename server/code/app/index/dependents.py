@@ -67,7 +67,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.code_index.dependents")
 
-_BINDING_EXTS = (".py", ".pyi", *IMPORT_EXTS)
+_PYTHON_EXTS = (".py", ".pyi")
+_BINDING_EXTS = (*_PYTHON_EXTS, *IMPORT_EXTS)
 _TARGET_EDGE_KINDS = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)
 
 PENDING_KEY = "dependents_pending"
@@ -509,16 +510,19 @@ async def _reextract_one(
 async def _module_dependents(repo: Any, org: str, ns: str, modules: list[str]) -> list[str]:
     """A re-export can switch declarations while both definitions remain live.
     The importer's include edge names the module even when its call points elsewhere.
-    Keep these reads separate from retired symbols: each lookup accepts 1,000 ids."""
+    Import edges can fill a 5,000-row read before it reaches a Python type reader.
+    Give those dependencies their own lookup, separate from retired symbols too."""
     paths: set[str] = set()
     for batch in batched(modules, 1000):
-        rows = await repo.live_edges_to_symbols(
-            org,
-            ns,
-            [file_symbol_id(p) for p in batch],
-            edge_kinds=[*_TARGET_EDGE_KINDS, "includes"],
-        )
-        paths.update(str(row["path"]) for row in rows)
+        ids = {path: file_symbol_id(path) for path in batch}
+        python = [key for path, key in ids.items() if path.endswith(_PYTHON_EXTS)]
+        for targets, kinds in (
+            (list(ids.values()), ["includes"]),
+            (python, list(_TARGET_EDGE_KINDS)),
+        ):
+            if targets:
+                rows = await repo.live_edges_to_symbols(org, ns, targets, edge_kinds=kinds)
+                paths.update(str(row["path"]) for row in rows)
     return sorted(paths)
 
 
