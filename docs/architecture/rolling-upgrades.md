@@ -18878,11 +18878,15 @@ in ClickHouse as before.
      `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no N-1
      process is live when the first such row exists. N-1 refuses an add that sends no host
      (`VALIDATION_FAILED`). Every other write of N refuses a binding on Loom's store or
-     keeps its store, and a row N-1 writes holds no `store`, which N reads as `external`.
-     A part written before the migration computes the materialized columns on read until
-     a merge writes them. Rollback: the columns stay, and N-1 ignores them. A binding on
-     Loom's store left in the registry serves nothing on N-1, which cannot remove it, so
-     remove each with `tracker.source.remove` on N before rolling back
+     keeps its store, except the store switch of `tracker.source.set_mapping`, whose
+     switch to Loom's store waits for the same gate; that switch, and
+     `tracker.source.rotate` of the credential a binding on Loom's store keeps for
+     switching back, are writes N-1 does not have (rule 815). A row N-1 writes holds no
+     `store`, which N reads as `external`. A part written before the migration computes
+     the materialized columns on read until a merge writes them. Rollback: the columns
+     stay, and N-1 ignores them. A binding on Loom's store left in the registry serves
+     nothing on N-1, which cannot remove it, so remove each with `tracker.source.remove`
+     on N before rolling back
      ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
      `tests/unit/test_tracker_source_add.py` checks N's gate; the mixed-version gate does
      not check this rule.
@@ -19522,6 +19526,127 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
+812. **Over MCP a `knowledge.catalog` page and a `live.query` reply are measured as MCP
+     writes them** (no migration; no stored form, wire field or setting differs). Over
+     MCP N measures each live operation's `example` on a catalogue card as the
+     connection's listing names it, which through `loom_op` is 34 characters longer than
+     its dump, and a catalogue page's fields other than its entries as the reply sends
+     them, with the coverage sentence MCP writes on a line before the JSON. N measures a
+     `live.query` reply as dumped with what MCP adds from the request (each cut call's
+     `cut.next` as the listing names it, the audience echoed, the keys the op does not
+     read and the request's notes) and with the coverage sentence's line, and keeps 512
+     characters of room for the mentor's hint, which a routed call's share leaves too.
+     Over a connection that lists no `loom_query`, N's catalogue page holds fewer live
+     cards than N-1's and the least budget N names for a card of many operations is
+     larger, where N-1's page can pass its budget: the transport then refuses the least
+     budget N-1 named, or drops a card while the page's `next` reads on past it. Over
+     MCP N's `live.query` previews hold fewer rows than N-1's and the least budget it
+     names for a call's first row is larger, where an N-1 reply sent whole (`explain`,
+     the assistant toolset) can pass its budget and the transport drops a call with no
+     `next`. Over HTTP both builds measure a reply alike. A catalogue cursor names the
+     last entry served and a `live.query` page reads its handle by offset, which both
+     builds read alike, so the pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+813. **The class of an answer built from many records** (no migration; one stored column
+     takes another value). N's answers name a `source_class` beside the answer of
+     `memory.ask` and `memory.brief`, on each row of `memory.aggregate`, under a
+     `source_class` key of `memory.search`'s `derived_aggregate`, on a `memory.consolidate`
+     result and on each member of its dry run; N-1's carry none, which a client reads as
+     `""`. When that class is `imported` or `external`, N fences the answer, the notes of
+     `memory.ask`'s consistency and premise checks, the entities it followed, a row's
+     `group`, a derived aggregate item's object and unit, and a merge's summary and member
+     values, in an MCP answer's text block, in its `structuredContent` for a client whose
+     model reads it, and in the assistant's tool results; N-1 serves them unfenced, and
+     over HTTP both serve them as stored. N's merge prompt and the prompts of
+     `memory.ask`'s judges fence each memory they send, and N refuses a merge whose reply
+     quotes a fence marker of its prompt, which N-1 writes. N merges no `external` row,
+     attested or not, and, while `memory_ask_exclude_unverified_external` is on, counts no
+     `external` row nobody attested at its current text in the derived aggregate of
+     `memory.ask`'s searches; N-1 merges and counts such rows, so a merge run on N-1 during
+     the upgrade may still take one, and its summary stays as N-1 stored it. N's
+     `memory.consolidate_apply` skips, as `changed`, a cluster N-1 previewed that holds an
+     `external` row, since N reads no such member as a candidate. N stores a merged summary
+     and its search document under the copied class of its members, else `derived`; N-1
+     stores `derived` on the summary and no class on its search document, and both builds
+     read either. A copied cluster's summary that N served fenced and a client sends back
+     to `memory.consolidate_apply` is applied by N and skipped as `changed` by N-1, so such
+     a cluster is applied again once every server is on N. A rollback needs no step: a
+     summary N stored as copied stays copied, and N-1 fences it on its reads as any copied
+     memory. `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+814. **`erasure.export` pages every section, exports a person and holds the read
+     receipts** (no migration, no stored form; wire change): N answers `as_of`,
+     `read_receipts` and each section's `next`, reads `cursor` as the position a section's
+     next page continues from and `last_cursor` as the cursor of the walk's call before,
+     and takes the `speaker` scope type. N-1 knows none of them: it answers a `speaker`
+     export 422 as an unknown scope type, names `cursor` and `last_cursor` in
+     `ignored_args` and answers the first page again, and its first page holds no `as_of`
+     and no `read_receipts` and cuts each section at `section_limit` with `truncated` set
+     and no `next`. So while both builds serve, an export can get its first page from
+     N-1, or a first page again for a continuation. N's clients write nothing of such an
+     answer: `ExportPages` raises `NotAppliedError` for any first page with no `as_of`,
+     even one that cut nothing, before a later page is read, and for a page whose
+     `ignored_args` names `cursor`; `loom erasure export` and `loom erasure speaker export`
+     then leave no file, name the page and exit 1, as for a refused page such as N-1's
+     422; and the dashboard's export discards the file and offers only Start again with
+     `ROLLOUT_LINE`, and shows a refused page with Resume. So no file holds a page twice
+     or misses a page or the read receipts. An N-1 client asks only first pages, and
+     reads N's first page of a user, namespace or namespace-list export as before, every
+     section in it, with `truncated` set where a section has more. A person
+     export writes an `erasure.exported` row per page under `-` with the request's
+     namespaces. N's audit reads of rule 430 show it by those namespaces, as a speaker
+     request's row: only to a caller from whom none of them is hidden and who reads every
+     collection it names. N-1 has no rule for it and shows it as any other erasure row
+     under `-`, only to a caller from whom no namespace or repository is hidden, even
+     where it names a collection that caller cannot read. Only audit rows are stored (N
+     keeps no page in `loom.idempotency`, which N-1 still does for a keyed call), so
+     no gate holds the rollout and a rollback needs no step; after it, N-1 ignores a
+     cursor N issued, as above. `tests/unit/test_cli_erasure_export.py` and
+     `frontend/src/lib/pagedDownload.test.ts` check N's clients against N-1's answers,
+     `tests/unit/test_person_export.py` checks N's audit rule, and the mixed-version gate
+     does not check this rule.
+
+815. **A tracker binding switches between Loom's store and its external database** (no
+     migration; wire change: `store` and `store_spec` served and `allow_address_ids` on
+     `tracker.source.set_mapping`, `store`, `store_spec` and `ids_follow_addresses` in
+     its answer, `tracker.source.rotate` of a binding on Loom's store that keeps an
+     external database, the audit event `tracker.source.store_switch`, and the
+     `database_spelling` key of a namespace entry in `qa_sources.namespaces_json`). N's
+     switch to Loom's store writes a row on Loom's store, so it waits for rule 788's gate
+     (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until every live
+     process runs migration 400). An N-1 that serves bindings on Loom's store declares
+     `store` and `store_spec` and refuses either with 422 `VALIDATION_FAILED`, reason
+     `store_switch_unsupported` and no retry, before it reads the binding, so it never
+     takes a switch for a mapping change. An N-1 from before them names `store`,
+     `store_spec` and `allow_address_ids` in `ignored_args` and serves the call as a
+     mapping change with no `mapping`, which can reset a mapped binding to Loom's views,
+     so no switch is sent while it serves
+     ([upgrades](../operations/upgrades.md#tracker-store-switching)). N serves a switch
+     from each replica's next request, as it reads the binding's store by its key at most
+     a second old; N-1 serves a switch N wrote from its next registry refresh, within
+     `tracker_sources_refresh_seconds`. A switch to Loom's store stores each namespace's
+     `repos` and audience containers as Loom's addresses spell them, which N-1 reads, and
+     keeps the external database's spelling under the entry's `database_spelling` key,
+     which N-1 neither reads nor writes back: its `tracker.source.set_audience` of a
+     switched binding stores the entry without it. Where the spec's kinds lower-case
+     containers, N then serves the binding from Loom's store but refuses a switch back,
+     or a change to a spec whose kinds keep containers as given, with 422
+     `DATABASE_SPELLING_LOST`, since either would read the lower-cased spelling left;
+     only removing the binding and adding it again reads the external database again. N's
+     `tracker.source.rotate` of a binding on Loom's store replaces the credential it
+     keeps for switching back and keeps its store; N-1 refuses it with `NOT_EXTERNAL`. A
+     rollback leaves each binding on the store it reads, which an N-1 that serves
+     bindings on Loom's store serves. Before a rollback to an N-1 from before them,
+     remove the bindings on Loom's store (rule 788); that N-1 writes no `store_spec`, so
+     its write of an external row drops the spec the row keeps, and a later switch to
+     Loom's store sends `store_spec` again. The audit rows stay.
+     `tests/unit/test_tracker_source_add.py` checks N's side, and the mixed-version gate
+     checks that an N-1 that refuses a switch asks no retry and that N reads the field
+     (`tracker_store_switch_across`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -19735,6 +19860,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `audience_bound` (`consent_audiences_wait_for_the_fleet`, rule 683; skipped where the
   base build has the column or serves no delegation, and the refusal where it reads no
   audience);
+- a base build that does not switch a tracker's store refuses `store` on
+  `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
+  it reads the binding, and this build reads the field; another base build's answer is
+  printed (`tracker_store_switch_across`, rule 815);
 - a grant a base build without the grant column writes lists no field class on this
   build, the base build lists this build's grants, and while it serves this build
   refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`

@@ -21,8 +21,10 @@ from __future__ import annotations
 import json
 import os
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+
+from loom._not_applied import not_applied, not_applied_error
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -342,6 +344,38 @@ def speaker_request_from_preview(
     return {**body, "report_id": report_id} if report_id else body
 
 
+class ExportPages:
+    """The later pages of one `erasure.export`, a section at a time, in the order a caller
+    writes them: each section's `next` posted with its arguments unchanged until a page
+    names none, with the `cursor` of the walk's call before as `last_cursor`, so a later
+    section's cursor from the first page stays alive while the sections before it are
+    walked. Raises `NotAppliedError` for a first page with no `as_of`: a server a release
+    behind answers it, which pages no section and holds no read receipts."""
+
+    def __init__(self, agent: Agent, first: Mapping[str, Any]) -> None:
+        if first.get("as_of") is None:
+            raise not_applied_error("erasure.export", ["cursor"], stored=False)
+        self._agent = agent
+        self._first = first
+        self._last = ""  # the cursor of the walk's call before
+
+    async def section(self, name: str) -> AsyncIterator[dict[str, Any]]:
+        """The pages of section `name` after the first page. Raises `NotAppliedError` for a
+        page answered without its `cursor`: a server a release behind answers the first
+        page again, which would read its rows twice."""
+        call = (self._first.get(name) or {}).get("next")
+        while call is not None:
+            body = {"org": self._agent.org, **call["arguments"]}
+            if self._last:
+                body["last_cursor"] = self._last
+            page = await self._agent.transport.post(f"/v1/{call['op']}", body)
+            if missed := not_applied(page, ["cursor"]):
+                raise not_applied_error("erasure.export", missed, stored=False)
+            self._last = str(call["arguments"]["cursor"])
+            yield page
+            call = (page.get(name) or {}).get("next")
+
+
 class ErasureClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -453,24 +487,39 @@ class ErasureClient:
         requester: str,
         include_tombstoned: bool = True,
         section_limit: int = 10_000,
+        cursor: str = "",
+        last_cursor: str = "",
     ) -> dict[str, Any]:
-        """Export all data Loom holds about a subject (data portability).
+        """Export the data Loom holds about a subject (data portability): one page.
 
-        Returns a dict with `counts` and per-section payloads (memory, knowledge,
-        conversations, conversation_threads, agent_events, audit_log). Each section
-        may carry `truncated=True` if it exceeded `section_limit`, and `conversations`
-        also once its text passes the server's byte budget."""
-        return await self._agent.transport.post(
-            "/v1/erasure.export",
-            {
-                "org": self._agent.org,
-                "scope_type": scope_type,
-                "scope_value": scope_value,
-                "requester": requester,
-                "include_tombstoned": include_tombstoned,
-                "section_limit": section_limit,
-            },
-        )
+        `scope_type` is `user_id`, `namespace`, `namespace_list`, or `speaker` with the
+        request a preview's answer builds as `scope_value` (`speaker_request_from_preview`).
+        The answer holds `counts`, `as_of` and each section of the scope, at most
+        `section_limit` rows each; a section with more names the call for its next page
+        in its `next`, which `export_pages` follows. `cursor` is a section's
+        `next.arguments.cursor`: the call then answers that section alone, as of the first
+        page. `last_cursor` is the `cursor` of the export's call before, which keeps a
+        later section's cursor from the first page alive while the sections before it
+        are walked."""
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "scope_type": scope_type,
+            "scope_value": scope_value,
+            "requester": requester,
+            "include_tombstoned": include_tombstoned,
+            "section_limit": section_limit,
+        }
+        if cursor:
+            body["cursor"] = cursor
+        if last_cursor:
+            body["last_cursor"] = last_cursor
+        return await self._agent.transport.post("/v1/erasure.export", body)
+
+    def export_pages(self, first: Mapping[str, Any]) -> ExportPages:
+        """The later pages of the export whose first page is `first`, read a section at a
+        time (`ExportPages.section`). Raises `NotAppliedError` for a first page a server a
+        release behind answered."""
+        return ExportPages(self._agent, first)
 
     async def export_user_id(
         self, user_id: str, *, requester: str, include_tombstoned: bool = True
@@ -628,4 +677,4 @@ class ErasureClient:
         return await self._agent.transport.post("/v1/erasure.list", payload)
 
 
-__all__ = ["CHAT_KIND", "ErasureClient", "speaker_request_from_preview"]
+__all__ = ["CHAT_KIND", "ErasureClient", "ExportPages", "speaker_request_from_preview"]

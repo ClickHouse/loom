@@ -335,11 +335,12 @@ async def test_a_file_pin_stores_the_indexed_commit_and_drifts_when_the_blob_cha
 
 
 @pytest.mark.asyncio
-async def test_items_are_read_in_bounded_batches_one_at_a_time(
+async def test_commit_pins_are_one_read_and_other_kinds_bounded_batches_one_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a batch is cut past the bound, or when two reads run at once: the pins
-    of one revision reach 1,600 items, read inside a write's gate."""
+    """Fails when a batch is cut past the bound, when the commit pins, whose file rows take
+    a list of any length, are cut, or when two reads run at once: the pins of one revision
+    reach 1,600 items, read inside a write's gate."""
     held = {
         "memory_version": {"k0000": Current("1", _SHA_A)},
         "commit": {"a.py": Current(_COMMIT, "d" * 40)},
@@ -363,12 +364,17 @@ async def test_items_are_read_in_bounded_batches_one_at_a_time(
     refs: dict[Any, dict[str, str]] = {
         ("memory_version", f"k{i:04d}", ""): {} for i in range(pin_reads._BATCH + 1)
     }
+    refs.update({("commit", "", f"f{i:04d}.py"): {} for i in range(pin_reads._BATCH)})
     refs[("commit", "", "a.py")] = {}
     assert await pin_reads.current_of("acme", "team", refs) == {
         ("memory_version", "k0000", ""): Current("1", _SHA_A),
         ("commit", "", "a.py"): Current(_COMMIT, "d" * 40),
     }
-    batches = [("commit", 1), ("memory_version", 1), ("memory_version", pin_reads._BATCH)]
+    batches = [
+        ("commit", pin_reads._BATCH + 1),
+        ("memory_version", 1),
+        ("memory_version", pin_reads._BATCH),
+    ]
     assert sorted(asked) == batches
 
 

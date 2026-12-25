@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from server.core.ch import STOPS_WHEN_CUT, CHClient
 from server.core.ch_stream import stream_rows
+from server.core.key_range import after_key_params, after_key_sql
 from server.core.naming import mirror_name_sql, reserved_name_sql
 from server.core.repo_base import _CHClient
 
@@ -216,14 +217,10 @@ async def read_page(
 
 
 def export_keyset(store: Store) -> str:
-    """The rows after a position in `store`'s key order, as nested ORs over its
-    `EXPORT_KEYS` (`a > x0 OR (a = x0 AND (b > x1 OR ...))`), so the primary index starts
-    the read at the position."""
-    term = ""
-    for i, (column, kind) in reversed(list(enumerate(EXPORT_KEYS[store]))):
-        value = f"{{a{i}:{kind}}}"
-        term = f"{column} > {value}" + (f" OR ({column} = {value} AND ({term}))" if term else "")
-    return f" AND ({term})"
+    """The rows after a position in `store`'s key order, column by column over its
+    `EXPORT_KEYS` (`after_key_sql`), so the primary index starts the read at the position."""
+    columns, types = zip(*EXPORT_KEYS[store], strict=True)
+    return f" AND {after_key_sql(columns, types)}"
 
 
 def export_sql(store: Store, scope: ReadsScope, where: str, *, resume: bool) -> str:
@@ -279,7 +276,7 @@ async def read_export_page(
         # The walk resumes past `after` in its store; a later store starts at its first key.
         keyset: dict[str, Any] = {}
         if after is not None and after.store == store:
-            keyset = {f"a{i}": v for i, v in enumerate(after.key)}
+            keyset = after_key_params(after.key)
         want = limit - len(rows)
         got = await ch.query_all(
             export_sql(store, scope, where, resume=bool(keyset)),

@@ -56,22 +56,24 @@ a document read through it, among others. `tests/unit/test_label_table_census.py
 for a content table in none of the three, and for a labelled table whose columns
 `schemas/schema.sql` lacks.
 
-`memory.copy_to`, `memory.cross_promote`, a copy rule's run and `memory.move_to_team` copy
-no labelled row out of its namespace. The copy would be stored in the destination itself,
-whose reads check no label set, so every reader there would be served it. A removal the row
-carries was judged for the readers of the row's namespace, and can be wrong for the
-destination from its first read: an `everyone` removal says that every reader of the row's
-namespace reads the removed one, which the readers of a public destination need not. The
-destination's summary lists none of the row's removals either, so none of them would lapse
-there. `label_scope.copy_widens` decides, and `refuse_labelled_copy` in
-`server/memory/domain/labels.py` refuses with 422 `LABELLED_COPY_REFUSED` before anything is
-written: a row stored in a shadow, one that holds a label set or entries, and one that
-carries a removal, unless the copy stays in the row's own namespace, whose summary tests
-its removals. A removal of the destination itself is refused too. No reader of the
-destination needs it, but a row that carries it is labelled, so the destination's
-`namespace.snapshot` (`labels_not_in_release`) and an instance export that selects it would
-refuse from then on. Moving a private note that carries its team's removal into that team
-therefore answers 422.
+`memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run and
+`memory.move_to_team` copy no labelled row out of its namespace. The copy would be stored
+in the destination itself, whose reads check no label set, so every reader there would be
+served it. A removal the row carries was judged for the readers of the row's namespace, and
+can be wrong for the destination from its first read: an `everyone` removal says that every
+reader of the row's namespace reads the removed one, which the readers of a public
+destination need not. The destination's summary lists none of the row's removals either, so
+none of them would lapse there. `label_scope.copy_widens` decides, and
+`refuse_labelled_copy` in `server/memory/domain/labels.py` refuses with 422
+`LABELLED_COPY_REFUSED` before anything is written: a row stored in a shadow, one that
+holds a label set or entries, and one that carries a removal, unless the copy stays in the
+row's own namespace, whose summary tests its removals. A removal of the destination itself
+is refused too. No reader of the destination needs it, but a row that carries it is
+labelled, so the destination's `namespace.snapshot` (`labels_not_in_release`) and an
+instance export that selects it would refuse from then on. Moving a private note that
+carries its team's removal into that team therefore answers 422. `memory.promote` copies
+into `loom.shared`, which has no label column and so keeps no removal: it refuses every
+one, its own namespace's included (`refuse_labelled_copy` with no destination namespace).
 
 A copy rule's evaluation reports such a row `refused`, reason `labelled`, before the bound of
 undecided proposals counts the new matches, so labelled rows take none of its slots. Its
@@ -947,9 +949,9 @@ tombstoned one included.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read.
-- **Promote.** `memory.promote` refuses a labelled source row (422 `labelled_row`):
-  `loom.shared` carries no label column, so the copy would reach readers the label
-  excludes.
+- **Promote.** `memory.promote` refuses a labelled source row with 422
+  `LABELLED_COPY_REFUSED`, as every copy out of its namespace does: `loom.shared` carries no
+  label column, so the copy would reach readers the label excludes.
 
 ## Working memory
 

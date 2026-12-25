@@ -1049,13 +1049,12 @@ async def _put_label_settings(
     types: list[dict[str, Any]],
     caller: str,
 ) -> None:
-    """Store the `label_person_writes` the call sends, set by `caller`; nothing when it
-    sends none."""
+    """Store the `label_person_writes` the call sends, set by the caller's writer actor;
+    nothing when it sends none. Under Postgres the row's and its types' refusals run
+    first, so a call they refuse changes no label setting."""
     if input.label_person_writes is None:
         return
     if pg.enabled():
-        # The row's refusals, before the label settings change for a call that stores
-        # nothing.
         pg_namespace_types.refuse(types)
         pg_registry.refuse([row])
     await namespace_labels.put_settings(

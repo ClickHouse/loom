@@ -61,11 +61,11 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         help="A namespace's vector search method per class and scope, over a running server.",
     )
     vsub = p.add_subparsers(dest="vector_search_command", required=True)
-    p_status = vsub.add_parser(
-        "status",
-        help="Print each vector class's default and, for every class the namespace holds, "
-        "each scope's method, phase and figures (knowledge.vector_search_status).",
+    status_help = (
+        "Print each vector class's default and, for every class the namespace holds, "
+        f"each scope's method, phase and figures ({_OP_STATUS})."
     )
+    p_status = vsub.add_parser("status", help=status_help, description=status_help)
     _common(p_status, "The namespace whose methods are read")
     _class_option(p_status, None, "Print this class alone, whatever the namespace holds")
     p_status.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -74,6 +74,7 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         "set",
         help="Set the method of one class and scope. It prints a dry run first, what the "
         "change costs; only --apply changes it (knowledge.vector_search_set).",
+        description=f"Preview the cost of a method with {_OP_SET}. Pass --apply to set it.",
     )
     _common(p_set, "The namespace whose method is set")
     p_set.add_argument(

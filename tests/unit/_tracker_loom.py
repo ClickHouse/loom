@@ -41,6 +41,28 @@ def no_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+# A spec over the `tickets` kind (`tickets_keep_case`), whose addresses keep containers as
+# given
+TICKETS_SPEC: dict[str, Any] = {
+    "read_namespaces": list(READ),
+    "kinds": {"issue": {"kind": "tickets", "address": "tickets://{container}/{number}"}},
+}
+
+
+def tickets_keep_case(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `tickets` source kind beside the others: it numbers its items, as the github kind
+    does, and spells containers as given in its addresses."""
+    import dataclasses
+
+    from server.knowledge.domain import kinds
+    from server.knowledge.domain.kinds import NumberedItems
+
+    github, spec_of = kinds.spec("github"), kinds.spec
+    assert github is not None
+    tickets = dataclasses.replace(github, kind="tickets", numbered=NumberedItems("tickets://"))
+    monkeypatch.setattr(kinds, "spec", lambda kind: tickets if kind == "tickets" else spec_of(kind))
+
+
 def loom_row(
     *,
     spec: store_loom.StoreSpec | None = None,
@@ -155,6 +177,9 @@ class LoomGate:
 
     async def refresh_sources(self) -> None:
         return None
+
+    async def active_binding(self, cfg: Any) -> Any:
+        return cfg
 
     def configured(self, cfg: Any) -> bool:
         return loom_gate.configured(cfg)
