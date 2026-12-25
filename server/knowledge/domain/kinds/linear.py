@@ -257,19 +257,22 @@ def later(*stamps: str) -> str:
 
 
 def issue_revision(state: Mapping[str, Any], stored: str, commented_at: str | None) -> str:
-    """The revision a turn would stamp an issue's copy with now, from the issue's state
-    and its newest comment (`linear.issue_state`): `stored`, the copy's revision, unless
-    the issue's own change is later, moved on as the comment stream moves it by a comment
-    later than `commented_at`, the newest comment change the copy recorded when it was
-    written (`revision_of`). A turn reads a comment's time only off its comment stream, so
-    an older comment moves nothing. A copy that recorded none (None) compares the issue's
-    own time alone, and a deleted comment moves nothing: the comment reconcile finds it."""
+    """The latest of the issue's own change, `stored` (the copy's revision) and, when it
+    is later than `commented_at`, the change of the issue's newest comment, archived or
+    not: the revision a turn would stamp the issue's copy with now, from the issue's state
+    (`linear.issue_state`). `commented_at` is the newest comment change the copy recorded
+    when it was written (`revision_of`). A turn reads a comment's time only off its
+    comment stream, so an older comment moves nothing. A copy that recorded none (None)
+    compares the issue's own time alone, and a deleted comment moves nothing: the comment
+    reconcile finds it."""
     comments = state.get("comments")
     nodes = comments.get("nodes") if isinstance(comments, Mapping) else None
     newest = nodes[0] if isinstance(nodes, list) and nodes else None
-    live = str(newest.get("updatedAt") or "") if isinstance(newest, Mapping) else ""
-    moved = commented_at is not None and later(live, commented_at) != commented_at
-    return revision_of(state, later(live if moved else "", stored))
+    newest_comment_at = str(newest.get("updatedAt") or "") if isinstance(newest, Mapping) else ""
+    commented_since = (
+        commented_at is not None and later(newest_comment_at, commented_at) != commented_at
+    )
+    return revision_of(state, later(newest_comment_at if commented_since else "", stored))
 
 
 def _status(node: Mapping[str, Any]) -> Literal["current", "archived"]:

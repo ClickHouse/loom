@@ -117,7 +117,11 @@ async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPa
     from tests.unit._search_plan import plan_of
 
     plan = plan_of(SearchInput(org="acme", namespace="home", query="deploy day"), "code-kj")
-    kept = SimpleNamespace(memory={"results": [{"memory_key": "a"}]})
+    kept = SimpleNamespace(
+        memory={"results": [{"memory_key": "a"}]},
+        _memory_hits=[SimpleNamespace(memory_key="a")],
+        _private_hits=[],
+    )
     searched: list[MemorySearchInput] = []
 
     async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:

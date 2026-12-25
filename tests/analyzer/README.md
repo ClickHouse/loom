@@ -57,7 +57,9 @@ test_corpus.py       the tests CI runs
    one shape; a different SELECT list, join or predicate is a new one.
 3. `check()` hands each unique shape to `EXPLAIN QUERY TREE` with typed
    parameters (the builder's where they fit the placeholder type, a dummy
-   otherwise). `INSERT … SELECT` contributes its SELECT; `ALTER … UPDATE a = x
+   otherwise). If the builder attached an external table to the statement,
+   the check sends that table with the request. The digest and the file of
+   shapes contain no table data. `INSERT … SELECT` contributes its SELECT; `ALTER … UPDATE a = x
    WHERE p` becomes `SELECT (x) AS a FROM t WHERE p` and a DELETE its
    predicate as `SELECT count()`; DDL, `SYSTEM`, `OPTIMIZE` and VALUES inserts
    are listed as unchecked. A vector-ranked read is rendered with the
