@@ -67,6 +67,12 @@ GDRIVE_MIME_TYPES = {
     "csv": "text/csv",
     "html": "text/html",
 }
+# Audio and video by media-type prefix, since the store names many types for each: a file
+# of a media kind is transcribed (a source media job), never fetched as a document. Listed
+# after GDRIVE_MIME_TYPES in a stored `include`.
+GDRIVE_MEDIA_KINDS = {"audio": "audio/", "video": "video/"}
+# Every name a config's `include` or a filter's `kinds` takes, in the order they are stored.
+_INCLUDE_KINDS = (*GDRIVE_MIME_TYPES, *GDRIVE_MEDIA_KINDS)
 # The kinds a config without `include` takes. `docx` is read when a config names it and
 # is left out of the default, so a build that does not know it still syncs every source
 # a default config made (docs/architecture/rolling-upgrades.md).
@@ -384,6 +390,33 @@ class WorkerSourceHistory:
     options_json: str
 
 
+# Where a group entry of a source's access lists finds its members: the source's own
+# identity stream or crawl (`source`), or the org identity source (`org`). With `org` a
+# group entry is matched by the directory's stable group id, and by one of the group's
+# addresses only where `authoritative_directory` says the directory's addresses are the
+# upstream's. A group the directory knows only by its display name admits nobody.
+EvidenceMode = Literal["source", "org"]
+EVIDENCE_SOURCE: EvidenceMode = "source"
+EVIDENCE_ORG: EvidenceMode = "org"
+EVIDENCE_MODES: tuple[EvidenceMode, ...] = (EVIDENCE_SOURCE, EVIDENCE_ORG)
+
+
+@dataclass(frozen=True)
+class GroupEvidence:
+    mode: EvidenceMode = EVIDENCE_SOURCE
+    authoritative_directory: bool = False
+
+    @property
+    def org(self) -> bool:
+        return self.mode == EVIDENCE_ORG
+
+    def stored(self) -> dict[str, Any] | None:
+        """The value stored under GROUP_EVIDENCE, None for the default (nothing stored)."""
+        if not self.org:
+            return None
+        return {"mode": self.mode, "authoritative_directory": self.authoritative_directory}
+
+
 @dataclass(frozen=True)
 class KnowledgeSource:
     """One registry row of `loom.knowledge_sources`; the credential stays sealed."""
@@ -472,6 +505,14 @@ class KnowledgeSource:
     # source assigned to a worker, stored in the row's options only when not the default.
     identity_stream: bool = False
     identity_kind: str = DEFAULT_IDENTITY_KIND
+    # Whether an org admin designated this assigned source as its org's identity source
+    # (`org_identity`), whose identity turns write the org's people, directory aliases and
+    # flattened memberships; stored in the row's options only when on. An inactive row
+    # keeps it until the retirement worker has retired the source's evidence.
+    org_identity: bool = False
+    # Where a group entry of the source's access lists finds its members
+    # (`GroupEvidence`); stored in the row's options only when not the default.
+    group_evidence: GroupEvidence = field(default_factory=GroupEvidence)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -680,14 +721,12 @@ def parse_include(include: Any, where: str = "include") -> list[str]:
     """A `gdrive` source's file kinds, in the table's own order, so two equal
     configs store the same text; BadConfigError when unusable."""
     if not isinstance(include, list) or not include:
-        raise BadConfigError(f"{where}: a list of " + ", ".join(GDRIVE_MIME_TYPES))
+        raise BadConfigError(f"{where}: a list of " + ", ".join(_INCLUDE_KINDS))
     # Type first: a list or an object element is unhashable for the membership test.
-    bad = [k for k in include if not isinstance(k, str) or k not in GDRIVE_MIME_TYPES]
+    bad = [k for k in include if not isinstance(k, str) or k not in _INCLUDE_KINDS]
     if bad:
-        raise BadConfigError(
-            f"{where}: {shown(bad[0])} is not one of " + ", ".join(GDRIVE_MIME_TYPES)
-        )
-    return [k for k in GDRIVE_MIME_TYPES if k in include]
+        raise BadConfigError(f"{where}: {shown(bad[0])} is not one of " + ", ".join(_INCLUDE_KINDS))
+    return [k for k in _INCLUDE_KINDS if k in include]
 
 
 def _linear_config(config: dict[str, Any]) -> dict[str, Any]:
@@ -1201,10 +1240,10 @@ def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
         if (
             not isinstance(kinds, list)
             or not kinds
-            or not all(isinstance(k, str) and k in GDRIVE_MIME_TYPES for k in kinds)
+            or not all(isinstance(k, str) and k in _INCLUDE_KINDS for k in kinds)
         ):
-            raise BadConfigError(f"{where}.kinds: a list of " + ", ".join(GDRIVE_MIME_TYPES))
-        item["kinds"] = [k for k in GDRIVE_MIME_TYPES if k in kinds]
+            raise BadConfigError(f"{where}.kinds: a list of " + ", ".join(_INCLUDE_KINDS))
+        item["kinds"] = [k for k in _INCLUDE_KINDS if k in kinds]
     if "modified_after" in raw:
         when = raw["modified_after"]
         if not isinstance(when, str) or not _valid_date(when):
@@ -1291,14 +1330,41 @@ def unread_file_note(mime: str) -> str:
     """Why a `file` item of the store's type `mime` lists nothing."""
     if mime == _FOLDER_MIME:
         return "a folder; add it as a folder item"
-    if mime in GDRIVE_MIME_TYPES.values():
+    if mime in GDRIVE_MIME_TYPES.values() or media_kind_of(mime):
         return "not a kind the source's include names; name its kind in include"
     return f"{shown(mime)} is a type the sync does not read"
 
 
 def include_mime_types(include: list[str], kinds: list[str] | None = None) -> list[str]:
-    """The file types `include` names, narrowed to a filter's `kinds` when given."""
-    return [GDRIVE_MIME_TYPES[k] for k in include if kinds is None or k in kinds]
+    """The exact file types `include` names, narrowed to a filter's `kinds` when given; a
+    media kind names a prefix (`include_media_prefixes`), not a type."""
+    return [
+        GDRIVE_MIME_TYPES[k]
+        for k in include
+        if k in GDRIVE_MIME_TYPES and (kinds is None or k in kinds)
+    ]
+
+
+def include_media_prefixes(include: list[str], kinds: list[str] | None = None) -> list[str]:
+    """The media-type prefixes of the media kinds `include` names, narrowed to a filter's
+    `kinds` when given."""
+    return [
+        GDRIVE_MEDIA_KINDS[k]
+        for k in include
+        if k in GDRIVE_MEDIA_KINDS and (kinds is None or k in kinds)
+    ]
+
+
+def media_kind_of(mime: str) -> str:
+    """The media kind (`audio`, `video`) a store type falls under; '' for any other."""
+    return next((k for k, prefix in GDRIVE_MEDIA_KINDS.items() if mime.startswith(prefix)), "")
+
+
+def reads_mime(mime: str, mime_types: Sequence[str], prefixes: Sequence[str]) -> bool:
+    """Whether a Drive listing of the exact `mime_types` and the media-type `prefixes`
+    (`include_mime_types`, `include_media_prefixes`) reads a file of the store's type
+    `mime`."""
+    return mime in mime_types or mime.startswith(tuple(prefixes))
 
 
 def include_in(config: dict[str, Any]) -> list[str]:
@@ -1443,14 +1509,15 @@ def mines(src: KnowledgeSource) -> bool:
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
-    private channels are read for their members, or a tracker source whose private teams
-    are read for their members."""
+    private channels are read for their members, a tracker source whose private teams are
+    read for their members, or a recording source whose meetings are read by their
+    attendees."""
     if is_worker_source(src):
         return False
     return src.access == MIRRORED_ACCESS and (
         (src.kind == "gdrive" and src.credential_mode in {"shared", "connected", "crawl"})
         or (src.credential_mode == "connected" and src.kind in {"notion", "linear"})
-        or (src.kind in ("slack", "linear") and src.credential_mode == "shared")
+        or (src.kind in ("slack", "linear", "recording") and src.credential_mode == "shared")
     )
 
 
@@ -1464,6 +1531,12 @@ def linear_mirrored(src: KnowledgeSource) -> bool:
     """Whether `src` is a tracker source holding its own credential whose copies live in
     the namespace's mirror, each private team's read by the team's members."""
     return src.kind == "linear" and src.credential_mode == "shared" and mirror_synced(src)
+
+
+def recording_mirrored(src: KnowledgeSource) -> bool:
+    """Whether `src` is a recording source with a participants audience, whose meetings'
+    copies live in the namespace's mirror, each read by its attendees."""
+    return src.kind == "recording" and mirror_synced(src)
 
 
 # The option that names who reads a kind's private containers' copies.
@@ -1593,10 +1666,18 @@ def access_rule(
         return AccessRule(POLICY_NOT_STATED)
     if not auth_on:
         return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+    # The switch stops what reads under a person's or a registrant's authority. A shared
+    # mirror's copies are read through their lists with it off (`source_access.prepare`).
     if src.credential_mode in ("connected", "crawl") and not mirrors_on:
         return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
     if owner_only(src):
         return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
+    if src.kind == "recording":
+        # Each meeting's attendees read its copy in the mirror. The meeting store reports no
+        # group membership and none is read for the source: a group on a copy's list admits
+        # nobody.
+        limits = (LIMIT_GROUPS_NOT_EXPANDED,) if src.config.get("audience_groups") else ()
+        return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True, limits=limits)
     if src.kind in ("linear", "slack"):
         return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True)
     if src.kind == "gdrive":
@@ -1628,13 +1709,14 @@ def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
 def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None) -> tuple[str, ...]:
     """The sync-state keys `src` keeps none of: a recording source that lists meeting ids
     walks no windows, so the keys of a walk by scope it ran before go
-    (`recording_scope.WALK_KEYS`), and a page store source without a workspace item
-    traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the source as it stood
-    before, read its workspace, its `child_pages` go too: the traversal's map holds every
-    page it knew, which a page turn would read as children of its own pages. () for every
-    other source."""
+    (`recording_scope.WALK_KEYS`), with the phase and window end a mirrored source's
+    namespace row keeps of it (`recording_scope.WINDOW_KEYS`), and a page store source
+    without a workspace item traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the
+    source as it stood before, read its workspace, its `child_pages` go too: the
+    traversal's map holds every page it knew, which a page turn would read as children of
+    its own pages. () for every other source."""
     if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
-        return recording_scope.WALK_KEYS
+        return (*recording_scope.WALK_KEYS, *recording_scope.WINDOW_KEYS)
     if src.kind == "notion":
         # It imports this module.
         from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
@@ -1882,6 +1964,44 @@ def identity_options(options: Mapping[str, Any]) -> tuple[bool, str]:
     return options.get(IDENTITY_STREAM) is True, kind
 
 
+# The key of an assigned source's stored options that designates it its org's identity
+# source, written only as true, and the key of every source's group evidence
+# (`GroupEvidence.stored`).
+ORG_IDENTITY = "org_identity"
+GROUP_EVIDENCE = "group_evidence"
+
+
+def org_identity_option(options: Mapping[str, Any]) -> bool:
+    """Whether a row's stored options (`json_object` of the column) designate it its org's
+    identity source: true alone."""
+    return options.get(ORG_IDENTITY) is True
+
+
+def group_evidence_option(options: Mapping[str, Any]) -> GroupEvidence:
+    """A row's group evidence as its stored options (`json_object` of the column) set it.
+    Only `org` with a boolean or no `authoritative_directory` reads as the org's: anything
+    else, a later build's value included, reads as the source's own, which admits no member
+    the source did not send."""
+    return _evidence(options.get(GROUP_EVIDENCE))
+
+
+def group_evidence_value(raw: str) -> GroupEvidence:
+    """`group_evidence_option` of the stored value alone, as JSON text: '' for none."""
+    try:
+        return _evidence(json.loads(raw) if raw else None)
+    except ValueError:
+        return GroupEvidence()
+
+
+def _evidence(stored: object) -> GroupEvidence:
+    if not isinstance(stored, dict) or stored.get("mode") != EVIDENCE_ORG:
+        return GroupEvidence()
+    authoritative = stored.get("authoritative_directory", False)
+    if not isinstance(authoritative, bool):
+        return GroupEvidence()
+    return GroupEvidence(EVIDENCE_ORG, authoritative)
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the turn's document bound (the pass's if mirrored) was spent
@@ -1995,10 +2115,12 @@ SYNC_FIELDS: dict[str, type] = {
     "facets_written": int,
     "facets_dropped": int,
     "facet_rules": dict,
-    # A rolling source's: the copies derived again since it began rolling, and when its
-    # window began to apply ('' while it is not rolling); the age of its oldest live copy
-    # and the copies the governance pass removed at their window's end, none derived again.
+    # A rolling source's: the copies derived again since it began rolling, and the media
+    # copies handed to transcription again, whose jobs write them later; when its window
+    # began to apply ('' while it is not rolling); the age of its oldest live copy and the
+    # copies the governance pass removed at their window's end, none derived again.
     "rederived_total": int,
+    "rederive_queued": int,
     "rolling_since": str,
     "max_derived_age_s": int,
     "purged_unrederived": int,
@@ -2006,7 +2128,11 @@ SYNC_FIELDS: dict[str, type] = {
     # covers and has listed, when it last listed a user's window to its end, the windows
     # a turn walked again for an expired page token, and the users the store does not
     # know. The cursor itself (`window_cursor`, answered as `window_phase` and
-    # `window_end`), `users_gone` and `config_sha256` are the worker's.
+    # `window_end`), `users_gone` and `config_sha256` are the worker's; a mirrored
+    # source's namespace row keeps `window_phase` and `window_end` themselves, its cursor
+    # staying in the mirror.
+    "window_phase": str,
+    "window_end": str,
     "days_listed": int,
     "days_total": int,
     "users_walked": int,
@@ -2025,6 +2151,12 @@ SYNC_FIELDS: dict[str, type] = {
     # trash or answered deleted whose copies its turns recorded for removal since the last
     # full listing began (the state's `store_deleted_in` names that listing).
     "store_deleted": int,
+    # A recording or Drive source's media items handed to transcription and not yet
+    # written as copies; and a mirrored source's, without counts, which of
+    # `pending_transcription`, `no_extractor` and `transcription_failed:<code>` its last
+    # turn saw, since a mirror's figures stay in it.
+    "pending_transcription": int,
+    "transcription_codes": list,
     # With `UPSTREAM_DISABLED`: {reason, action, at}; and the last probe's record: a
     # passing check that released the source from `UPSTREAM_DISABLED`, or a scheduled
     # probe while it failed (`source_probe_state`).
@@ -2302,8 +2434,18 @@ def full_request_waits(
 
 # What a namespace's readers see of a mirrored source's sync: never its counts, its
 # reasons or its error text, which describe what the mirror holds. Its upstream hold, a
-# dependency and its times, describes none of it.
-_MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status", "dependency_hold"})
+# dependency and its times, describes none of it, and nor does a recording source's walk
+# progress: days, users counted and times, never a user or a meeting.
+_MIRRORED_SYNC_SHOWN = frozenset(
+    {
+        "requested_at",
+        "last_synced_at",
+        "status",
+        "dependency_hold",
+        "transcription_codes",
+        *recording_scope.SHOWN_KEYS,
+    }
+)
 # What the extraction leg records about documents that wait. With mining off none
 # waits and the leg leaves the source out, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
@@ -2376,13 +2518,18 @@ __all__ = [
     "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
+    "EVIDENCE_MODES",
+    "EVIDENCE_ORG",
+    "EVIDENCE_SOURCE",
     "FIRST_FULL_KEY",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_FORMATS",
     "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_ROLLING_MIGRATION",
+    "GDRIVE_MEDIA_KINDS",
     "GDRIVE_MIME_TYPES",
     "GITHUB_SOURCE_MIGRATION",
+    "GROUP_EVIDENCE",
     "IDENTITY_KIND",
     "IDENTITY_KIND_PATTERN",
     "IDENTITY_STREAM",
@@ -2421,6 +2568,7 @@ __all__ = [
     "NOTION_EXCLUSIONS",
     "NOTION_UNSHARE_MIGRATION",
     "NOTION_WORKSPACE_MIGRATION",
+    "ORG_IDENTITY",
     "PASSED_STATUSES",
     "PAUSED",
     "POLICY_COLLECTION_WIDE",
@@ -2463,6 +2611,8 @@ __all__ = [
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
+    "EvidenceMode",
+    "GroupEvidence",
     "KnowledgeSource",
     "MappedSource",
     "WorkerSourceHistory",
@@ -2482,12 +2632,15 @@ __all__ = [
     "fits_id_list",
     "full_request_waits",
     "governed",
+    "group_evidence_option",
+    "group_evidence_value",
     "group_of",
     "has_home",
     "home",
     "id_list_config",
     "identity_options",
     "include_in",
+    "include_media_prefixes",
     "include_mime_types",
     "is_assigned",
     "is_worker_source",
@@ -2501,6 +2654,7 @@ __all__ = [
     "linear_mirrored",
     "mapped_groups",
     "mapped_users",
+    "media_kind_of",
     "meeting_id_of",
     "max_items",
     "mines",
@@ -2512,6 +2666,7 @@ __all__ = [
     "normalize_name",
     "notion_item_rules",
     "options_in",
+    "org_identity_option",
     "owner_only",
     "page_store_id",
     "parse_config",
@@ -2527,7 +2682,9 @@ __all__ = [
     "propose_item",
     "reads_as_added",
     "reads_issues",
+    "reads_mime",
     "recheck_after",
+    "recording_mirrored",
     "repositories_shown",
     "require_propose_patterns",
     "revoked_clock_cleared",

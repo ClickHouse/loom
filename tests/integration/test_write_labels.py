@@ -20,6 +20,7 @@ from server.auth import machines, namespace_labels
 from server.core import ch
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationUnknownError, DerivedFromMirrorError, LabelTooWideError
+from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.memory.app import labels, run_reads
 from server.memory.domain.labels import Claims, Evidence, LabelSet, compute, principal_of
 from server.observability import run_context
@@ -30,7 +31,9 @@ pytestmark = pytest.mark.asyncio
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 Y = principal_of(Claims("sa:y", token_id="jti-y", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-EXPERIMENTAL = SimpleNamespace(name="knowledge.upsert", maturity="experimental")
+EXPERIMENTAL = SimpleNamespace(
+    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+)
 MIRROR = "acl-0123456789abcdef01234567"
 
 
@@ -181,7 +184,7 @@ async def test_reads_everyone_in_the_org_reaches_leave_the_label(
     read = Evidence(
         token_run=tuple(f"{n}#0" for n in (*everyone, *restricted)), token_recorded=True
     )
-    got = compute(read, facts, "bot", "service_account", max_namespaces=16)
+    got = compute(read, facts, "bot", "service_account", max_namespaces=16, family=X.family)
     assert isinstance(got, LabelSet)
     assert got.entries == tuple(f"{n}#0" for n in restricted)
     assert got.reach_removed == tuple(f"{n}#0:everyone" for n in everyone)

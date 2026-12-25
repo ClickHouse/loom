@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING, Any
 import jwt
 
 from server.auth import bot_flags, org_host
-from server.auth.authz import Role, grant_role
+from server.auth.authz import ACCOUNT_STATE_UNREAD, Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
 from server.core import claim_conditions
 from server.core.listed_names import quoted_name
-from server.core.principals import BLANK_SUBJECT, subject_refusal
+from server.core.principals import BLANK_SUBJECT, CREDENTIAL_KINDS, subject_refusal
 from server.settings import EndUserIssuer, settings
 
 if TYPE_CHECKING:
@@ -306,6 +306,10 @@ class AuthorizationClaims:
     # `aud_principal` claim: the audience every content read of the token is answered for
     # (server/auth/reach.py), as a request names it; '' for a token bound to none.
     aud_principal: str = ""
+    # `ck` claim: the kind of credential the token is (`principals.CREDENTIAL_KINDS`), which
+    # decides the label rules its writes follow; '' for a token minted without one, whose
+    # kind is inferred from its other claims (server/memory/domain/labels.py).
+    credential_kind: str = ""
     # `iat` as unix seconds; None for an identity no token backs (dev mode).
     issued_at: int | None = None
     # `exp` as unix seconds; None for a token without one.
@@ -455,6 +459,7 @@ def mint_token(
     consent_exp: int | None = None,
     aud_principal: str = "",
     delegation_group: str = "",
+    credential_kind: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -490,7 +495,8 @@ def mint_token(
     the audience every content read of the token is answered for
     (`reach.parse_audience`), written only when set. `live_accounts`: the token runs live
     legs of its creator's accounts as its creator (`AuthorizationClaims.live_accounts`),
-    only beside `reads_as_creator`.
+    only beside `reads_as_creator`. `credential_kind`: the kind of credential the token is
+    (`principals.CREDENTIAL_KINDS`), the `ck` claim, written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -501,6 +507,8 @@ def mint_token(
     if live_accounts and not reads_as_creator:
         # Only a token that reads as its creator reads its creator's live accounts.
         raise ValueError("live_accounts needs reads_as_creator")
+    if credential_kind and credential_kind not in CREDENTIAL_KINDS:
+        raise ValueError(f"not a credential kind: {credential_kind!r}")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -548,8 +556,6 @@ def mint_token(
     ):
         if _bool_claim({name: value}, name):
             payload[name] = True
-    if saves_to:
-        payload["saves_to"] = saves_to
     if bot_flags:
         payload["bot_flags"] = dict(bot_flags)
     if sign_in_client:
@@ -557,8 +563,13 @@ def mint_token(
     payload.update(_delegation_token_claims(act, delegation_id, delegation_group, consent_exp))
     if cnf_jkt:
         payload["cnf"] = {"jkt": cnf_jkt}
-    if aud_principal:
-        payload["aud_principal"] = aud_principal
+    for name, text in (
+        ("saves_to", saves_to),
+        ("aud_principal", aud_principal),
+        ("ck", credential_kind),
+    ):
+        if text:
+            payload[name] = text
     if ttl_seconds is not None:
         payload["exp"] = now + ttl_seconds
     if secret is not None:
@@ -705,6 +716,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         bound_key=_bound_key_claim(decoded),
         delegation_group=delegation_group,
         aud_principal=aud_principal,
+        credential_kind=_credential_kind_claim(decoded),
         issued_at=_iat_of(decoded),
         expires_at=int(exp) if exp is not None else None,
         signing_authority=(
@@ -960,9 +972,7 @@ async def authenticate_token(
     except login.SignInUnavailable as e:
         # `provisioning`: MCP's open mode refuses this wait as it refuses a person SCIM
         # refuses, never serving the call without a principal (`_served_without_token`).
-        raise AuthUnavailable(
-            "SCIM provisioning cannot be checked yet; retry shortly", reason="provisioning"
-        ) from e
+        raise AuthUnavailable(ACCOUNT_STATE_UNREAD, reason="provisioning") from e
     if refused:
         raise TokenError(
             "the person is not actively provisioned in this cell", reason="provisioning"
@@ -1224,6 +1234,13 @@ def _optional_str_claim(decoded: dict[str, Any], claim: str) -> str:
     if not isinstance(value, str):
         raise TokenError(f"claim {claim!r} must be a string")  # 0 / false read as unset
     return value
+
+
+def _credential_kind_claim(decoded: dict[str, Any]) -> str:
+    """The kind of credential the token names; '' for none and for a kind this build does
+    not know, whose writes then follow the kind inferred from the token's other claims."""
+    value = decoded.get("ck")
+    return value if isinstance(value, str) and value in CREDENTIAL_KINDS else ""
 
 
 def _aud_principal_claim(decoded: dict[str, Any]) -> str:

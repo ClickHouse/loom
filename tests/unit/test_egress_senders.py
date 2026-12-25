@@ -296,21 +296,23 @@ async def test_a_plain_git_job_to_an_unlisted_remote_is_refused_before_it_starts
 # A port of more digits than the interpreter converts to a number in one call.
 LONG_PORT = "https://git.example:" + "1" * 4301 + "/acme/api.git"
 
-# Network remotes `code.repo.add` does not take. One has a port written with a digit
-# outside ASCII, one a port of 4,301 digits, two read as the name of an entry added by
-# path, two name port 0, and two are a `login@host:path` whose path starts with `//` or
-# whose login starts with `-`. The last nineteen hold user info: three `https://` URLs
-# the parser refuses for a user name, or a user name and a token, alone (the user name
-# of the third holds a percent-encoded percent sign before `2F`), four it also refuses
-# for a query, for their path, for the name of an entry added by path or for port 0,
-# nine whose user info holds, written or percent-encoded, a `/`, an `@`, a second `@`,
-# a space, a `?`, a `#`, a square bracket, a backslash or a control character, two
-# whose scheme is written in upper case or stands after white space, and an SSH URL
-# with a password.
+# Network remotes `code.repo.add` does not take. Two are an SSH URL whose user info
+# ends with a `:`, one has a port written with a digit outside ASCII, one a port of
+# 4,301 digits, two read as the name of an entry added by path, two name port 0, and
+# two are a `login@host:path` whose path starts with `//` or whose login starts with
+# `-`. The last nineteen hold user info: three `https://` URLs the parser refuses for a
+# user name, or a user name and a token, alone (the user name of the third holds a
+# percent-encoded percent sign before `2F`), four it also refuses for a query, for
+# their path, for the name of an entry added by path or for port 0, nine whose user
+# info holds, written or percent-encoded, a `/`, an `@`, a second `@`, a space, a `?`,
+# a `#`, a square bracket, a backslash or a control character, two whose scheme is
+# written in upper case or stands after white space, and an SSH URL with a password.
 NOT_TAKEN = [
     "ssh://v1.made-up%2Fteam@git.example/acme/api.git",
     "ssh://[git.example]@v1.made-up:2222/acme/api.git",
     "ssh://git%3Aci@git.example:2222/acme/api.git",
+    "ssh://git:@git.example:2222/acme/api.git",
+    "ssh://:@git.example/acme/api.git",
     "git@git.example:acme/[team].git",
     "https://git.example/acme/[team]/api.git",
     "git+ssh://git@git.example/acme/api.git",

@@ -1535,6 +1535,28 @@ One that nothing keeps waits on its detach, which waits for every snapshot older
 the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
 `pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
 
+## LoomPublishedPartitionRefused
+
+No published document copies partition (`loom.knowledge_published`) has been added for at
+least 6 hours: the partitions run less than 42 of their 48 hours ahead, or no process has
+read them in the last 6 hours. The `knowledge_pg_retention_sweep` worker adds them at each
+pass, as the journal's worker does for the journal (LoomJournalPartitionRefused), so a
+caught-up table runs between 48 and 49 hours ahead.
+
+First step: the `knowledge_pg_retention_sweep` worker's status in
+`/v1/admin/workers.status`, then its `published copies partition ... lock refused` or
+`partitions not kept` warning, and what holds the lock as for LoomJournalPartitionRefused,
+on `loom.knowledge_published`.
+
+## LoomPublishedPartitionsShort
+
+The published document copies' partitions have run less than 24 hours ahead of the Postgres
+clock for 5 minutes. A document publication whose hour has no partition fails and leaves its
+delivery owed, so documents stop reaching ClickHouse.
+
+First step: the `knowledge_pg_retention_sweep` worker's status and passes in
+`/v1/admin/workers.status`, then LoomPublishedPartitionRefused.
+
 ## LoomTaskEventLateCommit
 
 Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
@@ -1619,7 +1641,8 @@ then ClickHouse reachability. In `GET /v1/health?include=postgres`,
 ## LoomDeliveryParked
 
 A delivery or a task event is parked for 5 minutes: ClickHouse kept refusing it, a restore
-reconcile holds a knowledge delivery, or a delivery has nothing to send.
+reconcile holds a knowledge delivery, a publication withheld a knowledge delivery at an
+address with a purged privacy removal, or a delivery has nothing to send.
 
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
@@ -1628,7 +1651,12 @@ First step: the delivery's `last_error`, which says which
 stays parked until a reconcile run completes: with none running, run it again whole
 ([restoring one store](backup-and-recovery.md#restoring-one-store)). A delivery parked with
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
-is deleted ([parked deliveries](postgres.md#what-the-boot-checks)). With
+is deleted ([parked deliveries](postgres.md#what-the-boot-checks)).
+A knowledge delivery parked with `not published: a purged privacy removal at its address`
+was not sent and is not retried: it is parked again whenever it is made due, and keeps
+this alert firing until its row is removed.
+[Parked deliveries](postgres.md#what-the-boot-checks) says what removes it.
+With
 `source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
 org, inbox, task and seq; its row in `loom.task_outbox` carries the `last_error`, and a
 cursor of its scope may have passed it
@@ -2388,6 +2416,36 @@ Then:
 - With `served_unknown`, the server log names the answer whose items could not be read.
 - With `fleet_unread`, read the heartbeat errors in the server log: the process reads the
   live replicas, and whether the record has begun, from the same store.
+
+## LoomOrgIdentityStale
+
+For 15 minutes, a source designated its org's identity source had no complete identity
+turn that started within its `permission_lag_bound_s`; a source that has ended none since
+it was designated counts from its designation. Group entries on the org's documents
+resolve through the org's flattened directory, and a membership older than the bound
+admits nobody
+([org identity evidence](../architecture/document-sources.md#org-identity-evidence)), so
+readers who reach a document only through such a group are shown nothing. After a
+replace, the previous source's memberships still admit until their own bound passes, and
+the new source counts as stale only once its bound has passed since its designation. The
+counter `loom.knowledge.identity.org_stale` says so: each `knowledge_source_retire` pass
+adds the designated sources it found stale, with no org, source or address.
+
+First step: as an org admin, `org.identity_source` (`loom call org.identity_source`)
+names the designated source and its `last_complete_turn_at`; none means no turn ended
+complete since it was designated.
+
+Then, for that source:
+
+- Check its worker's identity turns: `loom knowledge source inspect` shows the identity
+  block, whose `status` says how the last turn ended and `users_status` whether its pages
+  were recorded. `records_pending` means the erasure keep-out lists, or the user
+  records, could not be read or written during the turn, which a later turn retries.
+- A turn that never ends complete (`partial`, or a group past the bound on one source's
+  groups) leaves the clock where it was: give the worker the time or the rate it needs to
+  read the whole directory in one turn.
+- Designate another source with `org.set_identity_source` only if this one no longer
+  reads the directory; the new source's first complete turn replaces the evidence.
 
 ## Related
 

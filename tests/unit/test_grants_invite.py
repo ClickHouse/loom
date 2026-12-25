@@ -1303,7 +1303,12 @@ async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.Monkey
     monkeypatch.setattr(mail, "_send", sent.append)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
     url = "https://x/memories?namespace=team"
-    args = {"namespace": "team", "role": "writer", "url": url}
+    args = {
+        "namespace": "team",
+        "role": "writer",
+        "url": url,
+        "restricted_admin": None,
+    }
     assert await mail.send_request("ann@example.com", requester="pat", **args)
     assert (sent[0]["To"], sent[0]["Subject"]) == (
         "ann@example.com",
@@ -1318,30 +1323,49 @@ async def test_a_join_request_says_who_asks_and_where(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "page", "words"),
+    [
+        ("memory", "memories?namespace=vault", ("viewer", "admin")),
+        # A repository names its viewer a reader and its admin a maintainer.
+        ("code", "repositories?repo=vault", ("reader", "maintainer")),
+    ],
+)
 async def test_a_join_request_on_a_restricted_namespace_says_which_token_decides(
+    world: World,
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    page: str,
+    words: tuple[str, str],
 ) -> None:
     """An admin of a restricted namespace who is no org admin cannot decide the request
     from their own sign-in, so the email does not offer the link as enough: it names the
-    token that decides it."""
+    token that decides it, and the admin role as the namespace names it."""
     sent: list[Any] = []
+
+    async def login_emails(org: str, subjects: list[str], **_: Any) -> list[str]:
+        return [f"{s}@example.com" for s in subjects]
+
     monkeypatch.setattr(mail, "_send", sent.append)
     monkeypatch.setattr(settings, "mail_from", "Loom <loom@example.com>")
-    url = "https://x/memories?namespace=vault"
-    assert await mail.send_request(
-        "ann@example.com",
-        requester="pat",
-        namespace="vault",
-        role="writer",
-        url=url,
-        restricted=True,
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
+    signed_in("pat")
+    await mod.tell_admins(
+        "o", "vault", kind=kind, requester="pat", role="viewer", admins=["ann"], restricted=True
     )
-    assert sent[0]["Subject"] == "pat asks for access to vault on Loom"
-    assert sent[0].get_content() == (
-        "pat asks for access to the Loom namespace vault, with the role writer.\n\n"
+    role, admin = words
+    [msg] = sent
+    assert (msg["To"], msg["Subject"]) == (
+        "ann@example.com",
+        "pat asks for access to vault on Loom",
+    )
+    assert msg.get_content() == (
+        f"pat asks for access to the Loom namespace vault, with the role {role}.\n\n"
         "The namespace is restricted, so the request is approved or declined only from a "
-        "token whose own role there is admin: the sign-in of an org admin or platform admin, "
-        f"or a token an operator mints in your name. Open it in Loom:\n{url}\n"
+        f"token whose own role there is {admin}: the sign-in of an org admin or platform "
+        "admin, or a token an operator mints in your name. Open it in Loom:\n"
+        f"https://loom.example/{page}\n"
     )
 
 
@@ -1371,7 +1395,13 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
 ) -> None:
     """Counted against the requester, and linked to the page that shows the namespace."""
     await mod.tell_admins(
-        "o", "api", kind="code", requester="pat", role="viewer", admins=["ann", "ci-bot", "bea"]
+        "o",
+        "api",
+        kind="code",
+        requester="pat",
+        role="viewer",
+        admins=["ann", "ci-bot", "bea"],
+        restricted=False,
     )
     assert sorted(admins, key=lambda m: m["to"]) == [
         {
@@ -1380,7 +1410,7 @@ async def test_a_join_request_emails_each_admin_with_an_account_email(
             "namespace": "api",
             "role": "reader",  # as a repository names its viewer
             "url": "https://loom.example/repositories?repo=api",
-            "restricted": False,
+            "restricted_admin": None,  # a standard namespace's email names no token
         }
         for a in ("ann", "bea")
     ]
@@ -1397,7 +1427,7 @@ async def test_a_join_request_on_a_restricted_namespace_tells_each_email_so(
     world: World, admins: list[dict[str, Any]]
 ) -> None:
     """The join's `restricted` reaches every email, which then names the token that
-    decides the request."""
+    decides the request by the admin role's word."""
     await mod.tell_admins(
         "o",
         "vault",
@@ -1407,9 +1437,9 @@ async def test_a_join_request_on_a_restricted_namespace_tells_each_email_so(
         admins=["ann", "bea"],
         restricted=True,
     )
-    assert sorted((m["to"], m["restricted"]) for m in admins) == [
-        ("ann@example.com", True),
-        ("bea@example.com", True),
+    assert sorted((m["to"], m["restricted_admin"]) for m in admins) == [
+        ("ann@example.com", "admin"),
+        ("bea@example.com", "admin"),
     ]
 
 
@@ -1433,7 +1463,13 @@ async def test_the_mail_limits_are_asked_one_address_at_a_time(
 
     monkeypatch.setattr(mod, "_may_mail", may_mail)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea", "cy"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea", "cy"],
+        restricted=False,
     )
     assert most == 1 and len(admins) == 3
 
@@ -1467,6 +1503,7 @@ async def test_the_admitted_emails_are_sent_side_by_side(
         requester="pat",
         role="writer",
         admins=["ann", "bea", "cy", "dee"],
+        restricted=False,
     )
     assert most == 4
 
@@ -1570,7 +1607,13 @@ async def test_a_limit_that_cannot_be_read_refuses_only_its_address(
 
     monkeypatch.setattr(mod, "_may_mail", may_mail)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea", "cy"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea", "cy"],
+        restricted=False,
     )
     assert [m["to"] for m in admins] == ["ann@example.com", "cy@example.com"]
 
@@ -1586,7 +1629,13 @@ async def test_a_mailbox_two_admins_share_gets_one_email(
 
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "ann-2", "bea"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "ann-2", "bea"],
+        restricted=False,
     )
     assert len(admins) == 2 and admins[-1]["to"] == "bea@corp.example"
 
@@ -1603,7 +1652,13 @@ async def test_an_address_idna_refuses_leaves_the_others_told(
 
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea"],
+        restricted=False,
     )
     assert [m["to"] for m in admins] == ["bea@corp.example"]
 
@@ -1620,7 +1675,7 @@ async def test_a_join_request_whose_admin_addresses_idna_refuses_reads_no_limit(
 
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert admins == [] and world.mail_asked == []
     assert current_budget_shape() == ""
@@ -1633,7 +1688,13 @@ async def test_a_delegated_tokens_request_counts_against_its_creator(
     """And names nobody: the request is the service account's."""
     signed_in("sa:pat-7f3a2b", service=True, creator="pat")
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="sa:pat-7f3a2b", role="viewer", admins=["ann"]
+        "o",
+        "team",
+        kind="memory",
+        requester="sa:pat-7f3a2b",
+        role="viewer",
+        admins=["ann"],
+        restricted=False,
     )
     assert world.mail_asked == [("o", "pat", "ann@example.com")]
     assert [(m["requester"], m["role"]) for m in admins] == [("", "viewer")]
@@ -1646,20 +1707,26 @@ async def test_a_join_request_emails_no_admin_past_a_limit_or_with_no_mail(
     # A server that sends no mail reads no admin's email, nor counts a limit.
     world.can_send = False
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert world.login_reads == [] and world.mail_asked == []
     assert current_budget_shape() == ""  # no mail work done
     # Admins with no account email (an agent's) leave nothing to ask: the base budget.
     world.can_send = True
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ci-bot"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ci-bot"],
+        restricted=False,
     )
     assert world.login_reads == ["ci-bot"] and world.mail_asked == []
     assert current_budget_shape() == ""
     world.may_mail = False
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert admins == [] and world.mail_asked == [("o", "pat", "ann@example.com")]
     assert current_budget_shape() == "mail"  # the limits were read
@@ -1678,6 +1745,7 @@ async def test_a_join_request_asks_at_most_one_mailbox_per_mail_thread(
         requester="pat",
         role="writer",
         admins=["a1", "a2", "a3", "a4", "a5"],
+        restricted=False,
     )
     asked = [to for (_, _, to) in world.mail_asked]
     assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
@@ -1704,6 +1772,7 @@ async def test_a_mailbox_past_its_limit_still_counts_toward_the_four(
         requester="pat",
         role="writer",
         admins=["a1", "a2", "a3", "a4", "a5"],
+        restricted=False,
     )
     assert asked == ["a1@example.com", "a2@example.com", "a3@example.com", "a4@example.com"]
     assert [m["to"] for m in admins] == ["a1@example.com", "a3@example.com", "a4@example.com"]
@@ -1715,7 +1784,13 @@ async def test_a_mailbox_past_its_limit_still_counts_toward_the_four(
     admins.clear()
     monkeypatch.setattr(mod.namespaces_repo, "login_emails", login_emails)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["a2", "a2-notes", "bea"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["a2", "a2-notes", "bea"],
+        restricted=False,
     )
     assert asked == ["a.2@example.com", "bea@example.com"]
     assert [m["to"] for m in admins] == ["bea@example.com"]
@@ -1729,7 +1804,7 @@ async def test_a_join_request_with_no_token_emails_no_admin(
     named only by the request."""
     set_current_auth(None)
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert admins == [] and world.login_reads == [] and world.mail_asked == []
 
@@ -1755,7 +1830,13 @@ async def test_an_admin_whose_email_fails_leaves_the_others_told(
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
     signed_in("pat")
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann", "bea"]
+        "o",
+        "team",
+        kind="memory",
+        requester="pat",
+        role="writer",
+        admins=["ann", "bea"],
+        restricted=False,
     )
     assert sent == ["bea@example.com"]
 
@@ -1776,7 +1857,7 @@ async def test_a_join_request_stands_when_its_email_cannot_be_sent(
     else:
         world.mail_error = BackendUnavailableError("down")
     await mod.tell_admins(
-        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"]
+        "o", "team", kind="memory", requester="pat", role="writer", admins=["ann"], restricted=False
     )
     assert admins == []
 

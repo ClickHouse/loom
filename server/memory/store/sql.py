@@ -181,6 +181,12 @@ def attested_sql(alias: str = "") -> str:
     )
 
 
+def probationary_sql(alias: str = "") -> str:
+    """ClickHouse form of `memory.domain.probation.row_is_probationary`: an `external`
+    row whose attestation binds no content of it (`attested_sql`)."""
+    return f"({alias}source_class = 'external' AND NOT {attested_sql(alias)})"
+
+
 # On ClickHouse Cloud (Shared*MergeTree, several replicas) a SELECT that lands
 # on a different replica than the INSERT can miss a row written moments ago,
 # even with synchronous inserts. `select_sequential_consistency = 1` forces a fresh
@@ -195,9 +201,9 @@ _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"
 # 200,000 keys); past this many it filters by the set unpruned.
 # not a setting: follows the cost of ClickHouse's index set, not a deployment's load
 _INDEX_SET_MAX_KEYS = 10_000
-# Ends a statement whose key-tuple pass finds the keys holding a pinned version: past the
-# cap the keys filter it unpruned.
-PINNED_KEYS_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
+# Ends a statement whose key-tuple pass hands the primary index its keys (those holding a
+# pinned version, those a change window touches): past the cap the keys filter it unpruned.
+INDEX_SET_CAP = f"SETTINGS use_index_for_in_with_subqueries_max_values = {_INDEX_SET_MAX_KEYS}"
 
 
 def read_your_writes_enabled() -> bool:

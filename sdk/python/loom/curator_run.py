@@ -335,14 +335,16 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
     keys = Counter(r["memory_key"] for r in rows)
     pins = []
     items = []
+    by_id = []
     for row in rows:
-        if (
-            not _shared(row)
-            or row["status"] != "active"
-            or row["expires_at"]
-            or row["sensitivity"]
-            or keys[row["memory_key"]] != 1
-        ):
+        if not _shared(row) or row["status"] != "active" or row["expires_at"] or row["sensitivity"]:
+            continue
+        # Expiry requires a key. A key starting with chunk: opens a passage at recheck.
+        key = row["memory_key"]
+        if not key or key.startswith("chunk:"):
+            by_id.append(row["memory_id"])
+            continue
+        if keys[key] != 1:
             continue
         item = (
             await _sweep(agent, row)
@@ -355,6 +357,11 @@ async def _memories(agent: Any, now: datetime, report: Row) -> list[Row]:
             pin = await _pin_candidates(agent, row, now)
             if pin:
                 pins.append(pin)
+    if by_id:
+        report["notes"].append(
+            "Skipped memories with no key or a passage key. Check each ID with memory.get_by_id "
+            + json.dumps(by_id)
+        )
     if (
         report["primer"]["unavailable"]
         or count != report["primer"]["pinned"]

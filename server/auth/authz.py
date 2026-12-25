@@ -11,7 +11,8 @@ A namespace classified `restricted` is the one exception to
 "additive": every default that widens a read — the org-readable code rule,
 `visibility=public`, a wildcard claim, a service account inheriting its
 creator's grant — is switched off there, and a read needs BOTH a token that
-names the namespace AND a live direct grant. A token that wields
+names the namespace AND a live direct grant, and a token with a creator
+holds `writer` there at most (`restricted_own_role`). A token that wields
 `platform_admin` (`AuthorizationClaims.wielded_roles`) may also read a configured
 repository, subject to the restricted serving kill switch and classification
 availability, and covers every standard namespace of every tenant org but a
@@ -80,6 +81,24 @@ class _Unknown(Enum):
 
 _UNKNOWN_GRANT = _Unknown.GRANT
 
+# The most a delegated token's own role counts for on a restricted namespace.
+DELEGATED_RESTRICTED_CAP = Role.WRITER
+
+
+def restricted_own_role(auth: AuthorizationClaims, role: Role | None) -> Role | None:
+    """`role`, the token's own role on a restricted namespace, as the restricted gate
+    counts it: at most `writer` on a delegated token (one with a `creator`: a consent's or
+    a group consent's, a service account a person creates
+    (`/v1/me/service_accounts.create` or `/v1/admin/token.mint`), a personal token, a
+    session's child), whatever its claim or its bot's roles say, so no such token
+    administers a restricted namespace. A strict trusted caller carries the person as its
+    creator and is capped; a token with no creator (a sign-in, a token `loom mint-token`
+    mints, `--service-account` included) counts its own, and so does a trusted caller that
+    is not strict on such a token, since it gets no creator from the header."""
+    if role is None or not auth.creator:
+        return role
+    return min(role, DELEGATED_RESTRICTED_CAP)
+
 
 UNWIELDED_NOTE = (
     "This token's PLATFORM_ADMIN counts as WRITER: the role counts only on an unscoped"
@@ -114,14 +133,18 @@ def org_wide_admin(auth: AuthInfo, org: str) -> bool:
     its claim and grants at the gate, nor a scoped token, whose authority is its
     namespaces, nor a delegated or impersonated token or a third-party client's session.
     It admits to the org, not to what an org-wide read hides from the caller (a
-    restricted namespace without its grant, a repository an org admin's reach does not
-    cover): a request and a namespace-list saga's status decide each name they hold
+    restricted namespace without its grant, a namespace whose default label the caller
+    does not hold, a repository an org admin's reach does not cover): a request and a
+    namespace-list saga's status decide each name they hold
     (`context.org_wide_read_shows`), where an org admin's namespace, session or
     namespace-list erasure is refused as unknown (a platform admin's is not), and an
     export, `erasure.list` and the speaker view read the whole set
     (`context.org_wide_read_hidden`). Nor does it admit to reading the collections the
-    caller may not read (`context.every_namespace_scope`). A user or speaker erasure by it
-    stays complete."""
+    caller may not read (`context.every_namespace_scope`). A user erasure by it stays
+    complete. A speaker erasure's own check (`org_view.org_wide_view` with `erasing`)
+    admits the repositories it names, but neither a restricted namespace hidden from the
+    caller nor a namespace whose default label it does not hold: a caller that holds the
+    label erases there."""
     return is_platform_admin(auth) or org_reach(auth, org)
 
 
@@ -299,6 +322,10 @@ def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
 
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
 _ACTED_FOR_NO_BOT = "an sa: subject is acted for only while it names an active bot or its agent"
+# What a call answers when the account state behind its token could not be read. That
+# read runs with SCIM configured or not, and for a bot's token too on a cell that requires
+# provisioning, so the text names no feature and no person.
+ACCOUNT_STATE_UNREAD = "the account state behind this token could not be read; retry shortly"
 
 
 class ActedForRefused(PermissionError):
@@ -330,7 +357,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None
-        raise BackendUnavailableError("SCIM provisioning cannot be checked yet") from e
+        raise BackendUnavailableError(ACCOUNT_STATE_UNREAD) from e
     if refused:
         raise ActedForRefused(_ACTED_FOR_REVOKED)
 
@@ -473,7 +500,7 @@ async def _scim_deactivated(email: str, org: str) -> bool:
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
-        raise BackendUnavailableError("cannot read whether SCIM deactivated the subject") from e
+        raise BackendUnavailableError(ACCOUNT_STATE_UNREAD) from e
 
 
 async def bot_ended(name: str) -> bool:
@@ -570,7 +597,7 @@ async def _check_authorized_claims(
 ) -> None:
     """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
     caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
-    the namespace's label settings (`namespace_labels.filter_reach`), always last. Every
+    the namespace's default label (`namespace_labels.filter_reach`), always last. Every
     request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
     the caller's alone."""
     await _check_caller(auth, required_role, org, namespace, **kw)
@@ -585,15 +612,22 @@ async def _audience_step(
     does not read, and a personal collection, in the words of a namespace the caller
     cannot read (`AudienceWithheld`), noting it as withheld. Runs after the caller's own
     check, so what it withholds is always something the caller reads."""
-    bound = reach.current()
-    if bound is None or not bound.narrowed or not org or not namespace:
+    if not org or not namespace or not await audience_withholds(org, namespace):
         return
-    if (
+    reach.note_withheld(namespace, reach.AudienceWithheld.reason)
+    raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+
+
+async def audience_withholds(org: str, namespace: str) -> bool:
+    """Whether the request's narrowed audience (`reach`) does not read `namespace`, or it
+    is a personal collection, which no narrowed audience reads; False under no audience."""
+    bound = reach.current()
+    if bound is None or not bound.narrowed:
+        return False
+    return (
         sharing.is_personal(namespace)
         or await reach.audience_role(org, namespace, bound.audience) is None
-    ):
-        reach.note_withheld(namespace)
-        raise reach.AudienceWithheld(_missing_words(auth, required_role, org, namespace))
+    )
 
 
 def _missing_words(
@@ -1174,11 +1208,12 @@ def delegated_role(
     namespace's read (`_is_code_namespace`) needs the creator's grant alone; any other
     read, the claim's read ceiling; writer and admin, its write ceiling too. On a
     restricted namespace, which `LOOM_RESTRICTED_SERVE=false` closes to everyone, the claim
-    must also be of the namespace's org and name it, and the token's own direct grant
-    (`own`) reach the role (`_check_restricted`); nowhere else does the token's own grant
-    count. A `ceiling_bound` token's code read needs the claim's read ceiling too. An
-    org-readable repository's read, which needs no grant, is the listing's to show, and
-    the listing's gate refuses it outside a `ceiling_bound` token's claim."""
+    must also be of the namespace's org and name it, the token's own direct grant (`own`)
+    reach the role, and the role be `writer` at most (`_check_restricted`,
+    `restricted_own_role`); nowhere else does the token's own grant count. A
+    `ceiling_bound` token's code read needs the claim's read ceiling too. An org-readable
+    repository's read, which needs no grant, is the listing's to show, and the listing's
+    gate refuses it outside a `ceiling_bound` token's claim."""
     from server.auth.delegation import ceiling_role
 
     if restricted and not settings.restricted_serve:
@@ -1187,6 +1222,7 @@ def delegated_role(
     if restricted:
         named = auth.org == org and names_namespace(auth, org, namespace)
         role = min(creator, own) if creator is not None and own is not None and named else None
+        role = restricted_own_role(auth, role)
     if role is None:
         return None
     if ceiling_role(auth, org, namespace) is None and (
@@ -1622,7 +1658,8 @@ async def _check_restricted(
     2. the token names `namespace` (claim or ns_roles; no wildcard), and a
        write also needs it in the token's `ns_write` set when it has one;
     3. the token's own role there — the scoped `ns_roles` entry, else the
-       flat roles it wields (`wielded_roles`) — reaches `required_role`;
+       flat roles it wields (`wielded_roles`), at most `writer` on a delegated token
+       (`restricted_own_role`) — reaches `required_role`;
     4. a live DIRECT grant for the token's subject reaches `required_role`
        (no service-account → creator inheritance).
 
@@ -1684,6 +1721,7 @@ async def _check_restricted(
     own = auth.effective_role(org, namespace) if auth.has_ns_roles() else None
     if own is None and not auth.has_ns_roles():
         own = max(auth.wielded_roles, default=None)
+    own = restricted_own_role(auth, own)
     if own is None or own.value < required_role.value:
         if await _wielding_passes(auth, required_role, org, namespace, grants):
             raise refused(True)
@@ -1939,7 +1977,9 @@ def _is_code_namespace(org: str, namespace: str) -> bool:
 def _closed_repository(org: str, namespace: str) -> bool:
     """A configured repository whose directory row may say `closed`: the org's
     classification snapshot, which the gate reads before refusing (`may_be_restricted`),
-    lists it, or holds nothing for the org (`may_be_closed`). No I/O."""
+    lists it, holds nothing for the org, or its read began past the staleness limit, or
+    under Postgres a notice named the repository since or the head holds no snapshot of
+    the org (`may_be_closed`). No I/O."""
     return _is_code_namespace(org, namespace) and directory().may_be_closed(org, namespace)
 
 
@@ -2171,6 +2211,7 @@ __all__ = [
     "GRANT_ROLES",
     "CachedGate",
     "Role",
+    "audience_withholds",
     "check_authorized",
     "claim_cap",
     "claims_reach",

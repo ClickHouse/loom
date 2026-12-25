@@ -202,13 +202,14 @@ with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.wor
 operations.
 
 `requireWriteLabels: true` sends an op that stores content (`memory.set`, `memory.pin`,
-`knowledge.upsert`: the entries of `OPS` with `storesContent`) only once
-`ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a write
-under the label of what it was derived from. Until then such a call throws
+`knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`,
+`memory.import` and `knowledge.bulk_add`: the entries of `OPS` with `storesContent`) only
+once `ops.capabilities` reads `write_labels: "enforced"`, every replica then storing a
+write under the label of what it was derived from. Until then such a call throws
 `NotAppliedError` (`fields` `["write_labels"]`, `stored` false) and sends nothing.
 `enforced` is kept for the transport's life and `pending` for 30 s. Every other write of
-content (`knowledge.add`, `memory.bulk_set`, `memory.update`, `memory.update_by_id`)
-computes no label and is sent and stored unlabelled whatever the option.
+content (`knowledge.add`, `memory.update`, `memory.update_by_id`) computes no label and
+is sent and stored unlabelled whatever the option.
 `Capabilities.writeLabels` holds the value a `capabilities()` call read.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
@@ -368,6 +369,24 @@ token. `readTimeoutMs` (300,000) bounds the request and then each read, as an an
 silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
 `signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
 answer.
+
+### Audience labels
+
+`within(label, audience)` and `postable(results, audience)` keep only the results an
+audience may see before a bot posts them
+([check each result's audience label](../guides/audience-scoped-retrieval.md#5-check-each-results-audience-label-before-posting)).
+`within` answers for one `audience_label`. `postable` takes a `search.query`,
+`memory.search` or `knowledge.search` answer, a list of hits or an MCP result's
+`_meta.ifc.items`, and returns `{ kept, refused }`, which hold every hit of every section
+and list in answer order. An audience other than `public`, `everyone`, `group:<id>` or
+`user:<person>` throws a `RangeError`, and an answer asked with `format: "table"` a
+`TypeError`.
+
+```ts
+import { postable } from "@clickhouse/loom";
+
+const { kept } = postable(answer, "group:support");
+```
 
 ### Probe before you rely
 

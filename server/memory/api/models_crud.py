@@ -44,12 +44,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
@@ -92,8 +87,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # Version precondition: the version the caller already
     # holds. When the live row still carries it, the response is
-    # `unchanged: true` with the version and no body — a poll that holds the
-    # row pays one point read and no payload. None = always return the body.
+    # `unchanged: true` with the row's id, version, type, class, `updated_at` and `pinned`
+    # and no body — a poll that holds the row pays one point read and no payload. None =
+    # always return the body.
     if_version: int | None = None
     # Opt-in: the per-agent read breakdown and served_count / last_served_at; off by
     # default to keep get cheap.
@@ -119,11 +115,11 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # writer (the answer is `no_recorded_assertion` and the coverage counts it). Refused
     # without a time field.
     stated_dates_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # A whitelist of output field names (`value`, `tags`,
-    # `status`, `memory_type`, `recall_count`, `created_at`, …). The response
-    # carries only those plus `found` / `unchanged` and `source_class` (and
-    # `resolved_from`, `next`, `searched` and what marks a private note when set); an
-    # unknown name is a 422. Empty (the default) = every field.
+    # Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`,
+    # `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience`
+    # and what marks a private note when set. With a time field it also keeps `verdict`,
+    # `coverage`, `withheld` and `since`. An unknown name is a 422. Empty (the default) =
+    # every field.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # Serve the live canonical a `status='duplicate'` row
     # points to (its `duplicate_of`, same org and namespace, up to three
@@ -238,9 +234,10 @@ class MemoryGetOutput(
     PrivateNoteOptional,
     AudienceEcho,
 ):
-    # `_projection` (a ProjectedRow) is the requested field whitelist (plus `found` /
-    # `unchanged` and `source_class`, and `resolved_from` and `next` when set), or None =
-    # every field. This row's own serializer drops two unset optionals first.
+    # `_projection` (a ProjectedRow) is the requested field whitelist plus
+    # `read_projection.GET_ALWAYS` (`GET_AT_ALWAYS` with a time field), or None = every
+    # field. This row's own serializer first drops the fields a plain answer leaves out
+    # while unset.
     @model_serializer(mode="wrap")
     def _omit_unset_canonical_and_project(
         self, handler: SerializerFunctionWrapHandler
@@ -314,7 +311,8 @@ class MemoryGetOutput(
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
-    # True when `if_version` matched the live row: version below, no body.
+    # True when `if_version` matched the live row: id, version, type, class, `updated_at`
+    # and `pinned` below, no body.
     unchanged: bool = False
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
@@ -363,7 +361,8 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores none or an unknown one; for a
+    # `chunk:` key its copied class, '' for Loom's own text; '' when not found.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -509,9 +508,9 @@ class MemoryGetOutput(
     # for a row kept for one session, branch or person. Left out on a row that applies
     # everywhere.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for, its `branch:` tag as stored when that is a
-    # branch name in the form a line names one; left out on any other row and tag, whose
-    # label reads `(applies to one branch)` (`fact_scope.wire_of`).
+    # The branch a branch row is kept for: its first `branch:` tag, as stored, that is a
+    # branch name in the form a line names one (`fact_scope.wire_of`); left out on any
+    # other row and when no tag is in that form.
     fact_branch: str = ""
     # Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)`
     # when its last writer is its person, else `(applies to one person)`; left out on any
@@ -770,16 +769,7 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this write was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
-            "Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
     # Not on the wire: the row's `source_trace` when the server writes one of the
     # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
     # move marker, as memory.move does. The field's validator runs for a model the server
@@ -799,6 +789,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
+    # an entry of a bulk write that reinforces nothing (memory.import) written alone.
+    _reinforce: bool = PrivateAttr(default=True)
+    # Not on the wire: the op its audit row names; a bulk write's entry written alone for
+    # its label is audited as the bulk op.
+    _audited_as: str = PrivateAttr(default="memory.set")
 
     @field_validator("expire_reason")
     @classmethod
@@ -932,6 +928,13 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # graph facts (`graph_holders.states_graph_facts`), the row it stored or, on a merge,
     # the writer's own row; its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: the label the write stored, or would store: its own with the
+    # replaced version's added (`labels.stored_label`), which the answer names.
+    _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: the detail of the refusal the write raises where its dry run answers
+    # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
+    # protected memory); None for any other answer.
+    _refusal: dict[str, Any] | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):
@@ -1002,10 +1005,11 @@ class MemoryDeleteOutput(BaseModel):
     # named no user (under the `*` agent with a session named, in that session); "" when a
     # row was deleted.
     next: str = ""
-    # Consolidated summaries built from this row (tag `src:<key>`): retired
+    # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
-    # Summaries built from this row that keep a live source: set to `conflicted`.
+    # Summaries you can read built from this key that keep a live source: set to
+    # `conflicted`.
     dependents_downgraded: int = 0
 
 
@@ -1019,10 +1023,11 @@ class MemoryDeleteVersionOutput(BaseModel):
     # "version_changed" when the live row no longer carries `version`, or moved on while
     # the delete ran (its tombstone then stays in the key's history, under the newer row).
     reason: str = ""
-    # Consolidated summaries built from this row (tag `src:<key>`): retired
+    # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
     dependents_tombstoned: int = 0
-    # Summaries built from this row that keep a live source: set to `conflicted`.
+    # Summaries you can read built from this key that keep a live source: set to
+    # `conflicted`.
     dependents_downgraded: int = 0
 
 
@@ -1370,10 +1375,11 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # them (`expired`), newest first whatever `sort_by` says. Hidden from the MCP listing:
     # it is a recovery view.
     deleted_only: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
-    # Whitelist of entry field names; every entry carries only those plus `memory_key`,
-    # `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope
-    # fields, the code state and a copied row's `source_class`. Empty = every field. See
-    # MemoryGetInput.fields.
+    # Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`,
+    # `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the
+    # scope and code state fields and a copied row's `source_class`. An entry of a list at
+    # another time also keeps `verdict`, `withheld`, `since` and `source_class`. Empty =
+    # every field. See MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
     # carried. When the namespace's newest version is still that one the
@@ -1397,7 +1403,10 @@ class _MemoryListEntry(
     KindStateOptional,
     PrivateNoteOptional,
 ):
-    # See MemoryGetOutput._projection; `memory_key` always rides.
+    # `_projection` is the requested field whitelist plus
+    # `read_projection.LIST_ENTRY_ALWAYS` (and `verdict`, `withheld` and `since` on a list
+    # at another time), or None = every field. The serializer drops a non-copied
+    # `source_class` only from an entry of today's list.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
         self, handler: SerializerFunctionWrapHandler
@@ -1464,7 +1473,7 @@ class _MemoryListEntry(
     # applies everywhere.
     fact_scope: FactScope = "everywhere"
     # The branch a branch row is kept for, from `tags`, as on memory.get: left out on any
-    # other row and on a tag that is no branch name in a line's form.
+    # other row and when no `branch:` tag is a branch name in a line's form.
     fact_branch: str = ""
     # Whose a person row is, as on memory.get, which the list sets; left out on any other
     # row.
@@ -1497,7 +1506,8 @@ class _MemoryListEntry(
     # (`valid_to`), only on an entry of a list at another time; how its content came to
     # be held (`source_class`, `server.core.ifc`) there, and on an entry of today's list
     # when the row was copied from outside Loom (`imported`, `external`), by which the
-    # prompt fence tells its text.
+    # prompt fence tells its text. A row that stores no class, or one this build does not
+    # know, names `imported` (`provenance.fenced_class`).
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1709,7 +1719,8 @@ class MemoryGetByIdOutput(
     # Who wrote the live version and how it entered memory.
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores no class or an unknown one
+    # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
     # Lock in force and expiry post-action.
     lock_mode: str = ""
@@ -1890,7 +1901,7 @@ class MemoryApplyEverywhereOutput(BaseModel):
     scope_after: str = ""
     # The branch of the branch scope the call removed or restored, or of the one the
     # memory keeps when nothing was written, as memory.get serves it; '' for any other
-    # scope and for a tag that is no branch name in a line's form.
+    # scope and when no `branch:` tag is a branch name in a line's form.
     fact_branch: str = ""
     # The written version; None when nothing was written.
     new_version: int | None = None

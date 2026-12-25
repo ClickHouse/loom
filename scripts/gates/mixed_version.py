@@ -142,6 +142,9 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- an N-1 that does not switch a tracker's store refuses `store` on
+  `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
+  it reads the binding, and N reads the field (another N-1's answer is printed);
 - a grant N-1 writes lists no field class on N, and N-1 lists N's grants; while N-1
   serves, N refuses a `grants.create` that lists `field_classes` with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry and writes one that lists `[]`, and N-1
@@ -167,6 +170,17 @@ Then it writes from each build and reads from the other, and checks:
   again, refuses another audience on that token 403 `audience_bound` (rule 683; skipped
   where N-1 carries the consent audience migration or serves no delegation, and the
   refusal where N-1 reads no audience);
+- a row a labelled write stored in the namespace's derived shadow is served by neither
+  build to a reader that holds no label set: N-1, the build a rollback boots, reads
+  the namespace's own rows alone or, as N does, the shadow under the caller's label
+  condition;
+- a namespace's default label set through N while N-1 serves: beside a base build that
+  cannot read label settings N refuses the change, its dry run included, with a 503, a
+  30-second retry and reason `rollout_incomplete` and stores nothing; beside one that
+  reads them and does not apply them, N sets it after its dry run, and N-1 answers the
+  namespace as missing to a caller that reads the namespace the label names, which N
+  serves, while N refuses it to a caller that does not (skipped where N-1 sets default
+  labels as N does);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
@@ -246,6 +260,14 @@ Then it writes from each build and reads from the other, and checks:
   `rollout_incomplete` and stores nothing (the reads skipped where N-1 admits shadow
   rows, the refusal where N-1 carries the migration); and while a base build that does
   not store labelled writes serves, N's `ops.capabilities` reads `write_labels: pending`;
+- a `working_memory.set` with `labels` naming a namespace the target's other readers do
+  not read is stored under the target by a base build without the working-memory gate,
+  which names `labels` in `ignored_args`; while it serves, N reads `write_labels:
+  pending` and refuses the write with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, storing nothing; once it stops, N stores the block in the target's
+  derived shadow and tombstones its row under the target at the same version, and the
+  base build, started again, reads one head for the key at most, never its own earlier
+  text (skipped where N-1 carries the gate);
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -436,6 +458,10 @@ Then it writes from each build and reads from the other, and checks:
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
   build (needs npm);
+- a `memory.record.write` sent with `if_record_version` to a base build that does not
+  know the field is written there, which names it in `ignored_args`; N refuses the same
+  stale version with a 409 naming the record's version (skipped where N-1 knows the
+  field);
 - after the cross-boot each build answers ready;
 - each build answers `insights.query` on the analyst entities at N's version,
   and no logged statement text or error holds the scope key or its pads
@@ -1158,6 +1184,7 @@ class Scenario:
         self.keyed_update_across()
         self.held_capture_across()
         self.capture_offer_across()
+        self.record_version_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
         self.archive_confirm_waits_for_its_fields()
@@ -1183,12 +1210,16 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
         self.audience_required_bots_wait_for_the_fleet()
         self.group_consent_across()
         self.consent_audiences_wait_for_the_fleet()
         self.labelled_rows_across()
+        self.labelled_row_stays_hidden()
+        self.labelled_blocks_wait_for_the_fleet()
+        self.default_label_across()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.vocabulary_fields_across()
@@ -1969,6 +2000,56 @@ class Scenario:
         self.check(
             bool(written) and written <= served,
             "N serves the facts of a capture N-1 was sent an offer time with",
+        )
+
+    def record_version_across(self) -> None:
+        """A `memory.record.write` sent with `if_record_version` to a base build that does
+        not know the field: N-1 writes the record and names the field in `ignored_args`,
+        and N refuses the version the key moved past with a 409 naming the current one.
+        Skipped where N-1 knows the field."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_records.py"
+        if models.is_file() and "if_record_version" in models.read_text():
+            print("  skip  a record version on N-1: N-1 knows if_record_version")
+            return
+        schema = f"owner_{uuid.uuid4().hex[:8]}"
+        self.call(
+            "N",
+            "memory_schema.register",
+            {
+                "org": self.org,
+                "namespace": self.ident["namespace"],
+                "name": schema,
+                "fields": [{"name": "owner", "type": "string", "required": True}],
+                "created_by": "mixed-version-gate",
+            },
+        )
+        body = {
+            **self.ident,
+            "schema_name": schema,
+            "memory_key": "record-version",
+            "fields": {"owner": {"value": "ana"}},
+        }
+        self.call("N", "memory.record.write", {**body, "if_record_version": "absent"})
+        old = self.call(
+            "N-1",
+            "memory.record.write",
+            {**body, "fields": {"owner": {"value": "bo"}}, "if_record_version": "absent"},
+        )
+        self.check(
+            "if_record_version" in (old.get("ignored_args") or []),
+            "N-1 names if_record_version in ignored_args",
+        )
+        self.check(bool(old.get("record_id")), "N-1 writes the record it was sent a version for")
+        stale = httpx.post(
+            f"{self.new.url}/v1/memory.record.write",
+            json={**body, "if_record_version": "absent"},
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        detail = stale.json().get("detail", {}) if stale.status_code == 409 else {}
+        self.check(
+            detail.get("code") == "PRECONDITION_FAILED" and bool(detail.get("current_version")),
+            "N refuses a record version the key moved past and names the current one",
         )
 
     def held_capture_across(self) -> None:
@@ -2987,6 +3068,29 @@ class Scenario:
                 f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
                 f"serves {refused}",
             )
+
+    def tracker_store_switch_across(self) -> None:
+        """An N-1 that does not switch a tracker's store refuses `store` on
+        `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry,
+        before it reads the binding, so it never takes the call as a mapping change; another
+        N-1's answer is printed, not judged. N reads the field: it answers the call for a
+        binding the gate never registered as it answers any other call for one, never
+        with that refusal."""
+        body = {"org": self.org, "name": "gate-tracker-switch", "store": "loom"}
+        old = self.answer("N-1", "tracker.source.set_mapping", body)
+        said = (old[0], old[1].get("retry_after_s"), old[1].get("reason"))
+        if said[2] == "store_switch_unsupported":
+            self.check(
+                said == (422, None, "store_switch_unsupported"),
+                f"N-1 refuses a tracker store switch with a 422 and no retry {said}",
+            )
+        else:
+            print(f"  note  N-1 answers a tracker store switch {said}")
+        status, detail = self.answer("N", "tracker.source.set_mapping", body)
+        self.check(
+            detail.get("reason") != "store_switch_unsupported",
+            f"N reads a tracker store switch {(status, detail.get('reason'))}",
+        )
 
     def grant_field_classes_across(self) -> None:
         """A grant N-1 writes lists no field class on N, and N-1 lists the grants N
@@ -4079,6 +4183,73 @@ class Scenario:
             f"{body.get('aud_principal', body.get('error'))}",
         )
         return str(body.get("access_token", "")) if r.status_code == 200 else ""
+
+    def default_label_across(self) -> None:
+        """A namespace's default label, set through N while N-1 serves. A base build that
+        cannot read label settings would serve the namespace to every reader, so N refuses
+        the change, its dry run included, with a 503, a 30-second retry and reason
+        `rollout_incomplete`, and stores nothing. A base build that reads them and does
+        not apply a default label answers the namespace as missing to every caller: N sets
+        the label after its dry run, N-1 refuses a read of the namespace by a caller that
+        reads the namespace the label names, which N serves, and N refuses the read to a
+        caller that does not. Skipped where N-1 sets default labels as N does."""
+        tree = self.builds["N-1"].tree
+        if (tree / "server" / "identity" / "app" / "label_settings.py").exists():
+            print("  skip  default label: N-1 sets default labels")
+            return
+        org = f"mixed-label-{uuid.uuid4().hex[:8]}"
+        boss = mint(org, "*", role="org_admin")
+        team, hr, owner = "team", "hr", "owner@example.com"
+        for name in (team, hr):
+            body = {"org": org, "namespace": name, "owner_email": owner}
+            self.call("N", "namespace.register", body, boss)
+        key = {"org": org, "namespace": team, "agent": "gate", "memory_key": "facts/labelled"}
+        self.call("N", "memory.set", {**key, "value": "read beside hr alone"}, boss)
+        change = {"org": org, "namespace": team, "owner_email": owner, "default_label": [hr]}
+        if not any((tree / "schemas" / "migrations").glob("*_label_state.sql")):
+            status, detail = self.answer(
+                "N", "namespace.register", {**change, "dry_run": True}, token=boss
+            )
+            self.check(
+                (status, detail.get("retry_after_s"), detail.get("reason"))
+                == (503, 30, "rollout_incomplete"),
+                "N refuses a default label with a 503 and a 30-second retry while N-1 cannot "
+                f"read it ({status} {detail.get('reason')})",
+            )
+            stored = self.call("N", "namespace.get", {"org": org, "namespace": team}, boss)
+            self.check(
+                stored.get("label_settings") is None,
+                "N stores no default label while N-1 cannot read it",
+            )
+            return
+        try:
+            dry = self.call("N", "namespace.register", {**change, "dry_run": True}, boss)
+            sha = str((dry.get("label_preview") or {}).get("preview_sha256") or "")
+            self.call("N", "namespace.register", {**change, "preview_sha256": sha}, boss)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N sets a default label after its dry run while N-1 serves")
+            return
+        holder = mint(org, "*", role="viewer", subject="sa:mixed-version-holder")
+        lacking = mint(org, team, role="viewer", subject="sa:mixed-version-lacking")
+
+        def settled(build: str, token: str, want: int) -> int:
+            """The status `build` answers the labelled memory's read with: `want` once the
+            build read the label, within `LINK_WAIT_S` of the change."""
+            deadline = time.monotonic() + LINK_WAIT_S
+            while (got := self.answer(build, "memory.get", key, token=token)[0]) != want:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.5)
+            return got
+
+        got = settled("N-1", holder, 403)
+        self.check(got == 403, f"N-1 answers a namespace with a default label as missing ({got})")
+        got = settled("N", holder, 200)
+        served = got == 200 and self.builds["N"].call(holder, "memory.get", key).get("found")
+        self.check(served is True, f"N serves it to a caller that reads the label ({got})")
+        got = settled("N", lacking, 403)
+        self.check(got == 403, f"N refuses it to a caller that does not ({got})")
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
@@ -8394,6 +8565,143 @@ class Scenario:
         groups = [(r["prompt_id"], r["turns"]) for r in out["rows"]]
         want = [("p-gate" if kept else "", 1)]
         self.check(groups == want, f"N reads the turn N-1 recorded by its prompt ({groups})")
+
+    def labelled_row_stays_hidden(self) -> None:
+        """A row a labelled write stored in the namespace's derived shadow, with a label
+        set the gate's token holds none of, is served by neither build: N-1 reads the
+        namespace's own rows alone or, as N does, admits a shadow row by its label set.
+        The row is read back from the shadow first, so the check fails when none was
+        stored."""
+        from server.core.naming import shadow_of
+
+        key = f"labelled-{uuid.uuid4().hex[:8]}"
+        row = {
+            "org": self.org,
+            "ns": shadow_of(self.ident["namespace"]),
+            "agent": self.ident["agent"],
+            "key": key,
+        }
+        sql(
+            self.ch_port,
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, "
+            "memory_key, value, label_set_id) VALUES ({org:String}, {ns:String}, "
+            "{agent:String}, '-', '-', {key:String}, '\"labelled text\"', 1)",
+            row,
+        )
+        stored = sql(
+            self.ch_port,
+            "SELECT count() FROM loom.memory WHERE org = {org:String} AND namespace = "
+            "{ns:String} AND agent = {agent:String} AND memory_key = {key:String} "
+            "AND label_set_id = 1",
+            row,
+        )
+        self.check(stored == "1", f"the labelled row sits in the derived shadow ({stored})")
+        for build in self.builds:
+            self.check(
+                self.get(build, key).get("found") is False,
+                f"{build} does not serve a labelled row of the derived shadow",
+            )
+
+    def labelled_blocks_wait_for_the_fleet(self) -> None:
+        """`working_memory.set` with `labels` naming `r1`, into `c`, from a writer of both,
+        beside a base build without the working-memory gate. N-1 stores the block under
+        `c` and names `labels` in `ignored_args`. While it serves, N reports `write_labels`
+        pending and refuses the write with a 503 `OVERLOADED` `rollout_incomplete` and a
+        30-second retry, storing nothing. Once N-1 has stopped, N stores the block in `c`'s
+        derived shadow and tombstones its row under `c` at the same version, and serves it
+        to its writer. N-1, started again, reads one head for the key at most, never its
+        own earlier text: its get reads the target's tombstone. Skipped where N-1 carries
+        the gate."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_working_memory_labels_gate.sql")):
+            print("  skip  labelled blocks: N-1 reads a block in the shadow")
+            return
+        tag = uuid.uuid4().hex[:6]
+        c, r1 = f"blocks-c-{tag}", f"blocks-r1-{tag}"
+        shadow = f"{c}~derived"
+        token = mint(self.org, c, role="writer", subject=f"sa:blocks-{tag}", also=(r1,))
+        block = {"org": self.org, "namespace": c, "agent": "gate", "block_key": "notes"}
+        earlier = "Ship on Friday."
+        write = {**block, "content": "Ship once the audit clears.", "labels": [r1]}
+        op = "working_memory.set"
+        try:
+            stored = self.call("N-1", op, {**write, "content": earlier}, token)
+            heads = self.block_heads(c)
+            self.check(
+                "labels" in (stored.get("ignored_args") or [])
+                and [h[:2] for h in heads] == [(c, True)],
+                f"N-1 stores a block sent with labels under the target and names them {heads}",
+            )
+            caps = self.call("N", "ops.capabilities", {})
+            self.check(
+                caps.get("write_labels") == "pending",
+                "N reports write labels pending while N-1 stores working memory unlabelled",
+            )
+            status, detail = self.answer("N", op, write, token)
+            refused = (
+                status,
+                detail.get("code"),
+                detail.get("retry_after_s"),
+                detail.get("reason"),
+            )
+            self.check(
+                refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"while N-1 serves, N refuses a labelled block {refused}",
+            )
+            self.check(self.block_heads(c) == heads, "N stores nothing of the refused block")
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build answers a labelled block before the gate")
+            return
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            # N keeps its answer on the fleet for FLEET_CACHE_S after it reads it.
+            deadline = time.monotonic() + REOPEN_WAIT_S + FLEET_CACHE_S
+            status = self.answer("N", op, write, token)[0]
+            while status == 503 and time.monotonic() < deadline:
+                time.sleep(2)  # until N reads a fleet without N-1
+                status = self.answer("N", op, write, token)[0]
+            heads = self.block_heads(c)
+            moved = [(ns, live) for ns, live, _ in heads] == [(c, False), (shadow, True)]
+            self.check(
+                status == 200 and moved and len({v for *_, v in heads}) == 1,
+                f"N stores the block in the shadow once N-1 has stopped ({status} {heads})",
+            )
+            got = self.call("N", "working_memory.get", block, token)
+            self.check(
+                got.get("content") == write["content"], "N serves the labelled block to its writer"
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N stores a labelled block once N-1 has stopped")
+        finally:
+            base.start()
+        try:
+            got = self.call("N-1", "working_memory.get", block, token)
+            keys = {k: v for k, v in block.items() if k != "block_key"}
+            shown = self.call("N-1", "working_memory.render", keys, token).get("blocks") or []
+            notes = [b.get("content") for b in shown if b.get("block_key") == "notes"]
+        except AssertionError as e:
+            print(f"  {e}")
+            got, notes = {"found": True}, [earlier]
+        self.check(
+            got.get("found") is False and len(notes) <= 1 and earlier not in notes,
+            f"N-1 reads one head for the key at most, never its earlier text ({notes})",
+        )
+
+    def block_heads(self, namespace: str) -> list[tuple[str, bool, int]]:
+        """The newest row of the scenario org's working-memory key `notes` under `namespace`
+        and under its derived shadow, in that order: (namespace, live, version)."""
+        out = sql(
+            self.ch_port,
+            "SELECT namespace, isNull(tombstoned_at), version FROM loom.working_memory FINAL"
+            " WHERE org = {org:String} AND namespace IN ({ns:String}, {shadow:String})"
+            " AND block_key = 'notes' ORDER BY namespace",
+            {"org": self.org, "ns": namespace, "shadow": f"{namespace}~derived"},
+        )
+        rows = [line.split("\t") for line in out.splitlines() if line.strip()]
+        return [(ns, live == "1", int(version)) for ns, live, version in rows]
 
     def newer_ledger_warns(self) -> None:
         sql(

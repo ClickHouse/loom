@@ -122,7 +122,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
-| `skipped_review_required` | `list[str]` | Where the namespace requires independent review, for a batch from a writer who is not a person: the keys that hold an accepted fact, whose entries are not written (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT. |
+| `skipped_review_required` | `list[str]` | When the namespace requires proposals from this caller, the keys that hold an accepted fact. |
 | `proposed` | `list[str]` | The keys of the entries stored as a proposal (`status=proposed`), in entry order: under the same rule every other entry of such a batch, served once an admin accepts it. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
@@ -132,6 +132,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
+| `labels_applied` | `int` | memory.bulk_set: how many entries sent `labels` and had their label computed from them; 0 on memory.append_batch, whose entries take none. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.apply`
@@ -201,7 +202,7 @@ Make a memory kept for one session, branch or person apply everywhere, as a new 
 | `namespace` | `str` | The namespace that holds the memory; '' when not found. |
 | `scope_before` | `str` | Where the memory applied before the call (`fact_scope`); '' when not found. |
 | `scope_after` | `str` | Where it applies after the call; the same as `scope_before` when nothing was written. |
-| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and for a tag that is no branch name in a line's form. |
+| `fact_branch` | `str` | The branch of the branch scope the call removed or restored, or of the one the memory keeps when nothing was written, as memory.get serves it; '' for any other scope and when no `branch:` tag is a branch name in a line's form. |
 | `new_version` | `int \| None` | The written version; None when nothing was written. |
 | `content_sha256` | `str` | The SHA-256 of the written version's value; '' when nothing was written. |
 | `conflict_verdict` | `str \| None` | The conflict verdict of the written version, as memory.update_by_id answers it; None when nothing was written. |
@@ -278,6 +279,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `answer` | `str` | The synthesized answer; empty when the ask abstained or ran retrieval_only. |
+| `source_class` | `str` | `imported` or `external` when a record the answer, its consistency and premise notes or the entities it followed were built from was copied from outside Loom (a row that names no class counts as copied), so a reader treats that text as… |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `source` | `Literal['synthesized', 'retrieval_only', 'abstained', 'record', 'precedent']` | "record": answered from an exact record (the GitHub-items index or the tracker) instead of LLM synthesis. "precedent": the earlier synthesized answer to this question+shape, served because its evidence is byte-identical. |
 | `abstain` | `bool` | True when retrieval abstained and no record answered: `answer` is empty. |
@@ -456,6 +458,7 @@ A task or question to orient on.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `query` | `str` | Echo of the request's query. |
 | `answer` | `str` | The answer `memory.ask` synthesised from the memories; '' when none. |
+| `source_class` | `str` | `memory.ask`'s `source_class` of the answer: `imported` or `external` when a record it was built from was copied from outside Loom, so a reader treats it as data; '' when every one was written in Loom, or there is no answer. |
 | `abstained` | `bool` | True when `memory.ask` abstained: the memories did not answer it. |
 | `grounding` | `str` | "memory" = every sentence from the memories; "mixed" = an inferred / bridged sentence was marked; "" = no synthesis. |
 | `evidence` | `list[BriefEvidence]` | The rows the answer cited (every retrieved row when it cited none), at most `top_k`. |
@@ -482,7 +485,7 @@ Fetch many memory entries by key in one CH round-trip.
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_keys` | `list[str]` | required | Keys to read under this identity; a `chunk:memory.set:<key>:<n>` id from a search reads its parent fact when no row is stored under that key, and the parent answers under the id it was asked by. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results` (each keeps `found` and `source_class`, and `resolved_from` when set). |
+| `fields` | `list[str]` | *(computed)* | Whitelist of output field names applied to every entry in `results`, each of which also keeps what a memory.get answer keeps under `fields`. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: answer as a read at that instant would have. |
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start its writer did not state. |
@@ -524,7 +527,7 @@ Insert many memory entries in one batched CH insert.
 | `skipped_locked` | `list[str]` | Keys whose live row is locked read_only: skipped (result version=0), where memory.set would answer 423 LOCKED. |
 | `skipped_blacklisted` | `list[str]` | Keys whose entry the blacklist refused or could not check in the request's budget: not written (result version=0), where memory.set would answer 422 BLACKLISTED. |
 | `skipped_checks_required` | `list[ChecksHeld]` | Entries whose text a required regression suite holds: not written (result version=0), where memory.set would answer 409 CHECKS_REQUIRED. |
-| `skipped_review_required` | `list[str]` | Where the namespace requires independent review, for a batch from a writer who is not a person: the keys that hold an accepted fact, whose entries are not written (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT. |
+| `skipped_review_required` | `list[str]` | When the namespace requires proposals from this caller, the keys that hold an accepted fact. |
 | `proposed` | `list[str]` | The keys of the entries stored as a proposal (`status=proposed`), in entry order: under the same rule every other entry of such a batch, served once an admin accepts it. |
 | `merged` | `list[str]` | Conflict verdicts, the same four memory.set produces: canonical restatement of an existing row → not inserted, existing row reinforced; close to a pinned peer → not inserted; same fact in other words → inserted as status=duplicate… |
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
@@ -534,6 +537,7 @@ Insert many memory entries in one batched CH insert.
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
+| `labels_applied` | `int` | memory.bulk_set: how many entries sent `labels` and had their label computed from them; 0 on memory.append_batch, whose entries take none. |
 | `stage_ms` | `dict[str, float]` | Wall time per phase of the write (existing_lookup, prepare, embed, verdicts, insert, value_updates, projections, total) — Diagnostic; readers tolerate unknown keys. |
 
 ## `memory.chain`
@@ -619,6 +623,7 @@ List the keys of a namespace that changed between two record times and how each 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -632,11 +637,12 @@ List the keys of a namespace that changed between two record times and how each 
 | `session_id` | `str \| None` | `None` | Keep to one session's keys, `-` for keys of no session; unset or `*` reads every session the caller may read. |
 | `kinds` | `list[Literal['added', 'revised', 'retired', 'deleted', 'restored']]` | *(computed)* | Keep the page to these kinds. |
 | `limit` | `int` | `500` | At most this many changes a page, in key order. |
-| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id` and `kinds`; `limit` may differ. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before, sent with the same `since`, `until`, `agent`, `user_id`, `session_id`, `kinds` and audience; `limit` may differ. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `since` | `datetime` | The two record times used; `until` is the first page's now when it was not sent. |
 | `until` | `datetime` |  |
 | `changes` | `list[MemoryChange]` | One entry a changed key, in key order. |
@@ -653,6 +659,7 @@ The memories of a namespace to consider removing, and why; it changes nothing.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
 | `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
@@ -662,9 +669,11 @@ The memories of a namespace to consider removing, and why; it changes nothing.
 | `group` | `Literal['misleading', 'unused', 'not_served'] \| None` | `None` | The group whose rows to list; unset, the totals of all three and no rows. |
 | `limit` | `int` | `50` | Rows per page, 1 to 200 (default 50). |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page of the same group; unset, its first page. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `groups` | `list[CleanUpGroup]` | The groups asked for: the named one, or all three. |
 | `rows` | `list[CleanUpRow]` | One page of the named group, the strongest case first. |
 | `next_cursor` | `str \| None` | Send as `cursor` for the next page; null on the last. |
@@ -1040,8 +1049,8 @@ WHAT: Tombstone a memory by key (no undo: its value stays refused).
 | `version` | `int` | Nanosecond version of the tombstone row; when nothing was found, a fresh number that no row carries. |
 | `found` | `bool` | False when no live row of this key exists for the caller's user under any agent or session (under the `*` agent with a session named, in that session) — already deleted, or never written. |
 | `next` | `str` | When nothing was deleted, why, and the user_id the key is live under when the call named no user (under the `*` agent with a session named, in that session); "" when a row was deleted. |
-| `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
-| `dependents_downgraded` | `int` | Summaries built from this row that keep a live source: set to `conflicted`. |
+| `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
+| `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
 ## `memory.delete_version`
 
@@ -1067,8 +1076,8 @@ Tombstone one version of a key under this exact identity, or nothing when the ro
 | `version` | `int` | Nanosecond version of the tombstone row; 0 when nothing was deleted. |
 | `found` | `bool` | False when no live row of this key exists under this identity. |
 | `reason` | `str` | "version_changed" when the live row no longer carries `version`, or moved on while the delete ran (its tombstone then stays in the key's history, under the newer row). |
-| `dependents_tombstoned` | `int` | Consolidated summaries built from this row (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
-| `dependents_downgraded` | `int` | Summaries built from this row that keep a live source: set to `conflicted`. |
+| `dependents_tombstoned` | `int` | Consolidated summaries you can read built from this key (tag `src:<key>`): retired when none of their sources survive, else downgraded to `conflicted`. |
+| `dependents_downgraded` | `int` | Summaries you can read built from this key that keep a live source: set to `conflicted`. |
 
 ## `memory.demonstrate`
 
@@ -1104,6 +1113,7 @@ Test-time learning from memory: the nearest memories tagged as examples (default
 | `abstain` | `bool` | True when no labelled example was found, `margin` is below `min_margin` (the prediction is still returned), or a `page` is no longer available. |
 | `abstain_reason` | `str` | `no_examples`, `no_labelled_examples` or `low_margin`; on a page, `page_expired` when the page is unknown, not yet stored or expired: call again without `page`. "" when not abstaining. |
 | `few_shot_block` | `str` | The examples as `Input:` / `Label:` pairs for a prompt, nearest first, within `max_block_chars`; absent from a reply a reply budget cut, since it would show the examples the cut left out. |
+| `source_class` | `str` | The strictest copied class of the examples the vote counted, or a page serves: `imported` over `external`; '' when none was copied from outside Loom. |
 | `examined` | `int` | How many nearest memories were examined and how many carried a label. |
 | `labelled` | `int` | How many of them carried a label (the demonstrations used, at most `k`). |
 
@@ -1187,6 +1197,7 @@ List the source turns a memory was extracted from, with the supporting span and 
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
 | `value` | `str` | The memory's value as text, clipped to 2000 characters. |
+| `source_class` | `str` | `imported` or `external` when the memory's content was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text and when not found. |
 | `items` | `list[MemoryEvidenceItem]` | One item per live evidence link on this page, ordered by `observed_at`. |
 | `truncated` | `bool` | True when the memory has more live links than `limit`. |
 | `cited` | `int` | Counts by scope over ALL links (not just the returned page). |
@@ -1395,7 +1406,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `as_of` | `datetime \| None` | `None` | World time: answer what held on that date. |
 | `version` | `int \| str \| None` | `None` | That exact revision of the key, by its version stamp, whatever was written after it; not with `known_as_of` or `as_of` (422 AS_OF_AMBIGUOUS). |
 | `stated_dates_only` | `bool` | `False` | With a time field: withhold a version whose world start was not stated by its writer (the answer is `no_recorded_assertion` and the coverage counts it). |
-| `fields` | `list[str]` | *(computed)* | A whitelist of output field names (`value`, `tags`, `status`, `memory_type`, `recall_count`, `created_at`, …). |
+| `fields` | `list[str]` | *(computed)* | Output fields to keep (`value`, `tags`, `status`, …); the answer also keeps `found`, `unchanged` and `source_class`, and `resolved_from`, `next`, `searched`, `audience` and what marks a private note when set. |
 | `follow` | `bool` | `False` | Serve the live canonical a `status='duplicate'` row points to (its `duplicate_of`, same org and namespace, up to three hops) instead of the exact row; the response then carries `resolved_from` = the key asked for and `canonical_key` = the… |
 | `include_reviews` | `bool` | `False` | True also answers the decision's review records, oldest first, with a correction's text before and after; reject reasons and notes only to writers. |
 | `include_shared` | `bool` | `False` | True also answers `shared`. |
@@ -1431,7 +1442,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `searched` | `str` | On `found: false`, one sentence that says where the read looked: the namespace asked and, for a caller who can have any, their private notes. |
 | `namespace` | `str` | The caller's own namespace, on a private note of theirs that answers for a key the namespace asked holds no row of; left out of any other answer. |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
-| `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
+| `unchanged` | `bool` | True when `if_version` matched the live row: id, version, type, class, `updated_at` and `pinned` below, no body. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
 | `memory_type` | `str \| None` | The row's memory type; None when not found. |
@@ -1449,7 +1460,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `temporal_confidence` | `float` | How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored. |
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; '' when not found. |
+| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores none or an unknown one; for a `chunk:` key its copied class, '' for Loom's own text; '' when not found. |
 | `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
 | `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:&lt;thread_id>"; '' when none. |
 | `source_resource_id` | `str` | The resource the fact was lifted from (memory.provenance cites it); '' when none. |
@@ -1495,7 +1506,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `stage` | `Literal['', 'decided', 'undecided']` | decided \| undecided \| "" (memory_stage.stage_of): undecided is an idea put forward and never decided, which automatic recall (session start, prompts, file edits, the stack) leaves out; "" for a row outside coding captures and decisions. |
 | `kept_tags` | `list[str]` | The tags to write in place of `tags` when a person decides this row, which reads undecided by its tags (memory_stage.adopted_tags(tags, ("user",))). [] for any other row. |
 | `fact_scope` | `Literal['everywhere', 'session', 'branch', 'person']` | Where the row applies, from its tags (`fact_scope`): `session`, `branch` or `person` for a row kept for one session, branch or person. |
-| `fact_branch` | `str` | The branch a branch row is kept for, its `branch:` tag as stored when that is a branch name in the form a line names one; left out on any other row and tag, whose label reads `(applies to one branch)` (`fact_scope.wire_of`). |
+| `fact_branch` | `str` | The branch a branch row is kept for: its first `branch:` tag, as stored, that is a branch name in the form a line names one (`fact_scope.wire_of`); left out on any other row and when no tag is in that form. |
 | `fact_scope_label` | `str` | Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)` when its last writer is its person, else `(applies to one person)`; left out on any other row. |
 | `lock_mode` | `str` | Lock in force (memory.lock). '' = unlocked or lapsed. |
 | `lock_reason` | `str` | Why the lock was set, as the locker gave it; '' when unlocked. |
@@ -1571,7 +1582,7 @@ Fetch a memory by its UUID (not memory_key).
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `actor` | `str` | Who wrote the live version and how it entered memory. |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; '' when not found. |
+| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores no class or an unknown one (`provenance.fenced_class`); '' when not found. |
 | `lock_mode` | `str` | Lock in force and expiry post-action. |
 | `lock_reason` | `str` | Why the lock was set; '' when unlocked or lapsed. |
 | `lock_until` | `datetime \| None` | When the lock lapses; None = open-ended, or no lock. |
@@ -1684,7 +1695,7 @@ Import items another memory system distilled, through every check a write makes.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entries` | `list[_MemoryImportEntry]` | required | The items to import, 1 to 200: each one's text, and optionally its tags, the time the source first knew it, the time it stops being true, its source pointer, a category and a sensitivity tier. |
+| `entries` | `list[_MemoryImportEntry]` | required | The items to import, 1 to 200: each one's text, and optionally its tags, the time the source first knew it, the time it stops being true, its source pointer, a category, a sensitivity tier and what it was derived from. |
 | `dry_run` | `bool` | `False` | Make every check and answer each entry's outcome; no memory, link or audit row is written. |
 
 | Output field | Type | Meaning |
@@ -1694,6 +1705,7 @@ Import items another memory system distilled, through every check a write makes.
 | `dry_run` | `bool` | True for a dry run: each outcome is what the import would do; no memory, link or audit row was written. |
 | `valid_to_written` | `int \| None` | Entries written with a `valid_to` (on a dry run, that would be). |
 | `skipped_protected` | `list[str]` | The keys of the entries refused with reason `memory_protected`: a person pinned or verified the memory they would change, and the namespace's `memory_protection` lets only a person change one. |
+| `labels_applied` | `int` | How many entries sent `labels` and had their label computed from them, on a dry run too; a server that does not take per-entry labels answers none. |
 
 ## `memory.import_curated`
 
@@ -1736,7 +1748,7 @@ Write exported evidence chunks and digests into a namespace, re-embedded here an
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `chunks` | `list[EvidenceChunk]` | *(computed)* | Chunks to re-embed and insert (≤256); empty-content or session-less ones are skipped, one that reads as high is inserted without a vector, and a key cut between two calls' chunks is not found. |
 | `digests` | `list[EvidenceDigest]` | *(computed)* | Session digests to re-embed and insert (≤256); only exact extractive summaries with complete, currently eligible source proof are written. |
-| `source_trace` | `str` | `'okf-import'` | Stamped into memory_chunks.source_url when the chunk carries none. |
+| `source_trace` | `str` | `'okf:import'` | Stamped into memory_chunks.source_url when the chunk carries none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1825,6 +1837,7 @@ Plan the rules from Loom for one instruction file of a repository.
 | `already_stated` | `list[InstructionLine]` | Rules a loaded file already states: marked in place when the line is in the target. |
 | `close` | `list[InstructionLine]` | Rules left out as close to a file line: the same rule reworded, or a conflict. |
 | `refused` | `list[InstructionRefusal]` | Named memories that cannot become rules. |
+| `copied` | `list[InstructionCopied]` | Memories, named or found, left out because their text was copied from outside Loom, and those whose line keeps the file's text for that reason, each once. |
 | `reason` | `Literal['', 'no_namespace', 'not_readable', 'no_repo_tagged_memories', 'none_eligible', 'no_room', 'only_close', 'all_stated']` | Why nothing was added: no_namespace, not_readable, no_repo_tagged_memories, none_eligible, no_room (the 32 KiB Codex reads), only_close, all_stated. |
 | `refused_namespace` | `str` | With not_readable: the first named namespace the token cannot read. |
 | `scanned` | `InstructionsScanned` |  |
@@ -1922,6 +1935,7 @@ Assemble the provenance chain for a SHARED memory.
 | `rationale` | `str` | The promotion's rationale; for a memory-only import, `Imported via <source kind>`. |
 | `source_trace` | `str` | Direct source pointers when the row came from a conversation/document/import resource rather than a shared-memory promotion. |
 | `source_resource_id` | `str` | The source resource id stored on the memory row; empty for a shared-row walk. |
+| `source_class` | `str` | The memory row's class when it was copied from outside Loom (`imported` or `external`), so over MCP its trace, source and import note are fenced as data; '' otherwise, and for a shared-row walk, whose rationale its promoter wrote in Loom. |
 | `mechanism` | `Literal['auto', 'review', 'import', 'unknown']` | auto = auto-promote worker; review = learnings.review; unknown = unmatched. |
 | `supporters` | `list[_LineageSupporter]` | The identities the shared row was promoted from; empty for a memory-only row. |
 | `candidate` | `_LineageCandidate \| None` | None for mechanism='auto' (bypasses the queue), GC'd queue rows, or a missed timing window. |
@@ -2016,7 +2030,7 @@ List memory keys under this identity, optionally filtered.
 | `conflicted_only` | `bool` | `False` | Only rows whose status is `conflicted`, each listed as its own row (another agent's or user's row under the same key is not). |
 | `undecided_only` | `bool` | `False` | Only rows that read undecided (memory_stage.UNDECIDED_SQL): an idea put forward and never decided, or a coding capture's preference, decision or constraint said by the assistant alone. |
 | `deleted_only` | `bool` | `False` | Only deleted rows within the 14-day grace window, and rows past an expiry that deletes them (`expired`), newest first whatever `sort_by` says. |
-| `fields` | `list[str]` | *(computed)* | Whitelist of entry field names; every entry carries only those plus `memory_key`, `sensitivity`, `said_by`, `stage`, `protected`, `expired`, `instruction_refs`, the scope fields, the code state and a copied row's `source_class`. |
+| `fields` | `list[str]` | *(computed)* | Fields to keep; each entry also keeps `memory_key`, `sensitivity`, `said_by`, `stage`, `kind_state`, `protected`, `expired`, `instruction_refs`, `private`, `private_to`, the scope and code state fields and a copied row's `source_class`. |
 | `known_version` | `int \| str \| None` | `None` | The `namespace_version` a previous answer carried. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -2113,6 +2127,7 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
+| `source_class` | `str` | Dry run only: `imported` or `external` when the source row's text was copied from outside Loom, `imported` for a row that names no class (`provenance.fenced_class`); "" for Loom's own text. |
 | `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
 | `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
 | `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
@@ -2263,7 +2278,7 @@ WHAT: Save a standing fact and protect it.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
@@ -2299,7 +2314,7 @@ WHAT: Save a standing fact and protect it.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |
@@ -2442,8 +2457,8 @@ Resolve a memory's origin for user-facing provenance.
 | `source_trace` | `str` | The row's raw `source_trace` as written; empty for a memory added manually. |
 | `source_kind` | `str` | conversation \| learning \| run \| contrast \| document \| memory \| extracted \| observed \| consolidated \| app \| manual \| other (derived at read time from the source_trace convention, as the `source.kind` of `memory.proposals`) |
 | `actor` | `str` | Stored at write time: who wrote the live version and asserted \| extracted \| observed \| derived \| imported \| external. |
-| `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above. |
-| `source_label` | `str` | human-readable origin |
+| `source_class` | `str` | The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a row that stores none or one this build does not know (`provenance.fenced_class`), so over MCP its trace and the words for it are fenced as copied; see… |
+| `source_label` | `str` | The origin in words: Loom's for a trace convention it knows, else the trace as its writer wrote it (`_source_label`). |
 | `thread_id` | `str` | The conversation thread id, set only when `source_trace` is `conversation:<id>`. |
 | `thread_exists` | `bool` | Whether the source conversation is live for the caller: one of its turns is still retained, in the caller's read scope and session reach; false when the thread read failed, which `degraded` names as `thread_unread`. |
 | `thread_title` | `str` | The live thread's title; empty when the thread is not live for the caller or is untitled. |
@@ -2604,6 +2619,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a field the server sets 422: a hypothesis record's stated_status, stated_at and stated_by, which a write keeps, or an experiment's assessment_id. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
+| `if_record_version` | `str \| None` | `None` | The `version` memory.record.query served for the key's active record, or "absent" for a key it served none: the write is refused 409 PRECONDITION_FAILED when the active record the caller is served differs. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -2715,6 +2731,7 @@ Find memories sharing entities with the source memory.
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `results` | `list[_MemoryRelatedHit]` | Memories sharing entities with the source, by overlap, that a search serves by default for status and time: active or conflicted, and past neither expires_at nor valid_to. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
+| `source_class` | `str` | The source row's class when it was copied from outside Loom (`imported` or `external`), so over MCP its entities are fenced as data; '' otherwise. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
 | `identity` | `list[IdentityEntry] \| None` | The source entities the namespace's identity widened to more stored names, or that a person hides (they share nothing); omitted otherwise. |
 
@@ -3068,7 +3085,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `derived_from_run` | `str` | `''` | A run whose recorded reads this write derives from; they join its label. |
 | `labels` | `list[str] \| None` | `None` | Source namespaces beyond the run's reads; [] for content from outside Loom. |
-| `derived_from_complete` | `bool` | `False` | Declares that derived_from and labels name every source; refused 422 declares_derivation_required. |
+| `derived_from_complete` | `bool` | `False` | From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other writer. |
 | `memory_key` | `str` | required | The key to write; a write to a key that already holds a row adds a new version. |
 | `memory_type` | `str` | `'semantic'` | Coarse classification axis (drives procedural memory + tag_registry policy lookups). |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool` | required | The fact itself: plain text, or a JSON object, list or scalar. |
@@ -3104,7 +3121,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when it stored the write without one (see label_unchecked_reason); null from a server that does not label writes. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
 | `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `version` | `int` | nanosecond version assigned by the server |

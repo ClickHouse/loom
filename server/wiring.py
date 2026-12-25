@@ -89,6 +89,7 @@ def wire() -> None:
     )
     refusals.use_writer(provenance.writer_actor)
     review_gate.use_writer(provenance.writer_actor)
+    review_gate.use_admin_check(reviewers.own_admin_call)
     protection_gate.use_own_call(reviewers.own_call)
     protection_gate.use_next(change_requests.explain)
     hold_release.use_past_batches(org_deletions.past_batches)

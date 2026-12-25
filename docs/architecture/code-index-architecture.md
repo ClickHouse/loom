@@ -94,8 +94,9 @@ configuration may name a namespace that held memories before the index.
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
 directory. A lookup of one entry (its classification, its trunk, whether it is a
 repository) derives them all. These calls and passes make one for every entry, memory,
-search hit, directory row, grant, changed file, fix, namespace a token names or code name
-a document mentions, and run that loop inside `repos.derived_once()`:
+search hit, directory row, grant, changed file, fix, namespace a token, a removal or a
+label set names, or code name a document mentions, and run that loop inside
+`repos.derived_once()`:
 
 - `code.repos`, whose gate reads each entry's classification;
 - `code_link_reads.stale_links` and `repo_scope.repo_names`, which ask each entry for its
@@ -109,6 +110,9 @@ a document mentions, and run that loop inside `repos.derived_once()`:
   `current_links`), which ask each memory for its repository's trunk, and
   `annotate_hits`' gate for each link's repository;
 - `namespace.browse`, which asks each code row for its entry;
+- a request's label scope (`namespace_labels.request_scope`, through
+  `directory.code_entries_once`), which asks the gate about each namespace a removal or a
+  label set names;
 - the lessons of a code answer (`result_lessons.lessons_for`), which ask the namespace
   searched, each lesson namespace and each linked memory for their trunk;
 - the link worker's pass (`memory/workers/code_links.py`), which asks each queued memory
@@ -1646,6 +1650,21 @@ after one on N. Other processes keep the rows they read for up to
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
+
+`code_symbols` is sorted by tier and qualified name, so the definitions of one file are
+spread over the namespace. A read of the definitions of some paths (`keyed_by_index` in
+`core/final_reads.py`, by the key `SYMBOL_KEY`) first reads the keys of the rows its
+conditions keep, without `FINAL`, which the `path` bloom index narrows to the granules that
+hold the paths, then reads those keys under `FINAL` by the primary key, every version of
+each, with the same conditions. The newest version of a key the read returns meets the
+conditions itself, so its key is among those read. Under `FINAL`, exact mode adds back every
+granule whose key range meets one the path index kept, which for one file can be most of the
+namespace, and exact mode cannot be turned off there: a definition that moves between files
+keeps its key under a new path. Paths that hold a large share of the namespace's keys gain
+nothing: their keys pick most of the granules exact mode would read, and the key read comes
+on top, so such a read costs up to the plain read plus the key read. `scip_covered_paths`
+reads by its conditions alone: it reads one tier's key columns, paths, versions and
+tombstones, and a key read first would read all of them but the versions twice.
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal

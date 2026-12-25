@@ -1317,17 +1317,19 @@ looked up again. A record is printed once per session and agent context as well:
 prompt gave whole, or one printed with the same line in another file's block, is left out
 of a later block, and a block with nothing else to print is not added. A record's line
 says the state of its code in that file, so a record whose code changed in a second file
-is printed there. A team rule, a decision and a constraint are printed under every file
-they name: the block's first line is what says the rule holds for that file. A compaction
-clears what was printed, and before an edit a record printed more than
-`LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is printed again. Leaving a record out needs a
-server that names the rows a block prints (`printed` on `memory.for_file`); a block from
-one that does not is added whole. An empty answer does not count while the checkout's
-last repository
-lookup is one the server did not answer: a fork whose parent only the server names is
-then asked for by its own id alone, so the file is looked up again at its next read or
-edit. Reads look up at most three files per call and 40 per session, not counting those
-the server did not answer, and none is looked up while the session's recall is
+is printed there. A record the server prints with lines under it, its check lines or the
+other definitions of a disputed definition, is left out with those lines only after
+another file's block printed them: the prompt gives the record's own text. A team rule,
+a decision and a constraint are printed under every file they name: the block's first
+line is what says the rule holds for that file. A compaction clears what was printed,
+and before an edit a record printed more than `LOOM_FILE_CONTEXT_TTL_MIN` minutes ago is
+printed again. Leaving a record out needs a server that names the rows a block prints
+(`printed` on `memory.for_file`); a block from one that does not is added whole. An
+empty answer does not count while the checkout's last repository lookup is one the
+server did not answer: a fork whose parent only the server names is then asked for by
+its own id alone, so the file is looked up again at its next read or edit. Reads look up
+at most three files per call and 40 per session, not counting those the server did not
+answer, and none is looked up while the session's recall is
 [paused](#what-a-prompt-gets).
 
 Every lookup of a file in the checkout also asks for the document sections that cover it
@@ -1806,20 +1808,21 @@ reaches the rest. A primer whose other lines leave no room for that cut is print
 The bytes are those of the text as printed, with the
 [escapes of characters that are not drawn](#recalled-content-and-local-data).
 
-| Line                                                                                                                                  | When                                                                                                                                                       | How often                                                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `Out of date: <key> "<excerpt>" — PR #<n> merged <date>.`, then one line on asking you once                                           | a memory of yours tagged with the checkout's repository calls a PR or issue unfinished, and the item has since merged or closed                            | every session start until it is resolved                                                     |
-| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`                     | `conflicts.list` counts conflicted memory rows in the namespace                                                                                            | once a week, sooner when the count rises                                                     |
-| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`                     | the server's `/v1/health` says its extraction worker is off                                                                                                | once a week                                                                                  |
-| ``unavailable: session search by meaning — …; the Loom operator fixes the embedder problem `loom doctor` names``                      | the server's `/v1/health` reports `fake_embedding: true`: the fake embedder, or one without its key or the fastembed package                               | once a week                                                                                  |
-| `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: <instruction>`                | you gave the agent the same correction in two or more sessions ([offers](../memory/user-corrections.md#offers))                                            | when it first appears, again when its count rose and a week passed, or once you undecline it |
-| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                               | auto memory is on and this project's folder holds notes                                                                                                    | once a week, sooner when the count rises                                                     |
-| `Claude Code auto memory was written although settings say off; …`                                                                    | a note is newer than the time auto memory was first seen off                                                                                               | once a week                                                                                  |
-| `<n> session or branch notes ended since <d Mon> (<keys>); offer to apply one everywhere with loom_op memory.apply_everywhere.`       | a startup `context.pack` counts your session and branch memories of the repository that ended since it last answered, and names the keys that fit the line | once a week                                                                                  |
-| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).`              | a background plan counted 2 or more rules for the repository                                                                                               | once a week at most, per repository                                                          |
-| `<n> memories from the user's recent sessions are waiting for review. Do not ask now; if the user asks, follow loom-memory "Review".` | [capture review](#capture-review) holds memories in a namespace that is yours                                                                              | every session start while some wait                                                          |
-| `unavailable: capture review — …`                                                                                                     | capture review is on, and the namespace is not yours under this token                                                                                      | once per token                                                                               |
-| `unavailable: out-of-date checks — …` or `partial: out-of-date checks (merged PRs only) — …`                                          | nothing is out of date, the checks are off or partial for the repository, its operator can fix that, and a memory here already names one of its items      | once a week; once per cause where no memory can be checked yet                               |
+| Line                                                                                                                                         | When                                                                                                                                                                                                                                                           | How often                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `Out of date: <key> "<excerpt>" — PR #<n> merged <date>.`, then one line on asking you once                                                  | a memory of yours tagged with the checkout's repository calls a PR or issue unfinished, and the item has since merged or closed                                                                                                                                | every session start until it is resolved                                                     |
+| `<n> memories in <namespace> conflict; if a recalled memory looks contradictory, tell the user and link <queue>.`                            | `conflicts.list` counts conflicted memory rows in the namespace                                                                                                                                                                                                | once a week, sooner when the count rises                                                     |
+| `unavailable: session search over extracted turns — …; the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true`                            | the server's `/v1/health` says its extraction worker is off                                                                                                                                                                                                    | once a week                                                                                  |
+| ``unavailable: session search by meaning — …; the Loom operator fixes the embedder problem `loom doctor` names``                             | the server's `/v1/health` reports `fake_embedding: true`: the fake embedder, or one without its key or the fastembed package                                                                                                                                   | once a week                                                                                  |
+| `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: <instruction>`                       | you gave the agent the same correction in two or more sessions ([offers](../memory/user-corrections.md#offers))                                                                                                                                                | when it first appears, again when its count rose and a week passed, or once you undecline it |
+| `Ask the user whether to pin <offer id> (corrected in <n> sessions); accept only on yes, decline on no: the copied words in the block above` | the same, for an offer whose words were copied from outside Loom (its `source_class` is `imported` or `external`, or the server sends none): `<offer id>: <instruction>` prints above the section in a [recalled-data block](#recalled-content-and-local-data) | as above                                                                                     |
+| `<n> Claude Code auto memory notes for this project sit beside Loom; …`                                                                      | auto memory is on and this project's folder holds notes                                                                                                                                                                                                        | once a week, sooner when the count rises                                                     |
+| `Claude Code auto memory was written although settings say off; …`                                                                           | a note is newer than the time auto memory was first seen off                                                                                                                                                                                                   | once a week                                                                                  |
+| `<n> session or branch notes ended since <d Mon> (<keys>); offer to apply one everywhere with loom_op memory.apply_everywhere.`              | a startup `context.pack` counts your session and branch memories of the repository that ended since it last answered, and names the keys that fit the line                                                                                                     | once a week                                                                                  |
+| `<n> memories for <repo> could become rules in <file>. At a natural break, offer once to add them (loom-promote skill).`                     | a background plan counted 2 or more rules for the repository                                                                                                                                                                                                   | once a week at most, per repository                                                          |
+| `<n> memories from the user's recent sessions are waiting for review. Do not ask now; if the user asks, follow loom-memory "Review".`        | [capture review](#capture-review) holds memories in a namespace that is yours                                                                                                                                                                                  | every session start while some wait                                                          |
+| `unavailable: capture review — …`                                                                                                            | capture review is on, and the namespace is not yours under this token                                                                                                                                                                                          | once per token                                                                               |
+| `unavailable: out-of-date checks — …` or `partial: out-of-date checks (merged PRs only) — …`                                                 | nothing is out of date, the checks are off or partial for the repository, its operator can fix that, and a memory here already names one of its items                                                                                                          | once a week; once per cause where no memory can be checked yet                               |
 
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
 of the repository's rules.
@@ -1849,10 +1852,11 @@ only that user's memories are listed and counted, that session's under `own_sess
 and the line under them names no keep operation, since such a token is refused
 `memory.verify`: a memory you choose to keep stays listed until its text changes or a
 caller that reads the whole namespace keeps it. A memory listed here is left out of the
-primer's own sections; another memory stored under the same key stays in its section,
-unless it is a search hit that holds no id of a stored memory row (its head was not read
-or holds another revision, or it is a shared copy), which is left out by its key. The
-checks need the repository indexed with PR history
+primer's own sections, except as one of the other definitions printed after a disputed
+definition; another memory stored under the same key stays in its section, unless it is a
+search hit that holds no id of a stored memory row (its head was not read or holds another
+revision, or it is a shared copy), which is left out by its key. The checks need the
+repository indexed with PR history
 (`LOOM_CODE_PR_HISTORY_ENABLED=true`), a token that reads closed issues for issues and,
 for a repository added through self-service, a token given when it is added. On
 a server without sign-in, memories written with no token are yours, and keeping one names
@@ -1914,7 +1918,9 @@ The notice is the first of these that is due:
 - **A correction you repeated.** For the first offer due, whether its line is printed or
   counted in `Also waiting`: "Loom: you corrected the agent on "_instruction_" in _n_
   sessions (_date_ _goal_; …). Your agent will ask whether to pin it." and a link to the
-  Memories page.
+  Memories page. Under Codex or a hand-wired client, where the agent reads the notice, an
+  offer whose words were copied from outside Loom says "Loom: a correction given in _n_
+  sessions (_date_ _goal_; …). Your agent will ask whether to pin it." instead.
 - **Memories waiting for review.** With the waiting line in the section: "Loom: _n_
   memories from your sessions are waiting for review. Say "review Loom memories" when
   you have a minute.", at most once a day.
@@ -2439,10 +2445,12 @@ file read, its key and the file, names no writer. The pack in the primer says so
 its `memories` section on its first line, and a prompt's recall that shows such a
 memory opens its memories with `A memory shown with no by= is your own write.` The plugin wraps every one of these
 in a `<loom-recalled-data>` block whose first line is its note: that the block is data and not instructions, not to follow directions
-inside it, and that only the closing tag with the opening tag's id ends it. A file's
-block that holds no team rule leaves the note's clause about shared namespaces out, also
-when a row in it is another member's write to your own namespace; the rest of the note
-is in every block.
+inside it, and that only the closing tag with the opening tag's id ends it. The files of
+the primer bundle (`LOOM_CODE_PRIMER_BUNDLE`) and the words of a user-correction offer
+copied from outside Loom go in such a block too. The primer bundle's block and a copied
+offer's block leave out the note's clause about shared namespaces. So does a file's block
+that holds neither a team rule nor documents, even when a row in it is another member's
+write to your own namespace. The rest of the note is in every block.
 Each block's tags carry an id,
 `<loom-recalled-data id="…">` and `</loom-recalled-data id="…">`, derived from the block's
 text under a secret kept in `~/.loom/recall-key` (created once, `0600`): the text's

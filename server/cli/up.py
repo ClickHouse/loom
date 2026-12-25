@@ -749,7 +749,7 @@ def _cmd_up(args: argparse.Namespace) -> int:
     extractor = any("extractor" in compose_services(t) for t in texts)
     recreate = (service, "extractor") if extractor else (service,)
 
-    status_code, body = _http_get_json(health_url, timeout=2.0)
+    status_code, body = _http_get_json(health_url, timeout=3.0)
     already_up = body is not None and body.get("status") == "ok"
     if already_up:
         print(f"✓ a Loom stack already answers at {health_url}; reconciling configuration.")

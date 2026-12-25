@@ -122,6 +122,10 @@ class ChunkRow(BaseModel):
     # Why the original hid the chunk's text ('' none); 1 when default reads leave it out.
     hidden_reason: str = ""
     hidden: int = 0
+    # Its label columns (`label_scope`), a dependent row's: a read that selects none
+    # reads a chunk of its target that carries no removal.
+    label_set_id: int = 0
+    reach_removed: list[str] = []
 
     @property
     def revision(self) -> int:
@@ -338,6 +342,8 @@ def _hydrate(row: dict[str, Any]) -> ChunkRow:
         doc_version=int(row.get("doc_version", 0) or 0),
         hidden_reason=str(row.get("hidden_reason") or ""),
         hidden=int(row.get("hidden") or 0),
+        label_set_id=int(row.get("label_set_id") or 0),
+        reach_removed=list(row.get("reach_removed") or []),
     )
 
 
@@ -350,7 +356,8 @@ async def list_for_doc(
     ch: _CHClient | None = None,
 ) -> list[ChunkRow]:
     """All active (non-superseded) chunks for one document, ordered by chunk_idx, hidden
-    ones included: each reader filters by `hidden`."""
+    ones included: each reader filters by `hidden`. With their label columns, which name a
+    labelled document a reader serves to the audit rows that name it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -365,7 +372,7 @@ async def list_for_doc(
                doc_metadata, chunk_metadata, ingested_at, doc_superseded_at,
                embedding_model, embedding_dim, embedding, created_at,
                embed_attempts, embed_last_error, embed_failed_at, doc_version,
-               toString(hidden_reason) AS hidden_reason, hidden
+               toString(hidden_reason) AS hidden_reason, hidden, label_set_id, reach_removed
         FROM loom.chunks
         WHERE org = {{org:String}}
           AND {names}
@@ -472,18 +479,10 @@ async def count_active_for_doc(
     namespace: str,
     source_uri: str,
     *,
-    label_set_id: int | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Count non-superseded chunks for one document; with `label_set_id`, only the chunks
-    of that label set (a shadow's address holds the document of whichever set wrote it
-    last)."""
+    """Count non-superseded chunks for one document."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "uri": source_uri}
-    of_set = ""
-    if label_set_id is not None:
-        of_set = " AND label_set_id = {lsid:UInt64}"
-        params["lsid"] = label_set_id
     row = await ch.query_one(
         """
         SELECT count() AS n
@@ -493,10 +492,9 @@ async def count_active_for_doc(
           AND source_uri = {uri:String}
           AND """
         + _LIVE_SQL
-        + of_set
         + """
         """,
-        params=params,
+        params={"org": org, "ns": namespace, "uri": source_uri},
     )
     return int(row["n"]) if row else 0
 

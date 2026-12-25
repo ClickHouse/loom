@@ -41,7 +41,7 @@ def test_a_set_is_readable_only_with_every_entry_at_its_incarnation() -> None:
     assert not label_scope.set_admitted(["r1#0"], _ctx("r1#1"))
 
 
-def test_no_request_holds_a_person_entry_yet() -> None:
+def test_reach_alone_holds_no_person_entry() -> None:
     person = "user:ana@example.com/notes"
     assert not label_scope.entry_admitted(person, _ctx(person))
 
@@ -350,7 +350,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         return name in w.reads and (w.audience_reads is None or name in w.audience_reads)
 
     async def state(org: str) -> _OrgState:
-        return _OrgState(settings={}, hidden=frozenset())
+        return _OrgState(settings={}, labelled=frozenset())
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}
@@ -401,7 +401,7 @@ async def test_a_label_namespace_the_audience_cuts_marks_the_answer_partial(
         return frozenset({"c", "r1"})
 
     async def state(org: str) -> _OrgState:
-        return _OrgState(settings={}, hidden=frozenset())
+        return _OrgState(settings={}, labelled=frozenset())
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         return {n: NamespaceLabelFacts() for n in names}

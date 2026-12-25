@@ -222,6 +222,34 @@ def test_the_copy_rules_page_calls_the_four_ops_it_gives_no_reason_to_be_off():
         assert name not in NOT_IN_DASHBOARD, name
 
 
+def test_the_worker_profiles_dialog_calls_the_two_ops_it_gives_no_reason_to_be_off():
+    """The Sources section's Worker profiles dialog reads the provisioned profiles and
+    sends an approval or its revoke (frontend/src/api/knowledgeSources.ts). Fails when
+    either op still names a reason for having no dashboard control, or when the dialog no
+    longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.source.worker_profiles", "knowledge.source.worker_approve"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
+def test_the_worker_account_controls_call_the_three_ops_they_give_no_reason_to_be_off():
+    """The Worker accounts dialog enrolls an operator's connection, and a team source's row
+    menu links and unlinks an account (frontend/src/api/knowledgeSources.ts). Fails when
+    one of the three ops still names a reason for having no dashboard control, or when no
+    control calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in (
+        "knowledge.source.worker_enroll",
+        "knowledge.source.worker_link",
+        "knowledge.source.worker_unlink",
+    ):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 def test_manifest_finds_the_known_reach_paths():
     # SDK wrapper: sdk/python/loom/memory.py posts /v1/memory.pin
     assert "sdk_method" in op_reach("memory.pin")

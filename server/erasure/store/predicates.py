@@ -284,6 +284,21 @@ USER_SHARED_COPY_ROWS = (
 # (`verified_at`). The census found no row in the scope, so a copy stamped from that
 # second on was promoted from a row written after the erasure.
 SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
+# The org identity source's membership rows (namespace '', `org-identity` and
+# `org-identity-direct`, `server.knowledge.domain.org_identity`) that name any of the
+# user's spellings (`spellings`, lower-cased, as the members are stored).
+ORG_IDENTITY_MEMBERS = (
+    "namespace = '' AND source_id IN ('org-identity', 'org-identity-direct') "
+    "AND hasAny(members, {spellings:Array(String)})"
+)
+# A copy a person erasure left outside its reach (`loom.speaker_outside_rows`) of one of
+# the user's decisions or memories: a decision's `row_key` is the JSON list `[namespace,
+# agent, user, session, key]`, a memory's or shadow row's the same after its kind, and a
+# document's names no user.
+OUTSIDE_ROW_USER = (
+    "(kind != 'document'"
+    " AND JSONExtractString(row_key, if(kind = 'decision', 3, 4)) = {uid:String})"
+)
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased

@@ -696,10 +696,14 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # the read receipts that name a mirror apart, the probe that counts a mirror's rechecks,
 # the security canary's check that a fresh mirror name is refused, the masking that reads
 # a mirrored copy under its namespace's field classes, the item derivation's catch-up that
-# leaves a mirror's copies to their sources' laps, the write label that refuses a write
-# made from a mirror's items, and the helpers themselves. Any other module that reads a
-# name's form reads both forms.
+# leaves a mirror's copies to their sources' laps, the write labels that refuse a write
+# made from a mirror's items and a label on a source's upload into a mirror, the audience
+# label that serves a mirror's items as read through their own access lists, and the
+# helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
+    # a document is labelled by the namespace that stores it; a code store holds code
+    # chunks and no document, so no label is asked for one
+    "server/auth/audience_label.py",
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # the checks of migrations 097 and 308
@@ -718,9 +722,15 @@ _MIRROR_ONLY = {
     "server/knowledge/app/item_derive.py",  # a mirror's copies are derived by their sources' laps, so the org's catch-up passes over one
     "server/knowledge/app/legal_holds.py",
     "server/knowledge/app/media.py",  # a mirror's transcriptions are booked as its private spend
+    # a source media job in a mirror is charged to the mirror, and kept only while its
+    # source mirrors into that live mirror
+    "server/knowledge/app/media_sources.py",
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    # a source's upload into a mirror takes no label: the mirror's copies are read through
+    # their own access lists; a source's home is its namespace or its mirror, never a store
+    "server/knowledge/app/source_worker_turns.py",
     "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
     "server/knowledge/domain/legal_holds.py",
     "server/knowledge/store/documents.py",  # an access list is stored only in a mirror

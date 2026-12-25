@@ -1,5 +1,5 @@
 """The audience label of a namespace: who the namespace that stores an item declares may
-read it, which every document hit and fetch names (`audience_label`).
+read it, which every search hit and document fetch names (`audience_label`).
 
 The label is read from the reach settings the namespace already holds, the narrowest rule
 first:
@@ -16,17 +16,34 @@ first:
 - `internal`: one every member of the org reads.
 - `members`: any other, read by the members its grants name.
 
-The label is the namespace's, never the reader's: two readers of one namespace see the
-same label, and namespaces a reader cannot see never change it. A lookup that fails labels
-every namespace of the call `unknown`, never a wider audience, and the read is served.
-Every input is read from a cache (the directory's restricted set and repository snapshot,
-the grant maps, the collection tree, the org's label settings), so a label makes no
-statement of its own; a cache that lapsed is renewed as for any read. The reply's
-namespaces are tested against each audience's collection reach (`reach.audience_reads`),
-which skips the walk over every repository branch the org-wide set makes. Within one
-request a namespace keeps its first label, under private work too: every task of the
-request shares its lookups (`request_work.audience_label_lookups`), and one in flight is
-awaited, not made again.
+Read with no audience, the label is the namespace's, never the reader's: two readers of
+one namespace in its org see the same label, and namespaces a reader cannot see never
+change it. A lookup that fails labels every namespace of the call `unknown`, never a
+wider audience, and the read is served. Every input is read from a cache (the directory's
+restricted set and repository snapshot, the grant maps, the collection tree, the org's
+label settings), so a label makes no statement of its own; a cache that lapsed is renewed
+as for any read. The reply's namespaces are tested against each audience's collection
+reach (`reach.audience_reads`), which skips the walk over every repository branch the
+org-wide set makes. Within one request a namespace keeps its first label, under private
+work too: every task of the request shares its lookups
+(`request_work.audience_label_lookups`), and one in flight is awaited, not made again.
+
+Under a named audience the gate serves a namespace only when the audience reads it, so a
+label the namespace's grants decide (`members`, `labelled`, `restricted:<namespace>`)
+reads as that audience (`refine`): `group:<id>` or `user:<person>` as the request spelled
+it, `internal` for everyone, `public` for the public. That names only the audience the
+answer already echoes, and only for a namespace of the request's org the gate read for
+the audience: every one under an audience that narrows nothing (`Reach.narrowed`: the
+person the caller reads as by the person's own token, a delegation or a strict trusted
+caller, never by attribution), and under one that narrows, one the audience reads (a
+shadow by its target). `public` and `internal` already say who reads; `personal`,
+`item_access` and `unknown` stay as they are, since a narrowed read leaves such items out
+and one that arrives must stay refusable.
+
+A namespace another org holds, such as a tracker a code scope names, never reads as the
+audience, which was resolved in the request's org, and with an audience or without one
+its `internal` reads `members`: the members of that org are no audience of the
+request's org, inside which a client posts `internal` to any audience.
 """
 
 from __future__ import annotations
@@ -40,7 +57,16 @@ from server.auth import namespace_labels, reach, sharing
 from server.auth.directory import directory
 from server.core import naming, request_work
 from server.core.error_summary import error_summary
-from server.core.ifc import DEFAULT_LABEL, RESTRICTED_PREFIX, UNKNOWN
+from server.core.ifc import (
+    DEFAULT_LABEL,
+    INTERNAL,
+    ITEM_ACCESS,
+    LABELLED,
+    PERSONAL,
+    PUBLIC,
+    RESTRICTED_PREFIX,
+    UNKNOWN,
+)
 from server.core.logging_config import log_value
 from server.observability import degradations
 
@@ -48,6 +74,15 @@ log = logging.getLogger(__name__)
 
 _PUBLIC: Final = reach.Audience("public")
 _EVERYONE: Final = reach.Audience("everyone")
+# The labels whose readers grants decide, which a narrowed read checks against the
+# audience before it serves the item; `restricted:<namespace>` is one too.
+_GRANT_DECIDED: Final = frozenset({DEFAULT_LABEL, LABELLED})
+# The label an item served for an audience of a kind that names no one carries.
+_KIND_TARGETS: Final[dict[str, str | None]] = {
+    "self": None,
+    "everyone": INTERNAL,
+    "public": PUBLIC,
+}
 
 
 class _Lookup(NamedTuple):
@@ -58,17 +93,63 @@ class _Lookup(NamedTuple):
     failure: str = ""
 
 
+def audience_target(audience: reach.Audience) -> str | None:
+    """The label of an item served for `audience`: `public`, `internal` for everyone, and
+    for a group or a person the spelling the request sent (`Audience.echo`), which the
+    client compares with the audience it sent; None for the caller alone. Never the login
+    handle a person audience resolves to, which no answer names."""
+    return _KIND_TARGETS.get(audience.kind, audience.echo())
+
+
+def refine(label: str, audience: reach.Audience) -> str:
+    """`label` under the request's `audience`: a label the namespace's grants decide reads
+    as the audience; every other label, and every label for the caller alone, as it is."""
+    target = audience_target(audience)
+    if target is not None and (label in _GRANT_DECIDED or label.startswith(RESTRICTED_PREFIX)):
+        return target
+    return label
+
+
+def row_label(label: str, user_id: str) -> str:
+    """The label of a row stored under `label`'s namespace: `personal` for a row kept for
+    one user, whatever the namespace declares or the audience it was served for."""
+    return label if user_id in naming.ANONYMOUS_IDS else PERSONAL
+
+
 async def audience_labels(org: str, namespaces: Iterable[str]) -> dict[str, str]:
-    """The audience label of each of `namespaces` in `org`: one restricted set, one
-    lookup per audience kind and the org's label settings for all of them, each cached. A
-    namespace the request labelled keeps that label, and one a task of the request is
+    """The audience label of each of `namespaces` in `org` as the bound request reads
+    them (`_refined`): one restricted set, one lookup per audience kind and the org's
+    label settings for all of them, each cached. A namespace the request labelled keeps
+    that label, as one request reads for one audience, and one a task of the request is
     labelling waits for that lookup."""
     out, failures = await _looked_up(org, set(namespaces))
     # Each answer that serves an `unknown` label notes it, a later one served from the
     # request's lookups too: an answer discarded with its notes takes none of them along.
     for failure in failures:
         degradations.partial("audience_label", "labels_unknown", failure)
-    return out
+    return await _refined(org, out)
+
+
+async def _refined(org: str, labels: dict[str, str]) -> dict[str, str]:
+    """`labels`, of namespaces in `org`, as the bound request reads them: another org's
+    `internal` as `members`, and in the request's org a grant-decided label as the
+    audience where the gate admitted its namespace (module docstring)."""
+    bound = reach.current()
+    if not labels or bound is None:
+        return labels
+    if bound.org != org:
+        return {ns: DEFAULT_LABEL if label == INTERNAL else label for ns, label in labels.items()}
+    audience = bound.audience
+    if audience_target(audience) is None:
+        return labels
+    if not bound.narrowed:
+        return {ns: refine(label, audience) for ns, label in labels.items()}
+    targets = {ns: naming.target_of(ns) for ns in labels}
+    admitted = await reach.audience_allows(org, frozenset(targets.values()), audience)
+    return {
+        ns: refine(label, audience) if targets[ns] in admitted else label
+        for ns, label in labels.items()
+    }
 
 
 async def audience_label(org: str, namespace: str) -> str:
@@ -105,27 +186,34 @@ async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:
         everyone = await reach.audience_reads(org, namespaces, _EVERYONE)
         # Those whose settings carry a default label, from the org's cached settings
         # alone: no incarnation is read.
-        held = set(await namespace_labels.hidden_names(org))
+        held = await namespace_labels.labelled_names(org)
     except Exception as e:  # noqa: BLE001 — an unread label is unknown, never a wider audience, and never fails the read
         log.warning("audience labels in %s not read: %s", log_value(org), error_summary(e))
         return _Lookup(dict.fromkeys(namespaces, UNKNOWN), error_summary(e))
     labels: dict[str, str] = {}
     for ns in namespaces:
         if naming.is_shadow(ns) or ns in held:
-            labels[ns] = "labelled"
+            labels[ns] = LABELLED
         elif naming.is_mirror_name(ns):
-            labels[ns] = "item_access"
+            labels[ns] = ITEM_ACCESS
         elif ns in restricted or places.config_classification(org, ns) == "restricted":
             labels[ns] = RESTRICTED_PREFIX + ns
         elif sharing.is_personal(ns):
-            labels[ns] = "personal"
+            labels[ns] = PERSONAL
         elif ns in public:
-            labels[ns] = "public"
+            labels[ns] = PUBLIC
         elif ns in everyone:
-            labels[ns] = "internal"
+            labels[ns] = INTERNAL
         else:
             labels[ns] = DEFAULT_LABEL
     return _Lookup(labels)
 
 
-__all__ = ["audience_label", "audience_labels", "look_up"]
+__all__ = [
+    "audience_label",
+    "audience_labels",
+    "audience_target",
+    "look_up",
+    "refine",
+    "row_label",
+]

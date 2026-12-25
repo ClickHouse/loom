@@ -414,6 +414,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("", "INSERT INTO", "{LINK_TABLE}"): 1,
         ("", "INSERT INTO", "{ALIAS_TABLE}"): 1,
         ("", "INSERT INTO", "{FACET_TABLE}"): 1,
+        # A decision's lineage erase (`assert_lineage_links`): every version of each lineage
+        # key the decision holds that its write does not keep (`Plan.dropped_keys`), end rows
+        # and link rows (`ENDS_TABLE`, loom.item_link_ends; `LINK_TABLE`, loom.item_links).
+        ("delete_owned_keys", "DELETE FROM", "{ENDS_TABLE}"): 1,
+        ("delete_owned_keys", "DELETE FROM", "{LINK_TABLE}"): 1,
     },
     # The audit chain's markers of the read receipts a delete removes (`MARKERS`,
     # loom.audit_removal_markers), written before each receipt delete.
@@ -663,12 +668,17 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
-    # The memory journal's hourly partitions, each named from its hour: the next one made,
-    # one past the horizon dropped.
-    "server/memory/store/pg_journal.py": {
+    # The hourly partitions of the memory journal and of the published document copies,
+    # each named from its hour: the next one made and attached, one past the horizon
+    # detached and dropped.
+    "server/core/hourly_partitions.py": {
         ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
+        ("attach_sql", "ALTER TABLE", "loom.{table}"): 1,
+        ("detach_sql", "ALTER TABLE", "loom.{table}"): 1,
         ("_drop", "DROP TABLE", "loom.{name}"): 1,
     },
+    # A memory journal partition past the horizon that no delivery points into, dropped.
+    "server/memory/store/pg_journal.py": {("_drop", "DROP TABLE", "loom.{name}"): 1},
     # A reconcile's ClickHouse scratch table, and its bulk republication from it into the
     # memory tables.
     "server/memory/store/restore_backlog.py": {

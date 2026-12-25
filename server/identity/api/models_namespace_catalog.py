@@ -115,6 +115,27 @@ class NamespaceRegisterCategoryOutput(BaseModel):
     written: bool | None = None
 
 
+class NamespaceRemoveCategoryInput(BaseModel):
+    """Remove a category while no memory is filed under it. No memory and no link is
+    removed, and registering the name again brings the category back."""
+
+    org: str
+    namespace: str
+    # The category's name.
+    name: str
+    # The SHA-256 of the category's description as read, 64 hex characters: the removal is
+    # refused (409) when the live description is another.
+    if_match_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class NamespaceRemoveCategoryOutput(BaseModel):
+    # True when the call removed the category; false when no live category has the name,
+    # as on the repeat of a removal.
+    removed: bool
+    # The id of the category removed; empty when `removed` is false.
+    category_id: str = ""
+
+
 class NamespaceListCategoriesInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
@@ -346,6 +367,11 @@ class NamespaceRegisterOntologyInput(PerItemInput, AudienceInput):
     # entity_type only: the entity kind's identity spec (key pattern, match keys, name
     # fields, context, tie rule). Omitted keeps the stored spec; null clears it.
     entity: EntitySpec | None = None
+    # entity_type only: the entity type this one is a kind of, '' for a top-level type;
+    # null keeps the stored one. An endpoint list naming the parent type admits this type,
+    # and agents read "a kind of" it. At most 3 parent types above a type, and none above
+    # itself; an accepted type takes an accepted parent type.
+    parent_type: str | None = Field(default=None, max_length=200)
     # relation_verb only: make this entry a rule computed at read from a path of stored
     # relations, with no relation fields. Left out keeps the stored rule. A stored
     # relation is tombstoned before its name becomes a rule, and the reverse.
@@ -481,7 +507,8 @@ class _OntologyEntry(BaseModel):
     # True when this namespace chose memory-facts use itself (Use or Stop using);
     # inherit_memory_facts drops that choice.
     memory_facts_own: bool = False
-    # Problems with this term: relation_lemma_collision, alias_ambiguous.
+    # Problems with this term: relation_lemma_collision, alias_ambiguous,
+    # parent_type_chain_broken.
     warnings: list[TermWarning] = Field(default_factory=list)
     # Operational facts about the term, delivered to agents in full.
     usage_notes: Annotated[str, CONTENT] = ""
@@ -513,6 +540,8 @@ class _OntologyEntry(BaseModel):
     # entity_type: the entity kind's identity spec; null for a type that is no entity
     # kind.
     entity: EntitySpec | None = None
+    # entity_type: the entity type this one is a kind of; '' for a top-level type.
+    parent_type: str = ""
     # relation_verb: the rule a relation computed at read follows; null for a relation
     # links are stored under.
     derived: _OntologyDerivedRule | None = None
@@ -650,7 +679,8 @@ class _NamespaceValidateFinding(FindingContract):
     check: str
     severity: _ValidateSeverity
     count: int
-    # Up to `sample_limit` rows; keys vary per check (memory_key always present).
+    # Up to `sample_limit` rows; keys vary per check (memory_key on each check of
+    # memories; `ontology_warnings` names a vocabulary term's kind and name).
     samples: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # One sentence: what the check means and what to do about a hit.
     detail: str
@@ -673,8 +703,9 @@ class NamespaceValidateOutput(AudienceEcho):
     # One entry per check that ran, including checks whose count is 0.
     findings: list[_NamespaceValidateFinding]
     # Rules that could not run (checks, the evidence read), then rules that do not apply
-    # here (`event_stale` where no reference can mark), as "name: reason". Only those that
-    # could not run are in `coverage.rules_skipped` and make the report incomplete.
+    # here (`event_stale` where no reference can mark, `ontology_warnings` on a report
+    # scoped to `keys`), as "name: reason". Only those that could not run are in
+    # `coverage.rules_skipped` and make the report incomplete.
     skipped: list[str] = Field(default_factory=list)
     # How many keys the report was scoped to (0 = whole
     # namespace), so a caller can tell a per-task report from a full one.

@@ -103,6 +103,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
+        # A person decides a person's erasure and the export of their data from its
+        # preview, which names the person and everything matched in front of them.
+        "erasure.speaker_preview",
         # A namespace admin declares a restricted tracker namespace's audience in the
         # dashboard's Trackers list on the Repositories page: a person decides what the
         # namespace reads.
@@ -110,6 +113,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # An org admin designates the source whose directory every source declaring org
+        # group evidence trusts: a person decides it, never a session on their token.
+        "org.set_identity_source",
         # Only the person approves a bot reading as them, signed in on the page the bot's
         # link opens: an agent holding the link must not approve it.
         "delegation.grant",
@@ -195,6 +201,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "org.issuers.get",
         "org.issuers.set",
         "org.issuers.delete",
+        # The read of its identity source, whose directory every source declaring org group
+        # evidence trusts; designating one, org.set_identity_source, is hidden above.
+        "org.identity_source",
         # The mail domains whose people join it at their first sign-in.
         "org.domain.add",
         "org.domain.verify",

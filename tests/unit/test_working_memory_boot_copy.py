@@ -1,8 +1,8 @@
 """The one-time step `heads_copied:working_memory`: it walks the live blocks of ClickHouse's
 loom.working_memory and copies them into Postgres with their versions, leaves out the blocks
-of an unfinished user or namespace erasure and those whose key Postgres cannot store,
-refuses to start while the ledger holds a namespace list it cannot read, and keeps the
-ClickHouse rows (server/memory/app/working_memory_boot.py)."""
+of an unfinished user or namespace erasure and those whose key, label entries or removal
+entries Postgres cannot store, refuses to start while the ledger holds a namespace list it
+cannot read, and keeps the ClickHouse rows (server/memory/app/working_memory_boot.py)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import boot_copies, mode_steps, pg
+from server.core import boot_copies, label_scope, mode_steps, pg
 from server.erasure.domain.scopes import unfinished
 from server.erasure.store import pg_ledger
 from server.memory.app import working_memory_boot
@@ -39,6 +39,7 @@ def _block(**fields: Any) -> dict[str, Any]:
         "created_at": AT,
         "updated_at": AT,
         "version": 7,
+        **label_scope.HEAD_COLUMNS,
     }
     return {**row, **fields}
 
@@ -111,6 +112,7 @@ def test_an_unfinished_user_or_namespace_erasure_leaves_its_blocks_out(
         _block(block_key="kept"),
         _block(block_key="user", user_id="erased"),
         _block(block_key="namespace", namespace="gone"),
+        _block(block_key="shadow", namespace="gone~derived"),
         _block(block_key="meeting", namespace="meet"),
         _block(block_key="other org", org="p", user_id="erased"),
     ]
@@ -203,10 +205,31 @@ def test_a_block_keeps_its_label(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     inserted, calls = _page(monkeypatch, [_block(**label), _block(block_key="plain")], [])
     assert set(label) <= set(calls[0]["args"][3])
-    assert [r[12:] for r in inserted] == [
+    # Each label list as the text of one JSON array (`pg_working_memory._COPY`).
+    assert [(json.loads(r[12]), r[13], json.loads(r[14]), r[15]) for r in inserted] == [
         (["finance#7", "user:alice"], 5 - 2**63, ["hr#3:declassified"], "run-1"),
         ([], 0, [], ""),
     ]
+
+
+def test_a_block_whose_label_entries_postgres_cannot_store_is_left_out_and_its_run_mended(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The `::jsonb` cast of a label list refuses these. The run a block was derived in
+    # decides no read, so its name is mended as the block's text is.
+    rows = [
+        _block(block_key="nul", input_namespaces=["user:a\x00b"]),
+        _block(block_key="surrogate", reach_removed=["e\udc80#0:everyone"]),
+        _block(block_key="run", derived_from_run="run\x00"),
+        _block(block_key="kept", input_namespaces=["r1#0", "user:jos\u00e9"]),
+    ]
+    inserted, _ = _page(monkeypatch, rows, [])
+    assert [(r[6], json.loads(r[12]), r[15]) for r in inserted] == [
+        ("run", [], "run\ufffd"),
+        ("kept", ["r1#0", "user:jos\u00e9"], ""),
+    ]
+    assert "2 block(s) whose key, label entries or removal entries Postgres" in caplog.text
+    assert "1 block(s) copied with U+FFFD" in caplog.text
 
 
 def test_the_step_keeps_the_clickhouse_rows() -> None:

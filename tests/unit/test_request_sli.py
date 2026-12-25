@@ -1325,7 +1325,7 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
-        ("server/memory/app/entity_read.py", "_readable", never),
+        ("server/memory/app/entity_read.py", "readable_namespaces", never),
         # (a namespace and its holders, which judge whether a source's links resolve:
         # `identity: unresolved_reach_unverified`)
         ("server/knowledge/app/link_checks.py", "_readable", never),
@@ -1358,9 +1358,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
-        # A label removal whose namespace's grant cannot be read hides the rows that carry
-        # it, and marks the request the server's.
-        ("server/auth/namespace_labels.py", "_scope", cond),
         # A label set that names a namespace whose grant cannot be read hides the derived
         # shadow rows that carry the set, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_admission", cond),
@@ -1402,7 +1399,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/tracker/app/test_signal.py", "_code_namespace_authorized", cond),
         # An id's holder, an in-use name or a soft-deleted namespace a caller registers
         # again: an unverified verdict marks.
-        ("server/memory/app/id_namespace.py", "_one_reached", cond),
+        ("server/memory/app/id_namespace.py", "_verdicts", cond),
+        # (the namespaces of rows a person erasure's requester added: an unverified verdict
+        # marks, and `degraded` names it: `erasure: added_rows_unchecked`)
+        ("server/erasure/app/speaker_added.py", "_reads", cond),
+        # (whether a person erasure may erase an added row past its preview's namespaces:
+        # an unverified verdict marks, and the preview names it in `degraded` while the
+        # confirmation refuses 503 `grants_unread`)
+        ("server/erasure/app/speaker_added.py", "may_erase_outside", cond),
         # (a polled question's settled answer, whose label is the decision's alone; the
         # verdict is also named in `degraded`: `identity: question_reads_unverified`)
         ("server/tasks/app/questions.py", "_reads_decisions", cond),
@@ -1464,6 +1468,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A write's `derived_from` item or declared namespace whose reach cannot be read
         # refuses the write 503 `derivation_pending`, which is the server's on its own.
         ("server/memory/app/labels.py", "_reaches", never),
+        # A default label naming a namespace whose reach cannot be read refuses the change
+        # 503 `label_reach_unread`, the server's on its own.
+        ("server/identity/app/label_settings.py", "_validated", never),
+        # A namespace's label settings are served either way; this picks which namespaces
+        # of its default label are named and which only counted.
+        ("server/identity/app/label_settings.py", "settings_out_of", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer

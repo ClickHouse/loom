@@ -63,7 +63,9 @@ class RequireWriteLabelsTest < LoomTest
     client(require_write_labels: true).get("k")
 
     assert_equal ["memory.set", "memory.get"], ops
-    assert_equal %w[knowledge.upsert memory.pin memory.set], Loom::Generated::STORES_CONTENT
+    assert_equal %w[knowledge.bulk_add knowledge.upsert memory.bulk_set memory.import memory.pin
+                    memory.set working_memory.append working_memory.replace working_memory.set],
+                 Loom::Generated::STORES_CONTENT
   end
 
   def test_the_option_has_a_configure_default

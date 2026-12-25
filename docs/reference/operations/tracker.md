@@ -262,6 +262,7 @@ Which PR probably fixed this issue — or which issue this PR probably fixed —
 | `record` | `dict[str, Any]` | the tracker graph's fixes edges for the subject: {status served \| empty \| skipped \| tracker_unavailable, numbers: [...]} |
 | `computed_at` | `str` | the table's last write for this namespace (what `not_computed` is relative to) |
 | `tracker_unavailable` | `bool` | the record leg could not be read; the candidates above still stand |
+| `edges` | `list[GraphEdge] \| None` | On a binding over Loom's store, the subject's links as knowledge.get with `links` serves them for its document, less those to a private item the binding withholds; null on any other binding, for a subject with no document knowledge.get… |
 
 ## `tracker.release`
 
@@ -389,6 +390,7 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
 | `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
 | `store` | `Literal['external', 'loom']` | What the source reads. |
+| `health` | `StoreHealth \| None` | On a binding over Loom's store, what it holds, counted under the caller's reach; null on an external source, and when the caller's reach over the binding could not be read. |
 
 ## `tracker.source.inspect`
 
@@ -434,7 +436,7 @@ The tracker sources of an org: every configured source with its contract verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database, configured, store: external\|loom, store_spec (a loom binding's, for an admin of every one of its namespaces), mode: views\|mapping\|loom, feed: {provider, last_run_at, ok, error}\|None… |
+| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database (on a loom binding, the external database it keeps for switching back; "" and 0 when it keeps none), configured, store: external\|loom, store_spec (a loom binding's, or the one an… |
 | `self_service` | `bool` | Whether tracker.source.add/rotate/remove answer on this deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the form only when they do |
 
 ## `tracker.source.remove`
@@ -458,7 +460,7 @@ Retire a registered tracker source and its namespaces.
 
 ## `tracker.source.rotate`
 
-Replace a registered source's credential.
+Replace a registered source's credential; on a binding over Loom's store, that of the external database it keeps for switching back.
 
 `POST /v1/tracker.source.rotate` · not served over MCP · role `writer` · write · audited · experimental
 
@@ -500,7 +502,7 @@ Declare which restricted rows one restricted namespace of a registered tracker s
 
 ## `tracker.source.set_mapping`
 
-Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case.
+Change a registered tracker's mapping, or switch the store it reads.
 
 `POST /v1/tracker.source.set_mapping` · MCP `loom_tracker_source_set_mapping` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -508,17 +510,21 @@ Change a registered tracker's mapping, with the same checks as add; `mapping: nu
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `name` | `str` | required | The tracker's name. |
-| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`. |
+| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. |
 | `dry_run` | `bool` | `False` | Check and write nothing. |
-| `store` | `Literal['external', 'loom'] \| None` | `None` | The store to switch the tracker to; a build without tracker store switching refuses it. |
-| `store_spec` | `StoreSpec \| None` | `None` | As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. |
+| `store` | `Literal['external', 'loom'] \| None` | `None` | Switch the tracker to this store; omitted keeps the store it reads. |
+| `store_spec` | `StoreSpec \| None` | `None` | For store loom, as tracker.source.add's `store_spec`; omitted keeps the stored one. |
+| `allow_address_ids` | `bool` | `False` | Switch to store loom although some items have no stable host id yet, so their ids follow their addresses. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The tracker source changed. |
-| `contract` | `dict[str, Any]` | The record-contract report for the new mapping (`ok`, missing tables and columns, …). |
+| `contract` | `dict[str, Any]` | The record-contract report for the new mapping or store (`ok`, missing tables and columns, …). |
 | `dry_run` | `bool` | True when the call only checked. |
-| `written` | `bool` | True when the new mapping was stored; False on a dry run. |
+| `written` | `bool` | True when the change was stored; False on a dry run. |
+| `store` | `Literal['external', 'loom']` | The store the binding reads after the call (on a dry run, would read). |
+| `store_spec` | `StoreSpec \| None` | For store loom: the spec the binding stores (on a dry run, would store), with every default written out; null for store external. |
+| `ids_follow_addresses` | `int \| None` | On a switch to store loom: the items whose id would follow their address, for their document holds no host document id, counted under the caller's reach; null otherwise. |
 
 ## `tracker.test_signal`
 

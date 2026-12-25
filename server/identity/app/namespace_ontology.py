@@ -71,7 +71,13 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import code_refs, ontology_lease, ontology_refs, vocabulary
 from server.identity.app.code_refs import ResolvedRef
-from server.identity.domain import ontology_hash, ontology_layers, relation_map, relations
+from server.identity.domain import (
+    ontology_hash,
+    ontology_layers,
+    relation_map,
+    relations,
+    type_tree,
+)
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_layers import (
     RESERVED,
@@ -131,6 +137,30 @@ _TEXT = {
     ),
     "transitive_on_kind": (
         "Not registered: transitive applies to a relation only; {kind_word} {name} is not one."
+    ),
+    "parent_on_kind": (
+        "Not registered: parent_type applies to an entity type only; {kind_word} {name} is not one."
+    ),
+    "parent_type_unknown": (
+        "Not registered: no accepted or pending entity type {parent} in {namespace} to be "
+        "{name}'s parent type; register or restore {parent} first, or choose another parent "
+        "type."
+    ),
+    "parent_type_cycle": "Not registered: {chain} would make {name} its own parent type.",
+    "parent_type_depth": (
+        "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most {max}."
+    ),
+    "parent_type_pending": (
+        "Not registered: {name}'s parent type {parent} is pending; accept {parent} first."
+    ),
+    "type_has_children": (
+        "Not registered: {parent} is the parent type of {children}; choose another parent "
+        "type for {them} first, or retire {them} too."
+    ),
+    # The same refusal of a move to pending, which only accepted subtypes block.
+    "type_has_children_pending": (
+        "Not registered: {parent} is the parent type of {children}; choose another parent "
+        "type for {them} first, or move {them} to pending too."
     ),
     "aliases_on_attribute": (
         "Not registered: an attribute takes no aliases; register another spelling as an "
@@ -241,7 +271,8 @@ _TEXT = {
         "characters or more."
     ),
     "relation_name_copula": (
-        "Not registered: {spelling} would be stored as '{stored}'. Use instance_of or kind_of."
+        "Not registered: {spelling} would be stored as '{stored}'. Use instance_of or kind_of, "
+        "or set a parent type on the entity type."
     ),
     "ontology_entry_moved": (
         "{name} changed since it was read{by}; read it again or send the new sha256"
@@ -341,6 +372,9 @@ async def handle_namespace_register_ontology(
         await machines.require_fleet(get_client(), VOCABULARY_MIGRATION)
     if input.code_refs is not None:
         await code_refs.require_code_refs_writable()
+    if input.parent_type:
+        # Uncached, as the registry's gate: a build before the column would drop it.
+        await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
     async with ontology_lease.scope_lease(input.org, input.namespace):
         write = await _guarded_write(input, sent, actor)
     return await _answer(write.input, write, actor)
@@ -401,6 +435,8 @@ async def _guarded_write(
         _check_spellings(candidate, stored, layers.memory_fact_defs, sent, claims=claims)
         check_count(stored, status, layers.rows)
     _check_names(input, stored, candidate if relation else None, layers)
+    if input.kind == "entity_type":
+        _check_types(input, stored, row, layers)
     await store.insert_entry(row)
     forget(org, ns)
     if input.kind == "entity_type":
@@ -485,6 +521,9 @@ def _row(
         **relation_columns(ontology_layers.follows_seed(candidate)),
         **_vocabulary_columns(input, stored, refs, seed),
         "entity_spec": _entity_spec(input, stored),
+        "parent_type": kept(input.parent_type, (stored or {}).get("parent_type"), ""),
+        # carried, as `created_at`: what last set the term from a file or a starter
+        "source": str((stored or {}).get("source") or ""),
     }
 
 
@@ -650,11 +689,13 @@ async def preview_entry(
         live = await live_rows(org, ns, stored)
     _check_description(input, stored)
     relation = None
+    columns: dict[str, Any] = {}
     effect = None
     if input.kind == "relation_verb":
         relation = _candidate(input, stored, sent)
+        # the relation fields the row would store, which give the line its inverse
+        columns = relation_columns(ontology_layers.follows_seed(relation))
         if seed_name(input.kind, input.name):
-            columns = relation_columns(ontology_layers.follows_seed(relation))
             after = {"kind": input.kind, "name": input.name, "status": stored_status, **columns}
             effect = ontology_layers.layer_effect(term_of(after))
     _check_names(input, stored, relation, LayersView(rows))
@@ -668,6 +709,8 @@ async def preview_entry(
         "usage_notes": kept(input.usage_notes, held.get("usage_notes"), ""),
         "code_refs": refs.final,
         "transitive": kept(input.transitive, held.get("transitive"), False),
+        "parent_type": kept(input.parent_type, held.get("parent_type"), ""),
+        **columns,
     }
     return Preview(row, refs.view, live, effect)
 
@@ -684,11 +727,15 @@ def delivery_for(rows: Iterable[Mapping[str, Any]], *, unfiltered: bool) -> Deli
 
 def _refuse_misplaced(input: NamespaceRegisterOntologyInput, sent: Mapping[str, Any]) -> None:
     """A field the entry's kind does not take, refused before anything is read: transitive
-    off a relation verb, aliases on an attribute, and the other relation fields off a
-    relation verb (an entity type's aliases are other names of the type)."""
+    off a relation verb, a parent type off an entity type, aliases on an attribute, and the
+    other relation fields off a relation verb (an entity type's aliases are other names of
+    the type)."""
     if input.transitive is not None and input.kind != "relation_verb":
         text = _TEXT["transitive_on_kind"].format(kind_word=KIND_WORD[input.kind], name=input.name)
         raise ValidationError(text, reason="transitive_on_kind")
+    if input.parent_type is not None and input.kind != "entity_type":
+        text = _TEXT["parent_on_kind"].format(kind_word=KIND_WORD[input.kind], name=input.name)
+        raise ValidationError(text, reason="parent_on_kind", field="parent_type")
     if input.aliases is not None and input.kind == "attribute":
         raise ValidationError(_TEXT["aliases_on_attribute"], reason="aliases_on_attribute")
     allowed = "aliases" if input.kind == "entity_type" else ""
@@ -759,6 +806,7 @@ def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dic
         "to_types": list(row.get("to_types") or ()),
         "attributes": _parsed(row.get("attributes")),
         "aliases": list(row.get("aliases") or ()),
+        "parent_type": row.get("parent_type") or "",
         "entity": _parsed(row.get("entity_spec")),
         "derived": _parsed(row.get("derived_json")),
         "code_refs": list(refs),
@@ -1524,6 +1572,81 @@ def check_count(stored: Mapping[str, Any] | None, status: str, rows: list[dict[s
         )
 
 
+_LIVE_TYPE: Final = ("accepted", "pending")
+# The subtypes a `type_has_children` text names before it counts the rest.
+_CHILDREN_LISTED: Final = 5
+
+
+def _check_types(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    row: Mapping[str, Any],
+    layers: LayersView,
+) -> None:
+    """An entity type's parent type, over the live entity types read with the row written
+    (`type_tree.check_parent`), when the write sets it or changes the type's status: a
+    chain cut before the check, as by an older build's retire, never blocks another edit.
+    A type that leaves the live types is refused while a live type names it as its parent
+    type, and one that becomes pending, by a demote or a restore, while an accepted type
+    does (`type_tree.check_retire`)."""
+    types = {
+        r["name"]: type_tree.TypeEntry(r["name"], r["status"], parent=r.get("parent_type") or "")
+        for r in layers.rows
+        if r["kind"] == "entity_type" and r["status"] in _LIVE_TYPE and r["name"] != input.name
+    }
+    before = str(stored["status"]) if stored is not None else ""
+    status, parent = str(row["status"]), str(row["parent_type"])
+    if status in _LIVE_TYPE:
+        types[input.name] = type_tree.TypeEntry(input.name, status, parent=parent)
+        if before != status or parent != str((stored or {}).get("parent_type") or ""):
+            if refused := type_tree.check_parent(types, input.name):
+                raise _type_refusal(input, refused, parent, status)
+    if status not in (before, "accepted"):
+        # A pending parent type holds no accepted subtype; a retired one, none at all. A
+        # restore to pending is checked too: an older build's retire may have left
+        # accepted subtypes naming the type.
+        held = (
+            types
+            if status not in _LIVE_TYPE
+            else {n: t for n, t in types.items() if t.status == "accepted"}
+        )
+        if refused := type_tree.check_retire(held, (input.name,)):
+            raise _type_refusal(input, refused, parent, status)
+
+
+def _type_refusal(
+    input: NamespaceRegisterOntologyInput,
+    refused: type_tree.Refusal,
+    parent: str,
+    status: str,
+) -> ValidationError:
+    """The refusal of `_check_types`, placed on the field it names, with the chain or the
+    subtypes it names in `detail`; `status` is the one the write leaves the type at."""
+    words = {"name": input.name, "namespace": input.namespace, "parent": parent}
+    text_key: str = refused.reason
+    detail: dict[str, Any] = {"field": "parent_type"}
+    if refused.chain:
+        detail["chain"] = list(refused.chain)
+        words |= {
+            "chain": " > ".join(refused.chain),
+            "n": str(len(refused.chain) - 1),
+            "leaf": refused.chain[-1],
+            "max": str(type_tree.MAX_ABOVE),
+        }
+    if refused.children:
+        shown = list(refused.children[:_CHILDREN_LISTED])
+        if more := len(refused.children) - len(shown):
+            shown.append(f"{more} more")
+        named = shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+        them = "it" if len(refused.children) == 1 else "them"
+        words |= {"parent": refused.parent, "children": named, "them": them}
+        detail = {"field": "status", "children": list(refused.children)}
+        if status == "pending":  # only accepted subtypes block it, so they may go pending too
+            text_key = "type_has_children_pending"
+    text = _TEXT[text_key].format(**words)
+    return ValidationError(text, reason=refused.reason, **detail)
+
+
 def relation_columns(rel: RelationDef) -> dict[str, Any]:
     """The stored relation columns of a definition, each list without repeats: the checks
     ran on the lists as sent, so a refusal named the request's path."""
@@ -1717,12 +1840,13 @@ def ref_states(
 
 def _kind_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     """The fields an entry serves by its kind: a relation verb's relation fields, the
-    seed's where the entry follows it, an entity type's spec, and the aliases of any kind
-    (`_served_aliases`)."""
+    seed's where the entry follows it, an entity type's spec and parent type, and the
+    aliases of any kind (`_served_aliases`)."""
     rel = _served_relation(row)
     fields = _relation_wire(rel) if rel is not None else {}
     if row["kind"] == "entity_type":
         fields["entity"] = stored_spec(str(row.get("entity_spec") or ""))
+        fields["parent_type"] = str(row.get("parent_type") or "")
     return {**fields, "aliases": list(_served_aliases(row.get("aliases"), rel))}
 
 
@@ -1940,6 +2064,7 @@ def audited_entry(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "from_types": list(entry.get("from_types") or []),
         "to_types": list(entry.get("to_types") or []),
         "aliases": list(entry.get("aliases") or []),
+        "parent_type": entry.get("parent_type", ""),
         "attributes": shape,
         "attributes_sha256": sha256(canonical.encode()).hexdigest(),
         "description_chars": len(description),
@@ -2063,9 +2188,11 @@ async def load_relations(org: str, namespace: str) -> RelationIndex:
 
 
 async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, RelationIndex]:
-    """The relation registry of each of `namespaces`, as `load_relations` reads it, from
-    one statement that reads only their relation verbs: one that registers none holds the
-    seed alone. Not cached, for a check over the many namespaces of a fan-out, which the
+    """The relation registry of each of `namespaces`, from one statement that reads only
+    their relation verbs: one that registers none holds the seed alone. It holds the
+    relations' names, spellings and fields but no type tree (`subtypes` is empty), so it
+    serves a lookup by name and never a link's endpoint check, which `load_relations`
+    serves. Not cached, for a check over the many namespaces of a fan-out, which the
     per-namespace snapshots would read one statement each. A failed read raises."""
     order = sorted(set(namespaces))
     if not order:

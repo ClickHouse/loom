@@ -1232,6 +1232,7 @@ _NO_NOTES = {
 _SENDERS = {
     "_client.py": {"post_op"},
     "knowledge_source.py": {"_call"},
+    "knowledge_source_archive.py": {"_Run.send"},
     "knowledge_schema_checks.py": {"_Calls._post"},
     "shell.py": {"_search_post"},
 }

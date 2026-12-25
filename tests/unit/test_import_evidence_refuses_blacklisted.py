@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,37 +21,12 @@ from server.memory.api.models_evidence_transfer import (
 )
 from server.memory.store.refusals import ErasureUnfinished
 from tests.unit._fake_credentials import AWS_KEY_ID
+from tests.unit.evidence_import_world import SECRET, VECTOR, Embedder, ImportCH
+from tests.unit.evidence_import_world import wired as wired  # the fixture
 from tests.unit.test_extraction_refused_facts import DeletedValues
 
-SECRET = "sk-live-canary"
 DELETED = "The retired phrase is copper lark"
 QUOTED = f"The user said: {DELETED}"
-VECTOR = [0.1, 0.2, 0.3]
-
-
-class _Embedder:
-    model_name = "fake-embed"
-    dim = 3
-
-    def __init__(self) -> None:
-        self.seen: list[str] = []
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        self.seen.extend(texts)
-        return [list(VECTOR) for _ in texts]
-
-
-class _CH:
-    def __init__(self) -> None:
-        self.inserts: dict[str, list[dict[str, Any]]] = {}
-
-    async def query_all(self, sql, params=None):
-        if "memory_refusals" in sql:
-            return []
-        raise AssertionError(sql)
-
-    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
-        self.inserts.setdefault(table, []).extend(rows)
 
 
 class _Target(DeletedValues):
@@ -68,46 +42,6 @@ class _Target(DeletedValues):
 
     def stored(self, table: str, column: str) -> list[Any]:
         return [row[column] for row in self.inserts.get(table, [])]
-
-
-@pytest.fixture
-def wired(monkeypatch: pytest.MonkeyPatch) -> tuple[_CH, list[str]]:
-    from server import embedding
-    from server.memory.app import blacklist_guard as blacklist
-    from server.memory.app import evidence_transfer as mod
-    from tests.unit.memory_store import seed_summary_sources
-
-    seed_summary_sources(
-        monkeypatch,
-        [
-            {
-                "org": "acme",
-                "namespace": "ns",
-                "agent": "a",
-                "user_id": "-",
-                "session_id": "s1",
-                "summary_text": "a parade happened",
-            }
-        ],
-    )
-    ch = _CH()
-    hits: list[str] = []
-
-    async def _find_match(*, org: str, namespace: str, value: str, policy=None) -> Any:
-        if SECRET in value:
-            return SimpleNamespace(pattern_id="p-1", scope="namespace", reason="secret")
-        if "too long to check" in value:  # what the regex budget answers past it
-            return SimpleNamespace(pattern_id="", scope="namespace", reason="too long")
-        return None
-
-    async def _note_hit(pattern_id: str) -> None:
-        hits.append(pattern_id)
-
-    monkeypatch.setattr(mod, "get_client", lambda: ch)
-    monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
-    monkeypatch.setattr(blacklist, "find_match", _find_match)
-    monkeypatch.setattr(blacklist, "note_hit", _note_hit)
-    return ch, hits
 
 
 @pytest.mark.asyncio
@@ -217,7 +151,7 @@ def _proof(session_id: str, text: str) -> dict[str, Any]:
 
 
 @pytest.fixture
-def target(wired, monkeypatch: pytest.MonkeyPatch) -> tuple[_Target, _Embedder]:
+def target(wired, monkeypatch: pytest.MonkeyPatch) -> tuple[_Target, Embedder]:
     """`wired` over a target whose writer deleted DELETED, and the embedder, which keeps
     the texts it was sent. Sessions s1 and s2 hold the complete source proof of a digest
     each; the text of s2's holds DELETED."""
@@ -226,7 +160,7 @@ def target(wired, monkeypatch: pytest.MonkeyPatch) -> tuple[_Target, _Embedder]:
     from tests.unit.memory_store import seed_summary_sources
 
     seed_summary_sources(monkeypatch, [_proof("s1", "a parade happened"), _proof("s2", QUOTED)])
-    ch, embedder = _Target(DELETED), _Embedder()
+    ch, embedder = _Target(DELETED), Embedder()
     monkeypatch.setattr(mod, "get_client", lambda: ch)
     monkeypatch.setattr(embedding, "get_embedder", lambda: embedder)
     return ch, embedder
@@ -266,7 +200,7 @@ async def _import(
 
 @pytest.mark.deleted_value_check
 async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_written(
-    target: tuple[_Target, _Embedder], caplog: pytest.LogCaptureFixture
+    target: tuple[_Target, Embedder], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when one chunk that holds a text deleted at the target fails the call, is
     embedded, gets a row or a link, is missing from `skipped` or is not named in
@@ -318,7 +252,7 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "parent_memory_key": "user_parade",
         "line_start": 0,
         "line_end": 0,
-        "source_url": "okf-import",
+        "source_url": "okf:import",
         "created_at": rows[0]["created_at"],
         "tombstoned_at": None,
     }
@@ -332,7 +266,7 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
     ids=["content", "source_url"],
 )
 async def test_a_call_whose_only_chunk_is_refused_answers_and_writes_nothing(
-    target: tuple[_Target, _Embedder], holds: dict[str, str]
+    target: tuple[_Target, Embedder], holds: dict[str, str]
 ) -> None:
     """Fails when a call of one refused chunk raises, embeds or inserts anything, or
     when the split reads less of a chunk than the insert's fence does: the fence reads
@@ -346,7 +280,7 @@ async def test_a_call_whose_only_chunk_is_refused_answers_and_writes_nothing(
 
 @pytest.mark.deleted_value_check
 async def test_a_blacklisted_chunk_beside_a_refused_one_are_both_dropped_and_counted_apart(
-    wired: tuple[_CH, list[str]], target: tuple[_Target, _Embedder]
+    wired: tuple[ImportCH, list[str]], target: tuple[_Target, Embedder]
 ) -> None:
     """Fails when a blacklisted chunk is counted as refused by a deletion, when either
     is written or embedded, or when the plain chunk beside them is not written."""
@@ -367,7 +301,7 @@ async def test_a_blacklisted_chunk_beside_a_refused_one_are_both_dropped_and_cou
 
 @pytest.mark.deleted_value_check
 async def test_a_chunk_beside_a_refused_one_keeps_the_hold_for_a_key_they_share(
-    target: tuple[_Target, _Embedder],
+    target: tuple[_Target, Embedder],
 ) -> None:
     """Fails when the refused chunk is left out before the session's chunks are read
     joined: the chunk that ends with the head of a key, whose tail the refused chunk
@@ -384,7 +318,7 @@ async def test_a_chunk_beside_a_refused_one_keeps_the_hold_for_a_key_they_share(
 
 @pytest.mark.deleted_value_check
 async def test_a_chunk_between_two_refused_ones_keeps_the_hold_for_a_key_it_shares(
-    target: tuple[_Target, _Embedder],
+    target: tuple[_Target, Embedder],
 ) -> None:
     """Fails when two refused chunks of a session, left out in one step, take with them
     the hold of the chunk between them: it ends with the head of a key whose tail the
@@ -402,7 +336,7 @@ async def test_a_chunk_between_two_refused_ones_keeps_the_hold_for_a_key_it_shar
 
 @pytest.mark.deleted_value_check
 async def test_a_chunk_beside_a_blacklisted_one_keeps_the_hold_for_a_key_they_share(
-    wired: tuple[_CH, list[str]], target: tuple[_Target, _Embedder]
+    wired: tuple[ImportCH, list[str]], target: tuple[_Target, Embedder]
 ) -> None:
     """Fails when the blacklisted chunk is dropped before the session's chunks are read
     joined: the chunk that ends with the head of a key, whose tail the blacklisted chunk
@@ -425,7 +359,7 @@ async def test_a_chunk_beside_a_blacklisted_one_keeps_the_hold_for_a_key_they_sh
     ids=["blacklisted", "refused by a deletion"],
 )
 async def test_a_chunk_dropped_at_an_index_another_text_holds_leaves_the_others_held(
-    target: tuple[_Target, _Embedder], dropped: str, forgotten: list[str]
+    target: tuple[_Target, Embedder], dropped: str, forgotten: list[str]
 ) -> None:
     """Fails when the hold is read only before the drop. Index 1 of the session holds
     two texts, so that read takes the session in pairs and joins no pair whose texts do
@@ -450,7 +384,7 @@ async def test_a_chunk_dropped_at_an_index_another_text_holds_leaves_the_others_
 @pytest.mark.deleted_value_check
 @pytest.mark.parametrize("sent", ["chunk", "digest without source proof"])
 async def test_an_unfinished_erasure_fails_the_call_before_anything_is_embedded(
-    target: tuple[_Target, _Embedder], sent: str
+    target: tuple[_Target, Embedder], sent: str
 ) -> None:
     """Fails when an erasure that may reach the call is answered per item, as a deletion
     is, or lets an item reach the embedder: the call fails whole and is sent again. A
@@ -468,7 +402,7 @@ async def test_an_unfinished_erasure_fails_the_call_before_anything_is_embedded(
 
 @pytest.mark.deleted_value_check
 async def test_a_deletion_that_lands_after_the_split_fails_the_call_at_the_insert(
-    target: tuple[_Target, _Embedder], monkeypatch: pytest.MonkeyPatch
+    target: tuple[_Target, Embedder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the handler answers a call whose insert the fence refused, or writes a
     link for a chunk that got no row: the split only says which chunks to leave out, and
@@ -489,7 +423,7 @@ async def test_a_deletion_that_lands_after_the_split_fails_the_call_at_the_inser
 
 @pytest.mark.deleted_value_check
 async def test_a_digest_that_holds_a_deleted_text_is_left_out_and_the_rest_are_written(
-    target: tuple[_Target, _Embedder],
+    target: tuple[_Target, Embedder],
 ) -> None:
     """Fails when a digest with complete source proof whose text a previous deletion
     refuses fails the call, as the insert's check of the proven digests does, when a

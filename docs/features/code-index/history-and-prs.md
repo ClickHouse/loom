@@ -183,9 +183,11 @@ repository. For them a commit counts when the indexed head of the addressed name
 contains it, or the indexed head of another namespace of the same repository that the
 caller may read: a release-branch commit asked of the trunk, which that branch's own
 namespace would answer too. `code.first_build` does not ask the tracker for the builds
-of a change the ledger or the mirror holds outside those heads. The default start of a
-`code.blame_range` window, the oldest release cut, counts only inside the addressed
-namespace's own head.
+of a change the ledger or the mirror holds outside those heads. A commit the mirror
+places inside them, sent with a PR the ledger holds past the addressed head or cannot
+be read to place, is answered from the runs that name the commit and the bases of the
+runs after it, without that PR's own builds. The default start of a `code.blame_range`
+window, the oldest release cut, counts only inside the addressed namespace's own head.
 
 A namespace at its branch tip reads the whole ledger and every commit of its branch:
 each is inside the head. The `history_until` row is resolved again on every ingest pass,
@@ -1480,8 +1482,10 @@ broader and less precise investigation window.
    the vector rank is left out and `degraded` names `fusion_vector_leg_dropped`. When the
    fused top is weak (margin over #2 under 0.1 and not a report-named suspect), a wider window
    (12 releases, or `LOOM_CODE_BISECT_WIDE_DAYS`) joins and one LLM call reranks the top
-   20 (`LOOM_CODE_BISECT_LLM_RERANK_MODEL`; a timeout keeps the fused order), or
-   `rerank: true` asks for it.
+   20 (`LOOM_CODE_BISECT_LLM_RERANK_MODEL`), or `rerank: true` asks for it. A call that
+   fails or times out, or a reply with no ranking, keeps the fused order, and
+   `fusion.rerank.status` is `failed`, or `deadline` when the request's `deadline_ms` ran
+   out.
 5. A report naming no fix and no issue borrows the fix of the issue the duplicate check
    matches, inside `LOOM_CODE_BISECT_DUPCHECK_TIMEOUT_S`.
 
@@ -1651,6 +1655,21 @@ build first carried it. It needs the linked tracker's `version_history` table: a
 naming the sha is exact; otherwise the bases of the runs after the merge are checked on
 the mirror (`git merge-base --is-ancestor`, at most ten) for the earliest descendant, and
 the answer is a lower bound.
+
+When no run names the commit and no base descends from it, the builds of the PR's own
+head answer, with the cause `pr_not_merged` unless the commit is known to be merged: the
+ledger holds its merge, or an indexed head contains it. In a namespace with nothing
+indexed, the commit is known to be merged when the branch of a namespace of the
+repository contains it. A base counts as checked when git answers for it against a commit
+the mirror holds. When no run names the commit, no base git answered for descends from
+it, the PR has no builds of its own and a base of the window stays unchecked (the mirror
+lacks the commit or the base, git gives no answer, or the window holds more than ten
+bases), the answer is `unknown` with the cause `candidates_exhausted`. A read of the
+mirror that gives no answer is named in `degraded`: `git_mirror: commit_unread` for a
+read of the commit that ran past its limit, `git_mirror: ancestry_unread` for a check of
+the commit against an indexed head, or of a base against the commit, that did, and
+`git_mirror: containing_branches_unread` for a failed read of the branches that contain
+the commit.
 
 ## PR and tracker planes
 

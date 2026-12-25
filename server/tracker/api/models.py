@@ -21,6 +21,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.knowledge.api.models_links import GraphEdge
 from server.operations.arguments import PerItemInput
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
 from server.operations.reply_shape import ReplyChars, ReplyResume
@@ -71,6 +72,9 @@ class TrackerItemInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceInpu
 class TrackerItemOutput(AudienceEcho):
     # One entry per known number: kind, state, title, author, dates, url, the tracker record
     # (`tracker`), a one-line summary (`line`) and the files each `fixed_by` PR touched.
+    # On a binding over Loom's store each item also carries `evidence`, its document as
+    # knowledge.get serves it: `source_uri`, `namespace`, `title`, `source_link`,
+    # `created_at`, `authority` and `synced_from`; absent when the document was not read.
     items: Annotated[list[dict[str, Any]], CONTENT]
     # numbers the tracker source has no row for — unknown, not absent (the
     # upstream sync lags minutes)
@@ -415,13 +419,20 @@ class TrackerSimilarOutput(AudienceEcho):
     # with the vector leg: `fresh_items` (items changed
     # upstream since the pass's cursor, embedded on this call), `fresh_left_to_pass`
     # (beyond the cap), `fresh_pending` (the catch-up overran its budget share
-    # and finishes in the background), `timings_ms` per leg
+    # and finishes in the background), `timings_ms` per leg. On a binding over Loom's
+    # store: `store` (`loom`), number, known, kinds, families, `text_chars` (the query
+    # sent to Loom's search), the wall (`before`), `record`, `not_served` (`incident`,
+    # which no family holds) and `namespaces_unsearched` (the read namespaces past the
+    # search's 100, when there are any)
     query: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # per leg: served | empty | skipped | restricted_required | zero_embedding
     # | not_computed | tracker_unavailable — a leg that did not run is named,
     # never silent (not_computed: the vector table holds no row for the
-    # namespace — the tracker_embed pass has not run, or it is restricted —
-    # or, for every leg, the tracker binding reads Loom's store)
+    # namespace — the tracker_embed pass has not run, or it is restricted). A binding
+    # over Loom's store runs one leg, `search`: Loom's search of its item documents,
+    # each item's `why` then `["search"]`, its `score` 1 / (60 + its rank), as the
+    # candidate at that rank of one leg scores, and its `search_score` the search hit's own;
+    # `tracker_unavailable` when the search failed, was cut by its deadline or was skipped
     legs: dict[str, str] = Field(default_factory=dict)
     # Always `lower_bound`: a miss does not prove no similar report exists.
     epistemic: str = "lower_bound"
@@ -619,9 +630,11 @@ class TrackerSourceListInput(ReplyResume):
 
 
 class TrackerSourceListOutput(BaseModel):
-    # [{name, origin: config|registry, host, port, database, configured,
-    #   store: external|loom, store_spec (a loom binding's, for an admin of every one of
-    #         its namespaces), mode: views|mapping|loom,
+    # [{name, origin: config|registry, host, port, database (on a loom binding, the external
+    #   database it keeps for switching back; "" and 0 when it keeps none), configured,
+    #   store: external|loom, store_spec (a loom binding's, or the one an external binding
+    #         keeps for switching back, for an admin of every one of its namespaces),
+    #   mode: views|mapping|loom,
     #   feed: {provider, last_run_at, ok, error}|None (the last feed run; None when none
     #         was reported),
     #   contract: {ok: bool|None, summary, checked_at, optional_present[], features{}},
@@ -898,35 +911,57 @@ class TrackerSourceInspectOutput(BaseModel):
 
 
 class TrackerSourceSetMappingInput(BaseModel):
-    """Change a registered tracker's mapping, with the same
-    checks as add; `mapping: null` returns it to the views case. An admin
-    of every one of its namespaces may."""
+    """Change a registered tracker's mapping, or switch the store it reads. A mapping change
+    runs the same checks as add, and `mapping: null` returns it to the views case. With
+    `store` (or `store_spec` alone, on a binding over Loom's store), the call switches the
+    store instead: every tracker op of the binding answers from that store from the next
+    request on every replica, the other store's settings are kept for switching back, and
+    the switch is audited as `tracker.source.store_switch` in each of its namespaces. A
+    switch to Loom's store refuses `IDS_FOLLOW_ADDRESSES` while some of its items have no
+    stable host id, unless `allow_address_ids` is sent. An admin of every one of its
+    namespaces may."""
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The tracker's name.")
-    mapping: dict[str, Any] | None = Field(None, description="As tracker.source.add's `mapping`.")
+    mapping: dict[str, Any] | None = Field(
+        None,
+        description="As tracker.source.add's `mapping`; on a switch to store external, omitted "
+        "keeps the stored one.",
+    )
     dry_run: bool = Field(False, description="Check and write nothing.")
     store: TrackerStore | None = Field(
-        None,
-        description="The store to switch the tracker to; a build without tracker store "
-        "switching refuses it.",
+        None, description="Switch the tracker to this store; omitted keeps the store it reads."
     )
     store_spec: StoreSpec | None = Field(
         None,
-        description="As tracker.source.add's `store_spec`; a build without tracker store "
-        "switching refuses it.",
+        description="For store loom, as tracker.source.add's `store_spec`; omitted keeps the "
+        "stored one.",
+    )
+    allow_address_ids: bool = Field(
+        False,
+        description="Switch to store loom although some items have no stable host id yet, so "
+        "their ids follow their addresses.",
     )
 
 
 class TrackerSourceSetMappingOutput(BaseModel):
     # The tracker source changed.
     name: str
-    # The record-contract report for the new mapping (`ok`, missing tables and columns, …).
+    # The record-contract report for the new mapping or store (`ok`, missing tables and
+    # columns, …).
     contract: dict[str, Any] = Field(default_factory=dict)
     # True when the call only checked.
     dry_run: bool = False
-    # True when the new mapping was stored; False on a dry run.
+    # True when the change was stored; False on a dry run.
     written: bool = True
+    # The store the binding reads after the call (on a dry run, would read).
+    store: Literal["external", "loom"] = "external"
+    # For store loom: the spec the binding stores (on a dry run, would store), with every
+    # default written out; null for store external.
+    store_spec: StoreSpec | None = None
+    # On a switch to store loom: the items whose id would follow their address, for their
+    # document holds no host document id, counted under the caller's reach; null otherwise.
+    ids_follow_addresses: int | None = None
 
 
 class TrackerSourceCheckInput(ReplyResume):
@@ -949,6 +984,30 @@ class DanglingEdges(BaseModel):
     by_reason: dict[str, int] = Field(default_factory=dict)
     # "unchecked: <error kind>" when the sample could not be read; "" otherwise.
     note: str = ""
+
+
+class StoreHealth(BaseModel):
+    """A binding on Loom's store, counted in the read namespaces the caller reads.
+
+    Each figure has its own read: one that could not be read is null, and the others stand.
+    The figures are the whole binding's: they count the private items the caller reads, of
+    a restricted read namespace or its shadow, whatever audience a tracker namespace serves.
+    """
+
+    # The items of each family: issue and change.
+    items: dict[str, int] | None = Field(default_factory=dict)
+    # Items whose id follows their address, for their document holds no host document id:
+    # such an item's id changes when it moves, until a sync of its source records the id.
+    # Read with `items`, and null with it.
+    ids_follow_addresses: int | None = 0
+    # Per mapped item column, the share of the items of its families that hold its facet,
+    # 0 to 1; null too when `items` is.
+    columns: dict[str, float] | None = Field(default_factory=dict)
+    # Per mapped edge type, the strong links that hold now between two of the items it
+    # counts.
+    links: dict[str, int] | None = Field(default_factory=dict)
+    # How many read namespaces the caller cannot read; their items are not counted.
+    unreadable_namespaces: int = 0
 
 
 class TrackerSourceCheckOutput(BaseModel):
@@ -976,6 +1035,10 @@ class TrackerSourceCheckOutput(BaseModel):
     dangling_edges: DanglingEdges | None = None
     # What the source reads.
     store: TrackerStore = "external"
+    # On a binding over Loom's store, what it holds, counted under the caller's reach;
+    # null on an external source, and when the caller's reach over the binding could not
+    # be read.
+    health: StoreHealth | None = None
 
 
 class TrackerSourceSetAudienceInput(BaseModel):
@@ -1008,9 +1071,10 @@ class TrackerSourceSetAudienceOutput(BaseModel):
 
 
 class TrackerSourceRotateInput(BaseModel):
-    """Replace a registered source's credential. An admin of every one
-    of its namespaces may; the new credential
-    passes the same read-only and contract checks first."""
+    """Replace a registered source's credential; on a binding over Loom's store, that of
+    the external database it keeps for switching back. An admin of every one of its
+    namespaces may; the new credential passes the same read-only and contract checks
+    first."""
 
     org: str = Field(..., description="The org.")
     name: str = Field(..., description="The source name.")
@@ -1098,3 +1162,8 @@ class TrackerLinksOutput(AudienceEcho):
     computed_at: str = ""
     # the record leg could not be read; the candidates above still stand
     tracker_unavailable: bool = False
+    # On a binding over Loom's store, the subject's links as knowledge.get with `links`
+    # serves them for its document, less those to a private item the binding withholds;
+    # null on any other binding, for a subject with no document knowledge.get reads for
+    # the caller, for a graph it cut, and when the read failed.
+    edges: list[GraphEdge] | None = None

@@ -419,6 +419,8 @@ _READ_MODIFY_WRITE = {
     # An identity claim, budget hold or put, on the state read under the sources lease.
     ("app.source_worker_turns", "_write_identities"),
     ("app.source_worker_identities", "handle_knowledge_source_worker_put_identities"),
+    # A mirrored turn's save of some keys, merged into its own state read under the sources lease.
+    ("app.source_sync_mirror", "save_own_detail"),
     *_HANDED,
 }
 # The functions that read a state with its maps for their callers.

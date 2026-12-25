@@ -21,6 +21,7 @@ from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
 from server.core import pg, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
+from server.core.errors import AuthInsufficientError, NotFoundError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -63,7 +64,6 @@ def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
     before anything is read, so the answer is the same for a namespace that exists and one
     that does not."""
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError
     from server.core.listed_names import quoted_scope
 
     auth = current_auth()
@@ -87,12 +87,18 @@ async def handle_namespace_join(
     namespace refuses the join, and to a caller with no grant or request there it answers
     as an absent name does. A restricted one also answers a caller with no grant or
     request there as an absent name does, unless it is a repository (a `code` directory
-    row) whose rule resolves to `approval`. A collection and a repository `writer` join are
-    refused. A new request emails the namespace's admins (`invites.tell_admins`), on a
-    restricted one saying that only a token whose own role there is admin decides it. On a
-    namespace with no admin it waits on the org's admins (`grants.pending_for_me`), and one
-    on a restricted namespace with no admin, which no org authority reaches, is refused. The
-    join decides over every live row of the caller's, stored under any of their spellings
+    row) whose rule resolves to `approval`. A namespace with a default label the request
+    does not hold answers as an absent name does, to a member too, as the gate answers it
+    (`namespace_labels.filter_reach`) and `namespace.list_mine` lists no row of it, so no
+    answer confirms the name. Where the caller's reach of a namespace that label names
+    could not be verified, it is refused with the gate's retryable 403, and with the label
+    state unread with a 503 (`LabelStateUnavailable`), nothing written either way. A
+    collection and a repository `writer` join are refused. A new request emails the
+    namespace's admins (`invites.tell_admins`), on a restricted one saying that only a
+    token whose own role there is admin decides it. On a namespace with no admin it waits
+    on the org's admins (`grants.pending_for_me`), and one on a restricted namespace with
+    no admin, which no org authority reaches, is refused. The join decides over every live
+    row of the caller's, stored under any of their spellings
     (`_caller_rows`), and writes over one of them rather than file a second one under the
     spelling they signed in by: a row that already holds a request, which a new request
     replaces, then the highest active grant, then the row spelled as the caller. A join
@@ -104,11 +110,19 @@ async def handle_namespace_join(
     off a restricted namespace, so asking for it or less writes no grant that would
     replace it.
     """
+    from server.auth.context import current_auth
     from server.core.errors import ValidationError
 
     _refuse_outside_role_map("namespace.join", input.org, input.namespace)
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
+    # The gate answers a namespace with a default label the request does not hold as
+    # missing, to a member too, and `namespace.list_mine` lists no row of it.
+    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace)
+    if shown is None:
+        raise _unverified(input)
+    if not shown:
+        raise _absent(input)
     caller = _registry.resolve_subject(input.subject)
     held = sorted(await _caller_rows(input.org, input.namespace, caller), key=_write_order)
     subject = held[0][0] if held else caller
@@ -135,6 +149,24 @@ class _Filed(NamedTuple):
 
     kind: str
     restricted: bool
+
+
+def _absent(input: NamespaceJoinInput) -> NotFoundError:
+    """The join's answer for a name it does not confirm: the words of an absent one."""
+    return NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
+
+
+def _unverified(input: NamespaceJoinInput) -> AuthInsufficientError:
+    """The join's answer where a grant its label check needs could not be read: the gate's
+    retryable 403, which names no label."""
+    from server.core.errors import unverified_class
+    from server.core.listed_names import quoted_scope
+
+    return AuthInsufficientError(
+        f"cannot join {quoted_scope(input.org, input.namespace)}: Loom could not tell whether "
+        "this caller may read it; retry",
+        **unverified_class("AUTH_INSUFFICIENT", True),
+    )
 
 
 async def _caller_rows(org: str, namespace: str, subject: str) -> list[tuple[str, GrantState]]:
@@ -272,14 +304,12 @@ async def _join(
             params={"org": input.org, "ns": input.namespace},
         )
     if row is None or not bool(row.get("active", False)):
-        from server.core.errors import NotFoundError
-
-        raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
+        raise _absent(input)
 
     # The directory row says how it is joined. `inherit` resolves to the default rule (public
     # + viewer + not requires_approval → active; else pending). Code namespaces have readers
     # and maintainers; a writer self-join on one is refused, not pended.
-    from server.core.errors import AuthInsufficientError, ValidationError
+    from server.core.errors import ValidationError
     from server.identity.store import grants as grants_repo
 
     existing = await grants_repo.find_any_grant(input.org, input.namespace, subject)
@@ -302,9 +332,7 @@ async def _join(
         # A closed namespace is joined by an admin's grant only; to a caller with no grant or
         # request there, a distinct refusal would confirm the name, so it answers as an
         # absent one does.
-        from server.core.errors import NotFoundError
-
-        raise NotFoundError(f"namespace {input.namespace!r} does not exist in org {input.org!r}")
+        raise _absent(input)
     ceiling = _jp.code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
@@ -337,8 +365,9 @@ async def _join(
     if gated:
         # Every admin by grant is counted on a restricted namespace too: each decides there on
         # a token whose own role is admin, an org or platform admin's sign-in or one an
-        # operator mints in their name, and which sign-ins carry org admin is not all stored
-        # (an org sign-in connection's admin group gives it). Their email says which token.
+        # operator mints in their name, and the server does not store every sign-in that
+        # carries org admin (an org sign-in connection's admin group gives it). Their email
+        # says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         if restricted and not pending_admins:
             # A request no namespace admin can decide waits on the org's admins, but no org
@@ -1012,7 +1041,10 @@ async def handle_namespace_list_mine(
     verified email are one principal, as the read gate counts them). Also auto-claims
     `personal-<sub>` if it doesn't yet exist — the dashboard calls this on
     load, so the personal namespace lazily-creates on first visit. A delegation token
-    lists only the namespaces its role map names, never the rest of the person's.
+    lists only the namespaces its role map names, never the rest of the person's. A
+    namespace whose default label the request does not hold is not listed, as the gate
+    answers it as missing (`namespace_labels.hidden_names`); raises
+    `LabelStateUnavailable` when the label state cannot be read.
     """
     from server.auth.aliases import subject_aliases
     from server.code.domain.index.repos import derived_once
@@ -1122,9 +1154,12 @@ async def handle_namespace_list_mine(
                 )
             )
 
-        # The gate refuses a namespace whose label settings name a default label: the list
-        # names it nowhere (`namespace_labels.hidden_names`).
-        if hidden := set(await namespace_labels.hidden_names(input.org)):
+        # The gate answers a namespace whose default label the request does not hold as
+        # missing, and `namespace.join` answers it as an absent name: no row names it, a
+        # member's own grant or request included.
+        listed = {r.namespace for r in out_rows} | {str(r["namespace"]) for r in owned_rows}
+        hidden = set(await namespace_labels.hidden_names(auth, input.org, listed))
+        if hidden:
             out_rows = [r for r in out_rows if r.namespace not in hidden]
             owned_rows = [r for r in owned_rows if r["namespace"] not in hidden]
         read = auth is not None and await _say_token_roles(auth, input.org, out_rows)
@@ -1153,7 +1188,7 @@ async def handle_namespace_list_accessible(
     leaves out namespaces the token reads: 503, retryable, never a shorter list.
     """
     from server.auth.context import current_auth
-    from server.core.errors import AuthInsufficientError, BackendUnavailableError
+    from server.core.errors import BackendUnavailableError
 
     auth = current_auth()
     if auth is None:

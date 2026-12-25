@@ -665,14 +665,23 @@ answers a platform admin alone.
 `document_removals.privacy_remove` writes the records first, then a tombstone for each
 live document through the document funnel (`knowledge.bulk_delete`'s path, review route
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
-between the two leaves a record the purge finds. It writes one
+between the two leaves a record the purge finds. Under the Postgres authority the removal
+first asks, in the read a list delete uses, whether an address of the call (one it was
+given, or the live summary a recording's transcript takes with it) has a head above the
+row it read of it, or a head and no row. With one, the whole call is refused
+with 409 (`HeadMoved`) before it writes a record, a tombstone or an audit row
+([storage authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
 naming it by `address_sha256`, never by title or upstream id.
 
 Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
 `restorable` `candidate`, which only a retirement that stopped between its two inserts
 leaves) are deleted by key, every version, 120 days after `changed_at`, past the 89-day
-restore window. The table has no TTL: a TTL merge could leave an older version of a key
+restore window.
+A knowledge delivery a publication parked for a `purged` record stays parked after the
+record is deleted, by its own `last_error`
+([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+The table has no TTL: a TTL merge could leave an older version of a key
 the `FINAL` winner, and a resurfaced privacy `removed` record would purge a document
 written again at the address.
 
@@ -725,8 +734,10 @@ that fits one form field:
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
    document), only those created before the address's removal: the worker passes each
    address's newest removal time.
-7. The originals in the document bucket that no remaining version names and no stored
-   version of a document under an active legal hold names.
+7. The originals in the document bucket that no remaining version names, nor an open
+   upload or an open ingestion job needs
+   ([older versions and originals](legal-holds.md#older-versions-and-originals)), and no
+   stored version of a document under an active legal hold names.
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a

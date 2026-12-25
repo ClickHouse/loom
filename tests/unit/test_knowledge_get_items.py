@@ -40,7 +40,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.identity.app import (
     history_policy,
     namespace_classification,
@@ -64,7 +64,6 @@ from server.knowledge.app import (
     source_publication,
 )
 from server.knowledge.app.read_receipts import receipted_knowledge_get
-from server.knowledge.domain import fetch_page
 from server.knowledge.domain.catalog_card import card_uri
 from server.knowledge.store import documents
 from server.memory.app import read_receipts as rr
@@ -672,8 +671,33 @@ async def test_a_paged_first_item_fills_the_budget_beside_the_rest(
     deferred."""
     out = await _get(_items(LONG, "docs/1.md", reply_chars=BUDGET), BUDGET)
     size = units.reply_chars(out.model_dump(mode="json"))
-    margin = fetch_page.PAGE_MARGIN_CHARS
+    margin = PAGE_MARGIN_CHARS
     assert BUDGET - 2 * margin < size <= BUDGET - margin
+
+
+@pytest.mark.parametrize("sent", ["form", "adds"])
+async def test_each_item_is_measured_as_dumped_under_the_reply_s_own_measure(
+    world: dict[str, Any], sent: str
+) -> None:
+    """Fails when an item's read measures through the transport's measure of the reply
+    (`ReplyBudget.as_sent`): whether MCP leaves an answer's empty values out turns on every
+    item it serves (`lean_results.answer_as_sent`), which no item's read knows, and what
+    the reply adds beside the answer, and the clamp of its `reply_chars`, the room `_held`
+    keeps holds once. Under a sent form that would leave every value out, or additions
+    and a clamp that would take most of the budget, a long first item is served the page a
+    budget that sends each item as dumped serves."""
+    asked = _items(LONG, "docs/1.md", reply_chars=BUDGET)
+    as_dumped = await _get(asked, BUDGET)
+    if sent == "form":
+        budget = ReplyBudget(BUDGET, "call", sent_form=lambda _answer: {})
+    else:
+        pad = "x" * (BUDGET // 2)
+        budget = ReplyBudget(
+            BUDGET, "connection", 2 * BUDGET, sent_adds=lambda answer: {**answer, "pad": pad}
+        )
+    with bind_budget(budget):
+        out = await document_reads.handle_knowledge_get(asked)
+    assert (out.items or [])[0].truncated and _dumped(out) == _dumped(as_dumped)
 
 
 @dataclasses.dataclass(eq=False)

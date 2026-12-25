@@ -3364,6 +3364,18 @@
           "type": "boolean",
           "description": "True marks this process as the deployment itself: its compose files set LOOM_DEPLOYMENT=1, and every other process sets LOOM_INSTANCE_LABEL instead (e.g. `iso:<worktree>:<port>`, `ci:integration`). A process with neither refuses to start, so every ledger row is attributable."
         },
+        "deployment_residency_statement": {
+          "default": "",
+          "maxLength": 2000,
+          "type": "string",
+          "description": "The operator's statement of where the deployment keeps its data, written first in every evidence pack's residency file; '' writes an empty statement."
+        },
+        "doctor_rollback_scan_timeout_s": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads, the labelled tables' full reads, the working-memory blocks stored in a shadow) waits; past it the line fails."
+        },
         "document_blob_gc_enabled": {
           "default": true,
           "type": "boolean",
@@ -3657,7 +3669,7 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it."
+          "description": "Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it."
         },
         "erasure_keep_out_max_entries": {
           "default": 10000,
@@ -4119,7 +4131,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
         },
         "jwt_trusted_issuers": {
           "default": "",
@@ -4494,6 +4506,13 @@
           "type": "integer",
           "description": "Groups of one person counted for an audience that names them; past it no group grant counts, only what the person's own grants and everyone's admit. Also the groups of one mirrored source that admit one reader: past it no listed group of that source admits the reader, only an entry that names them, from the end of the source's next crawl publication or identity turn."
         },
+        "knowledge_identity_nesting_max_depth": {
+          "default": 10,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most levels of groups held by groups that the org identity source's flattening walks from each group: a member reached only through a deeper path is not a member of that group, and each edge between groups the bound cuts is counted once per turn. 1 reads the groups a group holds directly."
+        },
         "knowledge_ingest_enabled": {
           "default": true,
           "type": "boolean",
@@ -4768,6 +4787,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
+        },
+        "knowledge_recording_account_max_users": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most active users the account of a recording source with an account scope may have, excluded users included. An account with more is refused at add and check, and ends each turn `too_many_users`, writing and retiring nothing."
         },
         "knowledge_relation_attributes_max": {
           "default": 16,
@@ -5527,9 +5553,10 @@
         },
         "live_sources_max_per_namespace": {
           "default": 50,
+          "maximum": 1000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most live sources one namespace may hold; another add is refused."
+          "description": "Most live sources one namespace may hold; another add is refused. At most 1,000, the most one `live.source.list` page answers, so one page lists them all."
         },
         "live_sql_approval_role": {
           "default": "admin",
@@ -5560,7 +5587,7 @@
         "llm_fallback_model": {
           "default": "",
           "type": "string",
-          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. \"\" = fail the op."
+          "description": "Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. A model that has its key gets no fallback whose provider has no key, or a fake one. \"\" = fail the op."
         },
         "llm_hidden_reasoning_reserve_max": {
           "default": 16384,
@@ -5696,7 +5723,7 @@
         "max_request_bytes": {
           "default": 33554432,
           "type": "integer",
-          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain."
+          "description": "Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. Keep it at 16 MiB or more when the MCP source worker runs the org identity source."
         },
         "mcp_always_load_tools": {
           "default": "auto",
@@ -5994,7 +6021,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool (they still surface as hits). Off = they are synthesized like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -6109,7 +6136,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,
@@ -8441,7 +8468,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
+          "description": "Minutes the memory journal keeps a revision and a published document's text is kept: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
         },
         "pg_pool_max_size": {
           "default": 20,
@@ -8698,7 +8725,7 @@
           "default": 2.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one readiness check may take; a slower check fails."
+          "description": "Seconds one readiness check may take; a slower check fails. Also how long the `/v1/health` ping waits for ClickHouse. A readiness prober's own timeout must be longer than this value, or a check that takes its whole bound counts as a failed probe on every replica at once."
         },
         "reads_llm_free": {
           "default": false,
@@ -9983,7 +10010,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds tracker.source_check waits for a source's contract check."
+          "description": "Seconds tracker.source_check waits for a source's contract check, and on a binding over Loom's store for each of its health statements."
         },
         "tracker_source_connect_timeout_s": {
           "default": 5.0,
@@ -10341,7 +10368,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
@@ -10392,7 +10419,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet."
         },
         "vector_method_threshold_tracker": {
           "default": 1070000,
@@ -10542,6 +10569,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody."
+        },
+        "write_trace_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "loom.write_trace rows: a memory, record, working memory or conversation write's stages and acceptance, and each step it ran after its answer. false writes none."
         }
       }
     }

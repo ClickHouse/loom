@@ -54,13 +54,15 @@ from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport.mcp_config import _LOOM_ACTIVATE_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME
+from tests.unit.mcp_probe import STUB_ANSWERS
 
 ORG = "acme"
 NAMESPACE = "team"
 _HEX = "abcdef0123456789"  # a commit sha, a batch id and a plain string at once
 
-# Inputs whose model validators need a specific combination the field
-# annotations cannot express.
+# Inputs the builder's placeholders fail: a validator's combination of fields, or one
+# field's own constraint (a `pattern`, a string's `min_length`, a field validator); or
+# what a transport serves, for the positive control (`erasure.request` on MCP).
 _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
@@ -132,6 +134,11 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
+    # A removal names the description read by its SHA-256, 64 lower-case hex characters.
+    "namespace.remove_category": {"if_match_sha256": "a" * 64},
+    # The reviewed files' `content_sha256`, 64 lower-case hex characters, as `skill.get`
+    # answers it.
+    "skill.review": {"approved_sha256": "a" * 64},
     # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
     "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
@@ -231,6 +238,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "delegation.revoke": {"consent_id": "a" * 32},
     # A group is named `group:<id>`.
     "identity.members_in": {"group": "group:probe"},
+    # A designation names the source by its namespace and its name, or sends `clear` alone.
+    "org.set_identity_source": {"name": "probe"},
 }
 
 
@@ -355,7 +364,7 @@ def _patched_app(
 ) -> Iterator[_Env]:
     """The router and the MCP dispatch over every op, each with a stub handler but the ops
     `real` names, which keep their own. A stub answers its op's output model with no field
-    set, or with the fields `answers` holds for the op."""
+    set but those its serializer reads (`STUB_ANSWERS`) and those `answers` holds for the op."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -365,7 +374,7 @@ def _patched_app(
     ran: list[str] = []
 
     def _stub(op: Operation) -> Operation:
-        fields = (answers or {}).get(op.name, {})
+        fields = {**STUB_ANSWERS.get(op.name, {}), **(answers or {}).get(op.name, {})}
 
         async def _handler(_inp: Any) -> BaseModel:
             ran.append(op.name)
@@ -445,8 +454,11 @@ def _report(failures: list[str]) -> None:
 
 def test_every_op_has_a_body_its_input_model_accepts() -> None:
     """The matrix's own precondition: a refusal below is the gate's, not the
-    validator's. An op whose validators need a specific combination of
-    fields gets an entry in `_BODIES`."""
+    validator's. An op whose input the builder's placeholders fail gets an entry
+    in `_BODIES`: a validator's combination of fields, or one field's own
+    constraint (a `pattern`, a string's `min_length`, a field validator). So does
+    an op whose body must be what a transport serves, for the positive control
+    (`erasure.request` on MCP)."""
     failures = []
     for op in ALL_OPERATIONS:
         try:

@@ -1,7 +1,8 @@
 """A tracker binding on Loom's store, read on clickhouse-local over the production tables:
 the readers' statements, projected from the documents, facets and strong links of the
 namespaces the binding reads, answer as the record contract does, under the caller's
-reach and label scope, and a read by item or by value reads only its items' granules.
+reach and label scope and less what a read of the namespaces withholds, and a read by item
+or by value reads only its items' granules.
 
 The store holds one code host's items in three read namespaces: `team`, which the caller
 reads, `vault`, which it reads and the directory classifies restricted, and `other`,
@@ -21,6 +22,7 @@ import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
+from server.knowledge.app import copy_freshness
 from server.knowledge.domain.item_links import AliasReason, Authority, Basis, ItemRef
 from server.knowledge.domain.item_links import LinkAssertion as Assertion
 from server.knowledge.store.item_links import alias_row, link_row
@@ -39,6 +41,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 TEAM, VAULT, OTHER = "team", "vault", "other"
+# an assigned source of `team` nobody verified within the bound
+UNVERIFIED = "5a1d1b0e-7d5c-4bb0-9f3c-0a1b2c3d4e5f"
 SHADOW = naming.shadow_of(TEAM)
 REPO = tl.REPO
 SPEC = store_loom.filled(
@@ -93,6 +97,7 @@ def _doc(
     hidden: str = "",
     superseded: bool = False,
     label_set: int = 0,
+    tags: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     meta = {
         k: v
@@ -116,6 +121,7 @@ def _doc(
         "ingested_at": "2026-12-01 00:00:00",
         "hidden_json": hidden,
         "label_set_id": label_set,
+        "tags": list(tags),
     }
 
 
@@ -137,6 +143,9 @@ DOCS = [
     _doc(TEAM, pull(10), "#10 Open change", host_id="PR_10"),
     _doc(TEAM, issue(40, "acme/tools"), "#40 Another repository", host_id="I_40"),
     _doc(TEAM, f"github://{REPO}/wiki/Home", "Home"),
+    # written by two native sources, which a withhold may leave out
+    _doc(TEAM, issue(60), "#60 Synced", host_id="I_60", tags=("source:gh",)),
+    _doc(TEAM, issue(61), "#61 Synced elsewhere", host_id="I_61", tags=("source:wiki",)),
     _doc(VAULT, issue(30), "#30 Private one", host_id="I_30"),
     _doc(OTHER, issue(20), "#20 Unreadable", host_id="I_20"),
     _doc(SHADOW, issue(50), "#50 Derived readable", host_id="I_50", label_set=3),
@@ -258,15 +267,22 @@ def _shadow_loader(readable: tuple[int, ...]) -> Any:
     return load
 
 
-def _reach(monkeypatch: pytest.MonkeyPatch, *, rules: tuple[str, ...] = ()) -> None:
+def _reach(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    rules: tuple[str, ...] = (),
+    held: copy_freshness.Withheld | None = None,
+) -> None:
     """The caller reads `team` and `vault` (restricted), and label set 3 of `team`'s
-    shadow; `rules` are the read namespaces' derived rules."""
+    shadow; `rules` are the read namespaces' derived rules, `held` what a read of them
+    withholds (nothing for None)."""
     tl.reach(
         monkeypatch,
         {TEAM: True, VAULT: True},
         restricted=(VAULT,),
         strong=[(TEAM, EXTRACTOR_STRONG)],
         rules=rules,
+        held=held,
     )
     monkeypatch.setattr(label_scope, "_loader", _shadow_loader((3,)))
 
@@ -403,6 +419,156 @@ async def test_a_link_stored_under_a_derived_rule_s_name_is_no_edge(
     assert await _read(store, sql) == []
 
 
+async def test_an_item_s_document_is_found_by_its_address(binding, store) -> None:
+    from server.tracker.app import loom_reads
+
+    located = await loom_reads.item_documents(
+        _source(),
+        {
+            5: [("issue", f"{REPO}#5")],
+            9: [("issue", f"{REPO}#9"), ("change", f"{REPO}#9")],
+            12: [("issue", f"{REPO}#12")],
+            20: [("issue", f"{REPO}#20")],
+            30: [("issue", f"{REPO}#30")],
+            50: [("issue", f"{REPO}#50")],
+        },
+    )
+    # 12 is deleted, 20 in a namespace the caller does not read, 30 private, and 50 only
+    # in a derived shadow, which knowledge.get does not open
+    assert located == {5: (TEAM, issue(5)), 9: (TEAM, pull(9))}
+
+
+async def test_the_health_figures_count_what_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, binding, store
+) -> None:
+    from server.tracker.app import loom_gate, loom_reads
+
+    async def query_rows(sql: str, params: Any, *, scope: Any, **kw: Any) -> list[Any]:
+        return clickhouse_local.run([], sql, {**params, **scope.params}, path=store)
+
+    monkeypatch.setattr(loom_gate, "query_rows", query_rows)
+    health = await loom_reads.health(tl.loom_row(spec=SPEC), SPEC)
+    assert health.model_dump() == {
+        # the live items of `team`, `vault` and the readable shadow label set: no deleted
+        # one, no other repository's and none of `other`, which the caller does not read
+        "items": {"change": 2, "issue": 8},
+        # issue 6, whose document holds no host id
+        "ids_follow_addresses": 1,
+        # each over the items of the families whose table holds the column: labels over
+        # the issues, the change columns over the changes, the component over both
+        "columns": {
+            "base_branch": 0.5,
+            "labels": 0.125,
+            "merged_at": 0.5,
+            "primary_component": 0.2,
+            "state": 1.0,
+        },
+        # 9 fixes 5, and 10 fixes 5 (by an extractor version the links audit serves
+        # strong), 7 (by its earlier address) and 30; not 20, which the caller does not
+        # read, another repository's 40, nor 6 by a version served as a lead; 6
+        # references 7
+        "links": {"duplicate_of": 0, "fixes": 4, "references": 1},
+        "unreadable_namespaces": 1,
+    }
+    assert await loom_reads.ids_following_addresses(tl.loom_row(spec=SPEC), SPEC) == 1
+
+
+async def test_an_item_held_in_two_namespaces_counts_once(
+    monkeypatch: pytest.MonkeyPatch, binding, tmp_path: Path
+) -> None:
+    from server.tracker.app import loom_gate, loom_reads
+
+    f = item_link_rows.facet
+    copies = tmp_path / "copies"
+    item_link_rows.kept(
+        copies,
+        clickhouse_local.ddl("documents"),
+        insert_sql(
+            "loom.documents",
+            [
+                # issue 5 in both read namespaces the caller reads and in the shadow
+                _doc(TEAM, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(VAULT, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(SHADOW, issue(5), "#5 Crash on start", host_id="I_5", label_set=3),
+                # issue 6, with no host id, in `team` and the shadow
+                _doc(TEAM, issue(6), "Slow read"),
+                _doc(SHADOW, issue(6), "Slow read", label_set=3),
+                # change 9, with its state, in both; change 10 in `team` alone, with none
+                _doc(TEAM, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(VAULT, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(TEAM, pull(10), "#10 Open change", host_id="PR_10"),
+            ],
+        ),
+        insert_sql(
+            "loom.document_facets",
+            [f(pull(9), "state", "merged", ns=TEAM), f(pull(9), "state", "merged", ns=VAULT)],
+        ),
+    )
+
+    async def query_rows(sql: str, params: Any, *, scope: Any, **kw: Any) -> list[Any]:
+        return clickhouse_local.run([], sql, {**params, **scope.params}, path=copies)
+
+    monkeypatch.setattr(loom_gate, "query_rows", query_rows)
+    health = await loom_reads.health(tl.loom_row(spec=SPEC), SPEC)
+    assert (health.items, health.ids_follow_addresses) == ({"change": 2, "issue": 2}, 1)
+    # one of the two changes holds a state
+    assert health.columns["state"] == 0.5
+    assert await loom_reads.ids_following_addresses(tl.loom_row(spec=SPEC), SPEC) == 1
+
+
+async def test_a_switch_keeps_the_id_of_an_item_whose_host_id_the_mapping_reads(
+    binding, store
+) -> None:
+    """An external database of the same issues, mapped with each one's host document id as
+    its upstream id, gives the ids the projection gives, so a switch between the two stores
+    keeps them. An issue whose document holds no host id follows its address over Loom's
+    store and its source id in the database: the items a switch to Loom's store counts in
+    `ids_follow_addresses`."""
+    from server.tracker.domain import mapping as m
+
+    projected = {
+        int(r["number"]): r["id"]
+        for r in await _read(
+            store,
+            f"SELECT number, toString(id) AS id FROM {store_loom.LOOM_STORE_DB}.github_issues FINAL",
+        )
+    }
+    tickets = [("I_5", 5), ("", 6), ("I_7", 7), ("I_8", 8)]
+    setup = [
+        "CREATE DATABASE acme",
+        "CREATE TABLE acme.tickets (node String, repo String, n UInt32, private UInt8) "
+        "ENGINE = Memory",
+        "INSERT INTO acme.tickets VALUES "
+        + ", ".join(f"('{node}', '{REPO}', {n}, 0)" for node, n in tickets),
+    ]
+    mapping = m.parse(
+        {
+            "tables": {
+                "github_issues": {
+                    "source": "acme.tickets",
+                    "columns": {
+                        "source_id": {"concat": ["repo", {"lit": "#"}, "n"]},
+                        "number": "n",
+                        "is_private": "private",
+                        "upstream_id": "node",
+                    },
+                }
+            }
+        }
+    )
+    assert mapping is not None
+    live = {"acme.tickets": {"node": "String", "repo": "String", "n": "UInt32", "private": "UInt8"}}
+    table = m.table_sql("github_issues", mapping.tables["github_issues"], "acme", live, final=False)
+    mapped = {
+        int(r["number"]): r["id"]
+        for r in clickhouse_local.run(setup, f"SELECT number, toString(id) AS id FROM {table}")
+    }
+    kept = (5, 7, 8)
+    assert {n: projected[n] for n in kept} == {n: mapped[n] for n in kept}
+    assert projected[5] == str(item_id("issue", "I_5"))
+    assert projected[6] != mapped[6]
+
+
 async def test_a_derived_table_reads_one_row_per_exploded_value(binding, store) -> None:
     sql = (
         "SELECT release_version, issue_number, issue_repo, status, issue_state"
@@ -452,6 +618,78 @@ async def test_a_bound_read_answers_as_the_whole_projection(binding, store, sql,
     whole = await _read(store, text)
     assert whole
     assert await _read(store, text, bound) == whole
+
+
+async def test_a_withheld_document_is_left_out_of_a_projected_statement(
+    monkeypatch: pytest.MonkeyPatch, binding, store
+) -> None:
+    """A statement rewritten under a scope that carries the copies' term and a native
+    withhold runs on the production tables: a document of a native source withheld in a
+    read namespace is left out, and where the withhold cards were not read so is every
+    document there with a `source:` tag. The copies' term, of a source nobody verified and
+    of a namespace whose stamps were not read, leaves out no item, whose address is no copy
+    address, and neither term reaches the derived shadow's rows."""
+    sql = f"SELECT source_id FROM {store_loom.LOOM_STORE_DB}.github_issues"
+
+    async def served(held: copy_freshness.Withheld) -> set[str]:
+        _reach(monkeypatch, held=held)
+        return {r["source_id"] for r in await _read(store, sql)}
+
+    every = await served(copy_freshness.Withheld())
+    synced = {f"{REPO}#60", f"{REPO}#61"}
+    assert synced | {f"{REPO}#5", f"{REPO}#50"} <= every
+    held = copy_freshness.Withheld(
+        pairs=frozenset({(TEAM, UNVERIFIED)}),
+        unread=frozenset({TEAM}),
+        org=tl.ORG,
+        tagged=frozenset({(TEAM, "source:gh")}),
+    )
+    assert await served(held) == every - {f"{REPO}#60"}
+    cards = copy_freshness.Withheld(org=tl.ORG, unread_native=frozenset({TEAM}))
+    assert await served(cards) == every - synced
+
+
+async def test_the_copies_term_drops_a_link_a_withheld_copy_owns(
+    monkeypatch: pytest.MonkeyPatch, binding, tmp_path: Path
+) -> None:
+    """An edge is served only while the document that asserts it is: under the copies'
+    term, of a source nobody verified or of a namespace whose stamps were not read, a
+    link a copy in a read namespace owns is no edge, and a link an item owns stays one."""
+    copy = f"source-doc:{UNVERIFIED}:notes/crash"
+    path = tmp_path / "copy_links"
+    item_link_rows.kept(
+        path,
+        clickhouse_local.ddl("documents"),
+        insert_sql(
+            "loom.documents",
+            [
+                _doc(TEAM, issue(5), "#5 Crash on start", host_id="I_5"),
+                _doc(TEAM, issue(6), "Slow read"),
+                _doc(TEAM, pull(9), "#9 Fix crash", host_id="PR_9"),
+                _doc(TEAM, copy, "Crash notes"),
+            ],
+        ),
+        insert_sql(
+            "loom.item_links",
+            [
+                _link(TEAM, pull(9), "fixes", pull(9), issue(5)),
+                _link(TEAM, copy, "duplicate_of", issue(6), issue(5)),
+            ],
+        ),
+    )
+    sql = f"SELECT from_id, to_id, rel_type FROM {store_loom.LOOM_STORE_DB}.edges"
+
+    async def edges(held: copy_freshness.Withheld) -> set[tuple[str, str, str]]:
+        _reach(monkeypatch, held=held)
+        return {(r["from_id"], r["to_id"], r["rel_type"]) for r in await _read(path, sql)}
+
+    five = str(item_id("issue", "I_5"))
+    fixes = (str(item_id("change", "PR_9")), five, "fixes")
+    copied = (str(item_id("issue", issue(6))), five, "duplicate_of")
+    assert await edges(copy_freshness.Withheld()) == {fixes, copied}
+    unverified = copy_freshness.Withheld(pairs=frozenset({(TEAM, UNVERIFIED)}))
+    assert await edges(unverified) == {fixes}
+    assert await edges(copy_freshness.Withheld(unread=frozenset({TEAM}))) == {fixes}
 
 
 # Readers whose statement names a column `columns.COLUMNS_READ` does not list: no

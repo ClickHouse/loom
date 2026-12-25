@@ -92,7 +92,8 @@ DERIVABLE: Final = (
     }
 )
 # Refs one bound read renders into addresses: `SourceBase._rows` reads a larger refs bound
-# in parts of this size. Not a setting: it bounds one statement's parameters.
+# in parts of this size.
+# not a setting: it bounds one statement's parameters
 BOUND_REFS_MAX: Final = 512
 # The refusal of a binding on Loom's store sent without the namespaces it reads.
 NEEDS_READ_NAMESPACES: Final = (
@@ -100,7 +101,6 @@ NEEDS_READ_NAMESPACES: Final = (
     'least that field, for example store_spec:=\'{"read_namespaces":["team"]}\'; kinds, '
     "columns and relations default to the github kind's"
 )
-_NAME_MAX: Final = 128
 _PLACEHOLDERS: Final = ("{container}", "{number}")
 _LITERAL_RE: Final = re.compile(r"[A-Za-z0-9:/._~-]*")
 _SCHEME_RE: Final = re.compile(r"^[a-z][a-z0-9+.-]*://")
@@ -191,14 +191,14 @@ class StoreSpec(ClosedModel):
     @field_validator("read_namespaces")
     @classmethod
     def _names(cls, v: list[str]) -> list[str]:
-        # a mirror's or a derived shadow's name passes: the handler names why neither can
-        # be a read namespace
+        # a mirror's and a code store's names fit the namespace alphabet, and a derived
+        # shadow's passes too: the handler names why none can be a read namespace
         names = [str(n).strip() for n in v]
         for n in names:
             if (
                 not n
-                or len(n) > _NAME_MAX
-                or not (naming.fits_namespace(n) or naming.is_mirror_name(n) or naming.is_shadow(n))
+                or len(n) > naming.NAMESPACE_MAX_LEN
+                or not (naming.fits_namespace(n) or naming.is_shadow(n))
             ):
                 raise ValueError(f"{n!r} is not a namespace name")
         if len(set(names)) != len(names):
@@ -340,13 +340,16 @@ def _lower_cases(kind: str) -> bool:
     return found is not None and found.numbered is not None and found.numbered.lower_cased
 
 
+def lower_cases(spec: StoreSpec | None) -> bool:
+    """Whether `spec`'s addresses spell containers lower-cased: every family's kind does."""
+    families = (spec.kinds or {}).values() if spec is not None else ()
+    return bool(families) and all(_lower_cases(fs.kind) for fs in families)
+
+
 def spelled(spec: StoreSpec | None, text: str) -> str:
     """`text`, a container or a ref (`container#number`), as `spec`'s addresses spell it:
-    lower-cased when every family's kind lower-cases containers, else as given."""
-    families = (spec.kinds or {}).values() if spec is not None else ()
-    if families and all(_lower_cases(fs.kind) for fs in families):
-        return text.lower()
-    return text
+    lower-cased when its kinds lower-case containers (`lower_cases`), else as given."""
+    return text.lower() if lower_cases(spec) else text
 
 
 def address_prefixes(template: str, containers: Sequence[str]) -> tuple[str, ...]:
@@ -819,6 +822,64 @@ def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
     )
 
 
+# --- the item documents and the binding's health -------------------------------------
+
+
+def located_sql(scope: ReadScope) -> str:
+    """The live documents the caller reads at the addresses `lg_located` names: each one's
+    namespace and address, a row per namespace that holds it."""
+    return (
+        "SELECT namespace, source_uri FROM loom.documents FINAL"
+        f" WHERE org = {{lg_org:String}} AND {scope.label_sql}"
+        " AND superseded_at IS NULL AND empty(access_keys)"
+        " AND source_uri IN {lg_located:Array(String)}"
+    )
+
+
+def _family_documents(spec: StoreSpec, scope: ReadScope, *, with_ids: bool) -> str:
+    """Every family's item documents the caller reads, each row naming its family, with its
+    host document id when `with_ids`."""
+    cols = "namespace, source_uri, host_document_id" if with_ids else "namespace, source_uri"
+    wanted = ["id"] if with_ids else []
+    return " UNION ALL ".join(
+        f"SELECT '{family}' AS family, {cols} FROM ({_documents(family, scope, wanted, _Bound())})"
+        for family in sorted(spec.kinds or {})
+    )
+
+
+def items_sql(spec: StoreSpec, scope: ReadScope) -> str:
+    """How many items of each family the caller reads (`n`), and of those how many have an
+    id that follows their address (`unkeyed`: a copy's document holds no host document
+    id), in one read of the documents. An item is its address: one stored in two read
+    namespaces, or in one and its shadow, counts once."""
+    return (
+        "SELECT family, uniqExact(source_uri) AS n,"
+        " uniqExactIf(source_uri, host_document_id = '') AS unkeyed"
+        f" FROM ({_family_documents(spec, scope, with_ids=True)}) GROUP BY family"
+    )
+
+
+def facet_counts_sql(spec: StoreSpec, scope: ReadScope) -> str:
+    """How many items of each family the caller reads hold each facet field that
+    `lg_fields` names, an item counted once by its address as `items_sql` counts it."""
+    return (
+        "SELECT d.family AS family, f.field AS field, uniqExact(d.source_uri) AS n"
+        f" FROM ({_family_documents(spec, scope, with_ids=False)}) AS d"
+        " INNER JOIN (SELECT DISTINCT namespace, source_uri, field"
+        " FROM loom.document_facets FINAL"
+        " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
+        " AND field IN {lg_fields:Array(String)} AND removed = 0) AS f"
+        " ON f.namespace = d.namespace AND f.source_uri = d.source_uri"
+        " GROUP BY family, field"
+    )
+
+
+def edge_counts_sql(spec: StoreSpec, scope: ReadScope) -> str:
+    """How many edges of each type the binding serves the caller: the edges projection's
+    rows, strong links between two items it reads."""
+    return f"SELECT rel_type, count() AS n FROM {_edges_projection(spec, scope)} GROUP BY rel_type"
+
+
 # A statement's text by its shape, every value bound: it holds no row, so it never expires.
 _PROJECTIONS: TtlCache[tuple[Any, ...], str] = TtlCache(
     math.inf, name="tracker.loom_store_projections", maxsize=512
@@ -933,7 +994,12 @@ __all__ = [
     "address_prefixes",
     "address_regex",
     "default_spec",
+    "edge_counts_sql",
+    "facet_counts_sql",
     "filled",
+    "items_sql",
+    "located_sql",
+    "lower_cases",
     "parse_spec",
     "projections",
     "read_params",

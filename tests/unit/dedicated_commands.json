@@ -64,6 +64,73 @@
   },
   {
     "cli": "sdk",
+    "words": ["erasure", "export"],
+    "ops": ["erasure.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "erasure",
+      "export",
+      "--user-id",
+      "u1",
+      "--requester",
+      "ops@acme.com",
+      "--out",
+      "{tmp}/u1.json",
+      "--json"
+    ],
+    "answers": {
+      "erasure.export": {
+        "exported_at": "2026-11-02T10:00:00",
+        "as_of": "2026-11-02T10:00:00",
+        "org": "acme",
+        "scope_type": "user_id",
+        "scope_value": "u1",
+        "requester": "ops@acme.com",
+        "counts": {"memory": 1, "read_receipts": 0},
+        "memory": {"rows": [{"namespace": "eng", "memory_key": "k", "value": "v"}], "count": 1},
+        "read_receipts": {"rows": [], "count": 0}
+      }
+    }
+  },
+  {
+    "cli": "sdk",
+    "words": ["erasure", "speaker", "export"],
+    "ops": ["erasure.export"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "erasure",
+      "speaker",
+      "export",
+      "--preview-file",
+      "tests/unit/fixtures/erasure/preview_saved.json",
+      "--requester",
+      "ops@acme.com",
+      "--out",
+      "{tmp}/p.json",
+      "--json"
+    ],
+    "answers": {
+      "erasure.export": {
+        "exported_at": "2026-11-02T10:00:00",
+        "as_of": "2026-11-02T10:00:00",
+        "org": "acme",
+        "scope_type": "speaker",
+        "scope_value": "{}",
+        "requester": "ops@acme.com",
+        "counts": {"items": 0, "added_rows": 0, "read_receipts": 0},
+        "items": {"rows": [], "count": 0},
+        "added_rows": {"rows": [], "count": 0},
+        "read_receipts": {"rows": [], "count": 0},
+        "matched_ids": [],
+        "unchecked": [],
+        "scope": {"namespaces": ["eng"], "user_ids": []}
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["erasure", "speaker", "preview"],
     "ops": ["erasure.speaker_preview"],
     "json": true,
@@ -371,6 +438,28 @@
   },
   {
     "cli": "sdk",
+    "words": ["namespace", "set"],
+    "ops": ["namespace.get", "namespace.register"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": ["namespace", "set", "support", "retention_days=30", "--apply", "--json"],
+    "answers": {
+      "namespace.get": {
+        "found": true,
+        "namespace": "support",
+        "owner_email": "alice@example.com",
+        "tags": [],
+        "retention_days": 0
+      },
+      "namespace.register": {
+        "registered": true,
+        "namespace": "support",
+        "updated_at": "2026-11-02T10:00:00Z"
+      }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["parity", "run"],
     "ops": [
       "/v1/whoami",
@@ -526,6 +615,34 @@
   },
   {
     "cli": "server",
+    "words": ["knowledge", "source", "import-archive"],
+    "ops": ["knowledge.source.import_archive"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "source",
+      "import-archive",
+      "--org",
+      "acme",
+      "--namespace",
+      "docs",
+      "--name",
+      "chat",
+      "--cancel",
+      "ai_000000000000000000000000",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.import_archive": {
+        "name": "chat",
+        "job": { "job_id": "ai_000000000000000000000000", "state": "cancelling" },
+        "starts_after": ""
+      }
+    }
+  },
+  {
+    "cli": "server",
     "words": ["knowledge", "source", "update"],
     "ops": ["knowledge.source.update"],
     "json": true,
@@ -575,6 +692,100 @@
             "trust": { "added": ["own_fields"] }
           }
         }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "set"],
+    "ops": ["knowledge.vector_search_set"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "vector-search",
+      "set",
+      "exact",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.vector_search_set": {
+        "classes": [
+          {
+            "vector_class": "memory",
+            "default": "codes_first",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
+          }
+        ],
+        "changed": false,
+        "dry_run": {
+          "method": "exact",
+          "partitions": 0,
+          "parts": 0,
+          "table_parts": 0,
+          "part_budget": 1000,
+          "memory_bytes": 0,
+          "storage_bytes": 0,
+          "build_seconds": 0,
+          "rebuild_seconds": 0,
+          "cold_load_seconds": 0
+        }
+      }
+    }
+  },
+  {
+    "cli": "server",
+    "words": ["knowledge", "vector-search", "status"],
+    "ops": ["knowledge.vector_search_status"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "knowledge",
+      "vector-search",
+      "status",
+      "--org",
+      "acme",
+      "--namespace",
+      "eng",
+      "--class",
+      "memory",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.vector_search_status": {
+        "classes": [
+          {
+            "vector_class": "memory",
+            "default": "codes_first",
+            "embedding_model": "m",
+            "embedding_dim": 3072,
+            "scopes": [
+              {
+                "scope": "",
+                "configured": "codes_first",
+                "serving": "codes_first",
+                "phase": "ready",
+                "source": "default"
+              }
+            ]
+          }
+        ]
       }
     }
   }

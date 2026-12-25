@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from server.core import label_scope, pg
+from server.core.errors import PreconditionFailedError
 from server.core.label_scope import LabelScope
 from server.identity.app import namespace_validate
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -31,14 +32,14 @@ from server.knowledge.app import report_refs
 from server.knowledge.store import conversations
 from server.knowledge.store import reports as reports_store
 from server.memory.api.models_records import MemoryRecordQueryInput
-from server.memory.app import kind_records, snapshot_rows
+from server.memory.api.models_working_memory import WorkingMemoryGetInput
+from server.memory.app import kind_records, snapshot_rows, working_memory
 from server.memory.app import records as record_reads
 from server.memory.store import (
     instructions,
     past_time,
     pg_memory,
     pg_records,
-    pg_working_memory,
     record_query,
     records,
     session_briefs,
@@ -410,7 +411,7 @@ async def test_a_postgres_block_the_scope_hides_reads_as_missing(
     hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a Postgres working-memory read serves a block the scope leaves out, or
-    returns its label columns with the block."""
+    reads it without its label columns."""
     at = datetime(2026, 1, 2, 3, 4, 5)
     block = {
         "block_key": "notes",
@@ -425,25 +426,77 @@ async def test_a_postgres_block_the_scope_hides_reads_as_missing(
     }
     sent: list[str] = []
 
-    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append(sql)
-        return dict(block)
+        return [dict(block)]
 
-    monkeypatch.setattr(pg, "fetchrow", fetchrow)
-    identity = {
-        "org": ORG,
-        "namespace": NS,
-        "agent": "a",
-        "user_id": "u",
-        "session_id": "s",
-        "run_id": "-",
-    }
-    assert await pg_working_memory.get(identity, "notes") is None
-    assert "reach_removed" in sent[0]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    read = WorkingMemoryGetInput(
+        org=ORG, namespace=NS, agent="a", user_id="u", session_id="s", block_key="notes"
+    )
+    assert not (await working_memory.handle_working_memory_get(read)).found
+    assert "reach_removed" in sent[0] and "label_set_id" in sent[0]
     block["reach_removed"] = []
-    got = await pg_working_memory.get(identity, "notes")
-    assert got is not None and got["content"] == "hello"
-    assert not {"namespace", "label_set_id", "reach_removed"} & set(got)
+    got = await working_memory.handle_working_memory_get(read)
+    assert got.found and got.content == "hello"
+
+
+async def test_a_snapshot_reads_the_heads_of_each_shadow_the_scope_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the Postgres snapshot reads the target's heads alone, or when the
+    ClickHouse condition leaves out the shadow the request reads. Both read each shadow of
+    the target that holds a label set the request reads, so a reader of a labelled row gets
+    the snapshot's refusal under either authority, and a reader of none of the shadow's
+    sets reads the target alone."""
+    shadow = f"{NS}~derived"
+    heads = {
+        NS: [{"namespace": NS, "created_at": datetime(2026, 1, 1), "k": 1, "reach_removed": []}],
+        shadow: [
+            {"namespace": shadow, "created_at": datetime(2026, 1, 2), "k": 2, "label_set_id": 7},
+            # A set the request does not read.
+            {"namespace": shadow, "created_at": datetime(2026, 1, 3), "k": 3, "label_set_id": 8},
+        ],
+    }
+    read: list[str] = []
+
+    async def page(org: str, namespace: str, *, after: Any = None) -> list[dict[str, Any]]:
+        if after is not None:
+            return []
+        read.append(namespace)
+        return heads.get(namespace, [])
+
+    async def reads_set_7(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    async def reads_none(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "live_heads_in", page)
+    monkeypatch.setattr(snapshot_rows, "identity_key", lambda row: row["k"])
+    monkeypatch.setattr(label_scope, "_loader", reads_set_7)
+    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, [r["k"] for r in rows]) == ([NS, shadow], [1, 2])
+    with pytest.raises(PreconditionFailedError) as refused:
+        snapshot_rows.snapshot_fields(rows[1], set())
+    assert refused.value.extra["reason"] == "labels_not_in_release"
+    read.clear()
+    monkeypatch.setattr(label_scope, "_loader", reads_none)
+    rows = await snapshot_rows.read_namespace(None, org=ORG, namespace=NS)
+    assert (read, [r["k"] for r in rows]) == ([NS], [1])
+
+    # Under ClickHouse the statement reads the shadow and the set the request reads, and
+    # under a scope that reads no set, no shadow.
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    for loader, reads_shadow in ((reads_set_7, True), (reads_none, False)):
+        monkeypatch.setattr(label_scope, "_loader", loader)
+        ch = RecordingCH(strict=False)
+        await snapshot_rows.read_namespace(ch, org=ORG, namespace=NS)
+        (statement,) = ch.calls
+        bound = [v for k, v in statement.params.items() if f"{{{k}:" in statement.sql]
+        assert (shadow in bound, [7] in bound) == (reads_shadow, reads_shadow), statement
 
 
 async def test_a_snapshot_exports_only_the_heads_the_scope_admits(

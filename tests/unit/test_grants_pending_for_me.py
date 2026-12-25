@@ -322,11 +322,11 @@ async def test_a_delegated_flat_admin_is_shown_a_request_only_where_its_creator_
     and the real gate admits it at admin only where its creator holds admin on that
     namespace (`authz._check_delegated`). So the request is not listed to it when its
     creator holds no grant, a writer grant or an admin grant elsewhere in the org.
-    The last case is a probe of the gate, not a state the poll meets at rest: the statement
-    returns a request on a namespace with no live admin (`has_admin: false`) while the
-    creator's cached grant map holds admin there only while a grant change is in flight,
-    one read landing before the change and the other after it. There the gate admits the
-    token, so the refusals above come from the cap and not from another check."""
+    The last case is a probe of the gate, not a state the poll meets at rest. The statement
+    answers `has_admin: false` for a namespace where the creator's cached map holds admin
+    only while a grant change is in flight, one read landing before the change and the
+    other after it. There the gate admits the token, so the refusals above come from the
+    cap and not from another check."""
     from unittest.mock import AsyncMock
 
     import server.identity.app.namespace_classification as nc
@@ -542,6 +542,43 @@ async def test_a_restricted_namespace_is_listed_only_to_a_token_whose_own_role_i
 
 
 @pytest.mark.asyncio
+async def test_a_restricted_request_is_not_listed_to_a_token_acting_for_its_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a token acting for a person (one with a creator), here a group consent's
+    token carrying the bot's `admin`, is shown a request on a restricted namespace the
+    person administers: the gate counts its own role there as `writer` at most, so
+    `grants.approve` refuses it. A token an operator mints in the person's name with the
+    same map decides it, and is shown it."""
+    from server.auth import delegation
+    from server.auth.jwt import mint_token, verify_token
+    from tests.unit.delegation_tokens import CONSENT, delegation_token
+
+    async def _active(org: str, creator: str) -> bool:
+        return True
+
+    roles = {"ns-a": "admin", "ns-b": "admin"}
+    group = verify_token(
+        delegation_token(
+            "boss", ORG, ns_roles=roles, parents=[CONSENT, "f" * 32], delegation_group="eng"
+        )
+    )
+    operator = verify_token(mint_token("boss", ORG, list(roles), [], ns_roles=roles, jti="op-1"))
+    assert group.creator == "boss" and not operator.creator
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    for token, listed in ((group, ["ns-a"]), (operator, ["ns-a", "ns-b"])):
+        _wire(monkeypatch, token, [_IN_A, _IN_B], admitted=set())
+        _real_gate(monkeypatch)
+        _held(
+            monkeypatch,
+            {"boss": {"ns-a": "admin", "ns-b": "admin"}},
+            restricted=frozenset({"ns-b"}),
+        )
+        out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+        assert [r.namespace for r in out.rows] == listed, token.creator
+
+
+@pytest.mark.asyncio
 async def test_a_refusal_the_gate_could_not_verify_marks_the_poll_the_servers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -614,21 +651,22 @@ async def test_an_unverified_refusal_in_a_namespace_the_subject_administers_mark
         # Controls: with no default label, each caller is shown what it decides.
         ((Role.WRITER,), False, ["ns-a", "ns-b"]),
         ((Role.ORG_ADMIN,), False, ["ns-a", "ns-b", "lab"]),
+        # `hr`, which the label names, is read by the org admin alone.
         ((Role.WRITER,), True, ["ns-a"]),
-        ((Role.ORG_ADMIN,), True, ["ns-a"]),
+        ((Role.ORG_ADMIN,), True, ["ns-a", "ns-b", "lab"]),
     ],
 )
-async def test_a_namespace_with_a_default_label_is_listed_to_no_one(
+async def test_a_namespace_with_a_default_label_is_listed_only_to_a_holder_of_its_label(
     monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...], labelled: bool, listed: list[str]
 ) -> None:
-    """The gate refuses every caller a namespace whose settings carry a default label
-    (`namespace_labels.filter_reach`), so `grants.approve` admits no one there: its
-    request is listed neither to the sign-in of a person who administers it nor to an org
-    admin, and one on such a namespace with no admin is not listed to the org admin
-    either."""
+    """The gate refuses a namespace whose default label the request does not hold
+    (`namespace_labels.filter_reach`), so `grants.approve` admits no one there who does
+    not hold it: its request is not listed to the sign-in of a person who administers it
+    without reading `hr`, and is listed to an org admin, who reads it, one on such a
+    namespace with no admin included."""
     from server.auth import namespace_labels
 
-    hidden = [{"namespace": ns, "default_label": [ns]} for ns in ("ns-b", "lab")]
+    hidden = [{"namespace": ns, "default_label": ["hr"]} for ns in ("ns-b", "lab")]
 
     async def _state(org: str) -> Any:
         return namespace_labels._state_of(hidden if labelled else [])

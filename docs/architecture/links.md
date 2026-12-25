@@ -464,7 +464,13 @@ An inverse spelling swaps the ends and stores the link under the relation's name
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
 relation's types `endpoint_type`. An end whose item kind is unknown passes a list that
-names any item kind; an entity end never passes an item-only list.
+names any item kind; an entity end never passes an item-only list. An `entity:<type>` end
+passes a list naming a type above it, at most three levels up (`RelationIndex.subtypes`,
+from the namespace's [parent types](team-vocabulary.md#parent-types)), so a relation from
+`entity:service` takes a link from an `entity:microservice` once that type is a kind of
+`service`. Both tokens find their type by `key_text` of its name and aliases, as the
+type tree resolves a spelling, so `entity:sales_order` names a type `Sales Order`. An end
+of the listed type itself passes only as listed, whether or not that type has a subtype.
 
 `check_attributes` reads a link's attributes as canonical text by their declared types
 (`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a
@@ -1578,20 +1584,24 @@ The graph is fitted in what the reply budget leaves (`answer_graph`, `Room`), so
 transport never cuts the answer again, which would drop the page's own `next`. A read
 of one document measures every other field it keeps first, and with text the least
 page of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room;
-the page is then fitted with the graph in place. A read of several fits its items beside
-the least graph the answer serves, the items read and no link with the `reply_budget`
-cut and its `next`, and the graph then takes what the items leave. A graph cut to the
-budget serves the items read and the most links that fit; one that fits not even the
-items read is refused with `ReplyBudgetTooSmallError`, as a graph alone that fits no
-link is. The graph is kept whatever `fields` names. A read with `links` whose `fields`
-name `source_uri` alone, as each graph's `next` does, asks for the graph alone and reads
-no document: of one item, it finds the item as a read of several finds each (`seed_refs`)
-and answers `found` and the graph. Any other `fields` read the document whole
-(`item_links_read.graph_only`). Where it finds no live
-item the reader may read, as before every live replica reads the link tables, and for a
-read that asks for a draft or reads its source (`fresh`), the whole read answers, so a
-renamed address keeps `replaced_by` and a document held as a draft its drafts. The
-`cut.next` of a page of the text sends no `links`.
+the page is then fitted with the graph in place. The graph is measured as dumped, with
+each continuation in it as the reply names it (`item_links_read.graph_chars`): over MCP
+a continuation names a tool, and through `loom_op` it is longer than its dump. A read of
+several fits its items beside the least graph the answer serves, measured the same way:
+the items read and no link, cut with the room's reason and its `next`, and the graph
+then takes what the items leave. A graph cut to the budget serves the items read and the
+most links that fit; one that fits not even the items read is refused with
+`ReplyBudgetTooSmallError`, as a graph alone that fits no link is. The least budget a
+refusal names measures each continuation at the widest `reply_chars`
+(`widest_continuations`), so the call sent back with it is served. The graph is kept
+whatever `fields` names. A read with `links` whose `fields` name `source_uri` alone, as
+each graph's `next` does, asks for the graph alone and reads no document: of one item,
+it finds the item as a read of several finds each (`seed_refs`) and answers `found` and
+the graph. Any other `fields` read the document whole (`item_links_read.graph_only`).
+Where it finds no live item the reader may read, as before every live replica reads the
+link tables, and for a read that asks for a draft or reads its source (`fresh`), the
+whole read answers, so a renamed address keeps `replaced_by` and a document held as a
+draft its drafts. The `cut.next` of a page of the text sends no `links`.
 
 Three bounds are read once a request (`WalkLimits`): `knowledge_links_traverse_max_hops`
 clamps `depth` and is named in `applied`; `knowledge_links_traverse_max_nodes` caps the

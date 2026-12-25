@@ -1498,7 +1498,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "context_offload_gc": "deletes offload objects no head names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",
-    "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "knowledge_pg_retention_sweep": (
+        "deletes rows past their retention, by age, and adds and drops the published "
+        "document copies' hourly partitions"
+    ),
     "auth_pg_retention_sweep": "deletes rows past their retention, by age",
     "identity_pg_retention_sweep": "deletes rows past their retention, by age",
     "code_pg_retention_sweep": "deletes rows past their retention, by age",
@@ -1510,7 +1513,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
-    "knowledge_source_retire": "finishes queued source deletions",
+    "knowledge_source_retire": (
+        "finishes queued source deletions and retires a removed org identity source's evidence"
+    ),
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"
@@ -2059,7 +2064,11 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "overlapping pass finds it failed"
     ),
     "server.cli.instance_jobs._run": "(b) a ledger transfer's run, under its lease",
-    "server.memory.store.pg_journal.add_partition": "(c) DDL: two passes at once are harmless",
+    "server.core.hourly_partitions.add_partition": "(c) DDL: two passes at once are harmless",
+    "server.core.hourly_partitions.drop_partitions": (
+        "(b, c) DDL under a session advisory lock: a second pass at once skips the drops, "
+        "and a later one finds each partition gone"
+    ),
     "server.memory.store.pg_journal.drop_past": (
         "(b, c) DDL and its carry-forward, under a session advisory lock: a second pass at "
         "once skips the drops, and a later one finds each partition gone"

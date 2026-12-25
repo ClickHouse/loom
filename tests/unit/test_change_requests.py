@@ -535,6 +535,16 @@ async def test_an_audience_is_shown_only_the_memories_it_reads(
     assert (answer.total, answer.audience) == (1, "group:g")
 
 
+def test_a_card_names_the_class_of_the_memory_it_shows() -> None:
+    """A card's memory names the copied class of its row, so the fence reaches a copied
+    memory's text, and `""` for Loom's own text. Fails when it names none: a restored
+    memory's text is then served to the reviewer unfenced."""
+    assert app._current(_head(source_class="imported")).source_class == "imported"
+    assert app._current(_head(source_class="asserted")).source_class == ""
+    # A row written before rows stored a class is fenced as copied.
+    assert app._current(_head(source_class="")).source_class == "imported"
+
+
 @pytest.mark.parametrize(
     ("listed", "rows", "state"),
     [
@@ -580,3 +590,105 @@ async def test_a_decision_on_a_change_that_does_not_wait(
         )
     )
     assert (said.decided, said.state) == (False, state)
+
+
+# ---- the audit rows that name the memory ----------------------------------------------
+
+_REMOVAL = "finance#0:default_label"
+# The label of a pinned head that carries a removal, as `audit_label.label_of` names it.
+_REMOVAL_LABEL = {
+    "namespace": "n",
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [_REMOVAL],
+}
+
+
+def _stored(event: str, subject: dict[str, Any]) -> dict[str, Any]:
+    """The subject an audit row of the namespace stores, through the funnel."""
+    from server.observability.audit import audit_row
+
+    return dict(json.loads(audit_row(event, "o", "n", "a", subject)["subject"]))
+
+
+async def test_a_suggestion_names_a_memory_carrying_a_removal_only_to_its_readers(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`memory.suggest_change` reads the head and writes only a change request: the store's
+    head read notes it, so the transport's audit row of the call carries its label."""
+    from server.core import request_work
+    from server.memory.store import reads
+
+    async def passes(*_: Any, **__: Any) -> None:
+        return None
+
+    async def heads(*_: Any, **__: Any) -> dict[str, MemoryRow]:
+        return {_MID: _head(reach_removed=(_REMOVAL,))}
+
+    async def open_changes(*_: Any) -> Any:
+        return [], {}
+
+    async def keep(rows: Any) -> None:
+        return None
+
+    monkeypatch.setattr(app, "require_fleet_cached", passes)
+    monkeypatch.setattr(app.blacklist_guard, "enforce_on_insert", passes)
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(app, "_open_changes", open_changes)
+    monkeypatch.setattr(store, "put", keep)
+    with request_work.bind(request_work.RequestWork()):
+        asks = SuggestChangeInput(org="o", namespace="n", memory_id=_MID, action="text", value="x")
+        assert (await app.suggest(asks)).recorded
+        stored = _stored("memory.suggest_change", {"memory_id": _MID, "action": "text"})
+    assert stored["row_labels"] == [_REMOVAL_LABEL], stored
+
+
+async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reject writes the decision alone: the store's head read notes the head, so the
+    `memory.change_request` row and the transport's row of the call carry its label; a
+    plain head's carry none."""
+    from server.core import request_work
+    from server.memory.store import reads
+
+    async def ready(*_: Any) -> None:
+        return None
+
+    removed = [True]
+
+    async def heads(*_: Any, **__: Any) -> dict[str, MemoryRow]:
+        return {_MID: _head(reach_removed=(_REMOVAL,) if removed[0] else ())}
+
+    async def waiting(*_: Any, **__: Any) -> Any:
+        return [_group(_MID, "f" * 64, _AT)], {}
+
+    async def keep(rows: Any) -> None:
+        return None
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event: str, **row: Any) -> None:
+        emitted.append(_stored(event, row["subject"]))
+
+    monkeypatch.setattr(app, "_decides", lambda: True)
+    monkeypatch.setattr(app, "require_fleet_cached", ready)
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads)
+    monkeypatch.setattr(app, "_open_changes", waiting)
+    monkeypatch.setattr(store, "put", keep)
+    monkeypatch.setattr(app.audit, "emit", emit)
+    decision = ChangeRequestDecideInput(
+        org="o",
+        namespace="n",
+        memory_id=_MID,
+        fingerprint="f" * 64,
+        decision="reject",
+        if_version=_VERSION,
+    )
+    for labels in ([_REMOVAL_LABEL], None):
+        removed[0] = labels is not None
+        with request_work.bind(request_work.RequestWork()):
+            assert (await app.decide(decision)).state == "rejected"
+            transport = _stored("memory.change_request_decide", {"memory_id": _MID})
+        assert emitted[-1].get("row_labels") == labels, emitted[-1]
+        assert transport.get("row_labels") == labels, transport

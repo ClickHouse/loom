@@ -2895,7 +2895,9 @@ async def test_a_hit_made_from_a_chunk_is_judged_by_its_row_and_its_chunk(
     )
 
     def _folded(session: str, *, pooled: bool) -> Any:
-        rows = {ChunkId("a", "u", "long", 2, "sha"): SetChunkRow(("a", "u", session), 7, ())}
+        rows = {
+            ChunkId("a", "u", "long", 2, "sha"): SetChunkRow(("a", "u", session), 7, (), "", False)
+        }
         row = replace(chunk, memory_key="long", source="fact", parent_memory_key="")
         row = replace(row, identity=("a", "u", session), version=7, memory_type="semantic")
         (made,) = fold_set_chunks(
@@ -6456,12 +6458,13 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_profile, "start", _start)
+    from server.core import hourly_partitions
     from server.memory.store import pg_journal, restore_backlog
 
-    async def _no_partitions() -> None:
+    async def _no_partitions(*table: str) -> None:
         return None
 
-    monkeypatch.setattr(pg_journal, "prepare", _no_partitions)
+    monkeypatch.setattr(hourly_partitions, "prepare", _no_partitions)
     monkeypatch.setattr(pg_journal, "require_commit_times", _no_partitions)
 
     async def _no_leftover(ch: object) -> None:
@@ -7872,7 +7875,8 @@ def _sweep_heads(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": m, "namespace": "n"} for m in matched]
+            # every match served: the caller reads the namespace whole
+            return [{"memory_id": m, "namespace": "n", "served": 1} for m in matched]
 
     return _CH(), written, retired
 
@@ -7917,7 +7921,7 @@ async def test_a_sweep_under_postgres_judges_every_head_the_authority_holds(
     pages = {None: parked, ("n", 10): [park(11, "m9")]}
     afters: list[Any] = []
 
-    async def _parked(org: str, ns: str, *, after: Any, limit: int) -> list[Any]:
+    async def _parked(org: str, names: list[str], *, after: Any, limit: int) -> list[Any]:
         afters.append(after)
         return pages[after][:limit]
 
@@ -7970,12 +7974,13 @@ async def test_a_clickhouse_sweep_tombstones_what_clickhouse_matched(
     assert result.tombstoned == 1
 
 
-@pytest.mark.parametrize(("scope", "waited"), [("namespace", ["n"]), ("org", None)])
+@pytest.mark.parametrize(("scope", "waited"), [("namespace", ["n", "n~derived"]), ("org", None)])
 async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
     monkeypatch: pytest.MonkeyPatch, scope: str, waited: list[str] | None
 ) -> None:
-    """A namespace pattern waits for its namespace's memory rows, an org pattern for every
-    namespace of the org, and reads the parked heads of that scope."""
+    """A namespace pattern waits for the memory rows of its namespace and the namespace's
+    derived shadow, an org pattern for every namespace of the org, and reads the parked
+    heads of that scope."""
     from server.memory.app import blacklist_sweep
     from server.memory.app.search import pg_validation
 
@@ -7986,8 +7991,8 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         admitted.append((namespaces, owed))
         return False
 
-    async def _parked(org: str, ns: str | None, *, after: Any, limit: int) -> list[Any]:
-        parked.append(ns)
+    async def _parked(org: str, names: list[str] | None, *, after: Any, limit: int) -> list[Any]:
+        parked.append(names)
         return []
 
     class _CH:
@@ -8007,7 +8012,7 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         ch=_CH(),
     )
     assert admitted == [(waited, pg_memory.MEMORY_ROW)]
-    assert parked == [None if waited is None else "n"]
+    assert parked == [waited]
 
 
 async def test_a_sweep_that_stops_answers_what_it_tombstoned(
@@ -9192,6 +9197,32 @@ async def test_a_commits_audit_row_names_the_caller_not_the_rows_earlier_writer(
         request_id_var.reset(rid)
     [audit] = audits
     assert audit["actor"] == actor
+
+
+@pytest.mark.parametrize("refused", [False, True])
+async def test_a_commit_is_accepted_once_it_returns_and_a_refused_one_is_not(
+    monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    """loom.write_trace's acceptance: stamped when the Postgres commit returned."""
+    from server.core import request_work
+    from server.memory.store import pg_publish
+
+    async def _commit_versions(*_a: Any, **_k: Any) -> Any:
+        if refused:
+            raise pg.PostgresUnavailableError("the commit was refused")
+
+    monkeypatch.setattr(pg_memory, "policy_generations", AsyncMock(return_value={}))
+    monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
+    row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}
+    row |= {"tombstoned_at": datetime(2026, 1, 1)}
+    with request_work.http_owner({}):
+        bag = request_work.begin()
+        if refused:
+            with pytest.raises(pg.PostgresUnavailableError):
+                await pg_publish.commit([row])
+        else:
+            await pg_publish.commit([row])
+    assert (bag.accepted_at is None) is refused
 
 
 async def test_a_commit_in_a_process_never_wired_is_refused(

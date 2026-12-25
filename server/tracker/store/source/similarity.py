@@ -5,6 +5,7 @@ frames, mentions, the upstream vector) and tracker.duplicate_check's gold.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -37,8 +38,7 @@ class SimilarReads(SourceBase):
         upstream embedding is non-zero. The issue row first; a PR when no
         issue carries the number. The first hop of the op, so it carries the
         text budget: a cold connection alone is ~300 ms."""
-        repos = self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return None
         refs = [f"{repo}#{int(number)}" for repo in repos]
         priv = self._item_scope()
@@ -96,8 +96,7 @@ class SimilarReads(SourceBase):
         `LOOM_TRACKER_SIMILAR_IDF_TTL_S`; the upstream index cannot count per
         token inside a budget (1.3 s for eight tokens, verified live), so the
         vocabulary is read whole and kept. {} over Loom's store."""
-        repos = self.repos()
-        if not repos or self.on_loom:
+        if await self._bound_on_loom() or not (repos := await self.repos()):
             return {}
         priv = self._item_scope()
         ttl = float(settings.tracker_similar_idf_ttl_s)
@@ -159,9 +158,13 @@ class SimilarReads(SourceBase):
         first 6,000 characters (a tokenised body costs 6× more per
         candidate, verified live). `idf` is per term from the
         corpus vocabulary; the statement only applies it. [] over Loom's store."""
-        repos = self.repos()
         toks = [t for t in terms if t]
-        if not repos or not toks or kind not in ("issue", "pr") or self.on_loom:
+        if (
+            not toks
+            or kind not in ("issue", "pr")
+            or await self._bound_on_loom()
+            or not (repos := await self.repos())
+        ):
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -251,9 +254,13 @@ class SimilarReads(SourceBase):
         pass per row. Incidents (restricted namespaces only): `stack_functions`
         holds repository-relative paths, matched by suffix, plus the frame
         tokens in the body. [] over Loom's store."""
-        repos = self.repos()
         toks = [t for t in frame_tokens if t]
-        if not repos or not toks or kind not in ("issue", "incident") or self.on_loom:
+        if (
+            not toks
+            or kind not in ("issue", "incident")
+            or await self._bound_on_loom()
+            or not (repos := await self.repos())
+        ):
             return []
         from server.tracker.domain.similar import case_variants
 
@@ -331,20 +338,23 @@ class SimilarReads(SourceBase):
         before: datetime | None,
         exclude: str = "",
         max_numbers: int = 10,
+        refs: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """The items a report names by number (≤ `max_numbers`, 10 for the
         mentions leg; the vector leg hydrates its 50 hits through the same
         keyed read), as candidates in the wire shape —
         keyed reads of the issue and PR tables under the wall, in the order
-        of `numbers`."""
-        repos = self.repos()
-        nums = sorted({int(n) for n in numbers if int(n) > 0})[: max(1, min(int(max_numbers), 200))]
-        if not repos or not nums:
+        of `numbers`. Each number is read in every repository of the namespace;
+        with `refs` (`container#number`, ≤ `max_numbers`), only the items they
+        name, so a caller that knows each item's repository reads no other's."""
+        cap = max(1, min(int(max_numbers), 200))
+        nums = sorted({int(n) for n in numbers if int(n) > 0})[:cap]
+        if not nums or not (repos := await self.repos()):
             return []
-        refs = [f"{repo}#{n}" for repo in repos for n in nums]
+        wanted = sorted(set(refs))[:cap] if refs else [f"{r}#{n}" for r in repos for n in nums]
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
         excl = "AND source_id != {exclude:String}" if exclude else ""
-        params: dict[str, Any] = {"refs": refs}
+        params: dict[str, Any] = {"refs": wanted}
         if before:
             params["before"] = before
         if exclude:
@@ -372,9 +382,9 @@ class SimilarReads(SourceBase):
             "similar_mentions",
             " UNION ALL ".join(parts),
             params,
-            cache_key=["mentions", refs, sorted(kinds), before, exclude],
+            cache_key=["mentions", wanted, sorted(kinds), before, exclude],
             budget_ms=self._similar_budget(),
-            bound=ItemBound(refs=tuple(refs)),
+            bound=ItemBound(refs=tuple(wanted)),
         )
         out = [similar_row(r) for r in rows]
         order = {n: i for i, n in enumerate(numbers)}
@@ -394,8 +404,7 @@ class SimilarReads(SourceBase):
         item's own vector — QA's space, never loom's model. Rows with a zero
         vector are skipped; a full scan of 2,560-dim vectors measured 1.5 s
         live (off by default, `LOOM_TRACKER_SIMILAR_VECTOR_LEG`)."""
-        repos = self.repos()
-        if not repos or int(number) <= 0:
+        if int(number) <= 0 or not (repos := await self.repos()):
             return []
         refs = [f"{repo}#{int(number)}" for repo in repos]
         wall = "AND created_at < {before:DateTime64(3)}" if before else ""
@@ -435,7 +444,7 @@ class SimilarReads(SourceBase):
         `references` edge names an OLDER issue, each with its creation time
         (the replay's wall) and its targets. Newest first. A pass-time read,
         budgeted as a scan (106 rows in ~200 ms live)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         refs = await self._spellings(REL_REFERENCES)
@@ -498,7 +507,7 @@ class SimilarReads(SourceBase):
         duplicate is the known noise of this set. A pass-time read, budgeted
         as a scan: the period's issues, the two relations, and once the ids
         of every issue and PR the namespace reads."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         linked = await self._spellings(REL_REFERENCES, REL_DUPLICATE_OF)

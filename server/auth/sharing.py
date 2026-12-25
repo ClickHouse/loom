@@ -43,7 +43,7 @@ from server.core.principals import (
 from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     from server.auth.jwt import AuthorizationClaims
 
@@ -196,6 +196,26 @@ async def holds_own_grant(org: str, subject: str, ceiling: Sequence[str]) -> boo
         return True
     collections = await tree(org)
     return any(held.intersection(collections.lineage(ns)) for ns in ceiling if is_collection(ns))
+
+
+async def members_by_group(org: str, groups: Iterable[str]) -> dict[str, list[str]]:
+    """Each of `groups` (`group:<id>` principals) with its members, sorted: the inverse of
+    the memberships `groups_of` reads. A deleted group, or one with none, has []. Under
+    Postgres one read of every group named, else from the org's memberships read once. A
+    failed read raises."""
+    wanted = {g: g.removeprefix("group:") for g in groups if g.startswith("group:")}
+    if not wanted:
+        return {}
+    if pg.enabled():
+        found = await pg_groups.members_of(org, list(wanted.values()))
+        return {principal: found.get(group_id, []) for principal, group_id in wanted.items()}
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    inverse: dict[str, list[str]] = {g: [] for g in wanted}
+    for member, of in members.items():
+        for g in of:
+            if g in inverse:
+                inverse[g].append(member)
+    return {g: sorted(m) for g, m in inverse.items()}
 
 
 async def groups_with_members(org: str) -> frozenset[str]:
@@ -466,8 +486,10 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     """Every collection of `org` the request may read, sorted; none (but the
     user's own) when the tree or a grant cannot be read. Under a request's narrowed
     audience (`reach`) only those the audience reads too, and never a personal one: the
-    rest are noted as withheld."""
-    from server.auth import reach
+    rest are noted as withheld. A collection whose default label the request does not hold
+    is left out, as the gate reads it as missing (`namespace_labels.hidden_names`). Raises
+    `LabelStateUnavailable` when the label state cannot be read."""
+    from server.auth import namespace_labels, reach
     from server.auth.authz import may_act_in_org
     from server.auth.fail_closed import note_unreadable
 
@@ -497,7 +519,8 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
         )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
-    return sorted(await _for_audience(org, found | shared))
+    kept = await _for_audience(org, found | shared)
+    return sorted(kept.difference(await namespace_labels.hidden_names(auth, org, kept)))
 
 
 async def _for_audience(org: str, names: set[str]) -> set[str]:

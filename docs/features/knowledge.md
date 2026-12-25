@@ -306,7 +306,11 @@ operation.
   dashboard, Library → a document, whose Turns list marks a bot's message;
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
-  the turns of a map written before author kinds were kept, answer an empty string. The
+  the turns of a map written before author kinds were kept, answer an empty string. A
+  discussion's participants carry their person address in `person`, the same across chat,
+  meetings, trackers and mail for one reader: the oldest person record that reader can
+  read among those holding the participant's verified identifiers
+  ([one person address per reader](../architecture/entity-identity.md#one-person-address-per-reader)). The
   links its namespace's rules derive come with `links.derived`
   (`loom call knowledge.get source_uri=<uri> links.derived:=true`, or `loom_fetch` sent
   the field), and in the dashboard, Library → a document → **Links** → **Include
@@ -346,9 +350,11 @@ operation.
   reads leave out admits nobody and answers `copy_withheld`: its source's connection went
   unverified past the bound
   ([unverified copies](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)),
-  a switch to `access: mirrored` left it in the namespace until it is retired, or its
+  a switch to `access: mirrored` left it in the namespace until it is retired, its
   source is set to withhold and its deletion clock is past its bound
-  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)).
+  ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)),
+  or it is any mirrored copy while sign-in is off, or a connected or crawl source's copy
+  while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
@@ -366,6 +372,16 @@ operation.
   presses **Confirm** and signs in with the alias. `loom call person.alias_confirm`
   answers only the ticket that starts the proof, from the person's own sign-in session,
   and finishes nothing. Not served over MCP: only the person proves an alias.
+- `org.set_identity_source` ([reference](../reference/operations/org.md#orgset_identity_source)):
+  in the dashboard, Settings → Identity → Org identity source, where an org admin sets or
+  clears the org's identity source; `loom call org.set_identity_source` from the org
+  admin's own sign-in. Not served over MCP: an org admin decides whose directory every
+  source declaring org group evidence trusts ([org identity source](#org-identity-source)).
+- `org.identity_source` ([reference](../reference/operations/org.md#orgidentity_source)):
+  in the dashboard, Settings → Identity → Org identity source;
+  `loom call org.identity_source`. It answers the designated source, when its last
+  complete turn started, and its `kept_out`, `depth_cut` and `cycle_cut`. Not served over
+  MCP: it is a read of what the org trusts, hidden with its write.
 - `knowledge.source.worker.put_identities` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_identities)):
   the worker package sends a source's users and groups with it in an identity turn;
   `loom call knowledge.source.worker.put_identities` with the worker subject's token;
@@ -549,11 +565,16 @@ operation.
   for a rule on who wrote an item, its labels, where it lives, its path or its length;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
 - `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
-  a namespace admin records a chat source's import of its workspace export as a dry run job,
-  confirms its preview by the source's name and the preview's hash, which starts the import,
-  or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
-  shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
-  what history a source takes in.
+  a namespace admin imports a chat source's workspace export and confirms the import with
+  `loom knowledge source import-archive`, which uploads the export in parts, records the dry
+  run job, prints its preview and confirms it by the source's name; the same command picks up
+  a job started earlier (`--job`), cancels one (`--cancel`) or undoes one (`--undo`). An undo
+  of a finished import counts the documents it wrote that nothing has written since
+  (`undo_job` with `dry_run`), and its confirm by the source's name and the undo dry run's
+  `preview_sha256` retires them, restorably; `knowledge.source.inspect` shows the source's
+  jobs to its namespace's admins. In the dashboard a namespace admin follows, cancels or
+  undoes a job: Library → Sources, the source's Jobs section; the dashboard does not import
+  or confirm one. Not served over MCP: a person decides what history a source takes in.
 - `knowledge.source.list` ([reference](../reference/operations/knowledge.md#knowledgesourcelist)):
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
@@ -702,26 +723,31 @@ default. A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case, and the
 `include` keys `docs`, `slides` and `sheets` name Google's own types too. Those files have
 no extension, so they take the extensions the Drive desktop client shows for them:
 
-| Pattern                                                 | `include`                    |
-| ------------------------------------------------------- | ---------------------------- |
-| `*.gdoc`                                                | `docs` (Google Docs)         |
-| `*.gslides`                                             | `slides` (Google Slides)     |
-| `*.gsheet`                                              | `sheets` (Google Sheets)     |
-| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv` | the extension, such as `pdf` |
-| `*.md`, `*.markdown`                                    | `md`                         |
-| `*.html`, `*.htm`                                       | `html`                       |
+| Pattern                                                  | `include`                    |
+| -------------------------------------------------------- | ---------------------------- |
+| `*.gdoc`                                                 | `docs` (Google Docs)         |
+| `*.gslides`                                              | `slides` (Google Slides)     |
+| `*.gsheet`                                               | `sheets` (Google Sheets)     |
+| `*.pdf`, `*.pptx`, `*.docx`, `*.xlsx`, `*.txt`, `*.csv`  | the extension, such as `pdf` |
+| `*.md`, `*.markdown`                                     | `md`                         |
+| `*.html`, `*.htm`                                        | `html`                       |
+| `*.mp3`, `*.m4a`, `*.wav` and the other audio extensions | `audio` (every audio type)   |
+| `*.mp4`, `*.mov`, `*.m4v`, `*.webm`                      | `video` (every video type)   |
 
 A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
 Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
 the `include` paragraph below says. The list is closed: the server lists Drive by MIME
-type, and each type has an extractor. The field names any other extension it holds
+type, each type has an extractor, and audio and video go to the deployment's transcriber.
+The field names any other extension it holds
 ("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
 (`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
 Check and Add stay off until it names only these. Under the field, a chip per type adds
 its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. The form sends the same `include` keys in the server's
-order, whatever order the patterns were typed in. A source's details list its `include`
-under **File types**, and a filter item's `kinds`, as these patterns.
+the four default patterns back. Once the field names an audio or video pattern, a line
+under it says that every file of that kind is pulled, whatever its extension, and
+transcribed. The form sends the same `include` keys in the server's order, whatever
+order the patterns were typed in. A source's details list its `include` under **File
+types**, and a filter item's `kinds`, as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
@@ -743,7 +769,10 @@ namespace admin who is not the owner does not: the server answers that preview `
 the list stops offering it once a review finds that the server knows no preview.
 
 Anyone else gets no menu, except on an assigned source that holds a retirement, where
-every reader gets that one item. A place that takes no new source offers Retire alone.
+every reader gets that one item, and on a `live` registration shared with the team, whose
+row adds, before Retire, the items that link and unlink a member's own account
+([document sources](dashboard.md#document-sources)). A place that takes no new source
+offers the unlinks of such a registration and Retire, and nothing else.
 Pause, Resume and a registration's Sync now show only when the list entry carries
 `paused`, and a registration's only when the entry carries its `worker` block: a worker
 row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
@@ -888,14 +917,17 @@ is a member of; to read one of those, name a folder of it in `in` or add the dri
 `shared_drive` item.
 
 `include` (any of `docs`, `slides`, `pdf`, `pptx`, `docx`, `sheets`, `xlsx`, `md`, `txt`,
-`csv`, `html`; `docs`, `slides`, `pdf` and `pptx` by default) is the file kinds a `gdrive`
-source reads, and a filter's `kinds` narrows it. `md` is a file the store types
-`text/markdown`; one uploaded as `text/x-markdown` or as generic binary is not listed. During
+`csv`, `html`, `audio`, `video`; `docs`, `slides`, `pdf` and `pptx` by default) is the file
+kinds a `gdrive` source reads, and a filter's `kinds` narrows it. `md` is a file the store
+types `text/markdown`; one uploaded as `text/x-markdown` or as generic binary is not listed.
+`audio` and `video` name every file the store types `audio/…` or `video/…`, which is
+transcribed ([below](#transcribed-audio-and-video)). During
 a rolling upgrade, an `add` or `update` that names `sheets`, `xlsx`, `md`, `txt`, `csv` or
 `html` in `include` or in a filter's `kinds` answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing until every Loom
 process runs the build that reads them
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 526). Every id keeps
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 526); `audio` and `video` wait
+the same way for the build that transcribes a source's media. Every id keeps
 its store's alphabet, and a filter never takes a query string: each field has its own
 pattern, and the server builds the store's query from them with every value quoted, so
 a filter cannot widen a listing past what its fields say. An item of the same type and
@@ -1135,8 +1167,10 @@ collection that has no source yet too. The dialog lists each approved profile by
 worker and profile ids, with its approved modes, whether team reads are approved, and
 whether the member's account is connected. **Connect my account**, on a profile a
 person authorizes, opens the authorization server's page; "Connecting is not available
-here" means the server refused the start. A profile an operator provisions shows the `worker-enroll` command
-for the connection the operator gives. The browser returns to the
+here" means the server refused the start. A profile an operator provisions takes the
+connection's ID and generation the operator gives, unless its worker enrolls no account,
+where the row says to ask the operator, and **Enroll connection** enrolls it, as
+`loom knowledge source worker-enroll` does. From a profile a person authorizes, the browser returns to the
 collection on the Documents page, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
 connected." A collection that has no source yet shows the section for that sentence,
@@ -1144,6 +1178,27 @@ also where it offers no **Worker accounts**. An expired attempt stays on the ret
 which says to connect again.
 **Disconnect** asks first and then says what became of the credential, as below; after
 `pending` the row offers **Try again**.
+
+A collection administrator sees **Worker profiles** beside **Worker accounts**. Its
+dialog lists every profile the operator provisions for the organization by its worker
+and profile ids, with the modes and team reads the operator allows and whether the
+collection approves it. The administrator ticks the modes, and team reads where the
+operator allows them, and presses **Save approval**; **Revoke approval** removes an
+approval, also one of a profile the operator no longer provisions. Each asks first,
+naming the worker and the profile. An approval that leaves live reads out says that no
+source can be added on the profile until the approval includes them, and a first
+approval on a worker that enrolls no accounts says that no account can be connected
+until its operator configures enrollment. An approval that includes a mode that keeps
+copies, or team reads beside live reads, says that they are served only where the
+operator has turned them on (`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` for copies,
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` for team reads). A change of an
+approval and a revoke say what the write does: every source already registered on the
+profile in the collection ends, its live reads are refused, and a source that keeps
+copies is retired and its copies are queued for removal. A revoke also says that
+accounts already connected stay connected at the worker until each person disconnects
+theirs. When the approval changed after the dialog read it, the dialog says so and shows
+the approval as it is
+([collection approvals](../architecture/mcp-source-worker-boundary.md#collection-approvals)).
 
 From a terminal, `loom knowledge source worker-connect --namespace <ns>` prints one line
 for each profile a person authorizes: the worker id, the profile digest, `connected` or
@@ -1377,7 +1432,8 @@ Members who linked this source must link it again.
 ```
 
 The second line is printed for a source shared with the team: a member's link is made
-for one selection, so each member links again (`loom knowledge source worker-link`). The
+for one selection, so each member links again (`loom knowledge source worker-link`, or
+**Read with my account…** in the source's row menu on the dashboard). The
 registration prints what becomes of the stored copies: "1 stored copies will be
 removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
 source." The source's next sync turn removes the copies of the resources taken out and
@@ -1635,12 +1691,12 @@ preview it says so, offers no save and changes nothing.
 Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
-[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search) and, on a mirrored
-source, its `reads_as`. A source worker's own registration takes only `paused`, its card
-and its secret policy and allow patterns. Any other change is refused: with the field's
-own refusal where one answers first (`BAD_CONFIG` for `mine_decisions: true`, for
-example), and otherwise with `SOURCE_WORKER_OWNED`, as the other source operations
-refuse the source. The design is in
+[`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
+[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+source worker's own registration takes only `paused`, its card and its secret policy and
+allow patterns. Any other change is refused: with the field's own refusal where one
+answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
+`SOURCE_WORKER_OWNED`, as the other source operations refuse the source. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
 #### A service account's source in a shared namespace
@@ -1924,7 +1980,9 @@ checkpoint runs no absence check, so a rewrite of more documents than one turn s
 clears the mark at the next full listing after it.
 `knowledge.source.worker_profiles` lists the field profile the operator states for each
 profile in the routes file (`fields`, with `keep` and `redact`), for the administrator
-who approves it; the worker applies its own configuration whatever the statement says.
+who approves it, and the dashboard's **Worker profiles** dialog shows it under **What
+leaves the worker**; the worker applies its own configuration whatever the statement
+says.
 
 #### Searching one source and reading a copy by its id
 
@@ -2613,13 +2671,14 @@ name, then registrations, then repository sets), the waiting channels (the longe
 waiting first), the described items, the other items (each the most documents first),
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
-connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
-answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
-`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
-the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
-page takes the entries after the cursor in order and stops at the first that does not
-fit, so following `next` to the end serves each entry once while no page says
-`set_changed` (below). An entry too long for a
+connection's), the entries that fit, each measured as dumped with a live operation's
+`example` as the connection calls it (through `loom_op` it is longer than its dump);
+over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
+is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
+entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
+with the request's own fields and a `cursor`. A page takes the entries after the cursor
+in order and stops at the first that does not fit, so following `next` to the end serves
+each entry once while no page says `set_changed` (below). An entry too long for a
 cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
 out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
@@ -2973,13 +3032,15 @@ and the answer says so in `degraded` (`identity: composite_reach_unverified`).
 `live.query` does not run a composite read yet: a call of `<namespace>/composite/<name>`
 answers as an operation that does not exist. Each version is a row of
 `loom.knowledge_composites` that names no person: who set, approved or removed it is in
-the audit log, whose rows hold the name and digest only. A namespace erasure leaves these
-rows, and any version not removed makes the name in use
-([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)), so
-a sign-up or another identity's first write does not take it over: an approved version
-serves its card to the name's readers, a pending one is listed to the next admin through
-`include_pending`, and a superseded one can be approved again by its digest, which the
-audit log keeps.
+the audit log, whose rows hold the name and digest only. A namespace erasure deletes
+every version, whatever its state (`knowledge_composites.delete`), so a card stops
+serving and no digest the audit log keeps can be approved again. Until then, any version
+not removed makes the name in use
+([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)),
+whether the name is soft-deleted or was never registered: a sign-up or another identity's
+first write does not take it over. An approved version serves its card to the name's
+readers, a pending one is listed to the next admin through `include_pending`, and a
+superseded one can be approved again by its digest, which the audit log keeps.
 
 ### A source's contract
 
@@ -3369,6 +3430,16 @@ states it in `access_rule`, as codes:
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
+- A `recording` source whose `config.audience` is `participants` answers
+  `source_permission_checked`, with the limit `groups_not_expanded` when it names
+  `audience_groups`: each copy's list names the meeting's host, its participants with an
+  email and the source's `audience_groups`, read when the copy is written, and the
+  source's listing is current while its turns keep opening the meeting store and an
+  account stays within the user bound ([a recording source](#a-recording-source)). With
+  sign-in off it answers `unavailable` with `auth_off`.
+  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off after its add leaves it
+  `source_permission_checked`: its copies are still read through their lists and its
+  turns run, as a shared chat or tracker source's are.
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
   policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
   shared mirrored source, whose copies are kept and not served. A connected source's
@@ -3492,6 +3563,45 @@ grant such an address again once the alias is verified.
   entered for other people. Another person's alias at an email the user only typed stays.
 - `admin.users` lists each person's aliases with their state, and `GET /v1/me/aliases`
   the caller's own.
+
+### Org identity source
+
+An org admin designates one source assigned to a worker, with its identity stream on, as
+the org's directory: under Settings → Identity → Org identity source, **Set…** with the
+source's collection and name, or `loom call org.set_identity_source` with `org`,
+`namespace` (the collection) and `name`; `clear=true` clears it. A source with its identity
+stream off is refused 422 `identity_stream_off`. The designation is made only in the org
+admin's own sign-in, never by a bot, a service token or an MCP session, and only once every
+server of the deployment reads it (503 `rollout_incomplete` until then).
+
+- Its turns load the directory: each group's members, with the members of the groups it
+  holds, flattened at most `LOOM_KNOWLEDGE_IDENTITY_NESTING_MAX_DEPTH` levels (default
+  10); a member reached only through a deeper path is cut, and so is a group held back
+  into a cycle. Each edge between groups that a turn cuts is counted once (`depth_cut`,
+  `cycle_cut`). A record's addresses beyond its primary become `verified` aliases of the
+  person whose account holds the primary, under the claim check above; an alias whose
+  person's record no longer lists it is removed by the next complete turn, even when
+  another record lists the address now.
+- A mirrored source reads that evidence for its group entries once its admin declares
+  `group_evidence: org` on `knowledge.source.update`; the source's Access tab in the
+  dashboard shows it under Group evidence. A source assigned to a worker changes only for
+  the subject that assigned it (`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own
+  registration answers `SOURCE_WORKER_OWNED`. A dry run (`dry_run=true`) lists the 100
+  most named of the matches between the group entries the source's copies name and the
+  directory's groups, the copies naming each entry and the members the directory adds
+  beyond the source's own evidence, and counts every match in `groups_matched`, since the
+  confirm admits them all; an entry that matches two groups counts twice. The confirm
+  sends its `preview_sha256` (409 `preview_required` or `preview_changed` otherwise). An
+  entry matches a directory group by its stable id, and by one of its addresses only with
+  `authoritative_directory: true`; a group known only by its display name admits nobody.
+- A person an erasure keeps out joins no membership and gets no directory alias, counted as
+  `kept_out` on `org.identity_source`. An erased address stays held out for good, even once
+  the org gives it to someone else.
+- A clear retires every membership, directory alias and person the source loaded before it
+  answers; if it fails part way, clear again. The designated source's identity stream
+  stays on until the designation is cleared. A removed designated source's evidence serves
+  until the retirement worker's next passes retire it
+  ([org identity evidence](../architecture/document-sources.md#org-identity-evidence)).
 
 ### Whether a source's permissions are current
 
@@ -4359,7 +4469,9 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `documents_seen`                   | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `changed`, `removed`               | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `unconverted`, `skipped`           | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`; for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`, `transcription_failed:<code>` (an audio or video item whose transcription failed with that code); for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `pending_transcription`            | A `recording` or `gdrive` source that transcribes: audio and video items whose transcription job is open, counted at the end of each turn from the source's jobs, so an item queued by an earlier turn counts until its job ends; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `transcription_codes`              | A source whose copies live in its namespace's mirror: which of `pending_transcription`, `transcription_failed:<code>` and, for a source that transcribes, `no_extractor` its last turn saw, without counts; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `comments_cut`                     | `gdrive` with `include_comments`: files the turn wrote with only their first 500 comments.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `comments_unread`                  | `gdrive` with `include_comments`: files the turn wrote without their comments, which the store refused or failed to list; each gets them at its next change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -4371,6 +4483,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `links_refused`                    | Links the namespace's [relation registry](../architecture/links.md#relation-registry) refused, by reason: `relation_unknown`, `relation_retired`, `endpoint_type`, `self_link`, `derived_relation` (a [derived rule](#derived-links)'s name, under which no link is stored), `relation_reserved` (a decision relation, which only decision lineage writes). `loom knowledge source list` prints a source's link counts on stderr when any is not zero.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `block_issues`                     | Machine blocks the last turn's derives ignored, the last 20: each item's `address`, the `block` rule and the `reason` (`block_malformed`, `block_missing_required`, `block_invalid_enum`, `block_untrusted`). See [machine blocks](../guides/source-profiles.md#machine-blocks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `rolling_since`, `rederived_total` | `gdrive`: when the source's rolling window began to apply ("" for a source that is not rolling, and until every Loom process keeps the window), and the copies derived again before their window ended since then ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `rederive_queued`                  | `gdrive`: the audio and video copies handed to transcription again before their window ended, since the source began rolling; each job writes its copy when it runs ([transcribed audio and video](#transcribed-audio-and-video)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `max_derived_age_s`                | `gdrive`, a shared source in its namespace only: the age in seconds of the oldest copy within its window, as the governance pass last read it; a copy derived before the source began rolling is not counted. 0 with none, for a source that is not rolling, and for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `purged_unrederived`               | `gdrive`, a shared source in its namespace only, 0 for every other: the live copies the governance pass removed at their window less 24 hours, none derived again, since the source began rolling ([rolling Drive sources](#rolling-drive-sources)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `checks_held`                      | Files a [required regression suite](regression-suites.md#a-document) holds, the first 20: each `source_uri` with the suite, its revision, what its results say and the `content_sha256` to record results for. A held file is not fetched again until the suite passes that hash or stops covering the address, or the file changes. A token narrowed to a user or session reads no state and no counts. Empty when none is held.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -4475,7 +4588,9 @@ A Drive source is rolling: the sync worker derives each copy of a file again bef
 is `rolling_days` days old, its window (28 by default, 2 to 30; a longer window is
 refused with `BAD_CONFIG` naming the 30-day limit). It fetches the file again, converts
 and embeds it with no stored vector reused, writes it as a new version and purges the
-versions below it. `rolling_rederive: false` turns that off (strict mode). A copy that
+versions below it; an audio or video file's transcript is handed to transcription again
+instead ([transcribed audio and video](#transcribed-audio-and-video)).
+`rolling_rederive: false` turns that off (strict mode). A copy that
 is not derived again by its window less 24 hours, in strict mode or because its fetch
 failed, is removed for privacy then by the governance pass, with cause
 `rolling_expired`, and purged before the window ends; so are a retired copy and an older
@@ -4662,8 +4777,10 @@ namespace, and each live source's engine, breaker and outcomes, up to 1,000 a na
 
 ### A recording source
 
-A `recording` source reads transcripts, never audio or video, and nothing in Loom
-transcribes. The store's listing does not say whether a recording has a transcript, so
+A `recording` source reads the store's transcripts. With `transcribe: true` a meeting that
+still has none two days after it is transcribed from its audio
+([below](#transcribed-audio-and-video)); otherwise nothing in Loom transcribes it. The
+store's listing does not say whether a recording has a transcript, so
 each recording not stored yet costs one check. A recording without a finished transcript is
 counted `unconverted` under `no_transcript`, not as an error: until two days after the
 meeting it is checked again whenever a listing has it, at none of the pass bound, so
@@ -4675,9 +4792,9 @@ redirect to another of the store's hosts is read there once, without the token; 
 off the store's hosts, and a second redirect to another address, leaves the transcript
 unread until a later pass.
 
-| `provider` | `ids`               | Credential                                                                                                                                                                   | A recording                                                                                                                                                                  |
-| ---------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with the read-only meeting and recording scopes only (`meeting:read…`, `cloud_recording:read…`). | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, or without one its meeting transcript, downloaded from the store's own hosts only. |
+| `provider` | `ids`               | Credential                                                                                                                                                                                                                                 | A recording                                                                                                                                                                  |
+| ---------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `zoom`     | numeric meeting ids | A server-to-server app's JSON (`account_id`, `client_id`, `client_secret`), with read-only scopes only: the meeting and recording scopes (`meeting:read…`, `cloud_recording:read…`), and for a whole account `user:read:list_users:admin`. | One ended instance of a meeting; every `TRANSCRIPT` file (WebVTT) of its cloud recording, or without one its meeting transcript, downloaded from the store's own hosts only. |
 
 The transcript becomes one `# mm:ss–mm:ss: <first words>` section per five minutes of
 the meeting, timed from the recording's start, so a chunk and its citation name the
@@ -4729,22 +4846,111 @@ people, not of named meetings. Every recording option goes in `config`, none in
   stored config lists the people sorted and each once, so the same people sent in another
   order change nothing. An `ids` scope (the default, `{"provider": "zoom", "ids": [...]}`)
   reads its last 30 days and takes none of these keys.
-- **Who sees the people.** `knowledge.source.list` and `inspect` answer `users` and
-  `exclude_users` only to an administrator of the namespace; every other reader gets the
-  rest of the config, and the number of people read as `users_total` in the sync block.
+- **Who sees the people.** `knowledge.source.list` and `inspect` answer `users`,
+  `exclude_users` and `audience_groups` only to an administrator of the namespace; every
+  other reader gets the rest of the config, and the number of people read as
+  `users_total` in the sync block.
 - **The notice.** Such a source copies the meetings of the people it names, so an add,
   and an update that reads more people, takes an exclusion back or reads more days,
   needs `participants_notified: true`, a person's statement that those people were told.
   Without it the op answers `BAD_CONFIG` reason `notice_required` with the notice in
   `detail.notice`; a dry run answers it in `notice`. The audit row keeps the statement
-  and the notice's SHA-256, and `users` and `exclude_users` only as a count and a
-  digest. Over MCP the statement is refused: a person gives it.
+  and the notice's SHA-256, and `users`, `exclude_users` and `audience_groups` only as a
+  count and a digest. Over MCP the statement is refused: a person gives it.
 - **During an upgrade** such a config is written only once every Loom process runs a
   build that reads it; until then `add` and `update` answer `OVERLOADED` reason
   `rollout_incomplete` with `retry_after_s` 30.
 - `knowledge.source.update` replaces the stored config with `config`, checked as an add
   checks one and probed first; a changed config lists every window again at the next
   sync. A source of another kind refuses `config`.
+
+**A whole account.** A `config.scope` of `account` reads every active user of the store
+account but those `exclude_users` names, by store user id or email. It must name who
+reads its copies in `config.audience`, or the add answers `BAD_CONFIG` reason
+`audience_required`:
+
+```json
+{
+  "provider": "zoom",
+  "scope": "account",
+  "exclude_users": ["notetaker@example.com"],
+  "audience": "participants",
+  "audience_groups": ["leads@example.com"],
+  "participants_notified": true
+}
+```
+
+- **What it needs.** Listing the account's users needs `user:read:list_users:admin` (or
+  `user:read:admin`). A credential without it is refused `BAD_CONFIG` reason
+  `users_scope_required`, naming the scope, at add, at an update of the config and at a
+  rotation, and `check` answers it as unreachable. A turn whose credential lost it ends
+  `credential_invalid` with the same sentence, before it lists anything.
+- **The bound.** An account with more active users than
+  `LOOM_KNOWLEDGE_RECORDING_ACCOUNT_MAX_USERS` (10,000 by default) is refused
+  `BAD_CONFIG` reason `too_many_users` at add and at an update of the config, `check`
+  answers it as unreachable, and a scheduled probe records it `failed` with the reason
+  `unreachable`. A turn of such an account ends `too_many_users` before it lists, writes
+  or retires anything, and keeps its place; a namespace-audience source then reads
+  `not_syncing` in search coverage and in `health`. Name the people with `scope: users`
+  instead, or ask a platform admin to raise the bound.
+- **What it costs.** The add and the check read the token, one page of the account's
+  users, whose total is the count, and the newest month of the first user read; the dry
+  run's `users` may then count an excluded person past that first page, and
+  `users_estimated: true` says so ("about"). A store that answers no total is walked
+  page after page, which for a large account can pass the probe's bound and answer "the
+  source did not answer within" it. Each turn reads every page of the account's users
+  (300 a page), then one listing per user and window, as a users scope does.
+- **The audience.** `namespace` lets every reader of the namespace read every copy.
+  `participants` keeps each meeting's copy for its attendees alone: its host and each
+  participant the store gives an email for. Any scope takes an audience, `namespace` by
+  default; only an account scope must name one. A participants audience needs the
+  `meeting:read:list_past_participants:admin` scope (`participants_scope_required`
+  otherwise, at add, at an update of its config and at a rotation of its credential)
+  and mirrored sources on with sign-in required (`mirrored_sources_off` otherwise). Its
+  copies live in the namespace's [mirror](../architecture/document-sources.md#the-mirror),
+  each stored at its address followed by `#<source id>`, so two such sources keep their
+  own copy of a meeting, each read by its own audience. A meeting whose participants the
+  store does not answer, such as one past the store's report window, gets a list of its
+  host and the source's groups alone: the host is the user a scope found the meeting
+  for, while an `ids` scope looks up no host, so its copy is read by nobody. The turn
+  counts such copies in `participants_unknown`, kept with its other counts under the
+  mirror, since a namespace reader is shown no count of copies they may not read. An
+  `ids` scope lists the instances started since its last complete listing, as a
+  namespace-audience one does. A person the attribution opt-out covers leaves the
+  transcript's turn map, while their email stays on the copy's access list: the list
+  says who may read the copy, not who is named in it. A meeting's summary
+  (`summaries: true`) takes its transcript's list, at its summary address followed by
+  the same suffix.
+- **Groups.** A participants audience takes up to 20 `audience_groups`, given as group
+  emails, which go on each copy's list; a change to them reaches every stored copy at
+  the next turn that opens the meeting store. Loom cannot tell a group's email from a
+  person's, so the groups are shown and audited as the people are. The meeting store
+  reports no group membership and Loom reads none for the source, so a group admits
+  nobody: `access_rule` answers the limit `groups_not_expanded` for a source that names
+  groups, and the notice says the groups' members read a copy only once Loom holds their
+  membership.
+- **The listing.** A copy's emails are its meeting's attendees, read when the copy is
+  written, and its groups are the source's: every turn that opens the meeting store on
+  the source's credential first brings each stored copy's groups to the source's, so a
+  group removed on update leaves every list, then records the source's listing, even
+  when the store's rate limit cuts the turn short. Only a turn after a change to the
+  groups reads the stored lists, until one turn has written every list; the turns after
+  it record the listing alone. A turn whose credential the store refuses, or whose
+  account is over the user bound, records none, and neither does one that leaves a list
+  unwritten or finds a write not yet published, which its error says. Once the listing is
+  older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` the copies are served to no one
+  until a turn records it again.
+- **What a participants audience takes.** Exclusion rules, document rules and legal holds
+  apply to it. Retention, following the store's deletions and recording links do not,
+  since its copies are not the namespace's: an add or update that asks for retention or
+  recording links on, and `knowledge.source.set_retention` (its `start_store_check`
+  included), are refused `not_governable` with the sentence the add form shows.
+  Its copies are never mined for decisions. The audience cannot change once the source
+  is added (`audience_change`): remove the source and add it again with the other
+  audience, and the new source writes every meeting again.
+- `knowledge.source.list` and `inspect` show every reader of the namespace a
+  participants-audience source's progress (`window_phase`, `days_listed`, the users
+  walked and when a window last advanced), never its counts of copies or its errors.
 
 The source lists in windows of at most 30 days, newest first: each window for every person
 before the next older one, so the newest meetings of everyone come first. It records where
@@ -4794,7 +5000,8 @@ Without `--participants-notified`, or with `--dry-run`, the command prints the n
 give and the command that adds the source with the flag, and writes nothing.
 `update --config FILE` replaces the config the same way.
 
-**Meeting transcripts and summaries.** Two more `config` options apply to every scope:
+**Meeting transcripts, summaries and transcription.** Three more `config` options apply to
+every scope:
 
 - `transcripts`: `all` (the default) or `cloud`. With `all`, a meeting that has no cloud
   transcript file is read from the store's meeting transcript, made without a cloud
@@ -4834,6 +5041,13 @@ give and the command that adds the source with the flag, and writes nothing.
   summaries listing the store refuses leaves the turn incomplete and keeps the person's
   recordings. Turning summaries on for a source read by scope needs a new notice.
   `false` (the default) asks the store for no summary.
+- `transcribe`: `true` transcribes a meeting that has no transcript two days after it
+  from its cloud recording's audio (an `M4A` file, else the `MP4`), by the deployment's
+  speech-to-text service, and writes the transcript as the meeting's copy; `false` (the
+  default) leaves such a meeting counted `no_transcript`. Turning it on for a source read
+  by scope needs a new notice, which then says that meetings with no transcript are
+  transcribed. A meeting with no cloud recording has no audio, and stays counted
+  `no_transcript`.
 
 The namespace's [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out)
 applies to a meeting transcript as to every recording copy: an opted-out person's turns
@@ -4859,10 +5073,135 @@ Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` e
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
 participant scope in `missing_scope`. The sync block counts the last turn's
 `summaries_written`, `summary_gone` (no summary at the store; a stored copy stays),
-`summary_withheld` and `no_transcript`. During an upgrade a config that sends either
-option with a value other than its default is written only once every Loom process reads
-it (`rollout_incomplete`, as above), and no meeting transcript or summary is read while an
-older process runs.
+`summary_withheld`, `no_transcript` and `pending_transcription`. During an upgrade a config
+that sends any of these options with a value other than its default is written only once
+every Loom process reads it (`rollout_incomplete`, as above), and no meeting transcript or
+summary is read while an older process runs.
+
+#### Transcribed audio and video
+
+A recording source with `transcribe: true`, and a Drive source whose `include` names
+`audio` or `video`, hand each such item to the deployment's transcriber as an
+[ingestion job](../architecture/document-sources.md#source-media-jobs). The item counts
+in `pending_transcription` until its job ends, and the turn goes on; the job streams the
+media from the store's own HTTPS hosts with the source's credential, through a fresh
+download address read when it runs, and never stores a byte of it. The transcript is
+written as the source's copy at the item's address, a machine-authored document whose
+metadata names the transcriber (`transcribed_by`) and what the transcript lost
+(`extraction_coverage`). A recording's machine copy has the revision
+`stt:<meeting start>` and no summary beside it. A store transcript that arrives later
+replaces it: a cloud transcript file as soon as a listing of people's meetings shows it,
+and a meeting transcript, or any transcript of a source of meeting ids, at the next full
+listing. A Drive file's copy keeps the file's revision, so a changed file is transcribed
+again. A source that [follows Zoom's deletions](#following-zooms-deletions) keeps a
+machine copy while Zoom still holds the recording's audio, video or transcript file.
+
+- **Without a transcriber** for the format, the item is counted `no_extractor` and nothing
+  is fetched. A recording or Drive file whose listed size is over
+  `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` is given up `too_large` with no job; a job whose
+  download runs past it fails `too_large`.
+- **No job for a copy the source would refuse.** A meeting that a title or participant
+  [exclusion rule](#exclusion-rules) keeps out is skipped before any job, as a written
+  meeting is before its transcript is downloaded; its participants are read for this only
+  when a participant rule needs them. A meeting whose copy holds the store's own
+  transcript keeps it and queues no job, and so does an item whose last job found the
+  store's transcript written first (`superseded`).
+- **A failed job** gives the item up on its revision, counted
+  `transcription_failed:<code>` (`source_gone`, `source_changed`, `credential_invalid`,
+  `too_large`, `no_speech` and the other codes of the
+  [audio and video uploads](#audio-and-video-uploads)). A later revision is transcribed
+  again: a Drive file changed during its job (`source_changed`) is queued at its new
+  revision at the next listing, while a meeting's revision is its start, which does not
+  move. At the same revision, `too_long` and `too_large` are tried again once the
+  operator raises that bound; `no_speech`, `corrupt`, `format_mismatch`, `secret_refused`
+  and `write_refused` never are; any other code, a meeting's `source_changed` included,
+  is tried again at a full listing 24 hours after its job ended.
+- **Held by a required suite.** A copy whose text a
+  [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
+  holds ends its job `checks_required`. The next listing that names the item (for an
+  unchanged item, the next full listing) records it in `sync.checks_held` with the
+  `content_sha256` results are recorded under, as a turn records any file the suite
+  holds, and no job is queued for it while it is held. The held transcript is not kept
+  and no op serves it: once the suite releases the item, it is transcribed again, and a
+  transcriber can give other text for the same media, which the suite holds under a new
+  hash. Results recorded for the listed hash release the item only when it transcribes
+  to the same text, so in practice a held transcript is released when the suite stops
+  covering its address.
+- **Waits.** A job waits while the store's rate limit holds (`rate_limited`), a sync
+  turn of the source holds its lease, or the source's governance gate cannot decide yet
+  (`source_busy`), and spends no attempt. The gate and the org's room are asked before
+  the stored transcript is read and before any request to the store; a `source_busy`
+  wait starts at a minute and doubles while the source stays busy, to an hour.
+- **Turned off.** A job whose source no longer transcribes its media (`transcribe` off,
+  or its kind removed from a Drive `include`) ends at its next run with nothing fetched
+  or written.
+- **Mirrored sources.** A job of a source whose copies live in a mirror runs in the mirror
+  and is never listed in the namespace. Its namespace row answers `transcription_codes`,
+  which of `pending_transcription`, `no_extractor` and `transcription_failed:<code>` the
+  last turn saw, without counts.
+- **Credentials.** A Drive source through a shared service account or a connected account
+  is transcribed; a crawl source's media is given up as
+  `transcription_failed:unsupported_source`, since its job cannot open the credential.
+- **Rolling Drive sources.** A transcript is derived again before its window ends like
+  any copy of a [rolling Drive source](#rolling-drive-sources): the turn that finds it due
+  queues a new job at the file's same revision, counted in `sync.rederive_queued`, and the
+  job writes the new copy when it runs. A job that the namespace's daily audio quota
+  (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) holds past the copy's window less 24 hours
+  leaves the copy to be removed with cause `rolling_expired`; the job writes it again when
+  it runs. While the job waits, a turn that lists only changed files spends none of its
+  lookups on the copy. In strict mode a transcript is not transcribed again: it is
+  removed at its window less 24 hours, and the file is transcribed again only once it
+  changes.
+- **What transcribing takes.** A dry run of `knowledge.source.add` and a
+  `knowledge.source.check` of a source that transcribes answer `transcription`: the hours
+  of audio and video one window transcribes (`audio_hours_per_window` over `window_days`,
+  a Drive source's rolling window and 30 days for a recording source), the namespace's
+  daily quota in hours and whether it keeps up (`fits`), the hours of the first
+  sync of a Drive source or of a recording source's first backfill over its
+  `backfill_days` (`backfill_hours`), the days that takes at the quota
+  (`backfill_days_at_quota`, null at a quota of 0), and on a priced remote route their
+  cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
+  `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
+  `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
+  source's media yet) or `unread` (the route's capabilities could not be read). The count
+  runs within what is left of the probe's time bound and starts from what the probe read.
+  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`), and a
+  file the source's retention or an exclusion rule keeps out of its turns counts nothing
+  (a dry run of the add judges by the retention and rules it sets). A recording source
+  counts each meeting without a finished transcript in the newest month of up to 20
+  people of its scope, the first of them as the probe listed it, and scales their hours
+  to every person it reads. A rolling Drive source transcribes each file
+  each time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before
+  the window ends, and never before half of the window less 24 hours. A 28-day window at
+  the default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
+  hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
+  old, so `fits` is true when the quota transcribes every file within that span; the
+  window then transcribes no more than the quota does in it, which bounds its
+  `audio_hours_per_window` and cost. A
+  recording source keeping the store's own meeting
+  transcripts (`transcripts: all`, with the credential's scope for them) answers
+  `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
+  written from that transcript and not transcribed, so its hours are at most the figure
+  ("at most").
+  A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
+  search or listing the store did not finish, or at a recursive folder's subfolders, which
+  it does not walk, answers `cut: true`, its hours a floor ("at least"); so does a file or
+  meeting the store gives neither a length nor a size for, which counts as none, and a
+  recording scope none of whose people were read. A recording scope's hours scaled from
+  the people read answer `estimated: true` and never `cut`, whatever stopped the listings:
+  the people not read may hold more or less than those read. Like lengths estimated from
+  file size, they are an estimate ("about"), not a floor, and a recording source keeping
+  the store's meeting transcripts whose hours are estimated says "about" too. A recording
+  source's window and backfill are projected from the newest window read, and "at least",
+  "about" and "at most" qualify that projection. A Drive source whose copies are not
+  derived again (strict mode, or a source that is not rolling) transcribes each file once,
+  as it is new or changed: its `audio_hours_per_window` and `window_days` are null, `fits`
+  is true, and only the first sync is projected. A read that fails otherwise answers no
+  `transcription` and `transcription_unread: true`; the dry run or check answers as it
+  would without it. A connected source answers none.
+  `loom knowledge source add --dry-run` prints it as sentences on standard error after the
+  answer, `loom knowledge source check` after its text, and the dashboard under the
+  check's result, a quota the window passes as a warning.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of 200 turns and a
@@ -4969,7 +5308,10 @@ A refused request, a rate limit, a server error, a meeting the credential no lon
 or a person Zoom no longer knows is no evidence, and the transcript stays. A meeting
 transcript made without a cloud recording is asked about as one: Zoom answering that it
 deleted it or holds it in the trash is enough, and any other answer about it is no
-evidence. A meeting's summary is not asked about: it goes with its transcript.
+evidence. A transcript Loom made from a recording's audio or video is asked about by that
+recording: it counts as deleted when Zoom answers that the recording is gone or holds no
+audio, video or transcript file, under the same visibility terms as a cloud transcript. A
+meeting's summary is not asked about: it goes with its transcript.
 
 `store_check` on `knowledge.source.list`, `inspect` and the `set_retention` answer
 carries the check's state, for namespace admins only:
@@ -4990,14 +5332,15 @@ every day and about every stored transcript every week, and the governance pass 
 those Zoom deleted, with no further confirm. Its sync counts Zoom's word too: a meeting
 whose meeting transcript Zoom answers deleted or in the trash, and, for a source that
 reads people's meetings, each meeting a full listing finds in a person's trash with a
-transcript file and in none of the turn's listings. Loom removes such a meeting's
-transcript and its summary; `sync.store_deleted` counts the meetings recorded since the
-last full listing began. A meeting missing from a listing is never counted, nor is a
-recording in the trash with no transcript file, which says nothing of the meeting
-transcript its copy may have been read from. A meeting a later full listing shows again
-with its transcript, as after a person restores it from the trash, is kept. Turning it
-off is in force at once and stops the removals not yet made, except for held transcripts
-the confirmed check found: those are deleted when their hold is released.
+transcript file, or with the audio or video Loom transcribed it from, and in none of the
+turn's listings. Loom removes such a meeting's transcript and its summary;
+`sync.store_deleted` counts the meetings recorded since the last full listing began. A
+meeting missing from a listing is never counted, nor is any other recording in the trash
+with no transcript file, which says nothing of the meeting transcript its copy may have
+been read from. A meeting a later full listing shows again with its transcript, or with
+the audio or video of Loom's transcript, as after a person restores it from the trash, is
+kept. Turning it off is in force at once and stops the removals not yet made, except for
+held transcripts the confirmed check found: those are deleted when their hold is released.
 
 When Zoom's deletions waiting to be removed are more than
 `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` (default 0.10) of a source's copies, Loom
@@ -5643,9 +5986,11 @@ returns, and `--json` prints the `live` section as the server sent it. The comma
 exits 0 whatever the outcomes. It exits 1 with "This server does not search live sources
 by name." when the answer holds no `live` section, and 1 when the call is refused: a
 call that declares no session protection is refused with 409
-`SESSION_PROTECTION_REQUIRED` while mirrored sources are on, and the command then says
-that a host that enforces session protection sets `LOOM_SESSION_PROTECTION=v1`. A call
-at a terminal declares it.
+`SESSION_PROTECTION_REQUIRED` while the session refusal holds, from the first time
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared
+([the session rule](../architecture/document-sources.md#the-session-rule)), and the
+command then says that a host that enforces session protection sets
+`LOOM_SESSION_PROTECTION=v1`. A call at a terminal declares it.
 
 In the dashboard, the Documents page's **Find a passage** panel lists **Live sources**: the
 person's own connected sources that keep no copy, of a kind with a search of its own
@@ -6202,6 +6547,17 @@ page. A source assigned to a worker takes no recheck age: its copies are bounded
 own `permission_lag_bound_s`. While an upgrade is in progress, an age is refused with 503
 `rollout_incomplete` until every replica runs the build that keeps it
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+### Finding a document by part of its path
+
+Use `uri_contains` on `knowledge.list` to find a document by part of its address,
+even when the text never names the file. For example, `uri_contains="refund"`
+finds `Support/Refunds.md`. The match ignores case and treats punctuation literally.
+It applies before pagination. An empty string leaves the list unchanged.
+
+Combine it with `uri_prefix` to search inside a specific directory. A prefix
+matches the address exactly as stored. Leave out `uri_contains` when listing one
+folder with `delimiter` or browsing deleted documents with `deleted_only`.
 
 ### Leaving tagged documents out of a list
 
@@ -7610,8 +7966,9 @@ that still did not fit, names no continuation or `cut.remaining`, leaves out the
 `hidden_passages` and `bidi_controls` it no longer holds and says `complete: false`. When
 the transport cuts one of the answer's lists instead, `cut.dropped` counts the entries
 left out and the page's text, `range`, `cut.next` and `complete` stay as they were. An HTTP call that sends no `reply_chars` gets the whole span in one
-answer, and a budget too small for any text is refused with
-`reason: "reply_budget_too_small"` and the least budget that serves a page.
+answer. A budget that leaves a page less than 256 characters of room, as the reply
+escapes the text, is refused with `reason: "reply_budget_too_small"` and the least budget
+that serves a page, unless the rest of the span fits in that room.
 
 ```bash
 loom docs cat docs/runbook.md --chars 100:200
@@ -8845,7 +9202,9 @@ upload of the same bytes may be about to name it. A re-upload that fails after s
 its bytes keeps the document's current download: no write deletes the original a
 document names. Under the Postgres authority the sweep keeps an original a committed
 write names while its live document row is still owed to ClickHouse, parked included,
-and a user's erasure keeps one that another user's such commit names.
+and a user's erasure keeps one that another user's such commit names. Under either
+authority the sweep keeps an original that an open ingestion job names: the file it was
+uploaded with, the transcript it reads and the artifact it stored.
 
 With a bucket, the min age must outlast a write from the start of its upload to its row
 landing, since the store may date an object from the start of its upload. The settings
@@ -9180,6 +9539,10 @@ and before `not_found` when no row is left. A removal a legal hold deferred answ
 nothing: the document restores as any deleted one
 ([decision lineage](../architecture/decision-lineage.md#purge)).
 
+Under the Postgres authority a delete that a restore of ClickHouse older than the restore
+horizon brought back has no text left in either store, so it answers `not_restorable`
+([backups](../operations/backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
+
 Restore asks for the signature a delete leaves (chunks of the document's revision,
 listed as retired at the row's own `superseded_at`) and reads the erasure ledger
 (`loom.erasure_requests`) before and after it writes, so it never brings back what an
@@ -9345,7 +9708,10 @@ leaves the documents where they are.
 `knowledge.move` moves up to 50 documents a call from `namespace` to `to_namespace` in the
 same org: a collection, `@me` (an end user's own collection) or a namespace. The caller
 needs writer on both; one it cannot write answers `found: false` and moves nothing, so the
-answer never says whether a collection it cannot reach exists. Each document is written in
+answer never says whether a collection it cannot reach exists. With sign-in on, a
+`namespace` with a [default label](../architecture/labels.md#default-label) moves nothing
+out, refused with 422 `VALIDATION_FAILED`, reason `source_labelled`: a moved document keeps
+its own label, which never names the namespace it leaves. Each document is written in
 the new place with its chunks and their vectors (nothing is embedded again), its original
 file and its extraction artifact (stored again there: an original belongs to its namespace's
 sweep and erasure), its tables, a meeting's or chat's turn map, its title, description,
@@ -9365,6 +9731,12 @@ Each source answers on its own: `moved: true`, or a `reason`:
 | `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly.                                                                                                                               |
 | `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.                                                                                                                                           |
 | `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. A document of any kind is refused too when an erasure there deleted the document at its source whole and its text still names the person. `suppression_entry` names the entry; the document stays where it was. |
+
+A document with a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, and nothing moves: its copy would be stored in `to_namespace`
+itself and served to every reader there, whatever its label allows. The refusal names each
+such document (`labelled`). A document stored in the namespace's derived shadow answers
+`not_found`: the move reads only `namespace` ([labels](../architecture/labels.md)).
 
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
 new place first and deletes the old one last, so a move cut off between the two leaves the
@@ -9414,8 +9786,8 @@ document:
 - An interrupted `knowledge.restore` of a held document stays restored.
 
 When the holds can't be read, these calls answer 503 `HOLDS_UNREADABLE` and change
-nothing. A namespace admin's refusal names the holds; anyone else's says a namespace admin
-preserves the document.
+nothing. A namespace admin's refusal names the holds; anyone else's, and that of a request
+narrowed to an audience, says a namespace admin preserves the document.
 
 A move checks again under each document's claims. A hold placed while it runs, or holds
 it can't read then, refuses that document alone: the call answers 423 or 503 for it, its
@@ -10215,16 +10587,18 @@ The reporter, the read checks, the states and their erasure are in
 reports, facts or documents records the investigation as a
 [correction](../architecture/corrections.md) with `knowledge.corrections.open`.
 
-### Asking to remove a meeting, a thread or your words
+### Asking to remove a meeting, a thread, a page or your words
 
-A person who reads a meeting transcript, a chat thread or a decision mined from one asks
-the namespace's admins to remove it with `knowledge.reports.request_removal`, which takes
-the viewer role: `remove_what` `item` keeps the meeting or thread out of Loom, and
-`my_words` removes the requester's words from it. The target is the item's address, a
-Slack or Drive link to it, or a decision's memory id, read as the caller reads it; one
-they cannot read answers as not found. The request is a report of kind `remove`, and it
-reaches the admins with the requester's name and verified email. Asking again returns
-the same request, and a declined one opens again with the new note.
+A person who reads a meeting transcript, a chat, issue, change request or email thread,
+a page whose turn map names who wrote its blocks, or a decision mined from a meeting or a
+chat asks the namespace's admins to remove it with `knowledge.reports.request_removal`,
+which takes the viewer role: `remove_what` `item` keeps the meeting, thread or page out of
+Loom, and `my_words` removes the requester's words from it. Those are the documents a
+person erasure acts on. The target is the item's address, a Slack or Drive link to it, or
+a decision's memory id, read as the caller reads it; one they cannot read answers as not
+found. The request is a report of kind `remove`, and it reaches the admins with the
+requester's name and verified email. Asking again returns the same request, and a
+declined one opens again with the new note.
 
 An admin resolves it with what was done, sent as `resolution_action` on
 `knowledge.reports.update`: `excluded`, `deleted_for_good`, `rule_added` (with the rule's
@@ -10232,7 +10606,9 @@ id) or `speaker_erasure` (with the erasure's id), or declines it with a reason t
 requester reads. A request reads `taken` until what was done has finished: the item is
 removed, or the erasure completes with nothing waiting on a legal hold. A speaker erasure
 started with `report_id` takes the request until it finishes. The requester reads what
-was done in **Reports you filed**, and never reads why it waits
+was done in **Reports you filed** and with `loom reports show`, and never reads why it
+waits; the line of a request a speaker erasure resolved ends with what happens to the
+copies a legal hold keeps
 ([removal requests](../architecture/knowledge-reports.md#removal-requests)).
 
 From a terminal, `loom reports request-removal --namespace <ns> --document <address or
@@ -10241,7 +10617,7 @@ admins), `loom reports resolve <id> --namespace <ns> --removal rule_added --remo
 r_12` records what was done, `loom reports dismiss <id> --namespace <ns> --reason ...` on
 a removal request declines it, and `loom erasure speaker erase --report <id>` starts a
 speaker erasure that answers one. In the dashboard, **Ask to remove…** sits in the
-Documents page's preview of the namespace's own copy of a meeting or a thread, in the row menu
+Documents page's preview of the namespace's own copy of a meeting, a thread or a page, in the row menu
 of a transcript of one of the namespace's recording sources and of a Slack thread, and in
 a decision's **More** menu.
 

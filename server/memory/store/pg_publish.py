@@ -23,7 +23,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from server.core import jobs, pg, pg_lease, rmt_carry
+from server.core import audit_label, jobs, pg, pg_lease, request_work, rmt_carry
 from server.core.ch_writes import (
     Partition,
     batched_insert_settings,
@@ -32,6 +32,7 @@ from server.core.ch_writes import (
 )
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain.record_kinds import KINDS
@@ -87,7 +88,8 @@ def use_writer(writer: Callable[[], str]) -> None:
 def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> dict[str, Any]:
     """The audit row of one committed revision, naming `writer` (else `-` in a request and
     `process:loom` outside one, Loom's own jobs), never the value, and of a `high` one no
-    hash (`sensitivity.receipt_hash`)."""
+    hash (`sensitivity.receipt_hash`), with the revision's label when it is labelled
+    (`audit_label.subject_field`)."""
     from server.observability.audit import audit_row
 
     return audit_row(
@@ -104,6 +106,7 @@ def audit_row_for(row: Mapping[str, Any], *, request_id: str, writer: str) -> di
             "status": str(row.get("status") or "active"),
             "pinned": bool(row.get("pinned")),
             "tombstoned": row.get("tombstoned_at") is not None,
+            **audit_label.subject_field(row),
         },
         request_id=request_id,
         ts=datetime.now(UTC),
@@ -150,7 +153,7 @@ async def commit(
     # already holds them from before this point, so nothing is read for it.
     held = admission.generations if admission is not None else {}
     added: dict[tuple[str, str], int] = {}
-    for org in review_gate.orgs_asked(rows, writer=writer):
+    for org in review_gate.orgs_asked(rows):
         if all(scope in held for scope in pg_memory.policy_scopes(org)):
             continue
         for scope, generation in (await pg_memory.policy_generations(org)).items():
@@ -161,7 +164,7 @@ async def commit(
     rules = await review_gate.rules_for(rows, writer=writer, ch=None)
     try:
         async with protection_gate.refusals():
-            return await pg_memory.commit_versions(
+            committed = await pg_memory.commit_versions(
                 rows,
                 # the caller, never the earlier writer a copy carries
                 [audit_row_for(r, request_id=rid, writer=writer) for r in rows],
@@ -184,6 +187,8 @@ async def commit(
                 "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    request_work.note_accepted()
+    return committed
 
 
 # What a read of ClickHouse sees of a commit, which its writer waits for: all it owes
@@ -362,11 +367,13 @@ async def retire_kind_records(
     keeps a record whose writer the authority holds live, or written since. A group that
     fails stays owed and the rest go on, but a Postgres outage stops the rest (they stay
     owed); the first error is returned: the lane counts a refusal, and releases its claims
-    on an outage."""
+    on an outage. A kind's records are its key's, written under the key's target, so a
+    row deleted in a derived shadow retires them there."""
     groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
-        groups.setdefault((org, namespace, str(owed.row["memory_type"])), []).append(owed)
+        key = (org, target_of(namespace), str(owed.row["memory_type"]))
+        groups.setdefault(key, []).append(owed)
     first: BaseException | None = None
     for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})

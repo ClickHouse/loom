@@ -710,6 +710,8 @@ export const DOCS_TEXT = {
   "ui.structure.moved_row": "{by} changed {name} {ago}, after this list was read; try again on the updated row.",
   "ui.structure.moved": "{by} changed this term {ago}, after you opened it.",
   "ui.structure.moved_someone": "Someone",
+  // A tune draft's accept or reject refused because the namespace stored the name since.
+  "ui.tune.moved": "{by} changed {name} {ago}, after these drafts were read.",
   "ui.structure.moved_checking": "Checking what changed…",
   "ui.structure.moved_unread": "Couldn't read the term as it is now.",
   "ui.structure.moved_unshown": "The change is to fields this dialog does not show, such as the entity kind.",
@@ -720,6 +722,7 @@ export const DOCS_TEXT = {
   "ui.structure.moved_save_mine": "Save mine over it",
   "ui.structure.moved_reload": "Reload",
   "ui.structure.row_aliases": "Aliases: {aliases}",
+  "ui.structure.row_parent": "a kind of {parent}",
   "ui.structure.row_notes": "Usage notes:",
   "ui.structure.refs_hidden": "+{n} in repositories you cannot read",
   "ui.structure.relation_seed": "Seed",
@@ -779,6 +782,16 @@ export const DOCS_TEXT = {
   "ui.structure.notes_limit": "At the limit",
   "ui.structure.aliases": "Aliases",
   "ui.structure.aliases_help_entity": "Other names of this type, separated by commas. At most 16.",
+  "ui.structure.parent_type": "Parent type",
+  "ui.structure.parent_none": "None (a top-level type)",
+  // An entity type as the Parent type select and a subtype's row name it.
+  "ui.structure.parent_option": "{name}, a kind of {parent}",
+  "ui.structure.parent_help":
+    "Relations whose endpoint types name the parent type take this type too, and agents read it as a kind of the parent type.",
+  "ui.structure.parent_empty": "No other accepted entity type to pick.",
+  // A save a server a release behind answered with `parent_type` in `ignored_args`.
+  "ui.structure.parent_not_saved":
+    "Saved without the parent type: this server does not support parent types yet; try again after its upgrade.",
   "ui.structure.aliases_help_relation": "Upstream spellings stored under this name, separated by commas. At most 16.",
   "ui.structure.aliases_max": "At most 16 aliases.",
   "ui.structure.aliases_older_server":

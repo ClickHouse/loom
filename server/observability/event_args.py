@@ -44,7 +44,7 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -57,7 +57,7 @@ from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
-from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
 from server.settings.catalog import DOC_SETS_CEILING
@@ -756,7 +756,7 @@ def redact_args(raw_args: dict[str, Any] | None, org: str, namespace: str) -> di
 
 # The keys a call carries whatever its op declares: its identity, the keys the transports
 # read, and the mark `redact_args` adds.
-_ANY_OP_KEYS = IDENTITY_KEYS | TRANSPORT_KEYS | {_RESTRICTED}
+_ANY_OP_KEYS = CARRIED_KEYS | {_RESTRICTED}
 
 
 def _read_of_any_op(key: Any, value: Any) -> bool:
@@ -1087,7 +1087,7 @@ def _row_keeps(place: list[Any]) -> bool:
     )
 
 
-def validation_error_text(errors: list[dict[str, Any]]) -> str:
+def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
     (a VALIDATION_FAILED row says which field). A field names each segment whole or not
@@ -1097,10 +1097,11 @@ def validation_error_text(errors: list[dict[str, Any]]) -> str:
     the message. The errors after the first follow in order while each fits the bound
     whole: the text ends at the first that does not, and `; …` ends a text that leaves
     errors out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
-    the response and the two ledgers describe the failure in the same words."""
+    the response and the two ledgers describe the failure in the same words, or a
+    pydantic error's own `errors()`."""
     parts: list[str] = []
     for err in errors or []:
-        if not isinstance(err, dict):
+        if not isinstance(err, Mapping):
             continue
         said = str(err.get("msg") or err.get("type") or "invalid")
         at, note, msg = line_place(err.get("loc") or (), said, fits=_row_keeps)
@@ -1201,8 +1202,9 @@ def request_work_columns(work: Any) -> dict[str, str]:
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
     JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
-    answered it (`replayed`, `committed` or `refused`); `reply_chars` and `cut`, the reply
-    budget and its cut (`_reply_columns`); each of an assistant answer's facts as
+    answered it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`,
+    the writer rule and kind of the label a write computed; `reply_chars` and `cut`, the
+    reply budget and its cut (`_reply_columns`); each of an assistant answer's facts as
     `out_<key>` (`_answer_fact_columns`); and, when the handler marked stages of its own
     and the result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms`
     stage columns from the bag's partition. Pure; anything odd yields
@@ -1257,8 +1259,7 @@ def request_work_columns(work: Any) -> dict[str, str]:
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_reply_columns(work))
-        out.update(_answer_fact_columns(work))
+        out.update(_writer_columns(work) | _reply_columns(work) | _answer_fact_columns(work))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
@@ -1277,6 +1278,12 @@ def _answer_fact_columns(work: Any) -> dict[str, str]:
         for key, value in facts.items()
         if isinstance(key, str) and key.isidentifier() and isinstance(value, str) and value
     }
+
+
+def _writer_columns(work: Any) -> dict[str, str]:
+    """The writer rule and kind a write's label noted (`request_work.note_writer`)."""
+    names = ("writer_rule", "writer_kind")
+    return {n: v for n in names if isinstance(v := getattr(work, n, ""), str) and v}
 
 
 def _reply_columns(work: Any) -> dict[str, str]:

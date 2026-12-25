@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch
+from server.core import ch, naming
 from server.knowledge.app import catalog_stats, copy_freshness
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import modes
@@ -332,5 +332,5 @@ async def test_the_card_read_takes_no_repository_set_and_no_flag_card(tmp_path: 
 
 
 async def test_a_reserved_name_is_answered_without_a_read(world: World) -> None:
-    assert await world.withheld("acl-" + "a" * 24) == Withheld()
+    assert await world.withheld("acl-" + "a" * 24, naming.shadow_of(NS)) == Withheld()
     assert not world.ch.calls

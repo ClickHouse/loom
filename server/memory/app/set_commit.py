@@ -6,17 +6,18 @@ the phases; `_handle_memory_set` in server/memory/app/write.py orders them."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_lease
+from server.core import audit_label, pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -53,7 +54,9 @@ from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
 from server.memory.domain.embed_text import embedding_texts
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.memory_types import judged_alone
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import carry_state
 from server.memory.domain.request_repo import (
     current_request_branch,
@@ -218,6 +221,7 @@ def set_peers(conflict_result: Any) -> list[Any]:
                     excerpt=set_peer_excerpt(str(getattr(p, "value", "") or "")),
                     valid_at=getattr(p, "valid_at", None),
                     similarity=round(float(getattr(p, "similarity", 0.0) or 0.0), 4),
+                    source_class=copied_of(str(getattr(p, "source_class", "") or "")),
                 )
             )
         except Exception as exc:  # noqa: BLE001 — a malformed peer must not fail the write
@@ -335,11 +339,9 @@ class _SetWrite:
     hold_mark: str = ""
     # The key's head as read where the row lands, of whichever label set wrote it, under
     # Postgres a deleted head too: what the version is drawn above and the commit holds
-    # the write to (`commit_set_rows`). `existing` is the live head the write continues.
+    # the write to (`commit_set_rows`). `existing` is the version the request is served,
+    # under either name (`labels.split_key`), which the write continues.
     head: Any = None
-    # For a write stored apart, the target's live head at the key, which a reader of both
-    # names is served the new row in place of.
-    target_head: Any = None
     writer_actor: str = ""
     source_class: str = ""
     # The evidence class the row stores: the caller's once every live process stores it,
@@ -374,6 +376,13 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
+    # The key's live versions under its target and derived shadow (`labels.key_pair`):
+    # those under the other name than the row's are tombstoned once it is stored.
+    pair: Pair[MemoryRow] | None = None
+    # The label the row stores: the write's computed label (`MemorySetInput._label`) with
+    # the served version's added (`labels.stored_label`), which selects the name it lands
+    # in; None for an unlabelled row. The audit row records the computed label alone.
+    label: LabelSet | None = None
 
     @property
     def stored_in(self) -> str:
@@ -432,23 +441,23 @@ async def commit_set_rows(
     verdict was reached at. When they
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
-    write to: `pg_memory.write_recheck`, and for a conditional write stored apart the
-    target's head it was checked against too (`_target_guard`)."""
-    held = write_recheck(
-        w.head, rows[0], compare=bool(w.input.if_match_sha256), restates=w.restated
-    )
-    guard = _target_guard(w)
-    beside = heads_unchanged(guard)
-
-    def recheck(key: IdentityKey, head: dict[str, Any] | None) -> None:
-        if key in guard:
-            beside(key, head)
-        else:  # the memory.set's own key
-            held(head)
-
+    write to: `pg_memory.write_recheck`, and the key under the other name than the row's
+    too (`_other_name_guard`)."""
+    compare = bool(w.input.if_match_sha256)
+    held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
+    guard = _other_name_guard(w)
+    beside = {
+        key: (
+            write_recheck(head, rows[0], compare=compare, restates=w.restated)
+            if head is not None
+            else functools.partial(heads_unchanged(guard), key)
+        )
+        for key, head in guard.items()
+    }
     admission = Admission(
         generations=dict(w.generations),
-        recheck=recheck,
+        # The memory.set's own key, and the other name's.
+        recheck=lambda key, head: beside.get(key, held)(head),
         head_keys=tuple(guard),
         absent_keys=tuple(k for k, head in guard.items() if head is None),
     )
@@ -496,15 +505,20 @@ async def commit_set_rows(
         raise VerdictStale() from moved
 
 
-def _target_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
-    """The target's live head a conditional write stored apart checked its precondition
-    against, by its key (None: no live head): the commit holds the write to it as an
-    unlabelled conditional write of the key is held, so a row created or changed there
-    since sends the write back. With no head read the commit judges the target's
-    generation too (`Admission.absent_keys`). Empty for any other write."""
-    if not (w.input.if_match_sha256 and w.stored_apart):
-        return {}
-    return {identity_key({**w.memory_row, "namespace": w.input.namespace}): w.target_head}
+def _other_name_guard(w: _SetWrite) -> dict[IdentityKey, Any]:
+    """The key under the other name than the row's that the commit holds the write to, with
+    the head it read there (None: none). The version the request is served there
+    (`_SetWrite.existing`, which the guards and the precondition read) is held as the
+    write's own head is, so a write under that name since, a conditional one included,
+    sends this one back. A conditional write stored apart that is served no version is
+    held to the target having no live head, its generation judged too
+    (`Admission.absent_keys`), so a row created there since sends it back. Empty for any
+    other write."""
+    if w.existing is not None and w.existing is not w.head:
+        return {identity_key(w.existing): w.existing}
+    if w.input.if_match_sha256 and w.stored_apart:
+        return {identity_key({**w.memory_row, "namespace": w.input.namespace}): None}
+    return {}
 
 
 def _read(w: _SetWrite) -> dict[str, MemoryRow]:
@@ -673,10 +687,13 @@ async def _audit_set_receipt(
     source_class: str,
     verdict: str,
     actor: str,
+    memory_row: Mapping[str, Any],
 ) -> None:
     """A committed point write's receipt, never its value, and of a `high` one no hash
-    (`sensitivity.receipt_hash`): with the write's label fields, and the references it
-    cited, when its wire handler computed one."""
+    (`sensitivity.receipt_hash`), under the op that wrote it (`_audited_as`): with the
+    write's label fields, and the references it cited, when its wire handler computed
+    one, and the label of `memory_row`, the version row it stored, when that row is
+    labelled (`audit_label.subject_field`)."""
     from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
@@ -686,7 +703,7 @@ async def _audit_set_receipt(
     destination = {} if native else {"ch": ch}
     try:
         await emit(
-            event_type="memory.set",
+            event_type=input._audited_as,
             org=input.org,
             namespace=input.namespace,
             actor=actor,
@@ -698,10 +715,13 @@ async def _audit_set_receipt(
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
                 **labels.audit_fields(input._label),
+                **audit_label.subject_field(memory_row),
             },
             **destination,
         )
     except Exception as e:  # Report the receipt failure without implying a rollback.
+        # The row is stored and nothing writes this receipt later: the count is its trace.
+        _audit_mod.count_dropped("memory.set", 1)
         log.error("memory.set: audit receipt was not acknowledged: %s", error_summary(e))
         raise BackendUnavailableError(
             "memory was written but its audit receipt was not acknowledged; "
@@ -753,6 +773,7 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
             source_class=w.source_class,
             verdict=verdict,
             actor=w.writer_actor or "-",
+            memory_row=w.memory_row,
         )
     except BackendUnavailableError as error:
         w.pending = w.pending or error
@@ -988,31 +1009,30 @@ async def _set_conflict_verdict(
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
     if conflict_result.verdict == "rejected" and input.dry_run:
+        from server.memory.app.labels import refused_detail
+
         # A dry run answers the question it was asked — "what would happen?"
-        # — as a verdict, not as the 409 the real write would raise. Nothing
-        # is written or counted.
-        return (
-            _cfg,
-            conflict_result,
-            peers_out,
-            MemorySetOutput(
-                retyped_from=retyped_from,
-                version=0,
-                pinned=input.pinned,
-                memory_id=memory_id,
-                content_sha256=new_sha,
-                namespace=input.namespace,
-                memory_key=input.memory_key,
-                degraded=_degradations.current(),
-                conflict_verdict="rejected",
-                peers=peers_out,
-                next=set_next_hint(
-                    "rejected", peers_out, blocker_key=pinned_blocker(conflict_result)[1]
-                ),
-                noop=True,
-                dry_run=True,
+        # — as a verdict, not as the 409 the real write would raise, which it keeps for
+        # an in-process caller. Nothing is written or counted.
+        out = MemorySetOutput(
+            retyped_from=retyped_from,
+            version=0,
+            pinned=input.pinned,
+            memory_id=memory_id,
+            content_sha256=new_sha,
+            namespace=input.namespace,
+            memory_key=input.memory_key,
+            degraded=_degradations.current(),
+            conflict_verdict="rejected",
+            peers=peers_out,
+            next=set_next_hint(
+                "rejected", peers_out, blocker_key=pinned_blocker(conflict_result)[1]
             ),
+            noop=True,
+            dry_run=True,
         )
+        out._refusal = refused_detail(pinned_peer_refusal(conflict_result))
+        return _cfg, conflict_result, peers_out, out
     if conflict_result.verdict == "rejected":
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.
         raise pinned_peer_refusal(conflict_result)
@@ -1175,6 +1195,7 @@ async def _set_merge(
                 excerpt=set_peer_excerpt(json.dumps(existing.value, default=str)),
                 valid_at=getattr(existing, "valid_at", None),
                 similarity=1.0,
+                source_class=copied_of(str(getattr(existing, "source_class", "") or "")),
             )
         ]
     # The facts named are the merged row's only when it is the writer's own: another's
@@ -1219,8 +1240,8 @@ async def _set_merge(
             dry_run=True,
         )
     # Auto-reinforce: bump evidence_count on the existing row when the
-    # namespace policy is "auto_reinforce". Fire-and-forget.
-    if merged_into_id and not apart:  # never a row outside the read scope
+    # namespace policy is "auto_reinforce", unless the caller asked for none. Fire-and-forget.
+    if merged_into_id and not apart and input._reinforce:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     if input.relations and own_row is not None and not apart:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

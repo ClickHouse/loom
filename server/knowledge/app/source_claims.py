@@ -3,8 +3,9 @@ across every Loom process.
 
 Every route that writes `loom.documents` rows of a source (text writes, metadata edits,
 deletes, ingests, restores, moves, dataset approvals, source rewrites) holds
-`knowledge-source:{org}:{namespace}:{source_uri}` from its re-read of the source's head to
-the end of its inserts, and decides from that re-read alone. So no write of the source
+`knowledge-source:{org}:{namespace}:{source_uri}` (a derived shadow's source under its
+target's name) from its re-read of the source's head to the end of its inserts, and
+decides from that re-read alone. So no write of the source
 lands between another's read and its insert, whoever wrote it, and a revision number is
 taken once under either storage authority. Embedding and uploads run before the claim.
 A claim is not re-entrant: a task that asks again for one it holds, or one the task that
@@ -12,16 +13,20 @@ started it holds, is a programming error (`ClaimNested`)."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Any
 
-from server.core import leases
+from server.core import audit_label, label_scope, leases, naming
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from server.memory.domain import labels as label_rules
+from server.memory.domain.labels import Pair
 from server.observability.otel import traced
 
 # The claim's key TTL: the block it covers gets 24 s of it, each statement 9 s.
@@ -38,8 +43,9 @@ _WAVE_MAX = 100  # not a setting: a bound on one statement's size
 
 
 def claim_name(org: str, namespace: str, source_uri: str) -> str:
-    """The key every build takes for the source."""
-    return f"knowledge-source:{org}:{namespace}:{source_uri}"
+    """The key every build takes for the source, the same for a namespace and its derived
+    shadow: a source has one current document across both names."""
+    return f"knowledge-source:{org}:{naming.target_of(namespace)}:{source_uri}"
 
 
 class ClaimNested(RuntimeError):
@@ -214,3 +220,87 @@ async def heads_under_claim(
         rows=rows,
         moved=frozenset(u for u in whole if version_of(rows[u]) != version_of(read[u])),
     )
+
+
+async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[DocumentRow]:
+    """The live document at `source_uri` under `namespace`'s target and under the target's
+    derived shadow, each read as an own write is, side by side, whatever the request's
+    label scope admits, split by that scope (`server.memory.domain.labels.pair_of`): the
+    one the request is served and the rest. A delete reads it under the address's claim,
+    the same for both names (`claim_name`). A write reads it before its claim, since the
+    label it computes from the served document decides where the write is stored and the
+    write is embedded before the claim: it reads the head it lands over, and the other
+    name's document it removes, again under the claim."""
+    # not served: a write's prior rows; the caller serves no text
+    scope = await label_scope.scope(org, [naming.target_of(namespace)])
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(org, name, source_uri, own_write=True)
+            for name in naming.key_names(namespace)
+        )
+    )
+    pair = label_rules.pair_of([row for row in found if row is not None], scope)
+    if pair.served is not None:
+        # The call's audit rows name the document it is served only to its label's readers.
+        audit_label.note(pair.served)
+    return pair
+
+
+async def served_document(
+    org: str, namespace: str, source_uri: str, *, include_superseded: bool = False
+) -> DocumentRow | None:
+    """The document at `source_uri` the request is served under `namespace`'s target and
+    the target's derived shadow: of the head under each name, read as an own write is,
+    side by side, the newest the request's label scope of the target admits
+    (`label_scope.admits`), as `document_pair` serves it. The shadow is read only when the
+    scope may read a row there (`label_scope.reads_shadows`, a capped shadow included), as
+    a search or a listing reads it, since no other shadow row could be served.
+    `include_superseded` keeps a deleted head, as `documents.get_one` does, served only
+    when neither name holds a live document the scope admits: a delete's tombstone
+    outranks the live document under the other name by version."""
+    # served: hidden_text.served — knowledge.get serves the text of the row returned, which
+    # the scope admits, through it (`document_reads._get_output`)
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    found = await asyncio.gather(
+        *(
+            documents_repo.get_one(
+                org, name, source_uri, include_superseded=include_superseded, own_write=True
+            )
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    )
+    admitted = (row for row in found if row is not None and label_scope.admits(row, scope))
+    served = max(admitted, key=lambda r: (r.superseded_at is None, r.version), default=None)
+    if served is not None:
+        # The call's audit rows name the document it is served only to its label's readers.
+        audit_label.note(served)
+    return served
+
+
+async def served_documents(
+    org: str, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """The live document at each of `source_uris` the request is served, by address, as
+    `served_document` chooses one, with its version and label columns alone
+    (`documents_repo.head_reach`): one read of each name for every address, the names read
+    at once. An address with no served document is absent. Each one served is noted for
+    the request's audit rows that name its address (`audit_label.note`)."""
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    uris = list(dict.fromkeys(source_uris))
+    held: dict[str, list[dict[str, Any]]] = {}
+    for found in await asyncio.gather(
+        *(
+            documents_repo.head_reach(org, name, uris)
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    ):
+        for uri, row in found.items():
+            held.setdefault(uri, []).append(row)
+    out: dict[str, dict[str, Any]] = {}
+    for uri, rows in held.items():
+        if (served := label_rules.pair_of(rows, scope).served) is not None:
+            out[uri] = served
+            audit_label.note({**served, "org": org, "source_uri": uri})
+    return out

@@ -178,7 +178,8 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # Set only by a session-start hook that prints the "Loom: needs attention" section.
     # With mode "startup" and an X-Loom-Repo header, the pack carries `out_of_date` and
     # leaves the memories it lists out of its own sections, because the hook prints them
-    # in slot 1. The MCP transport always sends false.
+    # in slot 1; one that is another claim of a definition a section prints is still
+    # printed after that definition. The MCP transport always sends false.
     attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The "Team vocabulary" section: None serves it in every mode unless only_sections
     # leaves it out; true adds it even when only_sections leaves it out, and always

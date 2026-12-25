@@ -288,6 +288,9 @@ def _suggestion(s: _Shown, me: str | None, kind_rows: Sequence[Mapping[str, Any]
         target_set_aside=state.set_aside.reason if state and state.set_aside else "",
         reason="" if high else r["reason"],
         quote="" if high else r["quote"],
+        source_class=_prov.copied_of(
+            r["source_class"], *(e.source_class for e in (memory, target) if e is not None)
+        ),
         said_by=r["said_by"],
         said_by_person=said_by_person,
         said_by_you=said_by_you,
@@ -1272,6 +1275,7 @@ def _prompt_row(
         held=new and row.status == PROPOSED_STATUS,
         stage=memory_stage.row_stage(row) if state and state.kind == "decision" else "",
         key_shared=key_shared,
+        source_class=row.source_class,
     )
 
 
@@ -1443,7 +1447,9 @@ def _parsed(reply: LLMResult) -> tuple[domain.Reply, bool]:
     text = json_text.strip_code_fence(reply.text)
     try:
         return domain.parse_reply(json.loads(text)), False
-    except ValueError:  # domain.ReplyError and json.JSONDecodeError are ValueErrors
+    # domain.ReplyError and json.JSONDecodeError are ValueErrors; RecursionError is a
+    # reply nested past the parser's depth.
+    except (ValueError, RecursionError):
         if not _cut(reply):
             raise JobFailed("parse") from None
     kinds = json_text.salvage_objects(text, "kinds") or []
@@ -1591,9 +1597,16 @@ async def _suggest(job: Job, scope: ReadFilters) -> JobOutcome:
     checked = domain.validate(parsed, new, cands)
     kept, states, filtered = await _filters(job, checked.kept)
     now = naive_utc_now()
+    prompt_class = domain.prompt_class((*new, *cands))
     rows = [
         store.pending_row(
-            job, p, fingerprint=fp, previous=states.get(fp), model=reply.model, now=now
+            job,
+            p,
+            fingerprint=fp,
+            previous=states.get(fp),
+            model=reply.model,
+            source_class=prompt_class,
+            now=now,
         )
         for p, fp in kept
     ]

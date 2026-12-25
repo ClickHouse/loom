@@ -12,6 +12,7 @@ from typing import Any
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
+from server.core import audit_label
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -215,10 +216,13 @@ async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
 
 
 async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
-    """`page` as `audit.list` answers the caller: a copy's source name, and a copy rule
-    run's source counts, go only to a caller who reads that source, and a repository group
-    edit's members, or a trunk access change's branches, only to one `code.repos` lists
-    them to."""
+    """`page` as `audit.list` answers the caller: a row that names a labelled row only
+    when the caller's label scope admits its label (`audit_label.served`), a copy's source
+    name, and a copy rule run's source counts, only to a caller who reads that source, and
+    a repository group edit's members, or a trunk access change's branches, only to one
+    `code.repos` lists them to."""
+    shown = await audit_label.served(org, [r.subject for r in page])
+    page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_sources(org, events, op="audit.list")
     listed = await listed_namespaces(org, events)
@@ -362,11 +366,11 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         if input.namespace == "-":
             # The org's own rows, and the erasures that span namespaces (`erasure_rows_shown`)
             # but those naming a namespace an org-wide read leaves out, as the org scope below.
-            from server.auth.context import org_wide_hidden_names, readable_collections
+            from server.auth.context import org_wide_read_hidden, readable_collections
 
             term, bound = erasure_rows_shown(
                 input.org,
-                await org_wide_hidden_names(input.org),
+                await org_wide_read_hidden(input.org),
                 await readable_collections(input.org),
             )
             scope_where += term
@@ -407,7 +411,9 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     rows = await _caller_rows(input.org, page)
     if input.namespace and held:
         _under_namespace(rows, held, input.namespace)
-    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None
+    # Paged by the rows read: a page whose rows the caller is served none of still has a
+    # next one.
+    next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if page and has_more else None
     # A page that may hold a mirror's rows says which they are whatever the projection.
     always = frozenset({"ts", "mirror"} if input.mirror_purges else {"ts"})
     project_rows(rows, AuditListRow, input.fields, always=always)

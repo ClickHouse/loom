@@ -63,6 +63,11 @@ async def test_a_tracker_namespace_answers_itself_and_a_refused_binding_stays_as
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
+    async def reads_loom(self) -> bool:
+        return self.on_loom
+
     def __init__(self) -> None:
         self.seen: list[str] = []
 
@@ -154,7 +159,11 @@ async def test_pr_files_statement_shape(monkeypatch) -> None:
         return [{"pr_number": 900, "paths": ["a.cpp"]}]
 
     monkeypatch.setattr(src, "_rows", _rows)
-    monkeypatch.setattr(src, "repos", lambda: ["ClickHouse/ClickHouse"])
+
+    async def repos() -> list[str]:
+        return ["ClickHouse/ClickHouse"]
+
+    monkeypatch.setattr(src, "repos", repos)
     monkeypatch.setattr(src, "_item_scope", lambda alias="": "")
     out = await src.pr_files(ORG, "tracker-clickhouse", [900, 900, 0])
     assert out == {900: ["a.cpp"]} and seen["params"]["nums"] == [900]

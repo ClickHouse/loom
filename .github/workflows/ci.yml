@@ -416,7 +416,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -745,9 +745,11 @@ jobs:
           assistant=(--set assistant.nativeEnabled=true --set env.LOOM_ASSISTANT_PROVIDER=fake)
           # TLS on Loom's port; native tools stay in process. The remote transcriber renders with it.
           tls=(--set tls.secretName=ci --set 'ingress.annotations.alb\.ingress\.kubernetes\.io/backend-protocol=HTTPS' --set workers.enabled=true --set networkPolicy.enabled=true "${on[@]}" "${extractor[@]}" "${remote[@]}")
+          # A test cell's fault proxy sidecars (faultProxy), on the web and workers pods.
+          faults=(--set faultProxy.enabled=true --set faultProxy.image.repository=registry.example.com/loom-fault-proxy --set faultProxy.image.tag=ci --set faultProxy.controlUrl=http://loom-fault-gate:8790 --set faultProxy.tokenSecret.name=ci --set faultProxy.gateServiceAccount=loom-fault-gate)
           # Egress lists for both components, so the per-component policies render too.
           components=(--set-json 'networkPolicy.components.web.httpsCidrs=[{"cidr":"203.0.113.0/24","port":443}]' --set-json 'networkPolicy.components.workers.httpsPods=[{"namespace":"proxy","matchLabels":{"app":"egress-proxy"},"port":3128}]')
-          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}")
+          all=(--set workers.enabled=true --set workers.replicaCount=2 --set autoscaling.enabled=true --set networkPolicy.enabled=true --set alerts.prometheusRule.enabled=true --set mustMatchChange.publish=ci --set cellProbe.port=8777 --set settingsFile.memory_ask_recency_weight=0.3 "${on[@]}" "${extractor[@]}" "${transcriber[@]}" "${assistant[@]}" "${components[@]}" "${faults[@]}")
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
@@ -964,6 +966,10 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # A test cell's fault proxy: sidecars on the web and workers pods only, the gate's Role,
+      # nothing of it when off, and its refusals.
+      - name: fault proxy
+        run: python3 -m scripts.gates.helm_fault_proxy
       # The cell overlay: git mirrors cloned on the workers pods only, and settings the build has.
       - name: cell values
         run: python3 -m scripts.gates.helm_cell_values
@@ -1080,7 +1086,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Dashboard
           working-directory: frontend
@@ -1325,10 +1331,11 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases and the
-      # evidence pack's role cases, which an auth-off server answers for any caller as for a
-      # platform admin, run in the authenticated isolation step below on every pull request,
-      # and the two tenant-isolation files in the tenant-isolation job.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
+      # result audience labels and the evidence pack's role cases, which an auth-off server
+      # answers for any caller as for a platform admin, run in the authenticated isolation
+      # step below on every pull request, and the two tenant-isolation files in the
+      # tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1343,6 +1350,10 @@ jobs:
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
           --ignore=tests/integration/test_compliance_export.py
+          --ignore=tests/integration/test_compliance_sections.py
+          --ignore=tests/integration/test_compliance_residency.py
+          --ignore=tests/integration/test_compliance_scale.py
+          --ignore=tests/integration/test_result_audience_labels.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1468,6 +1479,8 @@ jobs:
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
+          tests/integration/test_label_shadow_reads.py
+          tests/integration/test_labelled_audit_rows.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -1492,6 +1505,7 @@ jobs:
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_parked_pages.py::test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_served
           tests/integration/test_slack_private_mirror_http.py
+          tests/integration/test_recording_attendee_read.py
           tests/integration/test_per_item_reads.py
           tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
@@ -1499,6 +1513,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_access_explain.py
+          tests/integration/test_result_audience_labels.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
           tests/integration/test_ops_incidents.py
@@ -1523,6 +1538,9 @@ jobs:
           tests/integration/test_compliance_export.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_compliance_sections.py
+          tests/integration/test_compliance_residency.py
+          tests/integration/test_compliance_scale.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1914,7 +1932,6 @@ jobs:
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
           tests/integration/test_label_sets_pg.py
-          tests/integration/test_label_shadow_reads.py::test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -1923,6 +1940,9 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_namespace_register_owner.py
+          tests/integration/test_collection_settings_census.py::test_a_registration_postgres_refuses_leaves_label_person_writes_off
+          tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
+          tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
           tests/integration/test_grant_cache_spellings.py
           tests/integration/test_grants_resolve.py
           tests/integration/test_grant_field_classes.py
@@ -1934,10 +1954,12 @@ jobs:
           tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
+          tests/integration/test_bench_documents_ladder_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_archive_import_governance_ch.py
           tests/integration/test_document_purge.py
           tests/integration/test_document_purge_pg.py
           tests/integration/test_update_metadata_check.py
@@ -1974,6 +1996,7 @@ jobs:
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
           tests/integration/test_speaker_erasure.py
+          tests/integration/test_speaker_added_rows.py
           tests/integration/test_speaker_erasure_derived.py
           tests/integration/test_knowledge_get.py
           tests/integration/test_knowledge_grep.py::test_grep_under_the_postgres_authority
@@ -2054,6 +2077,7 @@ jobs:
           tests/integration/test_names_replaced.py
           tests/integration/test_names_replaced_reads.py
           tests/integration/test_search_heads_pg.py
+          tests/integration/test_past_time_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
@@ -2116,6 +2140,7 @@ jobs:
           tests/integration/test_code_link_view_drop_pg.py
           tests/integration/test_pg_content_keys.py
           tests/integration/test_pg_sealed_documents.py
+          tests/integration/test_knowledge_heads_no_text.py
           tests/integration/test_pg_commit_generation.py
           tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
@@ -2135,6 +2160,7 @@ jobs:
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
+          tests/integration/test_write_trace.py
           tests/integration/test_authority_migrate.py
           tests/integration/test_partition_layout_live_ch.py
           tests/integration/test_cell_place.py
@@ -2199,6 +2225,7 @@ jobs:
           tests/integration/test_task_event_outbox_pg.py
           tests/integration/test_extraction_jobs_pg.py
           tests/integration/test_working_memory_pg.py
+          tests/integration/test_working_memory_labels.py
           tests/integration/test_threads_switch_pg.py
           tests/integration/test_document_catalog_pg.py
           tests/integration/test_projection_repairs_pg.py
@@ -2297,6 +2324,7 @@ jobs:
           tests/integration/test_chunk_ivf_rows.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
+          tests/integration/test_instance_export_shadows_pg.py
           tests/integration/test_code_scip_jobs_pg.py
           tests/integration/test_code_scip_carry_pg.py
           tests/integration/test_code_scip_bucket_pg.py
@@ -2527,7 +2555,10 @@ jobs:
       # only under auth, and only this authority counts an org's documents against its limit.
       # A completed answer's turn key marker is a sealed row of this authority's idempotency
       # table, so the turn key file runs here too. A plugin session on the read listing writes
-      # memory with a person's agent token, so its file runs here as well.
+      # memory with a person's agent token, so its file runs here as well. Only a server
+      # that enforces auth labels a write, and a parked memory page reads its rows' label
+      # columns from the Postgres heads, so the label shadow file runs here and in the
+      # ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2555,6 +2586,7 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_labelled_audit_rows.py
           tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
@@ -2565,6 +2597,7 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_only_the_queuing_principal_requeues_its_failed_job
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_label_shadow_reads.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
@@ -2719,34 +2752,21 @@ jobs:
     needs: validate-ref
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      # Off until the chdb-core release Lite pins (lite/pyproject.toml) is on PyPI, where
-      # every install of Lite comes from. The pull request that turns the check on deletes
-      # this switch and the conditions on it, and is the check's first run.
-      CHDB_CHECK: "off"
     steps:
-      - name: The chdb check is off
-        if: env.CHDB_CHECK != 'on'
-        run: >-
-          echo "::notice title=tenant isolation (chdb) is off::It runs nothing until the
-          chdb-core release Lite pins is on PyPI (CHDB_CHECK in ci.yml)."
       - *integration_checkout
       - *integration_python
       - *integration_uv
-      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
-        if: env.CHDB_CHECK == 'on'
+      - name: Install Loom from uv.lock (dev, code extras) and the newest engine Lite takes
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Test end-user issuer
-        if: env.CHDB_CHECK == 'on'
         run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: pytest tenant isolation on Loom Lite
-        if: env.CHDB_CHECK == 'on'
         run: >-
           python -m tests.integration._lite_server --auth --keep -q
           tests/integration/test_cross_principal_leakage.py
@@ -2866,7 +2886,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -2931,7 +2951,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@d199c4acf23646226084260641f0270d31909ab8
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript

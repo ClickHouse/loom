@@ -200,6 +200,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/org_scope.py:<module>": "classification",
         # _AGENT_TRUSTS_SQL; under Postgres the auth retention worker reads the trusts.
         "server/observability/otel_probes.py:<module>": "pg:server.auth.pg_machines.agent_trusts",
+        # _REGISTERED_WRITERS, which `_registered_bots` runs under ClickHouse alone; under
+        # Postgres it runs _REGISTERED_WRITERS_PG on the registry.
+        "server/cli/doctor_rollback.py:<module>": "pg:server.cli.doctor_rollback._registered_bots",
     },
     "namespace_invites": {
         # TABLE, which only the ClickHouse statements and the copy load.
@@ -382,6 +385,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/memory/app/extraction_queue.py:drop_waiting": (
             "pg:server.core.pg_model_calls.long_off"
         ),
+        # The export's left-behind leg (`_LEFT_BEHIND`): under Postgres `_left_behind`
+        # leaves it out and counts the table there (`_PG_LEFT_BEHIND`).
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
@@ -424,6 +430,10 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/alias_rows.py:own": "pg:server.auth.pg_alias_rows.own",
         "server/auth/alias_rows.py:_held_in_clickhouse": "pg:server.auth.pg_alias_rows.held",
         "server/auth/alias_rows.py:write": "pg:server.auth.pg_alias_rows.upsert",
+        "server/auth/alias_rows.py:directory_aliases": (
+            "pg:server.auth.pg_alias_rows.directory_page"
+        ),
+        "server/auth/alias_rows.py:remove_unchanged": "pg:server.auth.pg_alias_rows.upsert",
         "server/auth/alias_rows.py:copy_step": "copy",
         # The tie's statement with the alias rows, and its Postgres form beside it.
         "server/auth/aliases.py:_rows_in_clickhouse": "pg:server.auth.aliases._rows_in_postgres",
@@ -476,6 +486,8 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/retention_backfill.py:_org_items": (
             "pg:server.core.pg_org_retention.page"
         ),
+        # The export's left-behind leg, as for org_model_calls.
+        "server/cli/instance_export.py:<module>": "pg:server.cli.instance_export._pg_counts",
         # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
         "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
         "server/knowledge/store/conversations.py:session_reach_rows": (

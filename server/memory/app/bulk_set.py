@@ -14,7 +14,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -46,6 +46,7 @@ from server.memory.app import (
     capture_review,
     graph_write_marks,
     kind_status,
+    labels,
     pg_admission,
     pin_guard,
     restates,
@@ -248,9 +249,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
-    # A head the caller's label scope leaves out restates no value, as on memory.set: its
-    # key holds "", which no entry's hash equals, so its lock and pin refuse every entry
-    # they would refuse a new value.
+    # A head the caller's label scope leaves out restates no value: its key holds "",
+    # which no entry's hash equals, so its lock and pin refuse every entry they would
+    # refuse a new value.
     label = await label_scope.scope(input.org, [input.namespace])
     state.existing_sha = {
         k: hash_text(r.content_sha256) if label_scope.admits(r, label) else ""
@@ -1899,8 +1900,8 @@ async def _bulk_review(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState
 ) -> review_policy.ReadRules:
     """Phase 0, once a pass: whether the batch lands as proposals, and the namespace's
-    review rule read for it ({} for a batch the rule does not cover: a person's, one to a
-    user's or a session's scope, a strict append, which is never split). With the rule
+    review rule read for it ({} for a batch outside the shared scope or a strict
+    append, which is never split). With the rule
     on, or for a capture its writer reviews (`_propose`), `state.review` is set and
     `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
     read refuses the batch with 503.
@@ -1920,11 +1921,13 @@ async def _bulk_review(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
         )
         return {}
-    covered = review_policy.applies(review_gate.writer(), input.user_id, input.session_id)
+    writer = review_gate.writer()
+    covered = review_policy.applies(input.user_id, input.session_id)
     if state.strict_append or not covered:
         return {}
-    rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    if review_policy.rule_on(rules[(input.org, input.namespace)].review):
+    scope = input.org, input.namespace
+    rules = await review_gate.rule_of(ch, *scope)
+    if await review_gate.rule_for(*scope, writer, rules[scope]):
         state.review = True
         state.fact_keys = await memory_repo.keys_holding_facts(
             input.org, input.namespace, [entry.memory_key for entry in input.entries], ch=ch
@@ -2269,12 +2272,15 @@ async def _audit_bulk_write(
     operation: str = "memory.bulk_set",
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
-    a `high` row; never text — set_from_messages carries raw conversation), the writer and
-    the verdict counts. Best-effort; never fails the write."""
+    a `high` row; never text — set_from_messages carries raw conversation), the writer,
+    the verdict counts, the label fields of the stored entries a labelled write computed a
+    label for (`_entry_labels`) and the label of each stored row it names that is labelled
+    (`audit_label.subject_field`). Best-effort; never fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
         return
+    named = memory_rows[: labels.AUDITED_ENTRIES]
     try:
         await _audit.emit(
             event_type=operation,
@@ -2283,12 +2289,10 @@ async def _audit_bulk_write(
             actor=writer_actor() or "-",
             subject={
                 "count": len(memory_rows),
-                "memory_keys": [str(r["memory_key"]) for r in memory_rows][:200],
-                "memory_ids": [str(r["memory_id"]) for r in memory_rows][:200],
+                "memory_keys": [str(r["memory_key"]) for r in named],
+                "memory_ids": [str(r["memory_id"]) for r in named],
                 # '' for a `high` row: the receipt keeps no hash of it.
-                "content_sha256": [receipt_hash(r).get("content_sha256", "") for r in memory_rows][
-                    :200
-                ],
+                "content_sha256": [receipt_hash(r).get("content_sha256", "") for r in named],
                 "source_trace": (
                     str(memory_rows[0].get("source_trace") or "") if memory_rows else ""
                 ),
@@ -2297,7 +2301,27 @@ async def _audit_bulk_write(
                 "duplicates": len(plan.duplicates),
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
+                **_entry_labels(input, named),
+                # The stored rows' labels, of the rows the subject names.
+                **audit_label.subject_field(*named),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged
         log.warning("bulk_set: audit emit failed (non-fatal): %s", e)
+
+
+def _entry_labels(input: Any, memory_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The label fields of the entries of `memory_rows` whose label a labelled bulk write
+    computed (`labels.bulk_audit_fields`), the last entry of a key sent twice standing
+    for its key; none for a write that computed no label."""
+    labelled = {
+        e.memory_key: e
+        for e in getattr(input, "entries", ())
+        if getattr(e, "_label", None) is not None
+    }
+    stored = [
+        labelled[k]
+        for k in dict.fromkeys(str(r["memory_key"]) for r in memory_rows)
+        if k in labelled
+    ]
+    return labels.bulk_audit_fields([(e.memory_key, e._label) for e in stored])

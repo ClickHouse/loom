@@ -147,6 +147,7 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
     monkeypatch.setattr(nc, "restricted_set", restricted_set)
     monkeypatch.setattr(nc, "restricted_sets", restricted_sets)
     monkeypatch.setattr(nc, "_cache", {})
+    monkeypatch.setattr(nc, "_read_began", {})
     monkeypatch.setattr(repos, "config_entries", lambda: list(state["repositories"]))
     monkeypatch.setattr(repos, "config_entry", entry)
     monkeypatch.setattr(authz, "read_grant_role", read_grant)
@@ -477,13 +478,17 @@ async def test_a_failed_read_serves_the_last_snapshots_or_answers_503_after_one_
     directory: _Directory,
 ) -> None:
     """With the directory down, a diagnostic reads its orgs in one statement and answers
-    from their lapsed snapshots; an org that has none answers 503 after that one
-    statement, with no check started. The failed read keeps no snapshot for that org: once
-    the directory reads again, one statement names it with the lapsed ones."""
+    from their lapsed snapshots, read within the stale bound; an org that has none answers
+    503 after that one statement, with no check started. The failed read keeps no snapshot
+    for that org: once the directory reads again, one statement names it with the lapsed
+    ones."""
     caller = verify_token(_token())
     orgs = [f"org{i:02d}" for i in range(10)]
+    directory.rows = {org: [("vault", True, False)] for org in orgs}
+    await nc.restricted_sets(orgs)
     for org in orgs:
-        nc._cache[org] = (0.0, frozenset({"vault"}))  # lapsed
+        nc._cache[org] = (0.0, nc._cache[org][1])  # lapsed
+    directory.sent.clear()
     directory.down = True
     assert await admin_routes.hidden_namespaces(caller, orgs) == [(org, "vault") for org in orgs]
     # The diagnostic's statement names every org; each later one is the gate's own read of

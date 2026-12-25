@@ -4209,6 +4209,15 @@ class NamespaceOps:
             await self._agent.call("namespace.register_ontology", body, **options),
         )
 
+    async def remove_category(
+        self, body: _ops.NamespaceRemoveCategoryBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceRemoveCategoryOutput:
+        """`namespace.remove_category`."""
+        return cast(
+            "_ops.NamespaceRemoveCategoryOutput",
+            await self._agent.call("namespace.remove_category", body, **options),
+        )
+
     async def restore(
         self, body: _ops.NamespaceRestoreBody | None = None, /, **options: Any
     ) -> _ops.NamespaceRestoreOutput:
@@ -4477,6 +4486,15 @@ class OrgOps:
         """`org.get`."""
         return cast("_ops.Org", await self._agent.call("org.get", body, **options))
 
+    async def identity_source(
+        self, body: _ops.OrgIdentitySourceBody | None = None, /, **options: Any
+    ) -> _ops.OrgIdentitySourceOutput:
+        """`org.identity_source`."""
+        return cast(
+            "_ops.OrgIdentitySourceOutput",
+            await self._agent.call("org.identity_source", body, **options),
+        )
+
     async def issuers_delete(
         self, body: _ops.OrgIssuersDeleteBody | None = None, /, **options: Any
     ) -> _ops.OrgIssuersDeleteOutput:
@@ -4538,6 +4556,15 @@ class OrgOps:
         """`org.scim.revoke`."""
         return cast(
             "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
+        )
+
+    async def set_identity_source(
+        self, body: _ops.OrgSetIdentitySourceBody | None = None, /, **options: Any
+    ) -> _ops.OrgIdentitySourceOutput:
+        """`org.set_identity_source`."""
+        return cast(
+            "_ops.OrgIdentitySourceOutput",
+            await self._agent.call("org.set_identity_source", body, **options),
         )
 
     async def set_model_calls(

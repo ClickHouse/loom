@@ -41,7 +41,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                                    | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
 | Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `session_brief_marks`, `context_blobs` and neighbours                                                                 | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours          | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                                                     |
-| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                                        | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
+| Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `write_trace`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                         | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                                     | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                                                     |
 | Erasure                      | `erasure_requests`, `erasure_reversals`                                                                                                                                                                                                                                                                         | `erasure.request`, `erasure_recovery`, `memory.restore`                                                                                        |
 | Provider caches              | `embedding_cache`, `llm_response_cache`                                                                                                                                                                                                                                                                         | The embedder and LLM client wrappers                                                                                                           |
@@ -358,7 +358,8 @@ before the columns existed computes them on read until a merge writes them
 ([rolling upgrades](rolling-upgrades.md#the-rules), the rule on a document's source
 link and source date).
 
-Two query rules keep `FINAL` correct:
+Two query rules keep `FINAL` correct. The first holds for the fact leg's head test too,
+which reads without it ([the fact leg's head test](#the-fact-legs-head-test)):
 
 - Filter identity columns in `PREWHERE` or before `FINAL`; keep row-state predicates
   (`tombstoned_at`, `status`, expiry, validity) in `WHERE` after `FINAL`. A state
@@ -432,14 +433,17 @@ After the identity prefix, a sort key serves the table's dominant read:
 | `task_events`       | `(org, inbox, seq)`                                                                | An inbox's events in order.                                                                         |
 
 A read of `memory` by a memory id or a key name alone narrows the sort key only to the
-namespace, so `FINAL` merges every head of the namespace. The `graph_relink` worker reads
-the heads of a page of rows in two steps (`heads_sql` in `server/memory/store/sql.py`), in
-its own reads and in the write path's judgement it calls on a page with candidates: the sort
-keys of the stored versions that match, without `FINAL`, then the heads of those keys under
-`FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. A key's head
-can carry another id than an older version of that key, so a condition on ids is tested
-again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: two
-steps measured slower for them in a small namespace, the chain read included.
+namespace, so `FINAL` merges every head of the namespace. The heads behind a set of ids or
+key names can be read in two steps instead: the sort keys of the stored versions that match,
+without `FINAL` (`final_reads.keys_holding` builds that term), then the heads of those keys
+under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids` and
+`heads_sql` in `server/memory/store/sql.py`, `FINAL` merges only those keys' rows and reads
+the other columns only in the granules they sit in. `heads_sql` serves the `graph_relink`
+worker's reads of a page of rows and the write path's judgement the worker calls on a page
+with candidates. A key's head can carry another id than an older version of that key, so a
+condition on ids is tested again after `FINAL`. A write keeps one `FINAL` read (`final_sql`)
+for its own few rows: two steps measured slower for them in a small namespace, the chain
+read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
@@ -546,17 +550,17 @@ conversations and the graph have no TTL. They leave only by an explicit delete, 
 writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
 `on_expire`) or erasure. Tables with a schema TTL hold telemetry, caches or runner state:
 
-| Window     | Tables                                                                                                                                                      |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 60 minutes | `code_search_memo`                                                                                                                                          |
-| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                                          |
-| 7 days     | `llm_response_cache`, `code_scip_parts`, `code_paths_parts`                                                                                                 |
-| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `code_scip_batches`, `code_paths_batches` |
-| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                                       |
-| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome`                  |
-| 400 days   | `loom_telemetry.sli_minute`                                                                                                                                 |
-| 5 years    | `erasure_reversals`                                                                                                                                         |
-| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                                    |
+| Window     | Tables                                                                                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 60 minutes | `code_search_memo`                                                                                                                                                         |
+| 3 days     | `memory_webhook_outbox`, `memory_webhook_attempts`                                                                                                                         |
+| 7 days     | `llm_response_cache`, `code_scip_parts`, `code_paths_parts`                                                                                                                |
+| 30 days    | `events`, `embedding_cache`, `memory_drops`, `memory_extraction_queue`, `memory_ask_precedents`, `worker_status`, `write_trace`, `code_scip_batches`, `code_paths_batches` |
+| 90 days    | `erasure_requests`, `oauth_state`, `policy_decisions`                                                                                                                      |
+| 180 days   | `search_trace_log`, `memory_exposures`, `memory_exposure_breadth_hourly`, `consolidation_runs`, `code_search_trace`, `code_search_outcome`                                 |
+| 400 days   | `loom_telemetry.sli_minute`                                                                                                                                                |
+| 5 years    | `erasure_reversals`                                                                                                                                                        |
+| other      | `idempotency` (at `expires_at`), `revoked_tokens` (10 days past token expiry), `context_blobs` (1 day past `expires_at`)                                                   |
 
 Operators can add retention to `audit_log`, `agent_events`, `memory`, `memory_embeddings`,
 `conversations`, `chunks` and `documents` with `LOOM_RETENTION_<TABLE>_DAYS`, and tiering
@@ -921,7 +925,7 @@ flush never fails a request; a crash loses the queue.
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
   `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
-  stub read skip every granule without a stub.
+  scan for stubs skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -953,6 +957,61 @@ distance read those aliases. On 21k rows of 3,072-dim vectors in one part, one
 placeholder cost 44.9 ms of CPU and two cost 48.4 ms.
 `test_the_fact_statement_names_the_query_vector_once` in
 `tests/unit/test_memory_search_service.py` guards the one placeholder.
+
+### The fact leg's head test
+
+The fact leg reads each row's newest version without `FINAL`, which merges the namespace's
+parts in sort-key order: where a namespace's versions spread over many parts, that merge
+costs more than the distances. The leg tests each row against a set of every identity's
+128-bit hash (`sipHash128`) with the highest version of its rows, read over the identity
+columns the read tests and grouped by the hash (`fact_sql.head_test_sql`). The codes plan
+stays as it is, under a step that builds the set. The statement sends
+`enable_shared_storage_snapshot_in_query = 1`, so the set and the read take one snapshot of
+the table's parts, and a revision written meanwhile is in both or in neither.
+
+The statement sends `use_query_condition_cache = 0`. The cache skips granules by part name,
+and the filter holds sets that subqueries build (the head test among them), whose rows
+change while the parts do not.
+
+Two cases differ from `FINAL`:
+
+- Of two identities with one hash, only the one with the higher newest version is read: the
+  other drops out of the leg, and no superseded row passes. The set holds the rows of the
+  namespace and its readable shadows, so a writer that writes two such identities hides only
+  a row of its own; to hide another writer's row it needs an identity with that row's hash.
+- Rows that tie on the newest version all pass until a merge folds them, where `FINAL`
+  keeps the later insert. The `WHERE` tests each copy, and the leg keeps the better ranked
+  hit. Two metadata copies of one read row written at once tie, and so can a status mirror
+  that serves a row again, written at read + 1 too; a retire, or a mirror that hides a row,
+  is written above any such copy and never ties.
+
+Medians of the reduced fact read, the 360 nearest active rows of the scope by the bare
+distance, on 3,072-dim vectors after two warm-up runs, which returned the same rows as
+`FINAL` in each case:
+
+| Keys    | Rows superseded | Parts                 | Codes | Head test | `FINAL` |
+| ------- | --------------- | --------------------- | ----- | --------- | ------- |
+| 113,447 | 29%             | 150                   | off   | 220 ms    | 484 ms  |
+| 80,000  | none            | 14                    | off   | 102 ms    | 139 ms  |
+| 340,000 | none            | 63 over 13 partitions | off   | 363 ms    | 480 ms  |
+| 340,000 | none            | 13, one a partition   | off   | 320 ms    | 337 ms  |
+| 340,000 | none            | 63 over 13 partitions | on    | 290 ms    | 300 ms  |
+| 340,000 | none            | 13, one a partition   | on    | 236 ms    | 169 ms  |
+| 23,520  | 40%             | 28 over 6 partitions  | on    | 92 ms     | 103 ms  |
+
+Measured on ClickHouse 26.12 on every layout above but the 63-part one, the reduced read
+returned the same rows with the cache off as with it on, its median at most 4 ms higher; the
+table's medians were measured with the cache on.
+
+The set reads the identity columns of every version the identity tests select: alone, it
+took 39 to 61 ms and 30 to 34 MiB at 340,000 rows, and grows with the rows it reads. Where
+every partition is one part, `FINAL` merges one part per partition, and the set costs more
+than that merge. Without the codes, the head test held 13% to 37% of `FINAL`'s memory.
+bm25_hybrid's neighbour read (`_nearest_within_sql`) holds the head test twice: with the
+codes it took 463 ms against 346 ms under `FINAL` on the 13-part layout, 583 against 680 ms
+on 63 parts and 173 against 225 ms on the 23,520-key namespace, with the same rows.
+`tests/unit/test_fact_leg_dedup.py` runs the statement on clickhouse-local over versions in
+parts of their own.
 
 ### Vector classes
 
@@ -1772,10 +1831,10 @@ in the vector similarity index cache, or a read loads it from disk. On this serv
 graphs had been loaded, all 30 reads of the single-part graph missed the cache
 (`VectorSimilarityIndexCacheMisses`), reloaded it and took 4.8 s instead of 9 ms.
 
-The codes-first read is what cuts a large namespace's scan instead: at 100k rows and
-more it reads 6-11x fewer bytes than the exact scan, inside the tenant's granules and
-under `FINAL`. An index becomes worth revisiting when ClickHouse searches it within the
-primary-key ranges a read selects and resolves versions under `FINAL`.
+The codes-first read is what cuts a large namespace's scan instead: at 100k rows and more it
+reads 6-11x fewer bytes than the exact scan, inside the tenant's granules. An index becomes
+worth revisiting when ClickHouse searches it within the primary-key ranges a read selects
+and serves only each row's newest version.
 
 ### The memory vector index
 
@@ -2970,8 +3029,24 @@ and the lineage links `assert_lineage_links` erases.
   `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
   masked before an upgrade can keep them in its projection.
   `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
-  `DELETE FROM` that names such a table, in the statement or through a constant of its
-  module; it does not see a table that a caller passes in or another module names.
+  `DELETE FROM` that names such a table, in the statement, through a constant its module
+  assigns or imports, or by a loop over such constants, and on one whose table it cannot
+  name (a caller passes it in, a loop picks it from a list the test does not follow)
+  unless the test lists that statement with its reason. It does not check a listed
+  statement's tables, so a table given a projection fails it too until the test's
+  `_PROJECTED` names the table. A module-level function whose statement deletes from the
+  table its caller passes is a helper (`run_lightweight_delete`), and so is one that
+  passes its own table on to a helper, as it took it or as `f"loom.{table}"`
+  (`delete_counted`), unless it does so only under
+  `if table in LIGHTWEIGHT_PURGE_TABLES` (`count_then_mutate`, which sends any other
+  table a mutation; the test reads only the guard). The test fails on a call that
+  passes a helper a table that carries a projection when it can read the table: a
+  constant, a loop over constants, the helper's default. It fails on a call whose table
+  it cannot read (a parameter of a method or a nested function, a loop over a list it
+  does not follow) unless the test's `_UNREAD_HELPER_CALLS` lists the call with its
+  reason, and on a listed call it now reads or that is gone. It does not check a listed
+  call's tables, nor a table added to a list a listed loop walks
+  (`decision_purge._DERIVED_DELETES`), so none of those may be a table of `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it
@@ -3017,10 +3092,12 @@ and the lineage links `assert_lineage_links` erases.
   ([the receipt stream](../features/observability/audit.md#the-receipt-stream)).
 
 - **A decision's lineage erase** (`item_links.delete_owned_keys`) deletes every version of
-  each lineage key the decision holds outside its new set: the end rows of
+  each lineage key the decision holds, live or tombstoned, that its write does not keep: a
+  key outside the new set, or one in it dropped by the link writer's checks or the
+  per-item cap (`knowledge_links_per_item_max`). It deletes the end rows of
   `loom.item_link_ends` in both orientations, then the rows of `loom.item_links`, so a run
-  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a form
-  field's worth of keys at a time, waited for on every replica
+  stopped between the two finds the keys again. Each is a lightweight `DELETE FROM`, a
+  form field's worth of keys at a time, waited for on every replica
   (`lightweight_deletes_sync = 2`); neither table carries a projection. Only
   `assert_lineage_links` with `erase` runs it
   ([links](links.md#decision-addresses-and-lineage-links)).
@@ -3372,8 +3449,10 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
+| Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
 | `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                                                                                                                                                                                                                                      |
 | Anything else                   | `untagged:<module>.<function>` of the caller                                                                                                                                                                                                                                                           |
 
@@ -3385,6 +3464,9 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+A readiness check is the exception: its answer is cached for every probe and op, so its
+statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
+`ops.incidents` evaluates it, and `cost.summary` counts them on no call.
 A step whose reads are told apart from the rest of its request runs them under
 `server.core.ch.query_step_tag(<step>)`, which adds the step's name after the request's
 tag and so keeps the operation and the request id first: `namespace.tune <id>
@@ -3471,31 +3553,36 @@ Best-effort work a request adds beside its own reads runs in a lane of its own
 (`best_effort()`). Its statements hold at most their kind's pool slots and never wait for a
 pool slot: a statement past them, or one that finds no slot free at once, raises `BusyError`
 before it is sent and the work reads as not done. Every claim caps the slots its caller's
-statements hold at once (`width`). There are two kinds: the code ops' `lead` block
-(`lead.lead_slots`) and the count of what an audience withheld from a `code.search` over
+statements hold at once (`width`). There are three kinds: the code ops' `lead` block
+(`lead.lead_slots`), the count of what an audience withheld from a `code.search` over
 several namespaces ([audiences and code](sharing.md#audiences-and-code),
-`search_fanout._count_slots`). Each kind's slots are an eighth of `LOOM_CH_POOL_MAXSIZE`, at
-least one slot, or 8 when the pool is unbounded (`LOOM_CH_POOL_MAXSIZE=0`), apart from the
-other kind's, so best-effort work holds at most a quarter of a pool of 8 or more. One call's
-or one count's width is half its kind's slots, at least one, and a count's at most
-`LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the default pool size (64) 8 slots and 4, so
-two calls or two counts fit; with a pool below 16 one call or count takes them all and a
-second is refused. A statement past its caller's width waits for one of that caller's slots.
-What is left of the lane's deadline caps each statement's bound (the class default or a
-`statement_timeout()`; an unbounded class gets what is left), on the server and in the
-client. A task that outlives the block, such as a load other requests join or a deferred
-write, runs outside the lane and its deadline (`shared_context()`). So do the fills awaited
-inline of three caches that would keep a refused read as every request's answer: the schema
-guard's ledger read and the code index's override-edge and constructor-edge probes
-(`shared_work()`). A reconnect's vector probe runs outside the lane as well, since the
-statements waiting on that reconnect may hold every width slot of their caller. The
-tracker-link snapshot and the tracker source registry refresh outside the lane too: a
-refused refresh keeps nothing, but it would log a warning each time and leave its call on
-the previous snapshot. A cache that keeps only reads that answered, such as the code index's
-coverage positive control, fills inside the lane. The history policy gate a `lead` leg
-passes runs before the leg enters the lane, and the tracker binding gate its history leg's
-op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
-are never refused as best-effort work.
+`search_fanout._count_slots`), and the lookup of a `memory.get` key under any agent that the
+op sends beside the caller's own row (`handlers._fallback_slots`), one statement of width
+one, read after a miss when it was refused. Each kind's slots (`ch.best_effort_limit`) are
+an eighth of `LOOM_CH_POOL_MAXSIZE`, at least one slot, or 8 when the pool is unbounded
+(`LOOM_CH_POOL_MAXSIZE=0`), apart from the other kinds', so best-effort work holds at most
+three eighths of a pool of 8 or more. One call's or one count's width is half its kind's
+slots, at least one, and a count's at most `LOOM_CODE_SEARCH_FANOUT_MAX_NAMESPACES`: at the
+default pool size (64) 8 slots and 4, so two calls or two counts fit; with a pool below 16
+one call or count takes them all and a second is refused. A statement past its caller's
+width waits for one of that caller's slots. What is left of the lane's deadline caps each
+statement's bound (the class default or a `statement_timeout()`; an unbounded class gets
+what is left), on the server and in the client. A task that outlives the block, such as a
+load other requests join or a deferred write, runs outside the lane and its deadline
+(`shared_context()`). So do the fills awaited inline of three caches that would keep a
+refused read as every request's answer: the schema guard's ledger read and the code index's
+override-edge and constructor-edge probes (`shared_work()`). A reconnect's vector probe runs
+outside the lane as well, since the statements waiting on that reconnect may hold every
+width slot of their caller. The tracker-link snapshot and the tracker source registry
+refresh outside the lane too: a refused refresh keeps nothing, but it would log a warning
+each time and leave its call on the previous snapshot. A cache that keeps only reads that
+answered, such as the code index's coverage positive control, fills inside the lane. The
+history policy gate a `lead` leg passes runs before the leg enters the lane, and the tracker
+binding gate its history leg's op runs reads outside it (`shared_work()`), so their
+statements hold ordinary pool slots and are never refused as best-effort work. A
+`memory.get` builds its label scope before its any-agent lookup enters the lane, for the
+same reason. That lookup stays in the lane after an own-row hit: it runs to its end and
+holds its slot past the answer, since a cancelled statement closes its pooled connection.
 
 `stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
 cancelled task closes its statement's connection, and ClickHouse stops a statement whose
@@ -3634,8 +3721,10 @@ published before the pass;
 `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
-Postgres authority, four more: the read that confirms a knowledge head ClickHouse does
-not hold, the erasure's read of the document ids it refuses afterwards
+Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
+not hold, the erasure's read of the document ids it refuses afterwards, a publication's
+read of the privacy removal records in state `purged` at the addresses it claimed, which
+decides the deliveries it sends
 ([storage authority](storage-authority.md#knowledge-documents)), the originals sweep's
 ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)) and a
@@ -3796,7 +3885,13 @@ showed, read once a namespace and kept for the steps and the census that read it
 (`SpeakerRun.selection`), and the rest of `speaker.decisions`' reads in a namespace
 (`_record_decisions`: the documents it loads, the decisions mined late from a recorded
 document and those read back from the person's changes), every read of `speaker.derived`
-(`speaker_derived.step`), the read of whether a confirmed preview record holds a derived
+(`speaker_derived.step`), the judgement of the copies a person erasure leaves outside its
+reach and of those earlier erasures left there (`speaker_outside.judge_decisions`: the
+preview record's decisions, the copies its reach holds, and the texts and sources' runs of
+those it leaves), the count of the copies it recorded for the receipt, their marks and
+their writes again under replay (`speaker_outside.note_recorded`, `mark` and `restore`),
+and the reads of the recorded copies a confirmation judges and marks
+(`outside_rows.for_person`, `outside_rows.mark_removed`), the read of whether a confirmed preview record holds a derived
 row (`speaker_derived.holds_derived`), and the release runners of held derived documents,
 the org deletion's residue count, the residue count of a released hold's documents and the
 whole speaker release runner, the reads of the legal holds an erasure works beside, which
@@ -3812,7 +3907,8 @@ Postgres authority), each a decision statement in the hold read that asks it, so
 caller, the check under a tombstone write and the read by address beside a rewrite or a
 version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
-revocation reads, the grant load, the reads of the restricted or closed directory rows of
+revocation reads, the grant load, the namespace rules that decide a shared write
+(`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
 one org and of several, the read of an org's namespace kinds and soft-deleted
 namespaces, which an op addressed by a memory id alone leaves out of the holders of the
 id (a Postgres statement under the Postgres authority), the provisioning decision of a
@@ -3829,10 +3925,26 @@ of a namespace's withhold cards, their sources and clocks, and of the tags of th
 addresses a read holds while a native source is withheld, every statement a task sends
 once it has built the term that leaves a withheld native source out
 (`copy_freshness.Withheld.sql`, until the request ends, or the worker's next pass), the
-idempotency replay read, the keyed revision lookup of a memory update resend and the read
-of the instance transfers' org index a reconcile after a Postgres restore ends a transfer
-by (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its
-own).
+in-use checks of a namespace name and of an org, which decide whether a new owner may
+claim it (`namespace_census.in_use`, `namespace_census.org_in_use`), the reads a claim
+makes beside them (the check for a row that a sign-up, an org owner claim's redeem and a
+first write's registration share, `namespace_rows.registered`, what holds a name,
+`self_signup.refuse_empowered`, whether an email has an account,
+`self_signup.email_in_use`, the owner the personal-namespace auto-claim reads, JIT's
+registry row and its accounts of an email, `jit.accounts_naming`, whether an org holds
+any registry row, `identity_index.holds_registry_rows`, the row a workload trust's
+exchange reads, and a namespace's directory row, `namespaces.fetch_row`), the check for
+a live org admin row, which grants org admin authority and which JIT reads too
+(`org_admins.is_admin`), whether an owner grant was ever written, which decides whether
+one is written over a revoked one (`agents._granted`, `jit._ever_granted`), an org's own
+row, which decides its create, update, delete and claim (`local_orgs`), the listing of
+idle bench namespaces, whose names the collector erases without a recheck
+(`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
+lookup of a memory update resend, the read of the instance transfers' org index a
+reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
+erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
+user's own originals and whose counts decide which originals and rows are deleted
+(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the
 Postgres authority):
@@ -3848,19 +3960,21 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache: a sequential read is not a decision read, so the mirror
-candidate stream, whose every candidate still passes the permission check, keeps what the
-cache skips. Two registry reads keep it too: the repository counts of a quota report and
-the join policy the retirement row of an operator entry keeps.
-Of the reads of legal holds that only fill an answer, those with a statement of their
-own keep it (the holds an admin's document and source reads show, a hold's counts by
-source and by repository, the pages of the hold ops, the head tags of the document
-targets in the answer of a get, a list or a release that writes no hold row), and so
-does the version of a namespace's holds, which only tells a leg where to look again; the
-head tags of the document targets in the answer of a place, an update or a release that
-writes one, the title of the one document an admin's refusal names and, for the
-documents a hold lists, the erasures waiting on them and the other holds that keep them
-are read through the reads above and are decision statements with them.
+Other reads keep the cache, except the fact leg's statement and the canonical rows read
+(`dedup.canonical_rows_by_ids`), which turn it off for a reason of their own
+([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not a decision
+read, so the mirror candidate stream, whose every candidate still passes the permission
+check, keeps what the cache skips. Two registry reads keep it too: the repository counts of
+a quota report and the join policy the retirement row of an operator entry keeps. Of the
+reads of legal holds that only fill an answer, those with a statement of their own keep it
+(the holds an admin's document and source reads show, a hold's counts by source and by
+repository, the pages of the hold ops, the head tags of the document targets in the answer
+of a get, a list or a release that writes no hold row), and so does the version of a
+namespace's holds, which only tells a leg where to look again; the head tags of the document
+targets in the answer of a place, an update or a release that writes one, the title of the
+one document an admin's refusal names and, for the documents a hold lists, the erasures
+waiting on them and the other holds that keep them are read through the reads above and are
+decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
@@ -3872,7 +3986,8 @@ or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
   rows addressed by a global id (`erasure_requests`, `oauth_state`) and tables with no
   tenant columns (caches, `idempotency`, `revoked_tokens`, `worker_status`).
 - A `ReplacingMergeTree` version row carries every persisted column; row-state predicates
-  run after `FINAL`.
+  run after version resolution: `FINAL`, or the fact leg's head test, whose set takes
+  identity tests alone ([the fact leg's head test](#the-fact-legs-head-test)).
 - No expression is aliased with the name of a column its `WHERE` filters on.
 - Vector statements order by a bare ascending distance with one sort key and no `JOIN`,
   window or `LIMIT BY`; every vector leg filters `embedding_dim > 0`.

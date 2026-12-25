@@ -11,7 +11,7 @@ its own text keeps the scope of the path that sends it."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -376,41 +376,63 @@ def _presence(rows: Sequence[Mapping[str, Any]]) -> Presence:
 
 
 async def source_tags_of(
-    org: str, namespace: str, uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    uris: list[str],
+    *,
+    ch: _CHClient | None = None,
+    admits: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> Presence:
     """Each address of `uris` that has a row: the source names and the title of its head
-    (the newest row, live or a tombstone). Sliced past one parameter's bound."""
+    (the newest row, live or a tombstone). With `admits`, a request's label condition of
+    one stored row (`label_scope.admits`), an address whose head it rejects is left out,
+    as one with no row. Sliced past one parameter's bound."""
+    labels = (
+        ""
+        if admits is None
+        else ", argMax(label_set_id, version) AS label_set_id, "
+        "argMax(reach_removed, version) AS reach_removed"
+    )
     with decision_reads():
         rows = await query_all_sliced(
             _ch(ch),
             f"SELECT source_uri, {_HEAD_STAGS} AS stags, "
-            "argMax(title, version) AS title FROM loom.documents "
+            f"argMax(title, version) AS title{labels} FROM loom.documents "
             "WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri IN {uris:Array(String)} GROUP BY source_uri",
             {"org": org, "ns": namespace, "uris": list(dict.fromkeys(uris))},
             "uris",
         )
-        return _presence(rows)
+    if admits is not None:
+        rows = [r for r in rows if admits({**r, "namespace": namespace})]
+    return _presence(rows)
 
 
 async def committed_names_of(
-    org: str, namespace: str, uris: Sequence[str]
+    org: str,
+    namespace: str,
+    uris: Sequence[str],
+    *,
+    admits: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> dict[str, frozenset[str]]:
     """Under the Postgres authority, the source names of the head committed in Postgres
     at each address of `uris` that has one, published to ClickHouse or not, live or
     deleted: the keyed read of the heads (`pg_documents.heads`), one statement per slice
     of the addresses, cut where `source_tags_of` cuts them, so a statement reads the
-    heads of one slice whatever the length of the caller's list. {} with no read under
-    the ClickHouse authority, or for no address."""
+    heads of one slice whatever the length of the caller's list. With `admits`, as
+    `source_tags_of` takes it, a head it rejects is left out. {} with no read under the
+    ClickHouse authority, or for no address."""
     if not pg.enabled():
         return {}
+    columns: tuple[str, ...] = ("source_uri", "version", "tags")
+    if admits is not None:
+        columns += ("label_set_id", "reach_removed")
     names: dict[str, frozenset[str]] = {}
     for part in ch_params.chunks(list(dict.fromkeys(uris))):
-        heads = await pg_documents.heads(
-            org, namespace, part, columns=("source_uri", "version", "tags")
-        )
+        heads = await pg_documents.heads(org, namespace, part, columns=columns)
         for uri, head in heads.items():
-            names[uri] = source_names_of(head.row.get("tags") or ())
+            if admits is None or admits({**head.row, "namespace": namespace}):
+                names[uri] = source_names_of(head.row.get("tags") or ())
     return names
 
 
@@ -582,8 +604,8 @@ SELECT hold_no, uniqExact(source_uri) AS n FROM (
 
 
 # The addresses of the namespace with a deferred removal record or an erasure waiting on
-# them: what waits on a hold.
-_WAITING = (
+# them: what waits on a hold. An instance export refuses a namespace that holds one.
+WAITING_ON_HOLD = (
     " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.document_removals"
     " FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = 'deferred'"
     " UNION DISTINCT SELECT namespace, source_uri FROM loom.erasure_hold_waits FINAL"
@@ -614,7 +636,7 @@ async def documents_page(
             "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} "
             "AND source_uri > {after:String} "
             f"AND (namespace, source_uri) IN ({covered})"
-            f"{_WAITING if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
+            f"{WAITING_ON_HOLD if waiting_only else ''} ORDER BY source_uri LIMIT {{lim:UInt32}}",
             params={
                 **held_params(org, [namespace], owners={}),
                 "ns": namespace,

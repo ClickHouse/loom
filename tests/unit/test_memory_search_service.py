@@ -468,6 +468,7 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
                 "agent": "a",
                 "user_id": "u",
                 "session_id": "s",
+                "source_class": "external",
             }
         ]
     )
@@ -480,8 +481,10 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
     # What the Postgres authority's check reads (`trace._served`).
     assert (h.version, h.content_sha256, h.identity) == (7, "c" * 64, ("a", "u", "s"))
     sql = " ".join(ch.query_all_calls[0][0].split())
-    for column in ("version", "content_sha256", "agent", "user_id", "session_id"):
+    for column in ("version", "content_sha256", "agent", "user_id", "session_id", "source_class"):
         assert f"e.{column} AS {column}" in sql
+    # the class that fences a copied hit's excerpt on memory.search_trace
+    assert h.source_class == "external"
 
 
 @pytest.mark.asyncio
@@ -1166,7 +1169,7 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         "SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, "
         "e.memory_key AS memory_key, "
         "cosineDistance(e.embedding, query_vector) AS value_distance "
-        "FROM loom.memory_embeddings AS e FINAL "
+        "FROM loom.memory_embeddings AS e "
         "PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} "
         f"WHERE {scope} "
         "ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} ) "
@@ -1456,20 +1459,62 @@ async def test_a_record_gives_way_to_a_stronger_fact_of_its_key_whoever_wrote_it
     assert [(h.memory_key, h.source) for h in out] == [("profile_theme", "fact")]
 
 
+@pytest.mark.asyncio
+async def test_a_labelled_record_is_read_with_its_shadow_and_label() -> None:
+    """`memory_records` is a labelled head table: a labelled record is stored in its
+    target's derived shadow. The leg reads its namespace and label columns, notes them for
+    the run's record, as no receipt names a record, and keeps them on the hit, which a
+    parked page tests its reader against."""
+    from server.core import request_work
+    from server.memory.app.retrieval.side_legs import _search_memory_records
+
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "record_id": "r1",
+                "namespace": "ns~derived",
+                "label_set_id": 7,
+                "reach_removed": ["finance#0:default_label"],
+                "input_namespaces": ["finance"],
+                "parent_memory_key": "profile_theme",
+                "schema_name": "preference",
+                "record_json": '{"theme": "dark"}',
+                "lexical_score": 1.0,
+                "rank_score": 0.8,
+            }
+        ]
+    )
+    with request_work.collect_served() as served:
+        (hit,) = await _search_memory_records(ch, _q(query_text="what theme do I use"))
+    assert hit.row_namespace == "ns~derived"
+    assert hit.label == (7, ("finance#0:default_label",), ("finance",))
+    assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}
+    assert served.removals == {"finance#0"}
+    sql, _ = ch.query_all_calls[0]
+    assert "r.namespace AS namespace" in sql and "r.label_set_id AS label_set_id" in sql
+
+
 def test_a_record_hit_names_no_memory_row() -> None:
     from server.memory.app.retrieval.side_legs import _record_hits
+    from server.memory.domain.search_types import RecordParent
 
     (hit,) = _record_hits(
         [
             {
                 "record_id": "r1",
                 "parent_memory_key": "k",
+                "cited_memory_id": "",
+                "identity_agent": "a",
+                "user_id": "u1",
                 "session_id": "s1",
             }
         ]
     )
     # read and keyed like any hit that names no row; its session stays as provenance
     assert (hit.identity, hit.session_id) == (None, "s1")
+    # its writer's own row of the key is what it stands for
+    assert hit.record_parent == RecordParent("", "a", "u1", "s1")
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,8 @@ The extraction prompt asks for `valid_to` ("worked at Acme until 2024"), the
 pipeline parses it into the bulk entry, and the bulk handler's row dict must
 carry it — the edge and triple legs filter on it, so a dropped `valid_to`
 silently leaves every row open-ended. These tests pin
-the two write sites (memory row, embedding row) and the read-side predicate.
+the write sites (memory row, embedding row, a point write's co-occurrence edges) and
+the read-side predicate.
 
 CH-free: stub clients capture inserts.
 """
@@ -122,6 +123,48 @@ async def test_bulk_set_open_interval_is_explicit_null(harness) -> None:
     rows = _memory_rows(ch)
     assert "valid_to" in rows[0] and rows[0]["valid_to"] is None
     assert "valid_to" in embedding_rows[0] and embedding_rows[0]["valid_to"] is None
+
+
+@pytest.mark.parametrize("end", [END, None], ids=["ended", "open"])
+async def test_point_set_edges_carry_the_records_interval(
+    monkeypatch: pytest.MonkeyPatch, end: datetime | None
+) -> None:
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import edge_links, graph_holders
+
+    async def _held(*_: Any, **__: Any) -> set[str]:
+        return {"held"}
+
+    async def _none(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(graph_holders, "rows_holding", _held)
+    monkeypatch.setattr(edge_links, "end_overtaken_edges", _none)
+    monkeypatch.setattr("server.memory.app.entity_resolution.resolve_entities_for_write", _none)
+    start = datetime(2022, 1, 1)
+    ch = _StubCH()
+    await edge_links.project_memory_set_entities(
+        MemorySetInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            memory_key="k",
+            value="v",
+            valid_at=start,
+            valid_to=end,
+        ),
+        memory_key="k",
+        value="v",
+        ch=ch,
+        ents=["orion", "vega"],
+        memory_id="00000000-0000-0000-0000-000000000001",
+        content_sha256="sha",
+    )
+    (edge,) = [
+        r for table, rows, _ in ch.insert_calls if table == "loom.entity_edges" for r in rows
+    ]
+    assert (edge["entity_a"], edge["entity_b"]) == ("orion", "vega")
+    assert (edge["valid_from"], edge["valid_to"]) == (start, end)
 
 
 def test_point_set_input_accepts_valid_to() -> None:

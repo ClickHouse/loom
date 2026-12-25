@@ -145,6 +145,9 @@ class MemorySetPeer(BaseModel):
     excerpt: str = ""
     valid_at: datetime | None = None
     similarity: float = 0.0
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt is fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 # Chars of a peer's value that ride the write response. Long enough to tell

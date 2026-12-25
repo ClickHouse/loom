@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
 import {
+  ARCHIVE_SOURCE,
   boxOf,
   catalogPages,
   codeReposFixture,
@@ -16,8 +17,10 @@ import {
   queuePage,
   queueRow,
   repoGroupsFixture,
+  routeArchiveImports,
   routeDocumentLinks,
   ROUTES,
+  settled,
 } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
@@ -254,9 +257,10 @@ for (const width of [1400, 375]) {
       await expect(card.locator("mark").filter({ hasText: "error E1042" })).toBeVisible();
       await expect(page.getByText("61 more correct labels to promote", { exact: false })).toBeVisible();
       const buttons = ["Correct", "Incorrect", "Skip"].map((name) => card.getByRole("button", { name, exact: true }));
-      await buttons[2].scrollIntoViewIfNeeded();
+      // Let the counts settle before bringing the three actions above the bottom navigation.
+      await page.waitForLoadState("networkidle");
+      await buttons[2].evaluate((el) => el.scrollIntoView({ block: "center" }));
       for (const button of buttons) await expect(button).toBeInViewport({ ratio: 1 });
-      await page.waitForLoadState("networkidle"); // the tabs' late counts
       expect(await violations(page)).toEqual([]);
       expect(
         await page.evaluate(() => {
@@ -1246,6 +1250,46 @@ for (const width of [1400, 375]) {
       await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
       const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
       await expect(card.getByLabel("Description", { exact: true })).toHaveValue("Design notes.");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    // A chat source's history import in its details' Jobs section, named for the source.
+    async function historyImport(page: Page, cases: string[]) {
+      await installApi(page, { knowledgeRows: 4 });
+      await routeArchiveImports(page, cases);
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: ARCHIVE_SOURCE, exact: true }).click();
+      const job = page
+        .getByRole("dialog", { name: ARCHIVE_SOURCE })
+        .getByRole("group", { name: `History import of ${ARCHIVE_SOURCE}` });
+      await expect(job).toBeVisible();
+      return job;
+    }
+
+    test("a source's running history import and its stop step", async ({ page }) => {
+      const job = await historyImport(page, ["running", "undone"]);
+      await expect(job.getByText("40 of 120 documents written", { exact: false })).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+      await job.getByRole("button", { name: "Stop import", exact: true }).click();
+      await settled(page.getByRole("dialog", { name: "Stop the import?" }));
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's previewed history import and its confirm command", async ({ page }) => {
+      const job = await historyImport(page, ["previewed"]);
+      await expect(job.getByRole("button", { name: "Copy the confirm command" })).toBeVisible();
+      // The command wraps inside its block: neither the page nor the job's group is wider.
+      for (const el of [page.locator("html"), job])
+        expect(await el.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's ended history import and its undo step", async ({ page }) => {
+      const job = await historyImport(page, ["done_undo_previewed"]);
+      await job.getByRole("button", { name: "Undo import", exact: true }).click();
+      const step = page.getByRole("dialog", { name: `Undo the import into ${ARCHIVE_SOURCE}?` });
+      await settled(step);
+      await expect(step.getByLabel(/to confirm$/)).toBeFocused();
       expect(await violations(page)).toEqual([]);
     });
 

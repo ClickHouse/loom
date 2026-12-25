@@ -31,10 +31,7 @@ from tests.integration._pg_database import own_database
 from tests.integration._redact import redact
 from tests.integration._resources import unique_org
 
-pytestmark = [
-    pytest.mark.usefixtures("ch_target_required"),
-    pytest.mark.lite_zero_server_uuid,
-]
+pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 TAGS = ("knowledge.mirror.latch", "knowledge.mirror.latch_set")
 

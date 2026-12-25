@@ -405,6 +405,11 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
+    # `DATABASE_SPELLING_LOST`: Server code
+    class DatabaseSpellingLost < Error
+      CODE = "DATABASE_SPELLING_LOST"
+    end
+
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
@@ -605,6 +610,11 @@ module ClickHouse
       CODE = "IDENTITY_INDEX_OFF"
     end
 
+    # `IDS_FOLLOW_ADDRESSES`: Server code
+    class IdsFollowAddresses < Error
+      CODE = "IDS_FOLLOW_ADDRESSES"
+    end
+
     # `IMPORT_IN_PROGRESS`: HTTP 409. 409 — the document source already has an archive import job previewing, queued, running, cancelling, waiting to undo or undoing (`job_id`, `state`).
     class ImportInProgress < Error
       CODE = "IMPORT_IN_PROGRESS"
@@ -693,6 +703,11 @@ module ClickHouse
     # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
     class KnownAsOfInFuture < Error
       CODE = "KNOWN_AS_OF_IN_FUTURE"
+    end
+
+    # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`): one written…
+    class LabelledCopyRefused < Error
+      CODE = "LABELLED_COPY_REFUSED"
     end
 
     # `LEGAL_HOLD`: HTTP 423. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude…
@@ -893,6 +908,11 @@ module ClickHouse
     # `NO_CELL`: Server code
     class NoCell < Error
       CODE = "NO_CELL"
+    end
+
+    # `NO_EXTERNAL`: Server code
+    class NoExternal < Error
+      CODE = "NO_EXTERNAL"
     end
 
     # `NO_FIELDS_PROVIDED`: Server code
@@ -1712,6 +1732,7 @@ module ClickHouse
       "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
       "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
+      "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
@@ -1752,6 +1773,7 @@ module ClickHouse
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
+      "IDS_FOLLOW_ADDRESSES" => IdsFollowAddresses,
       "IMPORT_IN_PROGRESS" => ImportInProgress,
       "INBOX_OWNED_ELSEWHERE" => InboxOwnedElsewhere,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
@@ -1770,6 +1792,7 @@ module ClickHouse
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
+      "LABELLED_COPY_REFUSED" => LabelledCopyRefused,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
       "LLM_DISABLED" => LlmDisabled,
@@ -1810,6 +1833,7 @@ module ClickHouse
       "NOT_IN_LEDGER" => NotInLedger,
       "NOT_PROTECTED" => NotProtected,
       "NO_CELL" => NoCell,
+      "NO_EXTERNAL" => NoExternal,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,
       "NO_ROOT_SECRET" => NoRootSecret,

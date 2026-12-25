@@ -12,15 +12,15 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars, label_scope
+from server.core import audit_label, ifc, invisible_chars, label_scope, pg
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -38,6 +38,7 @@ from server.core.errors import (
 )
 from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     NextCall,
     ReplyBudget,
@@ -63,7 +64,6 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.api.models_links import Graph
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
@@ -126,9 +126,10 @@ from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
+from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -144,7 +145,9 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
 # for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property.
+# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
+# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
+# once the projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -572,7 +575,7 @@ async def run_checked_list(
         if living:
             served = _servable(ordinary, merged, input.limit)
             # The page's namespaces, and those of the ordinary page a lost mirror falls
-            # back to: one admin check and one held set each.
+            # back to: at most one admin check and one held set each.
             places = [r["namespace"] for r in (*merged, *ordinary[: input.limit])]
             renderer = replace(
                 renderer,
@@ -666,6 +669,7 @@ async def _ordinary_rows(
         tags_none=input.tags_none,
         dated=date_range(input.since, input.until),
         uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+        uri_contains=input.uri_contains,
         order=input.order,
         cursor=request.cursor,
         limit=input.limit + 1,
@@ -1167,6 +1171,7 @@ async def _current_answer(
     from server.knowledge.app import source_access
 
     key = (input.namespace, input.source_uri)
+    persons = keep is None or "discussion" in keep  # a discussion left out looks up no person
     # Beside the row's read: the namespace's own document is the usual answer.
     marks_task = asyncio.create_task(_marks(input.org, key))
     rules_task = asyncio.create_task(
@@ -1181,9 +1186,14 @@ async def _current_answer(
             draft_id=input.draft_id,
         )
     )
+    # The plan is awaited first even when the own document is found: it may mark the call
+    # mirrored. Under Postgres the own read waits for it, so the two never hold connections
+    # of the smaller pool (`pg_pool_max_size`) at once.
+    own_task = None if pg.enabled() else asyncio.create_task(_ordinary_get_row(input))
     try:
         plan = await source_access.prepare(input.org, [input.namespace])
-        row, output, mirrored = await _fetched(input, plan)
+        own = await own_task if own_task is not None else await _ordinary_get_row(input)
+        row, output, mirrored = await _fetched(input, plan, own)
         _price_turn_read(input, row)
         # A stale cursor is refused here, before any read the gather or `fresh` starts.
         start = discussion_hits.turns_start(row, input.turns_cursor) if row is not None else 0
@@ -1196,7 +1206,7 @@ async def _current_answer(
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
                 _review_rules(input.org, row.namespace, rules_task if here else None),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
                 _facets(input, row, output),
@@ -1213,11 +1223,12 @@ async def _current_answer(
             _drop(rules_task)
             replacers, (output.discussion, turn_map), _ = await asyncio.gather(
                 links_read.replacers(input.org, [key]),
-                _discussion(input, row, start),
+                _discussion(input, row, start, persons=persons),
                 _verify_own(input, row, output, mirrored),
             )
             _without_machine_text(input, output, row, turn_map)
             output.replaced_by = links_read.replaced_by_out(replacers.get(key))
+        _price_person_read(input, output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
@@ -1233,6 +1244,7 @@ async def _current_answer(
         _drop(marks_task)
         _drop(rules_task)
         _drop(drafts_task)
+        _drop(own_task)
 
 
 async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) -> KnowledgeGetOutput:
@@ -1288,9 +1300,10 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     `links.derived`, the links the namespace's derived rules compute from the item join
     the graph (`links_derived.add`). The request is priced as the budget shape of the
     depth it walked (`item_links_read.budget_shape`), or as that of the derived rules'
-    walk when they walk."""
+    walk when they walk, unless the read noted a shape priced higher before it (`fresh`,
+    or `persons` for a discussion whose participants it looked up), which it keeps."""
     walk = await item_links_read.read_links(input, row, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
     output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
@@ -1315,7 +1328,7 @@ async def _graph_alone(
     if input.draft is not None or input.draft_id is not None or input.fresh:
         return None
     walk = await item_links_read.read_links(input, call=_repeated(input))
-    note_budget_shape(item_links_read.budget_shape(walk))
+    note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     if not walk.seeds:
         return None
     walk = await links_derived.add(input, walk)
@@ -1334,59 +1347,67 @@ async def _graph_alone(
     return output
 
 
+# What the `graph` key takes in a reply beside its value.
+_GRAPH_KEY_CHARS: Final = len(', "graph": ')
+
+
 def _graph_room(
     output: KnowledgeGetOutput, input: KnowledgeGetInput
 ) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
-    is measured, and with text the least page of it (`fetch_page.PAGE_MIN_CHARS`), so the
-    graph never leaves the text no room; None with no budget. A graph's share of the reply
-    is its own measure (`item_links_read.graph_chars`): it is one value of the measured
-    answer."""
+    is measured as the reply sends it (`_sent_chars`) with the room a page leaves
+    (`read_envelope.PAGE_MARGIN_CHARS`), and with text the least page of it
+    (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None with no
+    budget. An answer without text keeps that room only where the transport counts what it
+    adds (`ReplyBudget.sent_adds`, MCP): over HTTP it is measured as dumped, every null
+    with it, and adds no hint. The rest is measured without a graph, whose key the room
+    then holds (`_GRAPH_KEY_CHARS`): an empty graph is a value MCP leaves out. A graph's
+    share of the reply is its own measure (`item_links_read.graph_chars`): as dumped, of
+    which MCP leaves more out, with each continuation as the reply names it, which over
+    MCP can be longer than its dump."""
     budget = current_budget()
     if budget.chars is None:
         return None
-    empty = Graph(nodes=[], edges=[])
-    bare = output.model_copy(update={"graph": empty})
+    bare = output.model_copy(update={"graph": None})  # a graph that is None is not dumped
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
-        rest = budget.chars - units.reply_chars(bare.model_dump(mode="json"))
+        margin = PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+        rest = budget.chars - _sent_chars(bare, budget) - margin
     else:
         req = _page_request(input, served.text)
-        text = _without_text(bare, input, req, fenced=budget.fences_copied_text)
-        rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
-    room = rest + units.reply_chars(empty.model_dump(mode="json"))
-    fenced = budget.fences_copied_text
+        text = _without_text(bare, input, req, budget)
+        rest = budget.chars - text - PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
+    room = rest - _GRAPH_KEY_CHARS
     return item_links_read.Room(
         room,
-        lambda graph: item_links_read.graph_chars(graph, output.source_class, fenced=fenced),
+        lambda graph: item_links_read.graph_chars(graph, output.source_class, budget),
         budget.cut_reason,
     )
 
 
 async def _fetched(
-    input: KnowledgeGetInput, plan: ReadPlan
+    input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
-    """The row `knowledge.get` answers and its output: the namespace's own document, else,
-    where a mirror is marked, the source's admitted copy; and whether it is a copy. With
-    `fresh`, a copy is read from its source before it is retained or receipted, and one
-    the source no longer lets its reader open answers as no document (the namespace's
-    own document is read from its source beside the reads that fill its answer,
-    `_verify_own`). The own document is noted; a copy is receipted from the answer
+    """The row `knowledge.get` answers and its output: `own`, the namespace's own document
+    (`_ordinary_get_row`), else, where a mirror is marked, the source's admitted copy; and
+    whether it is a copy. With `fresh`, a copy is read from its source before it is retained
+    or receipted, and one the source no longer lets its reader open answers as no document
+    (the namespace's own document is read from its source beside the reads that fill its
+    answer, `_verify_own`). The own document is noted; a copy is receipted from the answer
     (`_source_copy`)."""
     from server.knowledge.app import source_documents
 
-    row = await _ordinary_get_row(input)
-    if row is not None or not plan.marked:
-        if row is not None:
+    if own is not None or not plan.marked:
+        if own is not None:
             note_document(
-                row.namespace,
+                own.namespace,
                 input.source_uri,
-                revision=row.revision,
-                doc_version=row.version,
-                **row_label(row),
+                revision=own.revision,
+                doc_version=own.version,
+                **row_label(own),
             )
-        output = _get_output(row, input.source_uri, include_hidden=input.include_hidden, paged=True)
-        return row, output, False
+        output = _get_output(own, input.source_uri, include_hidden=input.include_hidden, paged=True)
+        return own, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
         return None, _get_output(None, input.source_uri), False
@@ -1525,21 +1546,29 @@ async def _drafts(
 
 
 async def _discussion(
-    input: KnowledgeGetInput, row: DocumentRow | None, start: int
+    input: KnowledgeGetInput, row: DocumentRow | None, start: int, *, persons: bool
 ) -> tuple[DiscussionDocument | None, TurnMap | None]:
     """The meeting or chat fields of the row the read answers, its turns from `start`
     with `include_turns`, and the turn map they come from, read with its turns for
     `machine_authored: exclude` too (`_without_machine_text` cuts by them); (None, None)
-    without a row or for a document that is no meeting or chat. A failed map read fails a
-    read that asked for turns, which an answer without them would misstate; any other
-    read answers with neither, and `degraded` names `discussion_unread`."""
+    without a row or for a document that is no meeting or chat. Its participants' person
+    addresses are looked up only with `persons`, when `fields` keep the discussion, through
+    the holders memo of the call of several documents the read is an item of. A failed map
+    read fails a read that asked for turns, which an answer without them would misstate;
+    any other read answers with neither, and `degraded` names `discussion_unread`."""
     if row is None or not discussion_hits.kind_of(row):
         return None, None
     with_turns = input.include_turns or input.machine_authored == "exclude"
     try:
         turn_map = await discussion_hits.turn_map_of(input.org, row, with_turns=with_turns)
         found = await discussion_hits.document_discussion(
-            input.org, row, turn_map, include_turns=input.include_turns, start=start
+            input.org,
+            row,
+            turn_map,
+            include_turns=input.include_turns,
+            start=start,
+            persons=persons,
+            holders=input._person_holders,
         )
     except Exception as e:  # a failed map read must not fail a get that asked for no turns
         if input.include_turns:
@@ -1579,6 +1608,16 @@ def _price_turn_read(input: KnowledgeGetInput, row: DocumentRow | None) -> None:
         note_budget_shape(
             discussion_hits.TURNS_SHAPE if input.include_turns else discussion_hits.DISCUSSION_SHAPE
         )
+
+
+def _price_person_read(input: KnowledgeGetInput, found: DiscussionDocument | None) -> None:
+    """Note `persons` for a discussion read that looked up its participants' person
+    addresses, with or without turns: the lookup's statements outweigh a page of turns.
+    A read with `fresh` keeps its shape, as `_price_turn_read` leaves it. Noted here, after
+    the gathered read, for `_price_turn_read`'s reason; a call of several documents lifts
+    it from each item's read (`fetch_items`)."""
+    if found is not None and found._persons_read and not input.fresh:
+        note_budget_shape(discussion_hits.PERSONS_SHAPE)
 
 
 async def _items_answer(
@@ -1738,8 +1777,10 @@ def _check_turns(input: KnowledgeGetInput, *, past: bool) -> None:
         raise ValidationError(discussion_hits.TURNS_CURSOR_ALONE, reason="turns_cursor_alone")
 
 
-def _drop(task: asyncio.Task[Any]) -> None:
+def _drop(task: asyncio.Task[Any] | None) -> None:
     """Cancel a read no answer awaits; a finished one's error is retrieved, unread."""
+    if task is None:
+        return
     if not task.done():
         task.cancel()
     elif not task.cancelled():
@@ -1948,22 +1989,19 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     nothing, and for a copy of an assigned source nobody verified within the bound or a
     document of a native source withheld past its deletion bound, which is not read."""
     # served: hidden_text.served
-    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.app import source_claims
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    # A get right after an add must see it. The keyed read is the one writes share, so
-    # the label condition is applied to the row it returns.
-    row = await documents_repo.get_one(
+    # A get right after an add must see it. The keyed reads are the ones writes share, so
+    # the label condition is applied to the rows they return: the newest the request
+    # admits, under the namespace or its derived shadow.
+    return await source_claims.served_document(
         input.org,
         input.namespace,
         input.source_uri,
         include_superseded=input.include_superseded,
-        own_write=True,
     )
-    if row is None or not await label_scope.admits_row(input.org, input.namespace, row):
-        return None
-    return row
 
 
 # What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
@@ -2110,7 +2148,8 @@ def _fit_page(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     pages read cover the whole text and, for a cut, the `cut.next` that reads on. With no
     budget, or `fields` that leave `content` out, the page is the rest of the span. An
     answer with no text is left as it is.
-    Raises `ReplyBudgetTooSmallError` when the budget leaves no room for the text."""
+    Raises `ReplyBudgetTooSmallError` when the budget leaves the page less than the least
+    page (`fetch_page.PAGE_MIN_CHARS`) and the rest of the span does not fit (`_planned`)."""
     served = output._served
     if served is None:
         return
@@ -2149,23 +2188,28 @@ def _planned(
 ) -> fetch_page.Page:
     """The page of `req` in `text` that `budget` leaves room for once every other field of
     `output` is measured, what that takes held in `output._beside_page`; with no budget,
-    or none of the text served, the rest of the span."""
+    or none of the text served, the rest of the span. A room below the least page
+    (`fetch_page.PAGE_MIN_CHARS`) is refused unless the rest of the span fits it: pages of
+    a few words would take a call each."""
     keep = output._projection
     if budget.chars is None or (keep is not None and "content" not in keep):
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
-    without = _without_text(output, input, req, fenced=budget.fences_copied_text)
-    output._beside_page = without + fetch_page.PAGE_MARGIN_CHARS
+    without = _without_text(output, input, req, budget)
+    output._beside_page = without + PAGE_MARGIN_CHARS
     room = budget.chars - output._beside_page
     try:
-        return fetch_page.plan_page(text, req, room)
+        page = fetch_page.plan_page(text, req, room)
     except fetch_page.PageTooSmall:
+        page = None
+    if page is None or (page.end < req.end and room < fetch_page.PAGE_MIN_CHARS):
         raise ReplyBudgetTooSmallError(
             min_reply_chars=budget.chars - room + fetch_page.PAGE_MIN_CHARS,
             bound_by=budget.bound_by,
             chars=budget.chars,
             narrow=GET_NARROW,
-        ) from None
+        )
+    return page
 
 
 def _page_request(input: KnowledgeGetInput, text: str) -> fetch_page.PageRequest:
@@ -2205,20 +2249,25 @@ def _without_text(
     output: KnowledgeGetOutput,
     input: KnowledgeGetInput,
     req: fetch_page.PageRequest,
-    *,
-    fenced: bool,
+    budget: ReplyBudget,
 ) -> int:
-    """What the answer takes without its text, as `units.reply_chars` measures a reply:
-    with every passage of the span at its offset in the text, and the longest `range`,
-    count of controls and `cut` the read can name. When the transport sends it `fenced`
-    (`ReplyBudget.fences_copied_text`, MCP), a document copied from outside Loom is
-    measured as the reply fences it (`prompt_fence.fence_untrusted`): its fields fenced,
-    the fence its text sits in, and the line before the text block that says what the
-    markers mean."""
+    """What the answer takes without its text, as `budget` sends it (`_sent_chars`): with
+    every passage of the span at its offset in the text, and the longest `range`, count of
+    controls and `cut` the read can name, none of them empty; a document copied from
+    outside Loom with the fence its text sits in; and the line that says what the markers
+    mean when the text the page can serve holds a marker, as a Loom-written text can,
+    which the stand-in does not. The `cut` names a `reply_chars` at the widest a call may
+    send, whether or not the call sent one, so the least budget a refusal names serves the
+    call when it is sent back as `reply_chars`."""
     total = output.body_total or 0
     lines = max(output.line_count or 0, 1)
     served = output._served
+    # The page starts where earlier pages stopped (`fetch_page.plan_page`) and ends by the
+    # span's end.
+    page = served.text[req.start + req.offset : req.end] if served is not None else ""
+    marked = prompt_fence.has_fence(page)
     passages = served.passages if served is not None else ()
+    input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = output.model_copy(
         update={
             "content": _TEXT_STAND_IN,
@@ -2238,12 +2287,20 @@ def _without_text(
             ),
         }
     )
-    sent, note = skeleton.model_dump(mode="json"), 0
-    if fenced:
-        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-        sent, count = prompt_fence.fence_untrusted(sent, nonce)
-        note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    return units.reply_chars(sent) - len(_TEXT_STAND_IN) + note
+    return _sent_chars(skeleton, budget, noted=marked) - len(_TEXT_STAND_IN)
+
+
+def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
+    """`output` as `units.reply_chars` measures a reply written as `budget` sends it
+    (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
+    the reply adds from the request; knowledge.get's own trims there only leave more out),
+    with the lines MCP's text block writes before the JSON (`units.text_block_chars`): a
+    document copied from outside Loom measured fenced, with the line that says what the
+    markers mean, as with `noted`, and any read at another time with its coverage
+    sentence's line. The room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`) holds the
+    mentor's hint and a note or `include_per_item` count taken after the page is planned."""
+    sent = budget.as_sent(output.model_dump(mode="json"))
+    return units.text_block_chars(sent, budget, output.history_coverage, noted=noted)
 
 
 def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
@@ -2292,8 +2349,10 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     written again, counts nothing of these: they are served from the first, with
     `set_changed`, and the pages after count from there. With no budget, or `fields` that
     leave `passages` out, the page is every passage from the offset. A passage is never
-    clipped: one that alone overflows refuses with `ReplyBudgetTooSmallError`. The
-    passages are digested only for a `reply_set` to compare or a cut to name."""
+    clipped: one that alone overflows refuses with `ReplyBudgetTooSmallError`. The rest
+    of the answer is measured as the reply sends it (`_sent_chars`), and each passage as
+    `_passage_chars` measures it. The passages are digested only for a `reply_set` to
+    compare or a cut to name."""
     budget = current_budget()
     if budget.chars is None and input.reply_offset is None:
         return  # nothing to cut, skip or compare
@@ -2308,6 +2367,8 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
     if budget.chars is None or not rest or (keep is not None and "passages" not in keep):
         return
     assert budget.bound_by is not None  # a budget that holds chars names what set it
+    # The `cut` names a `reply_chars` at its widest, as `_without_text` says why.
+    widest = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
     skeleton = output.model_copy(
         update={
             "passages": [],
@@ -2317,15 +2378,15 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
                 reason="transport_ceiling",
                 dropped=len(rest),
                 next=_next_call(
-                    input, offset + len(rest), "0" * fetch_page.DIGEST_CHARS, "passages"
+                    widest, offset + len(rest), "0" * fetch_page.DIGEST_CHARS, "passages"
                 ),
             ),
         }
     )
-    used = units.reply_chars(skeleton.model_dump(mode="json")) + fetch_page.PAGE_MARGIN_CHARS
+    used = _sent_chars(skeleton, budget) + PAGE_MARGIN_CHARS
     k = 0
-    for passage in rest:
-        used += units.reply_chars(passage.model_dump(mode="json")) + 2  # its separator
+    for chars in _passage_chars(rest, output.source_class, budget):
+        used += chars
         if used > budget.chars:
             break
         k += 1
@@ -2344,6 +2405,29 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             dropped=len(rest) - k,
             next=_next_call(input, offset + k, digest or _passages_digest(held), "passages"),
         )
+
+
+def _passage_chars(
+    passages: Sequence[DocumentPassage], source_class: str | None, budget: ReplyBudget
+) -> Iterator[int]:
+    """What each of `passages`, of a document of `source_class`, adds to a reply sent as
+    `budget` sends it, with the separator before it, as `units.reply_chars` measures it:
+    its dump, of which MCP's lean only leaves more out. When the transport fences copied
+    text (`ReplyBudget.fences_copied_text`, MCP), a passage of a document copied from
+    outside Loom is measured as the reply fences it, and the first passage the reply fences
+    or whose text holds a marker brings the line that says what the markers mean
+    (`units.note_chars`)."""
+    noted = False
+    for passage in passages:
+        sent: Any = passage.model_dump(mode="json")
+        note = 0
+        if budget.fences_copied_text:
+            held = {"source_class": source_class or "", "passages": [sent]}
+            fenced, count = prompt_fence.fence_untrusted(held, prompt_fence.new_nonce())
+            sent = fenced["passages"][0]
+            note = 0 if noted else units.note_chars(sent, count)
+            noted = noted or bool(note)
+        yield units.reply_chars(sent) + 2 + note
 
 
 def _passages_digest(passages: Sequence[DocumentPassage]) -> str:
@@ -2393,6 +2477,9 @@ async def served_chunks(
         org, namespace, source_uri, embedding_model=get_embedder().model_name
     )
     rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
+    for r in rows:
+        # The call's audit rows name a labelled document only to the readers of its label.
+        audit_label.note(r)
     shown = [r for r in rows if include_hidden or not r.hidden]
     out = [
         corpus_chunk(source_uri, r.chunk_idx, r.content, r.chunk_metadata, r.hidden_reason)

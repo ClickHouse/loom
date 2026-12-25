@@ -190,6 +190,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         leased=True,
     ),
     Batch("loom.knowledge_heads", (("namespace", "text"), ("source_uri", "text"))),
+    Batch(
+        "loom.knowledge_published",
+        (
+            ("namespace", "text"),
+            ("source_uri", "text"),
+            ("version", "bigint"),
+            ("published_at", "timestamptz"),
+        ),
+    ),
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(
@@ -429,6 +438,21 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
+    # The cursor carries `subjects` as text, like every key: an array's text form reads back
+    # as the same array.
+    Batch(
+        "loom.run_reads",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("session_namespace", "text"),
+            ("session_id", "text"),
+            ("subjects", "text[]"),
+        ),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

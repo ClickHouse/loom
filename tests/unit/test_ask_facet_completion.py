@@ -84,6 +84,8 @@ async def test_repo_lookup_uses_key_suffix_and_identity_eligibility() -> None:
     assert "scope = {scope:String}" in sql and "agent = {agent:String}" in sql
     assert "user_id = {user_id:String}" in sql and "tombstoned_at IS NULL" in sql
     assert "ORDER BY memory_key ASC" in sql
+    # the row's own date, which the hit is dated by
+    assert "toString(valid_at) AS valid_at" in sql
 
 
 @pytest.mark.asyncio
@@ -128,6 +130,7 @@ class _SearchInput:
     observation_date = None
     as_of = None
     run_id = None
+    reviewed_only = False
 
 
 def test_count_question_completes_the_facet_and_widens_the_window(

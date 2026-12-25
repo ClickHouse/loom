@@ -1,9 +1,9 @@
-"""A namespace's review rule and which writes it covers.
+"""A namespace's review rules and which writes they cover.
 
-With the rule on, new shared content from a writer who is not a person is refused at
-the commit boundary of each storage authority. Nothing here reads a store: the commit
-function reads the rule before its commit section and hands it in
-(`server/memory/store/review_gate.py`)."""
+Each storage authority checks new shared content against the rule for the requesting
+writer. The commit function reads the namespace settings and checks the caller's role
+before its commit section (`server/memory/store/review_gate.py`).
+"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.memory.domain import trust
@@ -25,6 +25,19 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 OFF = "off"
 INDEPENDENT = "independent"
+WRITER_PROPOSALS = "required"
+MEMBER_REQUIRED = (
+    "Writers submit shared memories for review here. Propose a new fact with "
+    "memory.set or ask an admin to review a correction."
+)
+MEMBER_ADVISORY = (
+    "review_required: Your memory is a proposal. An admin must accept it "
+    "before it appears in team recall."
+)
+MEMBER_OVER_FACT = (
+    "This key already holds a shared fact. Submit a correction with "
+    "knowledge.corrections.open for an admin to review."
+)
 # The migration that adds `loom.namespaces.review_policy`: the rule is turned on only
 # once every live replica runs it, since an older build stores what the rule refuses.
 REVIEW_POLICY_MIGRATION = 188
@@ -34,14 +47,14 @@ Rules = Mapping[tuple[str, str], str]
 
 
 class NamespaceRules(NamedTuple):
-    """The stored rules of a namespace a write is judged by, each '' for a namespace with no
-    row: `review_policy` here, `memory_protection` in `domain.protection`."""
+    """The stored rules of a namespace, each empty for a namespace with no row."""
 
     review: str = ""
     protection: str = ""
+    writer_proposals: str = ""
 
 
-# (org, namespace) -> what one read of the namespace's row answers for both rules.
+# (org, namespace) -> what one read of the namespace's row answers for all three rules.
 ReadRules = Mapping[tuple[str, str], NamespaceRules]
 
 RULE_UNREAD = "the namespace's rules could not be read; nothing was written"
@@ -61,6 +74,7 @@ HELD_APART = (
     "whose review rule does not hold it."
 )
 # The refusal of a guide save by a writer who is not a person.
+GUIDE_ADMIN_REQUIRED = "Only an admin signed in directly can edit or restore this guide."
 GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
 # What `memory.set` answers a covered write it stores as a proposal: a line of
@@ -80,7 +94,7 @@ _known: ContextVar[dict[tuple[str, str], NamespaceRules] | None] = ContextVar(
 )
 _restoring: ContextVar[bool] = ContextVar("review_policy_restoring", default=False)
 _judging: ContextVar[bool] = ContextVar("review_policy_judging", default=False)
-_replacing: ContextVar[bool] = ContextVar("review_policy_replacing", default=False)
+_must_publish: ContextVar[bool] = ContextVar("review_policy_must_publish", default=False)
 
 
 def stored(word: str) -> str:
@@ -125,9 +139,9 @@ def candidate(row: Any) -> bool:
     return shared_scope(row) and _served(row)
 
 
-def applies(writer: str, user_id: str, session_id: str) -> bool:
-    """Whether a write by `writer` into the scope is one the rule covers."""
-    return not is_person(writer) and user_id == "-" and session_id == "-" and not restoring_now()
+def applies(user_id: str, session_id: str) -> bool:
+    """Whether this write needs the namespace's review rules."""
+    return user_id == "-" and session_id == "-" and not restoring_now()
 
 
 @contextmanager
@@ -184,31 +198,27 @@ def judging_now() -> bool:
 
 
 @contextmanager
-def replacing() -> Iterator[None]:
-    """A write inside takes the place of a served row its caller retires next
-    (`memory.move`). It is served or refused, never stored as a proposal, which would
-    serve nothing in the retired row's place: the commit check judges it."""
-    token = _replacing.set(True)
+def require_publication() -> Iterator[None]:
+    """Leave publication to the commit check. A move retires its source and a
+    correction records its item as applied. Neither may do that for a proposal
+    still waiting for review."""
+    token = _must_publish.set(True)
     try:
         yield
     finally:
-        _replacing.reset(token)
+        _must_publish.reset(token)
 
 
-def replacing_now() -> bool:
-    return _replacing.get()
-
-
-def decides(writer: str, user_id: str, session_id: str, *, dry_run: bool) -> bool:
+def decides(user_id: str, session_id: str, *, dry_run: bool) -> bool:
     """Whether the rule decides what a `memory.set` stores: a covered write
-    (`applies`), but for a dry run inside the judging permit and a write that
-    replaces a row (`replacing`)."""
-    if replacing_now() or (dry_run and judging_now()):
+    (`applies`) except a dry run of a correction plan and a write whose caller
+    requires publication."""
+    if _must_publish.get() or (dry_run and judging_now()):
         return False
-    return applies(writer, user_id, session_id)
+    return applies(user_id, session_id)
 
 
-def _held(row: Any) -> bool:
+def holds_fact(row: Any) -> bool:
     """A live row its key holds as an accepted fact (`reads.keys_holding_facts`): one it
     serves, or one marked a duplicate of another row, which serves nothing."""
     return _served(row) or (
@@ -218,25 +228,33 @@ def _held(row: Any) -> bool:
     )
 
 
+def set_advisory(rule: str) -> str:
+    return MEMBER_ADVISORY if rule == WRITER_PROPOSALS else SET_ADVISORY
+
+
+def over_fact(rule: str) -> str:
+    return MEMBER_OVER_FACT if rule == WRITER_PROPOSALS else SET_OVER_FACT
+
+
 def proposes(rule: Any, existing: Any, restated: bool) -> bool:
     """Whether a covered `memory.set` is stored as a proposal under the stored `rule`:
     every write but a restatement of the fact its key holds under this identity, which
     adds no content and which a proposal could not land on. A restatement of a pending
     proposal stays a proposal."""
-    return rule_on(rule) and not (restated and _held(existing))
+    return rule_on(rule) and not (restated and holds_fact(existing))
 
 
 def enforce_policy(
     rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any], *, writer: str, rules: Rules
 ) -> None:
-    """Refuse the batch when a writer who is not a person brings new served content into
-    the shared scope of a namespace whose rule is on. `current` holds the heads read for
-    the rows' identity keys. A rewrite that keeps what its key serves passes (a pin, a
+    """Refuse new served content from a writer subject to either review rule. `current`
+    holds the heads read for the rows' identity keys. A rewrite that keeps what its key
+    serves passes (a pin, a
     usage counter, an expiry, a lock, a `conflicted` mark), as does a row that serves
     nothing (a supersession, a deletion, a proposal) and a write the review handler
     granted its exact permit. A candidate whose namespace `rules` does not name
     refuses with 503: an unread rule stores nothing."""
-    if is_person(writer) or restoring_now():
+    if restoring_now():
         return
     heads = {row_identity(head): head for head in current.values() if head is not None}
     for row in rows:
@@ -245,6 +263,8 @@ def enforce_policy(
         scope = (str(row_field(row, "org")), str(row_field(row, "namespace")))
         if scope not in rules:
             raise OverloadedError(RULE_UNREAD, retry_after_s=1)
+        if is_person(writer) and rules[scope] != WRITER_PROPOSALS:
+            continue
         if not rule_on(rules[scope]):
             continue
         head = heads.get(row_identity(row))
@@ -252,10 +272,11 @@ def enforce_policy(
             continue
         if permitted(head, row):
             continue
-        raise AuthInsufficientError(REVIEW_REQUIRED, reason="review_required")
+        message = MEMBER_REQUIRED if rules[scope] == WRITER_PROPOSALS else REVIEW_REQUIRED
+        raise AuthInsufficientError(message, reason="review_required")
 
 
-def refused(e: BaseException) -> bool:
+def refused(e: BaseException) -> TypeGuard[AuthInsufficientError]:
     """Whether `e` is the rule's refusal, and no other 403."""
     return isinstance(e, AuthInsufficientError) and e.extra.get("reason") == "review_required"
 
@@ -450,8 +471,8 @@ ROUTES: tuple[Route, ...] = (
 )
 
 OTHER_RECORD = (
-    "writes a record this rule does not cover: a document, a run, a report, a correction, "
-    "a task, code, identity or configuration"
+    "writes a record this rule does not cover, such as a document, a link or a link audit's "
+    "samples and labels, a run, a report, a correction, a task, code, identity or configuration"
 )
 OWN_REVIEW = "a record with its own review path"
 NOT_SERVED = "stores a candidate or a draft that no recall serves"
@@ -513,6 +534,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.add",
             "org.domain.list",
             "org.get",
+            "org.identity_source",
             "org.issuers.get",
             "org.list",
             "org.model_calls",
@@ -705,6 +727,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "namespace.register",
             "namespace.register_category",
             "namespace.register_ontology",
+            "namespace.remove_category",
             "namespace.set_inherited_ontology",
             "namespace.snapshot",
             "ops.projection_failures.resolve",
@@ -719,6 +742,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.issuers.set",
             "org.scim.issue",
             "org.scim.revoke",
+            "org.set_identity_source",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",

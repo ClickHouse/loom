@@ -211,7 +211,7 @@ class HealthState:
     # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
     # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
     out_of_date_names: bool = False
-    # Rows of this process's fail-open audit writes that raised, by event type
+    # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
     # Each model endpoint host this process called over plain HTTP or with no key in the
@@ -1405,11 +1405,13 @@ def _clickhouse_problems(state: HealthState) -> list[Problem]:
             "Check that ClickHouse at LOOM_CH_HOST and LOOM_CH_PORT is running and accepts "
             "LOOM_CH_USER. OVERLOADED or BACKEND_TIMEOUT usually means it is up and busy: "
             "every pooled connection of this process is taken (LOOM_CH_POOL_MAXSIZE), or "
-            "ClickHouse is slow or short of memory; a DatabaseError whose log line has "
-            "code 202 means ClickHouse is at one of its concurrent-query limits, and "
-            "ClickHouse's line names which ('Requests fail with BACKEND_TIMEOUT or "
-            "OVERLOADED' in docs/operations/troubleshooting.md). This server's log names "
-            "the error.",
+            "ClickHouse is slow or short of memory; BACKEND_TIMEOUT is also what a "
+            "ClickHouse that accepts no connection within LOOM_READINESS_CHECK_TIMEOUT_S "
+            "shows (a paused service, a network that drops packets); a DatabaseError whose "
+            "log line has code 202 means ClickHouse is at one of its concurrent-query "
+            "limits, and ClickHouse's line names which ('Requests fail with "
+            "BACKEND_TIMEOUT or OVERLOADED' in docs/operations/troubleshooting.md). This "
+            "server's log names the error.",
             source="runtime",
         )
     ]
@@ -1901,10 +1903,10 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
 
 
 def _audit_problems(st: HealthState) -> list[Problem]:
-    """One `audit_writes_dropped` warning while this process counts a fail-open audit
-    write that raised: the total and the event types with the most rows, which the server
-    names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: the
-    operations succeeded, and an `error` would fail every health gate over a past loss."""
+    """One `audit_writes_dropped` warning while this process counts an audit row it could
+    not write (`audit.stats`): the total and the event types with the most rows, which the
+    server names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: every
+    caller was answered, and an `error` would fail every health gate over a past loss."""
     dropped = st.audit_dropped or {}
     total = sum(dropped.values())
     if not total:
@@ -1917,11 +1919,15 @@ def _audit_problems(st: HealthState) -> list[Problem]:
             "audit_writes_dropped",
             "warn",
             f"This process could not write {total} {noun} since it started ({types}): each "
-            "operation succeeded and its row may be missing from the audit log.",
+            "row may be missing from the audit log. Under the ClickHouse authority a memory "
+            "write that failed with 503 (memory.set.audit) stored its memory and is counted "
+            "under memory.set; every other operation succeeded.",
             "Read this process's log for the `audit.emit` failure lines, which name the "
-            "event type and the error, and ClickHouse's system.asynchronous_insert_log for "
-            "rows that failed after ClickHouse queued them, which this count leaves out. "
-            "The count returns to 0 when the process restarts.",
+            "event type and the error, and for the `memory.set: audit receipt was not "
+            "acknowledged` lines of the memory writes that failed with 503. Read "
+            "ClickHouse's system.asynchronous_insert_log for rows that failed after "
+            "ClickHouse queued them, which this count leaves out. The count returns to 0 "
+            "when the process restarts.",
             source="runtime",
         )
     ]

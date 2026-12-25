@@ -27,6 +27,7 @@ from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.job_routes import NONE_HELD, HeldRoutes
 from server.knowledge.domain.media import Waits
+from server.knowledge.domain.owed_originals import INGESTION_SHAS
 
 UPLOADS = "loom.knowledge_uploads"
 INGESTIONS = "loom.knowledge_ingestions"
@@ -569,6 +570,53 @@ async def open_for_source(
     return [str(r["id"]) for r in rows]
 
 
+async def latest_media_jobs(
+    org: str,
+    namespace: str,
+    prefix: str,
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, Any]]:
+    """The latest unexpired job (the last one queued) of each `source_uri` under `prefix`
+    (one source's media jobs), by URI: its `state`, `error_code`, `media`, `created_at`,
+    `updated_at` and `sha256`; the lowest `limit` URIs past `after`. A page of them a read:
+    the URI is outside the table's key, so a read per item would scan the namespace once
+    per item."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT source_uri, toString(state) AS state, toString(error_code) AS error_code,"
+        " media, created_at, updated_at, toString(sha256) AS sha256"
+        f" FROM {INGESTIONS} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" AND startsWith(source_uri, {{prefix:String}}) AND source_uri > {{after:String}}"
+        f" AND {UNEXPIRED}"
+        " ORDER BY source_uri, created_at DESC, updated_at DESC LIMIT 1 BY source_uri"
+        " LIMIT {lim:UInt32}",
+        params={"org": org, "ns": namespace, "prefix": prefix, "after": after, "lim": limit},
+    )
+    return {str(r.pop("source_uri")): r for r in rows}
+
+
+async def open_media_items(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many `source_uri` under `prefix` (one source's media items) have an unexpired job
+    still to run or running: a count, with no column of a job read. Sequentially
+    consistent, so it counts the jobs the caller's turn just queued."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        row = await ch.query_one(
+            f"SELECT uniqExact(source_uri) AS n FROM {INGESTIONS} FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            f" AND startsWith(source_uri, {{prefix:String}}) AND state IN ('pending', 'processing')"
+            f" AND {UNEXPIRED}",
+            params={"org": org, "ns": namespace, "prefix": prefix},
+        )
+    return int(row["n"]) if row else 0
+
+
 async def unfinished_count(*, ch: _CHClient | None = None) -> int:
     """How many jobs, across every org, are still to run or running. Read whole
     (`cell_ch.WHOLE`), as every read of `loom authority migrate`, its caller."""
@@ -611,7 +659,8 @@ async def versions(
 # `blobs.owed_originals` read them), and a projection left open after its job ended holds
 # nothing. An audio or video upload is the job's to read, not the document's to keep: it is
 # released once a job of it has ended, unless another open job reads it. An open job holds
-# its transcript too ('' for a job with none, which names no original).
+# the file it was uploaded with, the transcript it reads and the artifact it stored ('' for
+# one it does not name, which names no original).
 HELD_SQL = (
     f"SELECT toString(sha256) AS sha FROM {UPLOADS}"
     " WHERE org = {org:String} AND namespace = {ns:String} AND expires_at > now64(3)"
@@ -620,7 +669,7 @@ HELD_SQL = (
     " WHERE org = {org:String} AND namespace = {ns:String}"
     " AND state NOT IN ('pending', 'processing')))"
     " UNION DISTINCT"
-    " SELECT arrayJoin([toString(sha256), transcript_sha256]) AS sha"
+    f" SELECT {INGESTION_SHAS} AS sha"
     f" FROM {INGESTIONS} FINAL"
     " WHERE org = {org:String} AND namespace = {ns:String} AND state IN ('pending', 'processing')"
 )

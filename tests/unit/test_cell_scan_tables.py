@@ -238,6 +238,8 @@ _DATA_TABLES = frozenset(
         "loom.org_admins",
         "loom.org_deletions",
         "loom.org_directory",
+        "loom.org_identity_groups",
+        "loom.org_identity_people",
         "loom.org_model_calls",
         "loom.org_retention",
         "loom.person_aliases",
@@ -281,6 +283,7 @@ _DATA_TABLES = frozenset(
         "loom.skill_reviews",
         "loom.speaker_erasure_items",
         "loom.speaker_suppressions",
+        "loom.speaker_outside_rows",
         "loom.sql_access",
         "loom.sso_links",
         "loom.stewardship_events",
@@ -295,6 +298,8 @@ _DATA_TABLES = frozenset(
         "loom.user_state",
         "loom.vector_centroids",
         "loom.working_memory",
+        # A row is written only for a request admitted for its org that reached its write.
+        "loom.write_trace",
     }
 )
 

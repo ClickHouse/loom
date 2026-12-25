@@ -43,6 +43,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TITLE_CHARS,
 )
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
+from server.memory.api.models_labels import LABELS_MAX, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
 STORED_PAGE_MAX = 500  # not a setting: the stored op's wire contract
@@ -64,7 +65,14 @@ IDENTITY_MEMBERS_MAX = 50_000  # not a setting: the put_identities op's wire con
 IDENTITY_EMAIL_MAX = 320  # not a setting: the put_identities op's wire contract
 # The longest group id, as long as an address: access lists may name a group by its address.
 IDENTITY_GROUP_ID_MAX = 320  # not a setting: the put_identities op's wire contract
+# The addresses a directory user lists beyond its primary: the most aliases a person may
+# hold (`knowledge_identity_alias_max_per_person`'s upper bound).
+IDENTITY_USER_EMAILS_MAX = 50  # not a setting: the put_identities op's wire contract
+# The addresses one directory group lists, and the groups it holds.
+IDENTITY_GROUP_EMAILS_MAX = 16  # not a setting: the put_identities op's wire contract
+IDENTITY_GROUP_EDGES_MAX = 1000  # not a setting: the put_identities op's wire contract
 _Member = Annotated[str, StringConstraints(max_length=IDENTITY_EMAIL_MAX)]
+_GroupId = Annotated[str, StringConstraints(max_length=IDENTITY_GROUP_ID_MAX)]
 
 
 def _reader_key(key: str) -> str:
@@ -863,6 +871,20 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         description="Who may read the document, as the upstream listed it: required on a "
         "mirrored source, refused on a namespace source.",
     )
+    labels: list[LabelName] | None = Field(
+        None,
+        max_length=LABELS_MAX,
+        description="Namespaces the document's content came from beyond the run's reads; "
+        "[] for content from outside Loom. Default none, read as []; a source that carries "
+        "content built from Loom reads refuses a document that sends neither this nor "
+        "derived_from_run.",
+    )
+    derived_from_run: str = Field(
+        "",
+        max_length=128,  # as `LabelFields.derived_from_run`
+        description="A run whose recorded reads the document derives from; they join its "
+        "label. Default none.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -922,6 +944,19 @@ class KnowledgeSourceWorkerIdentityUser(BaseModel):
         description="Whether the upstream verified `email`: only a verified address becomes "
         "a match value of the user's entity record.",
     )
+    emails: list[_Member] = Field(
+        default_factory=list,
+        max_length=IDENTITY_USER_EMAILS_MAX,
+        fail_fast=True,
+        description="The org identity source only: the user's other addresses, which become "
+        "verified aliases of the person whose account holds the verified `email`. Ignored "
+        "on any other source.",
+    )
+    active: bool = Field(
+        True,
+        description="The org identity source only: false for a user the directory lists as "
+        "deactivated.",
+    )
 
 
 class KnowledgeSourceWorkerIdentityGroup(BaseModel):
@@ -946,6 +981,26 @@ class KnowledgeSourceWorkerIdentityGroup(BaseModel):
         True,
         description="Whether every member was read; a group sent incomplete admits nobody.",
     )
+    display_name: str = Field(
+        "",
+        max_length=256,
+        description="The org identity source only: the group's display name, which no access "
+        "list entry is matched by.",
+    )
+    emails: list[_Member] = Field(
+        default_factory=list,
+        max_length=IDENTITY_GROUP_EMAILS_MAX,
+        fail_fast=True,
+        description="The org identity source only: the group's own addresses, by which an "
+        "access list entry is matched where the directory is declared authoritative.",
+    )
+    member_groups: list[_GroupId] = Field(
+        default_factory=list,
+        max_length=IDENTITY_GROUP_EDGES_MAX,
+        fail_fast=True,
+        description="The org identity source only: the ids of the groups this group holds, "
+        "whose members become its members within the nesting depth bound.",
+    )
 
 
 def _bounded_members(
@@ -953,6 +1008,8 @@ def _bounded_members(
 ) -> list[KnowledgeSourceWorkerIdentityGroup]:
     if sum(len(group.members) for group in groups) > IDENTITY_MEMBERS_MAX:
         raise ValueError(f"groups: at most {IDENTITY_MEMBERS_MAX} members in all")
+    if sum(len(group.member_groups) for group in groups) > IDENTITY_MEMBERS_MAX:
+        raise ValueError(f"groups: at most {IDENTITY_MEMBERS_MAX} held groups in all")
     return groups
 
 

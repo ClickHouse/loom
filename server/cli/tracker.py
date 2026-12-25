@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
 from server.cli._ch import check_acceptance, dry_run_orgs, reads, run_connected
+from server.cli._client import option, printed_command
 
 if TYPE_CHECKING:
     from server.tracker.api.models import DanglingEdges, TemplateReadiness
@@ -438,10 +439,13 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
 
 def _loom_check(key: str, ep: Any, reports: dict[str, Any], *, json_out: bool) -> int:
     """Check a binding on Loom's store from its stored spec: its report goes in `reports`
-    and is printed unless `json_out`. 1 when the report fails or the spec does not parse
-    (printed), else 0."""
+    and is printed unless `json_out`, with the call that reads its health: the counts read
+    its namespaces under a caller's reach, which this CLI has none of. The call names the
+    binding's org, where the op looks the name up, and not the run's `--org`: a run given
+    no `--source` or `--namespace` checks every org's bindings. 1 when the report fails
+    or the spec does not parse (printed), else 0."""
     from server.tracker.app.sources import template_readiness
-    from server.tracker.domain import store_loom
+    from server.tracker.domain import sources, store_loom
 
     spec = store_loom.parse_spec(ep.store_spec_json)
     if spec is None:
@@ -453,6 +457,9 @@ def _loom_check(key: str, ep: Any, reports: dict[str, Any], *, json_out: bool) -
         out["readiness"] = [r.model_dump() for r in template_readiness(rep)]
     else:
         print("\n".join(_render_contract_report(rep)))
+        call = ["loom", "call", "tracker.source.check", f"name={sources.key_name(key)}"]
+        health = printed_command(call, option("--org", ep.org))
+        print(f"  health: counted under the caller's reach; read it with {health}")
     reports[key] = out
     return 0 if out["ok"] else 1
 

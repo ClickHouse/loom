@@ -428,7 +428,7 @@ export function AddSourceToDestination({
   };
   const parents = useMemo(() => (rows ?? []).filter(canHold), [rows]);
 
-  const field = (
+  const field = (readers?: string) => (
     <div className="space-y-1.5">
       <div className="flex items-end gap-2">
         <div className="min-w-0 flex-1">
@@ -456,15 +456,17 @@ export function AddSourceToDestination({
           New collection
         </Button>
       </div>
-      {/* The select's description: who can see the pick, and whether it takes a source. */}
+      {/* The select's description: who can see the pick, who reads the copies when the form
+          decides it, and whether the pick takes a source. */}
       <div
         id={describedBy}
         role="status"
         aria-busy={audience.reading || earlyReading || taking === "reading" || undefined}
         className="space-y-1 text-sm text-text-muted"
       >
-        {pick !== null && !isCollection && <p>{who}</p>}
+        {pick !== null && !isCollection && !readers && <p>{who}</p>}
         {collection && !early && <div className="flex">{audience.line}</div>}
+        {pick !== null && readers && <p>{readers}</p>}
         {earlyReading && <p>Reading who can see it…</p>}
         {early && !earlyReading && (
           <p className="flex flex-wrap items-center gap-1.5">

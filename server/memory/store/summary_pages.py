@@ -31,7 +31,8 @@ async def verified_summary_page(
     limit: int,
     order: Order = "oldest",
 ) -> list[dict[str, Any]]:
-    """Return up to limit+1 proven rows; refuse an incomplete bounded scan."""
+    """Return up to limit+1 proven rows, each naming the class its text is served with
+    (`summary_sources.current_summary_sources`); refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
     after: Any = None
     found: list[dict[str, Any]] = []
@@ -58,7 +59,9 @@ async def verified_summary_page(
             params={**params, "lim": size, "after": after},
         )
         found.extend(
-            await summary_sources.current_summary_sources(ch, rows, org=org, namespace=namespace)
+            await summary_sources.current_summary_sources(
+                ch, rows, org=org, namespace=namespace, classed=True
+            )
         )
         if len(found) > limit or len(rows) < size:
             return found[: limit + 1]

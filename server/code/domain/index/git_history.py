@@ -12,6 +12,9 @@ GitHub. The remote does not say which server it is, so an entry opts in (`forge:
 say its server's `#N` names a pull request; GitLab and Azure DevOps number theirs apart
 from the issues or work items `#N` names there.
 
+`git_lines` and `unix_time` are the readers every module shares for a line and a commit
+time of git's output.
+
 Pure: no I/O.
 """
 
@@ -28,9 +31,13 @@ NUMSTAT_FORMAT = "%x1e%H"
 TITLE_CHARS = 500
 # not a setting: what GitHub's client keeps of a PR's files (`github.pr_files`)
 FILES_CAP = 600
+# not a setting: the last second a `DateTime` column holds, in the year 2106: every
+# commit time Loom stores or ships is one
+_UNIX_TIME_MAX = 0xFFFFFFFF
 
+# A PR number, in ASCII digits (`\d` takes any Unicode digit); 0 names none.
+_N = r"([1-9][0-9]{0,8})"
 # GitHub and GitHub Enterprise: the title is the body's first line.
-_N = r"([1-9]\d{0,8})"  # a PR number; 0 names none
 _GITHUB_MERGE = re.compile(rf"^Merge pull request #{_N} from \S")
 # Gitea and Forgejo: the title is quoted in the subject.
 _GITEA_MERGE = re.compile(rf"^Merge pull request '(.+)' \(#{_N}\) from ")
@@ -39,6 +46,28 @@ _BITBUCKET_SERVER = re.compile(rf"^Pull request #{_N}: (.+)$")
 _BITBUCKET_SERVER_OLD = re.compile(rf"^Merge pull request #{_N} in \S+ from ")
 # A squash merge: `<title> (#N)`.
 _SQUASH = re.compile(rf"^(.*\S) \(#{_N}\)$")
+
+
+def git_lines(text: str) -> list[str]:
+    """The lines git wrote, each without its newline, and without the CR of a source line
+    or a commit message that ends its lines with CRLF. `str.splitlines` also breaks on
+    separators that text copied from a repository can hold (U+2028, a form feed, a lone
+    CR), which would make lines git never wrote."""
+    return [line.removesuffix("\r") for line in (text or "").removesuffix("\n").split("\n")]
+
+
+def unix_time(text: str) -> int | None:
+    """`text` as a Unix time, None when it is not one a `DateTime` column holds:
+    `str.isdigit` passes digits `int` refuses and sets no length. Leading zeros count
+    for no length: git prints a zero-padded time as the commit holds it."""
+    digits = text.strip()
+    if not (digits.isascii() and digits.isdigit()):
+        return None
+    digits = digits.lstrip("0") or "0"
+    if len(digits) > len(str(_UNIX_TIME_MAX)):
+        return None
+    when = int(digits)
+    return when if when <= _UNIX_TIME_MAX else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,14 +99,15 @@ def parse_list(text: str) -> list[FirstParentCommit]:
     out: list[FirstParentCommit] = []
     for record in text.split("\x00"):
         parts = record.split("\x1f", 5)
-        if len(parts) != 6 or not parts[2].strip().isdigit():
+        when = unix_time(parts[2]) if len(parts) == 6 else None
+        if when is None:
             continue
-        sha, parents, at, author, subject, body = parts
+        sha, parents, _, author, subject, body = parts
         out.append(
             FirstParentCommit(
                 sha=sha.strip(),
                 parents=tuple(parents.split()),
-                at=int(at),
+                at=when,
                 author=author,
                 subject=subject.strip(),
                 body=body.strip(),

@@ -315,8 +315,8 @@ def test_undated_rows_are_capped_by_rank() -> None:
 
 
 def test_the_newest_row_is_read_from_valid_at_then_the_anchor_then_created_at() -> None:
-    # A row dated by the wrong field, or by the epoch a leg emits for a NULL date,
-    # would win or lose the key's slot on a date it does not carry.
+    # A row dated by the wrong field, or by the epoch, would win or lose the key's slot
+    # on a date it does not carry.
     rows = _key_rows(7)
     rows[2].valid_at = ""  # undated: never the newest
     rows[3].valid_at, rows[3].temporal_anchor = "1970-01-01 00:00:00", "2025-03-08"

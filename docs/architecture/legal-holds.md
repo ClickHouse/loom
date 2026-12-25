@@ -119,11 +119,14 @@ read reaches a mirror.
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
-   else's names none.
+   else's names none, and neither does the refusal of a request
+   [narrowed to an audience](sharing.md#reading-for-an-audience).
 2. **The funnel refuses every tombstone.** `server/knowledge/store/documents.py`
    `insert_many`, which every document write goes through, reads the holds of each
-   namespace it tombstones in and refuses a held address with the same 423. Under the
-   Postgres memory authority this runs before the head commits.
+   namespace it tombstones in and refuses a held address with the same 423. A derived
+   shadow has no holds of its own: a tombstone stored there is checked under its
+   target's holds, and the refusal names the target. Under the Postgres memory authority
+   this runs before the head commits.
 3. **Internal callers keep the document.** The sync's retirement of an absent document,
    a removed source's retirement, a repository's document retirement and the undo of an
    interrupted restore catch the refusal, log it and leave the document as it is. The
@@ -222,6 +225,16 @@ artifact of the versions it purged only when no live document, open upload or op
 needs it and no stored version of a document under an active hold of the namespace names
 it: the head, an older version whose row is stored, or the head of a deleted document
 (`legal_holds.held_originals`).
+An open job needs the file it was uploaded with, the transcript it reads and the artifact it
+stored.
+Ahead of this step a purge of every version of an address deletes the address's jobs created
+before its removal under the ClickHouse authority, unless the address was written since the
+purge's first read, and only the finished ones under the Postgres authority, where an open one
+stays until a later pass; a purge below a revision or of named revisions deletes no job.
+An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
+until it ends or its row is dropped after its retention (at a merge under the ClickHouse
+authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
+original-blob GC then deletes what nothing names, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.
@@ -382,8 +395,15 @@ A source's own retention is not a table TTL, and is the setting to use beside ho
 Every hold op needs the admin role on the hold's namespace. `knowledge.get`,
 `knowledge.list`, `knowledge.source.list` and `knowledge.source.inspect` add `on_hold`,
 `hold_ids` and, for a source, `documents_on_hold` to a namespace admin's answer, and leave
-them out of anyone else's. A writer whose delete is refused learns that a namespace admin
-preserves the document, and nothing about the matter.
+them out of anyone else's. A read
+[narrowed to an audience](sharing.md#reading-for-an-audience) carries none of them, nor a
+source's `deferred_deletions` or the holds its revocation purge names, whoever the caller
+and the audience are, as the hold ops answer no such request. In any other answer to an
+admin, a held document's `knowledge.list` row carries `on_hold` and `hold_ids` whatever
+`fields` the call names; a `knowledge.get` that names `fields` answers them only when it
+names them. A writer whose delete is refused learns that a namespace admin preserves the
+document, and nothing about the matter. A caller whose request is narrowed to an audience
+learns the same and no more, an admin included.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
 the org that the caller may read. It needs an org admin signed in itself, reads the
@@ -607,7 +627,12 @@ erasure at the waiting address alone, so a copy moved away would keep what the l
 rewrites there, and a document moved in would be deleted with what the leg deletes. The
 move reads the waiting rows where it reads the erasure ledger
 ([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the
-leg has written the row `done`.
+leg has written the row `done`. An instance export refuses while a `waiting` row, or a
+removal the hold deferred (a `deferred` row of `loom.document_removals`), names a
+document of a namespace it exports: the target would keep what the erasure or the removal
+deletes or rewrites once it runs, the document where the bundle carries it and the
+decisions the extractor took from it in any case
+([moving orgs](../operations/consolidation.md#procedure)).
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by
@@ -712,6 +737,8 @@ reads and the artifact it stored.
 The bytes and the catalog row go with the
 record only where a user's erasure with no hold deletes them: where no other writer's
 live document, unexpired upload or open job names them.
+An open ingestion job of another writer names what the user's own does: the file it was
+uploaded with, the transcript it reads and the artifact it stored.
 The release leg
 reads the held heads of the namespace not yet published before the stored versions: an
 original one of them names stays, and a released document with such a head at its
@@ -890,8 +917,9 @@ active hold names, one a held head not yet published names or a version stored o
 settled at such a head's address names, and one a stored version of another document the
 user wrote names, and one a write of the user's in the namespace names that is not a
 stored version yet (an unexpired upload, an open ingestion job, under the Postgres
-authority a delivery not yet settled). For such a job of the user's these are the file
-it was uploaded with, the transcript it reads and the artifact it stored.
+authority a delivery not yet settled). An open ingestion job, the user's or another
+writer's, names the file it was uploaded with, the transcript it reads and the artifact
+it stored.
 Under the filter it deletes the user's upload records of those
 originals, and their bytes and catalog rows where no other writer's live document,
 unexpired upload or open job names them.

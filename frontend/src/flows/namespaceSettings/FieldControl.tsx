@@ -19,6 +19,7 @@ import {
   type SettingField,
   type SettingValues,
 } from "./fields";
+import { LabelSettingsPanel } from "./LabelSettingsPanel";
 import type { SettingsSubject } from "./tabs";
 
 export interface FieldControlProps {
@@ -50,6 +51,9 @@ const HINTS: Readonly<Partial<Record<SettingField["name"], string>>> = {
     `Comma-separated namespace names, at most ${MAX_PREFERRED_NAMESPACES}. ` +
     "Readers see only those they can read; an emptied list clears it.",
   facet_person_grouping: "Filtering by one person still works",
+  label_person_writes:
+    "On: a person's write here carries the label of what their run read, as an agent's does, " +
+    "and a personal agent's write that says nothing of where it came from is refused.",
 };
 
 /** One row's control, by its kind. */
@@ -61,7 +65,10 @@ export function FieldControl(props: FieldControlProps) {
     case "emails":
       return <OptOutControl {...props} />;
     case "allow_deny":
+    case "on_off":
       return <ChoiceControl {...props} />;
+    case "labels":
+      return <LabelSettingsPanel {...props} />;
   }
 }
 
@@ -70,10 +77,12 @@ const DENY_LABELS: Readonly<Partial<Record<SettingField["name"], string>>> = {
   facet_person_grouping: "Deny: counts and group-by on person facets are refused",
 };
 
-/** An allow-or-deny row: a select whose pick is the row's draft, sent by the tab's Save. */
-function ChoiceControl({ field, text, edit, disabled }: FieldControlProps) {
+/** An allow-or-deny or an on-or-off row: a select whose pick is the row's draft, sent by
+ *  the tab's Save. A row only an admin changes is locked for anyone else, and says so. */
+function ChoiceControl({ field, subject, admin, text, edit, disabled }: FieldControlProps) {
   const id = useId();
-  const hint = HINTS[field.name];
+  const locked = field.adminOnly && !admin;
+  const hint = locked ? `Only an admin of the ${subject.kind} changes this.` : HINTS[field.name];
   const described = hint ? `${id}-hint` : undefined;
   return (
     <div>
@@ -81,13 +90,20 @@ function ChoiceControl({ field, text, edit, disabled }: FieldControlProps) {
         id={id}
         label={field.label}
         value={text}
-        disabled={disabled}
+        disabled={disabled || locked}
         triggerProps={described ? { "aria-describedby": described } : undefined}
         onSelect={edit}
-        options={[
-          { value: "allow", label: "Allow" },
-          { value: "deny", label: DENY_LABELS[field.name] ?? "Deny" },
-        ]}
+        options={
+          field.control === "on_off"
+            ? [
+                { value: "off", label: "Off" },
+                { value: "on", label: "On" },
+              ]
+            : [
+                { value: "allow", label: "Allow" },
+                { value: "deny", label: DENY_LABELS[field.name] ?? "Deny" },
+              ]
+        }
       />
       {hint && (
         <p id={described} className="m-0 mt-1 text-xs text-text-muted">
