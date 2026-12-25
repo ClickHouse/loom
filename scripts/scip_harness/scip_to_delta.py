@@ -1453,7 +1453,7 @@ def _index_head(data: bytes, scip_pb2, skips: _Skips) -> tuple[str, str]:
         for symbol in itertools.chain(
             (si.symbol for si in doc.symbols), (occ.symbol for occ in doc.occurrences)
         ):
-            if not symbol.startswith("local "):
+            if symbol and not symbol.startswith("local "):
                 scheme, _, rest = symbol.partition(" ")
                 return scheme, rest.partition(" ")[0]
     return "", ""

@@ -8,7 +8,7 @@ from array import array
 from functools import cache
 from typing import Any
 
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Language, Node, Parser, Query, QueryCursor
 
 _MAX_BYTES = 4 * 1024 * 1024
 _FUNCTIONS = {
@@ -47,7 +47,8 @@ _MEMBER_FIELDS = {
     "member_expression": "property",
     "selector_expression": "field",
     "field_expression": "field",
-    "scoped_type_identifier": "name",
+    "qualified_type": "name",
+    "generic_function": "function",
 }
 _Span = tuple[int, int]
 _Owner = tuple[str, str]
@@ -62,6 +63,44 @@ def _grammar(language: str) -> Language:
         return Language(getattr(importlib.import_module(module), method)())
     except ImportError as exc:
         raise SystemExit(f"SCIP conversion needs pip install {module.replace('_', '-')}") from exc
+
+
+@cache
+def _scala_closure_query() -> Query:
+    return Query(
+        _grammar("scala"),
+        "(wildcard) @placeholder [(case_block) (indented_cases)] @cases",
+    )
+
+
+def _scala_closures(root: Node) -> set[int]:
+    """Scala parses partial and placeholder functions without a lambda node."""
+    nodes = QueryCursor(_scala_closure_query()).captures(root)
+    closures = {
+        block.id
+        for block in nodes.get("cases", [])
+        if block.parent and block.parent.type not in {"match_expression", "catch_clause"}
+    }
+    for wildcard in nodes.get("placeholder", []):
+        parent = wildcard.parent
+        while parent and parent.type in {"ascription_expression", "parenthesized_expression"}:
+            parent = parent.parent
+        # A bare argument binds the call itself. In map(target(_)) the next
+        # argument list belongs to map, which still executes in the outer body.
+        if parent and parent.type == "arguments":
+            parent = parent.parent
+        while parent and parent.type in {
+            "call_expression",
+            "generic_function",
+            "field_expression",
+            "infix_expression",
+            "prefix_expression",
+        }:
+            if parent.id in closures:
+                break
+            closures.add(parent.id)
+            parent = parent.parent
+    return closures
 
 
 def _callable(node: Node, bounds: _Span | None) -> Node | None:
@@ -98,14 +137,21 @@ def _call(node: Node, language: str) -> Node | None:
             return parent if callee == node else None
         if kind == "method_invocation":
             return parent if parent.child_by_field_name("name") == node else None
-        if kind in {"new_expression", "object_creation_expression"}:
+        if kind == "instance_expression":
+            return parent if parent.named_child(0) == node else None
+        if kind in {"new_expression", "object_creation_expression", "type_conversion_expression"}:
+            # Go parses some generic calls as conversions. Only a compiler
+            # function binding reaches this check, never the converted type.
             field = "constructor" if kind == "new_expression" else "type"
             return parent if parent.child_by_field_name(field) == node else None
         if kind in _MEMBER_FIELDS:
             if parent.child_by_field_name(_MEMBER_FIELDS[kind]) != node:
                 return None
-        elif kind == "navigation_expression":
+        elif kind in {"navigation_expression", "scoped_type_identifier", "stable_type_identifier"}:
             if parent.named_child(parent.named_child_count - 1) != node:
+                return None
+        elif kind in {"generic_type", "instantiation_expression", "parenthesized_type"}:
+            if parent.named_child(0) != node:
                 return None
         elif kind == "index_expression" and language == "go":
             # Go parses a generic function's single type argument like an index.
@@ -133,6 +179,7 @@ class Sites:
         self.starts.extend(m.end() for m in re.finditer(b"\n", source))
         self.columns: dict[int, array[int]] = {}
         self.root = Parser(_grammar(language)).parse(source).root_node
+        self.closures = _scala_closures(self.root) if language == "scala" else set()
         self.owners: dict[int, tuple[_Owner, _Span | None] | None] = {}
 
     def _offset(self, row: int, col: int) -> int | None:
@@ -191,7 +238,7 @@ class Sites:
     def _owner(self, node: Node, *, type_ref: bool) -> _Owner | None:
         start, end = node.byte_range
         while (parent := node.parent) is not None:
-            if parent.type in _BARRIERS:
+            if parent.type in _BARRIERS or (self.closures and node.id in self.closures):
                 return None
             if parent.type in _FUNCTIONS:
                 if (

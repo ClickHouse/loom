@@ -231,6 +231,113 @@ def test_go_interface_dispatch_only_calls_the_selected_method(tmp_path: Path):
     assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 3, ["w.target()"])]
 
 
+def test_java_constructor_owns_the_calls_in_its_body(tmp_path: Path):
+    source = "class Main { void target() {} Main() { target(); } }\n"
+    idx = _index(tmp_path, "java", source)
+    start = source.index("Main()")
+    idx.documents[0].occurrences.add(
+        symbol=_HEAD["java"] + "`<init>`().",
+        range=[0, start, start + 4],
+        symbol_roles=pb.SymbolRole.Definition,
+    )
+    assert _sites(_entry(tmp_path, idx), source) == [("Main", "target", 1, ["target()"])]
+
+
+@pytest.mark.parametrize(
+    ("ext", "source", "calls"),
+    [
+        (
+            "java",
+            "package pkg; class target<T> { target() {} static void run() { "
+            "new target<String>(); new pkg.target<>(); new Other<target>(); } }",
+            ["new target<String>()", "new pkg.target<>()"],
+        ),
+        (
+            "scala",
+            "object Main { def target[T]() = {}; def run() = { "
+            "target[Int](); this.target[Int](); use(target[Int] _); other[target]() } }",
+            ["target[Int]()", "this.target[Int]()"],
+        ),
+        (
+            "ts",
+            "function target<T>() {} function run() { "
+            "(target<string>)(); use(target<string>); new Other<target>(); }",
+            ["(target<string>)()"],
+        ),
+        (
+            "go",
+            "package main\nfunc target[A, B any](a A) {}\nfunc run() { "
+            "target[int, string](1); use(target[int, string]); other[target](1) }",
+            ["target[int, string](1)"],
+        ),
+    ],
+)
+def test_generic_calls_exclude_type_arguments_and_values(
+    tmp_path: Path, ext: str, source: str, calls: list[str]
+):
+    idx = _index(tmp_path, ext, source)
+    if ext == "java":
+        occurrences = idx.documents[0].occurrences
+        occurrences[0].symbol = "scip-java maven demo 1 pkg/target#"
+        occurrences[1].symbol_roles = pb.SymbolRole.Definition
+        for occ in occurrences[1:]:
+            occ.symbol = occ.symbol.replace("Main#target().", "pkg/target#`<init>`().")
+    assert _sites(_entry(tmp_path, idx), source) == [
+        ("run", "target", source.count("\n") + 1, calls)
+    ]
+
+
+def test_scala_placeholder_functions_do_not_belong_to_the_outer_method(tmp_path: Path):
+    source = (
+        "object Main {\n"
+        "  def target(i: Int = 1) = i\n"
+        "  def next(f: Int => Int) = f(1)\n"
+        "  def run() = {\n"
+        "    Seq(1).map(target(_)); Seq(this).map(_.target())\n"
+        "    val callback: Int => Int = target(_); target(1)\n"
+        "    next(target(_: Int)); val _ = target()\n"
+        "    Seq(this).map(_.target(target())); Seq(1).map(_ + target())\n"
+        "  }\n}\n"
+    )
+    idx = _index(tmp_path, "scala", source)
+    assert _sites(_entry(tmp_path, idx), source) == [
+        ("run", "target", 6, ["target(1)"]),
+        ("run", "next", 7, ["next(target(_: Int))"]),
+        ("run", "target", 7, ["target()"]),
+    ]
+
+
+def test_scala_partial_functions_exclude_calls_but_match_and_catch_keep_them(tmp_path: Path):
+    source = (
+        "object Main:\n"
+        "  def target() = 1\n"
+        "  def run() =\n"
+        "    Seq(1).map { case _ => target() }\n"
+        "    Seq(1).collect { case i if i > 0 => target() }\n"
+        "    Seq(1).map:\n"
+        "      case _ => target()\n"
+        "    1 match { case _ => target() }\n"
+        "    try work() catch\n"
+        "      case _ => target()\n"
+    )
+    idx = _index(tmp_path, "scala", source)
+    assert _sites(_entry(tmp_path, idx), source) == [
+        ("run", "target", 8, ["target()"]),
+        ("run", "target", 10, ["target()"]),
+    ]
+
+
+def test_syntax_only_occurrences_before_the_first_global_symbol(tmp_path: Path):
+    source = "def target(): pass\ndef run(): target()\n"
+    idx = _index(tmp_path, "py", source)
+    doc = idx.documents.add(relative_path="syntax.py", text="# comment\nx = 1\n")
+    doc.occurrences.add(range=[0, 0, 9], syntax_kind=pb.SyntaxKind.Comment)
+    doc.occurrences.add(symbol="local 0", range=[1, 0, 1])
+    idx.documents.reverse()
+    entry = next(e for e in _delta(tmp_path, idx)["files"] if e["path"] == "main.py")
+    assert _sites(entry, source) == [("run", "target", 2, ["target()"])]
+
+
 def test_no_offset_inside_an_encoded_character():
     from scripts.scip_harness.scip_sites import Sites
 
