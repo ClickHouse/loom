@@ -89,6 +89,7 @@ async def claim(auth: AuthInfo, org: str, *, turn_key: str | None, run_id: str) 
         subject=auth.subject,
         operation=ASSISTANT_OP,
         pinned_user=pinned_user(auth),
+        acting_parties={},  # the client key above holds the acting party
         filed_under=org,
     )
     with query_step_tag("assistant.turn_key.claim"):

@@ -7,7 +7,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from starlette.exceptions import HTTPException
 
@@ -31,17 +31,40 @@ from server.observability import degradations
 
 _Row = dict[str, Any]
 _Order = tuple[list[CodeUnit], frozenset[str]]
-_MAX_SEEDS = 8
-_MAX_NODES = 256
-_MAX_SITES = 1024
-_MAX_NEIGHBORS = 32
-_MAX_READS = 16
-_MAX_SECONDS = 0.15
-_PAGE_RESERVE_MS = 50
+# Bounds on one query's connection walk. Past one the walk starts from fewer seeds, ranks
+# on sampled neighbors or keeps the baseline ranking, so none is a capacity to raise.
+_MAX_SEEDS = 8  # not a setting: a bound on one query's walk, the same on every deployment
+_MAX_NODES = 256  # not a setting: the same bound, in definitions
+_MAX_SITES = 1024  # not a setting: the same bound, in call sites read
+_MAX_NEIGHBORS = 32  # not a setting: the same bound, in calls of one definition
+_MAX_READS = 16  # not a setting: the same bound, in read attempts
+_MAX_SECONDS = 0.15  # not a setting: the same bound, in time
+_PAGE_RESERVE_MS = 50  # not a setting: the time the page needs after the walk
+
+
+# Why a walk stopped short, in Loom's own words: the result's `connectivity_gap` quotes
+# it, so `_bounded_ranking` reads `_Gap.reason`, never `str(exc)`.
+_GapReason = Literal[
+    "deadline",
+    "edge limit",
+    "incomplete graph",
+    "index changed",
+    "node limit",
+    "read limit",
+    "stale call",
+    "stale compiler index",
+    "stale definition",
+    "stale seed",
+    "unknown index head",
+]
 
 
 class _Gap(Exception):
-    """The walk cannot establish a complete neighborhood within its limits."""
+    """The walk cannot establish a complete neighborhood; `reason` says why."""
+
+    def __init__(self, reason: _GapReason) -> None:
+        super().__init__(reason)
+        self.reason: _GapReason = reason
 
 
 def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], bool]:
@@ -376,7 +399,7 @@ async def _bounded_ranking(
         ranked = order
         reason = "neighbors sampled"
     except _Gap as exc:
-        reason = str(exc)
+        reason = exc.reason
     except TimeoutError:
         reason = "deadline"
     except Exception as exc:

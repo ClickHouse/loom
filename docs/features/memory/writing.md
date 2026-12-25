@@ -1810,7 +1810,8 @@ all pins share. The same report lists the candidates:
   finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
   fact and send its `value` and the fields it should keep back with those arguments. The
-  new version records you as its writer.
+  new version records you as its writer. Both `memory.update` and `memory.update_by_id`
+  refuse `pinned` without writing. Use `memory.unpin` to remove a pin as an admin.
 - `unpin` lists the pinned facts with no `used` label in 30 days, and, while the pins
   are over their budget, the least used of the others first. Its finding names
   `memory.unpin` with every argument it needs; the operation needs the admin role. In a
@@ -2120,11 +2121,11 @@ declares a link; it writes the record against the stored schema.
 A product built on Loom (a chat service that shows a user what the assistant remembers,
 say) can be told when memory in a namespace changes instead of polling for it. A
 namespace admin registers a URL with `webhook.register` (or in the dashboard's Settings →
-Memory → Webhooks); Loom then POSTs one signed event per change. The event carries ids,
+Memory → Webhooks). Loom sends one signed event per matching change. The event carries ids,
 the memory key and the identity tuple, never a value, tags or evidence: the receiver
 reads the memory back with its own token
 (`memory.get_by_id`), so what it may read is decided when it reads, as for any other read.
-A key reaches every registered receiver, including one whose token may not read the row,
+A key reaches each subscribed receiver, including one whose token may not read the row,
 so a secret or a fact never goes in a key. Copies into the namespace (`memory.copy_to`,
 `memory.cross_promote`) and `namespace.restore` from a snapshot send no event: after one,
 the receiver reads the namespace again. The full list of writes that send none is below
@@ -2222,13 +2223,49 @@ id from it.
 A webhook may also name `source.erasure_notice`, which is no memory event: a table or push
 source's owner webhook takes it, and a registration without `events` leaves it out
 ([owner webhook and derived documents](../../guides/document-worker-as-a-service.md#owner-webhook-and-derived-documents)).
+An erasure that reaches the source's copies sends it once, like `memory.erased`, with
+`actor` `-` and no user; webhook.deliveries lists it.
 
-| Operation            | Role  | What it does                                                                                                                                                                                                                                                                             |
-| -------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `webhook.register`   | admin | Registers `url`, `secret_ref` and `events` (default all six); the same URL again replaces it. At most `LOOM_MEMORY_WEBHOOK_MAX_PER_NAMESPACE` per namespace (10 by default): two registrations of one new URL at the same moment can make two webhooks, one past the cap; remove either. |
-| `webhook.list`       | admin | The namespace's webhooks, with `secret_present` (whether the replica that answered holds a usable secret).                                                                                                                                                                               |
-| `webhook.remove`     | admin | Removes one by `webhook_id`; none of its events is sent after the call, save a POST already in flight.                                                                                                                                                                                   |
-| `webhook.deliveries` | admin | The last 3 days of events by state: `pending`, `delivered`, `dead`, with the last HTTP status or error.                                                                                                                                                                                  |
+| Operation            | Role  | What it does                                                                                                                                                                                                                                                                                                                               |
+| -------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `webhook.register`   | admin | Registers `url`, `secret_ref` and `events` (default all six). Reusing the URL updates the registration only if the tag filter remains the same. At most `LOOM_MEMORY_WEBHOOK_MAX_PER_NAMESPACE` per namespace (10 by default): two registrations of one new URL at the same moment can make two webhooks, one past the cap; remove either. |
+| `webhook.list`       | admin | Lists the namespace’s webhooks, including `require_tag` (empty for all tags) and `secret_present` (whether this replica holds a usable secret).                                                                                                                                                                                            |
+| `webhook.remove`     | admin | Removes one by `webhook_id`; none of its events is sent after the call, save a POST already in flight.                                                                                                                                                                                                                                     |
+| `webhook.deliveries` | admin | The last 3 days of events by state: `pending`, `delivered`, `dead`, with the last HTTP status or error.                                                                                                                                                                                                                                    |
+
+**Send events for one tag.** For an opt-in feed, open **Settings → Memory → Webhooks**,
+select **Only send events for a specific tag**, and enter a tag such as
+`share-with-team`. Choose writes, revisions or both. In `webhook.register`, pass an
+object in `events`.
+
+```json
+{
+  "events": {
+    "types": ["memory.written", "memory.revised"],
+    "require_tag": "share-with-team"
+  }
+}
+```
+
+Include `require_tag` inside `events`. A filter at the top level would leave the subscription
+unfiltered on an old server. The new version must include that exact tag. A write without tags, a similar tag or a
+revision that removes the tag sends nothing to this registration. An accepted proposal
+can trigger a write event. If the tags of the new version are unavailable, the hook
+skips that event. The event omits the tags. Removing the tag does not cancel an earlier
+delivery. An automated revision can trigger an event too. For example, a tagged
+claim that a conflict decision supersedes sends a revision. A tag never overrides
+restrictions on the sources of a write.
+
+Before using the memory, the receiver must read it with its own access, verify that the
+version still matches the event and check the tag again. Skip an unavailable or changed
+record. Sharing a private fact with a team needs a separate decision about audience and
+a permitted write to that namespace.
+
+Use a new registration to change the required tag or return to all events. Remove the
+old registration first if you need the same URL. Upgrading an installation with several
+replicas requires the schema change before the server update. Registration waits until
+all servers support tag filters. An incomplete upgrade returns `rollout_incomplete`.
+Source erasure notices require a separate, unfiltered registration.
 
 **Signing.** Each request carries the Standard Webhooks headers the task inbox webhook
 uses: `webhook-id` (the event id; drop a repeat), `webhook-timestamp` (unix seconds;

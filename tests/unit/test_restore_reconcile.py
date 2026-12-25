@@ -48,6 +48,7 @@ from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import pg_documents
 from server.memory.app import code_link_cursors, offload_restore
+from server.memory.app import restore_reconcile as memory_reconcile
 from server.memory.store import restore_backlog
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -60,6 +61,7 @@ pytestmark = pytest.mark.usefixtures("no_mirrors")
 _LATER_WRITES = replay.later_writes
 _RESTORE_RESET = index_state.request_restore_reset
 _BUILD_STATES = index_state.build_states
+_RECORD_CARRIED = memory_reconcile.record_carried_removals
 
 
 def _names(steps: Any) -> set[str]:
@@ -188,8 +190,12 @@ def _republication(monkeypatch: pytest.MonkeyPatch) -> None:
     async def republish(after: datetime, ch: Any) -> restore_backlog.Republished:
         return restore_backlog.Republished(0, 0)
 
+    async def no_removals(*, actor: str) -> int:
+        return 0
+
     monkeypatch.setattr(restore_reconcile, "covers", covers)
     monkeypatch.setattr(restore_reconcile, "republish", republish)
+    monkeypatch.setattr(restore_reconcile, "record_carried_removals", no_removals)
 
 
 @pytest.fixture(autouse=True)
@@ -2505,6 +2511,7 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "erasures",
                 "open_erasures",
                 "index_reset",
+                "label_removals",
                 "records",
                 "redactions",
                 "documents_ahead",
@@ -3673,6 +3680,139 @@ def test_a_postgres_replay_whose_name_rewrite_fails_leaves_its_row_open_and_name
     assert not any(n.startswith("complete") for n in order)
 
 
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
+    monkeypatch: pytest.MonkeyPatch, restored: str
+) -> None:
+    """The label reach runs again after a restore of either store, with the plan its
+    request row registered: run with no plan, or not at all after a Postgres restore, it
+    would leave the rows labelled with the erased name that the restore brought back."""
+    from server.erasure.app import label_reach, saga_steps
+    from server.erasure.store import pg_ledger, steps_labels
+    from server.memory.app import labels
+
+    order: list[str] = []
+    erased: list[tuple[str, Any]] = []
+    _steps(monkeypatch, order)
+    steps = tuple(
+        (n, label_reach.erase_label_reached if n == label_reach.STEP else step)
+        for n, step in saga_steps.NAMESPACE_STEPS
+    )
+    monkeypatch.setattr(saga_steps, "NAMESPACE_STEPS", steps)
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        assert names == ["r"]
+        return {"other": labels.Reached((), ("r#5:everyone",))}
+
+    async def erase(org: str, erasure_id: str, n: str, r: Any, admitted: Any) -> Any:
+        erased.append((n, admitted))
+        return 1, {}
+
+    async def counted(*a: Any, **k: Any) -> int:
+        return 0
+
+    async def none(*a: Any, **k: Any) -> Any:
+        return None
+
+    async def unmarked(org: str, erasure_id: str) -> set[str]:
+        return set()
+
+    monkeypatch.setattr(labels, "label_reached_rows", reached)
+    monkeypatch.setattr(label_reach, "_erase", erase)
+    monkeypatch.setattr(steps_labels, "count_outside", counted)
+    monkeypatch.setattr(pg_ledger, "record", none)
+    monkeypatch.setattr(pg_ledger, "pg_steps", unmarked)
+    monkeypatch.setattr(pg_ledger, "complete", none)
+    monkeypatch.setattr(replay, "checkpoint", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    # After a ClickHouse restore the entry is Postgres's ledger row, which keeps the plan.
+    entry = _completed(
+        scope_type="namespace", scope_value="r", detail=json.dumps({"label_reach": "org"})
+    )
+    assert asyncio.run(replay.replay(entry, restored, _now())) == "completed"
+    assert erased == [("other", None)]
+
+
+def test_the_postgres_ledger_row_keeps_the_detail_its_saga_registered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replay after a ClickHouse restore, and the saga the recovery worker resumes after
+    one, read a namespace erasure's reach plan from Postgres's ledger row."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    plan = json.dumps({"label_reach": {"other": [0]}})
+    stored: dict[str, Any] = {}
+
+    async def execute(sql: str, *args: Any) -> str:
+        assert "detail" in sql.split("VALUES")[0]
+        stored["detail"] = args[-1]
+        return "INSERT 0 1"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert " detail FROM loom.erasure_ledger" in sql
+        return [{**_completed(), "pg_steps": [], "detail": stored["detail"]}]
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    asyncio.run(pg_ledger.record({**_open([]), "scope_type": "namespace", "detail": plan}))
+    (entry,) = asyncio.run(pg_ledger.completed_since(_now()))
+    assert replay._request(entry)[1]["detail"] == plan
+
+
+def test_a_ledger_row_copied_before_its_saga_recorded_it_keeps_the_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery pass can copy ClickHouse's row in before the saga records it: when the
+    registration's failed checkpoint forgot the Postgres row and the recovery worker
+    resumes the saga, or after a Postgres restore while workers run before `loom
+    reconcile`. The copy carries a namespace erasure's plan, and a record fills a row
+    copied with none, so a replay after a later ClickHouse restore runs the step by its
+    plan. A speaker saga's detail, its run's progress, stays ClickHouse's alone."""
+    from server.core import pg
+    from server.erasure.store import pg_ledger
+
+    plan = json.dumps({"label_reach": {"other": [0]}})
+    progress = json.dumps({"counts": {}})
+    copied = {
+        **_completed(completed_at=None, abandoned_at=None),
+        "purge": False,
+        "requester": "ops",
+        "urgency": "normal",
+        "mirror_marked": False,
+    }
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert " detail, " in sql
+            return [
+                {**copied, "scope_type": "namespace", "detail": plan},
+                {**copied, "scope_type": "speaker", "detail": progress},
+            ]
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 2"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return []  # no row left open here
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
+    ((_sql, args),) = sent
+    assert args[11] == [plan, ""]
+    asyncio.run(pg_ledger.record({**copied, "scope_type": "namespace", "detail": plan}))
+    asyncio.run(pg_ledger.record({**copied, "scope_type": "speaker", "detail": progress}))
+    assert [a[-1] for _sql, a in sent[1:]] == [plan, ""]
+    # Either write, meeting a stored row with no detail, fills it, and keeps one stored.
+    fill = "detail = CASE WHEN l.detail = '' THEN EXCLUDED.detail ELSE l.detail END"
+    when = "(l.detail = '' AND EXCLUDED.detail <> '')"
+    assert all(fill in sql and when in sql for sql, _a in sent)
+
+
 def _clickhouse_replay(
     monkeypatch: pytest.MonkeyPatch, fail: bool, done: list[str] | None = None, **entry: Any
 ) -> tuple[list[str], list[dict[str, Any]], list[dict[str, Any]]]:
@@ -4464,15 +4604,18 @@ def _filters_seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 async def _saga_steps_run(monkeypatch: pytest.MonkeyPatch, scope_type: str, scope: Any) -> None:
     """Every step of the erasure's own run over `scope`, under the storage authority
-    set, with no backend, no census and no ledger."""
+    set, with no backend, no census, no ledger and no owner notice."""
     from server.core import namespace_write_marks
-    from server.erasure.app import backends, saga
+    from server.erasure.app import backends, owner_notices, saga
     from server.erasure.store import ledger, pg_ledger
 
     async def none(*_a: Any, **_k: Any) -> int:
         return 0
 
     monkeypatch.setattr(saga, "_step_verify_residue", none)
+    # The owner steps sit outside the step tables, which no replay runs.
+    monkeypatch.setattr(owner_notices, "capture_namespace", none)
+    monkeypatch.setattr(owner_notices, "notify_namespace", none)
     monkeypatch.setattr(backends, "all_backends", lambda: [])
     monkeypatch.setattr(ledger, "insert_request_checkpoint", none)
     monkeypatch.setattr(pg_ledger, "reopen", none)
@@ -7107,3 +7250,48 @@ def test_a_reconcile_whose_cleanup_meets_an_open_upgrade_step_names_the_command(
     assert cleanup(apply=False) == 1
     err = capsys.readouterr().err
     assert "check failed: RuntimeError" in err and "secret" not in err
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_an_applied_reconcile_connects_under_the_bulk_deadline(dry_run: bool) -> None:
+    """Fails when an applied reconcile, after a Postgres restore too, connects under the
+    read timeout: its read of the removal entries the rows of every carrying table hold
+    (`label_sets.carried_removals`) scans the whole store. A dry run keeps the timeout."""
+    from server.core.ch import statement_timeout_var
+
+    with cli_restore.bulk_deadline(dry_run=dry_run):
+        bound = statement_timeout_var.get()
+    assert bound == (0.0 if dry_run else restore_backlog.STATEMENT_TIMEOUT_S)
+
+
+async def test_a_postgres_restore_stores_the_removals_clickhouse_rows_carry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row ClickHouse kept past a Postgres restore carries a removal entry the
+    restored summary lacks: every reader its removal leaves out would read it. A shadow
+    row's entry is its target's."""
+    from server.memory.app import labels
+    from server.memory.store import label_sets
+
+    stored: list[tuple[str, str, tuple[str, ...], str]] = []
+
+    async def carried() -> list[tuple[str, str, str]]:
+        return [
+            ("acme", "team", "hr#2:everyone"),
+            ("acme", "team~derived", "ops#5:public"),
+            ("acme", "team~derived", "hr#2:everyone"),
+            ("beta", "docs", "ops#1:public"),
+        ]
+
+    async def record_write(org: str, target: str, label: Any, *, actor: str) -> None:
+        assert not label.entries
+        stored.append((org, target, label.reach_removed, actor))
+
+    monkeypatch.setattr(label_sets, "carried_removals", carried)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    found = await _RECORD_CARRIED(actor="process:cli:x")
+    assert found == 3
+    assert stored == [
+        ("acme", "team", ("hr#2:everyone", "ops#5:public"), "process:cli:x"),
+        ("beta", "docs", ("ops#1:public",), "process:cli:x"),
+    ]

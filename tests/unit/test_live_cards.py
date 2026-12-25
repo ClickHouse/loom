@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import AsyncIterator, Mapping
+import logging
+import uuid
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -29,7 +31,7 @@ from server.live.app.engines import clickhouse as ch_engine
 from server.live.domain import cards as schema_cards
 from server.live.domain import spec
 from server.live.domain.cards import CardOverrides, ColumnValues
-from server.live.domain.model import Limits, Operation, Param, SourceRow, Spec
+from server.live.domain.model import CredentialMode, Limits, Operation, Param, SourceRow, Spec
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
@@ -359,6 +361,26 @@ async def test_enum_values_need_no_statement(target: list[Any]) -> None:
     assert sent["quota_key"]
 
 
+def test_an_enum_column_s_labels_leave_no_name_in_the_type_parser_or_its_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stored column type's Enum labels are a table's data. The type parser caches every
+    name it parses, an element's too, with no bound or expiry, and logs a base type it does
+    not know with the whole name. Fails when reading an Enum's values leaves such a name in
+    the parser's cache or lets that record through; a name cached before stays."""
+    from clickhouse_connect.datatypes import registry
+
+    registry.get_from_name("Int16")
+    marker = f"mark{uuid.uuid4().hex[:12]}"  # a name no earlier parse cached
+    with caplog.at_level(logging.DEBUG):
+        listed = live_cards.enum_values(f"Nullable(Enum8('{marker}' = 1, 'b' = 2))")
+        unknown = live_cards.enum_values(f"Tuple(a Object('{marker}_json'))")
+    assert listed == (marker, "b") and unknown is None
+    assert [name for name in registry.type_cache if marker in name] == []
+    assert "Int16" in registry.type_cache
+    assert marker not in " ".join(r.getMessage() for r in caplog.records)
+
+
 async def test_a_column_past_the_bound_or_too_long_is_left_out(
     target: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -435,17 +457,20 @@ def _world(
     count: int,
     *,
     audiences: Mapping[str, list[str]] | None = None,
+    namespaces: Sequence[str] = ("alpha", "beta", "gamma"),
+    credential_mode: CredentialMode = "service",
 ) -> RecordingCH:
-    """`count` registrations over three namespaces, each with the approved spec of
-    `_keys_spec`, where `audiences` sets an operation's audience by its id."""
+    """`count` registrations, `src000` on, taken in turn across `namespaces`, each with
+    the approved spec of `_keys_spec`, where `audiences` sets an operation's audience by
+    its id, and each reading as `credential_mode`."""
     parsed, _ = _keys_spec(audiences)
-    namespaces = ["alpha", "beta", "gamma"]
     rows, ops, headers = [], [], []
     for i in range(count):
-        ns = namespaces[i % 3]
+        ns = namespaces[i % len(namespaces)]
         row = source_row(
-            clickhouse_registration(f"src{i:03d}", namespace=ns),
+            clickhouse_registration(f"src{i:03d}", namespace=ns, credential_mode=credential_mode),
             active_spec=parsed.digest,
+            credential_mode=credential_mode,
         )
         # The columns the registration read selects.
         rows.append({c: v for c, v in row.columns().items() if c not in sources.ROWS_LEFT_OUT})
@@ -501,8 +526,9 @@ async def test_a_card_read_narrowed_to_an_audience_lists_the_operations_of_every
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a card read narrowed to an audience lists an operation whose audience
-    names a role or a subject, or reads a role to decide it, or when a read for the caller
-    alone lists no operation its role or its subject admits."""
+    names a role or a subject, or reads any role but the viewer's on the namespace to
+    decide it (`LiveReach.admits`, a read that can only leave operations out), or when a
+    read for the caller alone lists no operation its role or its subject admits."""
     caller = principal("admin", namespaces=("alpha",))
     _world(monkeypatch, 1, audiences={"recent": [f"subject:{caller.subject}"]})
     asked: list[tuple[str, str, Role]] = []
@@ -526,7 +552,7 @@ async def test_a_card_read_narrowed_to_an_audience_lists_the_operations_of_every
             [cut] = await provider.cards("acme", ["alpha"])
         assert cut.live is not None
         assert [o.id for o in cut.live.operations] == ["errors_by_service", "search_events"]
-        assert asked == []
+        assert asked == [("acme", "alpha", Role.VIEWER)]
         [alone] = await provider.cards("acme", ["alpha"])
     assert alone.live is not None
     assert [o.id for o in alone.live.operations] == [
@@ -535,7 +561,7 @@ async def test_a_card_read_narrowed_to_an_audience_lists_the_operations_of_every
         "recent",
         "search_events",
     ]
-    assert asked == [("acme", "alpha", Role.ADMIN)]
+    assert asked == [("acme", "alpha", Role.VIEWER), ("acme", "alpha", Role.ADMIN)]
 
 
 async def test_named_cards_are_the_only_ones_built(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -587,6 +613,16 @@ async def test_an_operation_card_holds_its_call_and_its_parameters_text(
     assert "## Ad hoc SQL\n- off" in shown
 
 
+# The index line of `src000`'s `recent` operation in `team`.
+_RECENT = RankedCard(
+    namespace="team",
+    card_type="operation",
+    card_key="src000/recent",
+    name="recent",
+    item_key="recent",
+)
+
+
 @pytest.mark.parametrize(
     ("read_for", "listed"),
     [
@@ -601,18 +637,12 @@ async def test_a_card_read_for_an_audience_gives_calls_that_name_it(
     catalogue hit's `next` made from it, that names no audience, so an agent that follows
     it reads for itself alone; when the call names an audience for the caller alone; or
     when the card lists an operation kept to a role under the audience."""
-    _world(monkeypatch, 1)
+    # In `team`, the one namespace the audience reads, so a request for it reads the card.
+    _world(monkeypatch, 1, namespaces=["team"])
     real_reach(monkeypatch)
-    recent = RankedCard(
-        namespace="alpha",
-        card_type="operation",
-        card_key="src000/recent",
-        name="recent",
-        item_key="recent",
-    )
     with acting_as(principal("admin", subject="sa:reader")), auth_reach.bound(read_for):
-        [card] = await live_cards.LiveCards().cards("acme", ["alpha"])
-        hit = catalog_section._hit(recent, card)
+        [card] = await live_cards.LiveCards().cards("acme", ["team"])
+        hit = catalog_section._hit(_RECENT, card)
     assert card.live is not None and [o.id for o in card.live.operations] == listed
     sent = read_for.audience.echo()
     audience = {"audience": sent} if sent else {}
@@ -624,9 +654,97 @@ async def test_a_card_read_for_an_audience_gives_calls_that_name_it(
     assert ('`live.query` `{"audience": "group:g", "calls": ' in shown) == bool(sent)
     assert hit is not None and hit.next is not None
     assert hit.next.arguments == {
-        "calls": [{"op": "alpha/src000/recent", "params": ANY}],
+        "calls": [{"op": "team/src000/recent", "params": ANY}],
         **audience,
     }
+
+
+@pytest.mark.parametrize("mode", ["connected", "obo"])
+@pytest.mark.parametrize(
+    ("read_for", "listed"),
+    [(GROUP, []), (ALONE, ["errors_by_service", "event", "recent", "search_events"])],
+)
+async def test_a_card_read_for_an_audience_lists_no_operation_of_a_persons_source(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: CredentialMode,
+    read_for: auth_reach.Reach,
+    listed: list[str],
+) -> None:
+    """Fails when a card read for an audience that narrows the read lists an operation of a
+    source that reads a person's account, whose every call answers `skipped: audience`,
+    or the catalogue hit made from that card serves one; or when the card read for the
+    caller alone leaves those operations out."""
+    _world(monkeypatch, 1, namespaces=["team"], credential_mode=mode)
+    real_reach(monkeypatch)
+    with acting_as(principal("admin", subject="sa:reader")), auth_reach.bound(read_for):
+        [card] = await live_cards.LiveCards().cards("acme", ["team"])
+        hit = catalog_section._hit(_RECENT, card)
+    assert card.live is not None and [o.id for o in card.live.operations] == listed
+    assert (hit is not None) == bool(listed)
+    assert ("team/src000/recent" in catalog_fetch.render_card(card)) == bool(listed)
+
+
+@pytest.mark.parametrize(
+    ("read_for", "listed"),
+    [(GROUP, []), (ALONE, ["errors_by_service", "event", "recent", "search_events"])],
+)
+async def test_a_card_read_for_an_audience_lists_no_operation_where_the_audience_reads_not(
+    monkeypatch: pytest.MonkeyPatch, read_for: auth_reach.Reach, listed: list[str]
+) -> None:
+    """Fails when a card read for an audience that narrows the read lists an operation in
+    a namespace the audience does not read, which the gate admits all the same, as it
+    admits a bot's working namespace in its delegated or strict run: the live reach
+    refuses that namespace, so every call of the card's operations would answer
+    `not_found`. For the caller alone the card lists them."""
+    # `row_reach` admits every namespace; the audience reads `team` alone.
+    _world(monkeypatch, 1, namespaces=["work"])
+    real_reach(monkeypatch)
+    caller = principal("admin", subject="sa:reader")
+    work = RankedCard(
+        namespace="work",
+        card_type="operation",
+        card_key="src000/recent",
+        name="recent",
+        item_key="recent",
+    )
+    with acting_as(caller), auth_reach.bound(read_for):
+        [card] = await live_cards.LiveCards().cards("acme", ["work"])
+        hit = catalog_section._hit(work, card)
+        calls = await broker.request_reach(caller).admits("work")
+    assert card.live is not None and [o.id for o in card.live.operations] == listed
+    assert (hit is not None) == bool(listed)
+    # The broker's verdict on a call of them, which the card agrees with.
+    assert calls is bool(listed)
+
+
+@pytest.mark.parametrize(
+    ("read_for", "listed"),
+    [(GROUP, []), (ALONE, ["errors_by_service", "recent", "search_events"])],
+)
+async def test_a_card_read_for_an_audience_lists_no_operation_where_the_reach_is_unverified(
+    monkeypatch: pytest.MonkeyPatch, read_for: auth_reach.Reach, listed: list[str]
+) -> None:
+    """Fails when a card read for an audience that narrows the read lists an operation in
+    a namespace the audience reads but whose grant read cannot be verified
+    (`LiveReach.admits` answers None), where every call of it answers `unavailable:
+    reach_unverified`: the card fails closed. For the caller alone the card lists the
+    operations whose audience is empty, and not the one kept to admins, whose role read
+    is unverified too."""
+    _world(monkeypatch, 1, namespaces=["team"])
+    real_reach(monkeypatch)
+
+    async def unverified(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        return None
+
+    monkeypatch.setattr("server.auth.authz.row_reach", unverified)
+    caller = principal("admin", subject="sa:reader")
+    with acting_as(caller), auth_reach.bound(read_for):
+        [card] = await live_cards.LiveCards().cards("acme", ["team"])
+        hit = catalog_section._hit(_RECENT, card)
+        verdict = await broker.request_reach(caller).admits("team")
+    assert verdict is None
+    assert card.live is not None and [o.id for o in card.live.operations] == listed
+    assert (hit is not None) == bool(listed)
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:

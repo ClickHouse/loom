@@ -534,7 +534,7 @@ async def test_an_erasure_reads_the_rows_once_and_waits_for_those_it_read(
         log.append(("in_scope", args[0], args[2] if len(args) > 2 else None))
         return [{"namespace": n, "token": t, "left_s": 30.0} for n, t in there]
 
-    async def pages(org: str, names: Any, user: Any) -> tuple[int, list[float]]:
+    async def pages(org: str, names: Any, user: Any, **_k: Any) -> tuple[int, list[float]]:
         log.append("pages")
         there.add(("b", later))  # a send opens its row after the read
         asyncio.get_running_loop().call_later(0.2, there.discard, ("a", first))

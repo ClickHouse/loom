@@ -378,7 +378,8 @@ loom mint-token --subject support-bot --org acme --namespaces support --roles wr
 The end user a token is pinned to is part of its caller: its MCP session state, its
 session's run and its stored idempotent answers are shared with the subject's tokens
 pinned to the same end user and kept apart from those of its tokens pinned to another end
-user or to none ([sessions and identity](../reference/mcp.md#sessions-and-identity),
+user or to none, and a stored answer is also kept apart by each party a call runs through
+([sessions and identity](../reference/mcp.md#sessions-and-identity),
 [idempotency](../reference/http-api.md#idempotency)).
 
 A scoped read without the `user_id` / `session_id` it binds to is 400
@@ -1215,12 +1216,12 @@ loom namespace set research classification=restricted --apply  # asks you to typ
   `approval`. The change writes a `namespace.classification` audit row naming the person.
 - After it, grants that are not direct (a group's or one a service account inherits),
   tokens whose namespace claim is `*`, and org-readable rules stop reaching the namespace:
-  at once on the server process that made the change, and on the others within 30 s,
-  when they next read the org's classifications. A process that cannot read them keeps
-  the ones it last read for up to `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by
-  default). Past that, until a read succeeds, it refuses every call on a namespace of the
-  org that the restricted check decides (any but a collection), a direct grant's holder
-  included.
+  at once on the server process that made the change, and on the others within 30 s, when
+  they next read the org's classifications. A process that cannot read them, or whose read
+  takes longer than 5 s, keeps the ones it last read for up to
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s by default). Past that, until a read
+  succeeds, it refuses every call on a namespace of the org that the restricted check
+  decides (any but a collection), a direct grant's holder included.
   The dry run counts the people who hold a direct grant there.
 - Nothing returns a namespace to standard. A person who loses access asks an admin of the
   namespace who holds a direct grant for a direct grant of their own, then uses a token

@@ -193,6 +193,7 @@ _TABLE = [
     ("tool_not_allowed", "partial", "blocked", "tool_not_allowed"),
     ("server_off", "partial", "blocked", "server_off"),
     ("mapping_changed", "partial", "blocked", "mapping_changed"),
+    ("api_version_changed", "partial", "blocked", "api_version_changed"),
     ("rate_limited", "partial", "failed", "rate_limited"),
     ("upstream_unavailable", "partial", "failed", "upstream_unavailable"),
     ("timeout", "partial", "failed", "timeout"),
@@ -338,19 +339,33 @@ def test_a_turn_that_kept_its_cursor_waits_before_the_next() -> None:
 
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
-    copies the turn retired, the retirement it holds, why documents failed or the
-    reader's own counts land under another name than the sync block's, or the copies a
-    held count was measured against are shown when nothing is held."""
+    copies the turn retired, the retirement it holds, why documents failed, the reader's
+    own counts, the elements the conversion dropped or the links and facet values its
+    uploads left out land under another name than the sync block's, a refused link's
+    count that does not read is shown, or the copies a held count was measured against
+    are shown when nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
-            "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 2},
+            "counts": {
+                "listed": 9,
+                "uploaded": 4,
+                "too_large": 1,
+                "over_cap": 2,
+                "failed": 2,
+                "links_invalid": 2,
+                "links_capped": 4,
+                "links_refused": {"relation_unknown": 3, "self_link": "1", "endpoint_type": 0},
+                "facets_invalid": 1,
+                "facets_dropped": 2,
+            },
             "retired": 5,
             "absent_held": 6,
             "copies": 40,
             "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
             "failed_reasons": {"timeout": 1, "denied": 1},
+            "dropped_elements": {"img": 3},
         },
         listing="partial",
         error="rate_limited",
@@ -376,8 +391,13 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "unconverted_reasons": {"too_large": 1, "over_cap": 2, "failed": 2},
         "failed_reasons": {"timeout": 1, "denied": 1},
         "reader_stats": {"markdown_fallback": 2, "redirects_followed": 1},
+        "dropped_elements": {"img": 3},
         "profile_changed": False,
         "fields": None,
+        "links_invalid": 2,
+        "links_capped": 4,
+        "links_refused": {"relation_unknown": 3},
+        "facets_dropped": 3,
         "disabled": None,
     }
     waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
@@ -389,24 +409,23 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     assert shown["last_full_at"] == listed["last_full_at"] != ""
     # A state no reader reported counts in, or one whose counts do not read, shows none:
     # a count that does not read is left out, never shown as 0.
-    assert shown["reader_stats"] == {} and shown["failed_reasons"] == {}
+    assert shown["reader_stats"] == shown["dropped_elements"] == shown["failed_reasons"] == {}
     mixed_reasons = {"failed_reasons": {"timeout": "2", "denied": -1, "protocol": 3}}
     shown_reasons = schedule.shown(mixed_reasons, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown_reasons["failed_reasons"] == {"protocol": 3}
-    for stored in (
-        "2",
-        ["markdown_fallback"],
-        {"markdown_fallback": "2"},
-        {"markdown_fallback": True},
-        {"markdown_fallback": -1},
-    ):
-        unread = schedule.shown(
-            {"reader_stats": stored}, version=VERSION, interval=INTERVAL, now=NOW
-        )
-        assert unread["reader_stats"] == {}
-    mixed = {"reader_stats": {"markdown_fallback": "2", "redirects_followed": 3}}
-    shown = schedule.shown(mixed, version=VERSION, interval=INTERVAL, now=NOW)
-    assert shown["reader_stats"] == {"redirects_followed": 3}
+    for key in ("reader_stats", "dropped_elements"):
+        for stored in (
+            "2",
+            ["markdown_fallback"],
+            {"markdown_fallback": "2"},
+            {"markdown_fallback": True},
+            {"markdown_fallback": -1},
+        ):
+            unread = schedule.shown({key: stored}, version=VERSION, interval=INTERVAL, now=NOW)
+            assert unread[key] == {}
+        mixed = {key: {"markdown_fallback": "2", "redirects_followed": 3}}
+        shown = schedule.shown(mixed, version=VERSION, interval=INTERVAL, now=NOW)
+        assert shown[key] == {"redirects_followed": 3}
 
 
 @pytest.mark.parametrize(

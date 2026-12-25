@@ -517,6 +517,10 @@ def test_the_journal_files() -> None:
         "417_code_invocation_ranges.sql",
         "418_knowledge_source_card_owner.sql",
         "419_document_removal_version.sql",
+        "420_derived_label_columns.sql",
+        "421_source_controls_backfill.sql",
+        "422_memory_webhook_tag.sql",
+        "423_owner_notice_gate.sql",
     ]
 
 

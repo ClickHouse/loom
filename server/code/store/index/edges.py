@@ -570,6 +570,7 @@ class EdgesMixin(CodeRepoBase):
         min_confidence: float = 0.0,
         per_match: int | None = None,
         with_revision: bool = False,
+        with_sites: bool = False,
         tests_only: bool = False,
         production_only: bool = False,
         caller_revision: str = "",
@@ -613,6 +614,9 @@ class EdgesMixin(CodeRepoBase):
         On the ClickHouse repository about 12% of parser call edges sit at
         0.6, and those are where `parse`/`check`-style name collisions live;
         graph expansion that ignores edge confidence ranks worse.
+
+        `with_sites` returns up to 32 invocation ranges for a flow witness.
+        A 33rd entry distinguishes overflow from an older row without evidence.
 
         `tests_only` filters call-site paths before LIMIT so production callers
         cannot crowd out test examples. `caller_revision` reads live incoming
@@ -658,6 +662,9 @@ class EdgesMixin(CodeRepoBase):
         revision_sql = (
             ", toString(argMax(indexed_commit, version)) AS indexed_commit" if with_revision else ""
         )
+        sites_sql = (
+            ", argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges" if with_sites else ""
+        )
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
         if production_only:
             tests_sql = "AND NOT match(path, {test_path_pattern:String})"
@@ -678,6 +685,7 @@ class EdgesMixin(CodeRepoBase):
                    argMax(to_qualified_name, version) AS to_qualified_name,
                    argMax(confidence, version) AS confidence,
                    argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}{own_sql}
+                   {sites_sql}
             FROM loom.code_edges
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}

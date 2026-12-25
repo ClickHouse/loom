@@ -43,6 +43,11 @@ record. `removed` answers `gone` on them alone. A version 2 mapping's removals a
 listings are evidence only once the conformance harness proved them for its digest
 (`removal_needs_proof`): the turn decides that from its claim. A failure of a follow-up
 call of a fetch is marked as such (`ReaderError.follow_up`).
+
+A mapping that names the upstream API version it was reviewed against (`api_version`)
+has its binder compare it with the version the upstream reports, where the mapping says
+the upstream reports it: another version ends the turn `api_version_changed`
+(`check_version`).
 """
 
 from __future__ import annotations
@@ -95,6 +100,7 @@ from ..mapping_read import (
     matches,
     next_cursor,
     optional,
+    result_value,
     size,
     strings,
     transport,
@@ -121,6 +127,10 @@ if TYPE_CHECKING:
 
 MAX_CHECKPOINT_BYTES = 4096
 _TITLE_BYTES = 4096
+# The characters of a reported API version a refusal carries at most, and what it
+# carries for a version with a character that is no visible ASCII.
+VERSION_SHOWN_MAX: Final = 64
+UNPRINTABLE: Final = "unprintable"
 # A page position of the offset and page number styles: a whole number.
 _NUMBER: Final = re.compile(r"0|[1-9][0-9]{0,8}")
 # The template member a follow-up reads a value of the fetch or the listing with.
@@ -140,6 +150,10 @@ class Reply:
     refusal: ReaderError | None = None
     next_link: str = ""
     url: str = ""
+
+    def value(self, mode: str) -> Any:
+        """The value the answer holds, read as `mode` says (`result_value`)."""
+        return result_value(self.structured, self.texts, mode)
 
 
 class Binder(Protocol):
@@ -173,6 +187,24 @@ class Binder(Protocol):
         `tool_not_allowed`, and one a binder that spaces its own requests would start
         only at or past `deadline` raises `StepSpent`: neither sends a request."""
         ...
+
+
+def check_version(approved: str, reported: Any) -> None:
+    """Refuse `api_version_changed` when the version the upstream reported is not
+    `approved`, the one the mapping was reviewed against. A number reads as JSON writes
+    it, and a missing or other value as none. The refusal's detail is the reported
+    version cut to VERSION_SHOWN_MAX visible ASCII characters, UNPRINTABLE for one with
+    any other character, '' for none: never more of the upstream's text."""
+    if isinstance(reported, str):
+        text = reported.strip()
+    elif isinstance(reported, int | float) and not isinstance(reported, bool):
+        text = json.dumps(reported)
+    else:
+        text = ""
+    if text == approved:
+        return
+    shown = text[:VERSION_SHOWN_MAX] if all(33 <= ord(c) <= 126 for c in text) else UNPRINTABLE
+    raise ReaderError("api_version_changed", detail=shown)
 
 
 def _resolved(base: str, link: str) -> str | None:
@@ -267,23 +299,6 @@ def refuse(mapping: Mapping, reply: Reply, *, expired: Matcher | None = None) ->
         raise ReaderError("denied")
     if reply.refusal is not None:
         raise reply.refusal
-
-
-def _value(reply: Reply, mode: str) -> Any:
-    """The value an answer holds, read as `mode` says: its structured content, its one
-    text, or that text parsed as JSON."""
-    if mode == "structured":
-        if reply.structured is None:
-            raise ReaderError("protocol")
-        return reply.structured
-    if len(reply.texts) != 1:
-        raise ReaderError("protocol")
-    if mode == "text":
-        return reply.texts[0]
-    try:
-        return json.loads(reply.texts[0])
-    except (ValueError, RecursionError):
-        raise ReaderError("protocol") from None
 
 
 def _tombstoned(value: Any, tombstone: Tombstone | None) -> bool:
@@ -723,7 +738,7 @@ class MappedReader:
             link = position or ""
         ask = partial(self._ask, lister, sent, deadline=deadline, expired=expired, link=link)
         reply, asked, _ = await self._ask_stepping(lister, ask, deadline, resizable=not link)
-        value = _value(reply, lister.result)
+        value = reply.value(lister.result)
         listed = _listed(value, lister.items_path)
         following: str | None = None
         ended = not listed or (lister.sized and len(listed) < asked)
@@ -763,7 +778,7 @@ class MappedReader:
             item = (page - 1) * declared + len(listed)  # the page's next item to read
             ask = partial(self._ask, lister, values, deadline=deadline, expired=expired, item=item)
             reply, asked, tries = await self._ask_stepping(lister, ask, deadline, tries=tries)
-            part = _listed(_value(reply, lister.result), lister.items_path)
+            part = _listed(reply.value(lister.result), lister.items_path)
             ended = len(part) < asked
             if asked == declared:
                 listed = part  # the whole page, at the declared size
@@ -1061,7 +1076,7 @@ class MappedReader:
                 call = _sourced(follow_up.call, sources, values)
                 reply = await self._call(call, values, deadline)
                 refuse(self._mapping, reply)
-                results[follow_up.name] = _value(reply, follow_up.result)
+                results[follow_up.name] = reply.value(follow_up.result)
             except ReaderError as e:
                 e.follow_up = True
                 raise
@@ -1084,7 +1099,7 @@ class MappedReader:
                 read = [canonical(reply.structured).decode()]
             if any(marker in text for text in read):
                 raise ReaderError("too_large")
-        value = _value(reply, fetch.result)
+        value = reply.value(fetch.result)
         if _tombstoned(value, fetch.tombstone):
             # No document; `removed` is the call that reports the id gone.
             self._tombstoned.add(document_id)
@@ -1134,9 +1149,10 @@ class MappedReader:
             modified = date_at(value, fetch.modified_path, fetch.date_format)
             created = date_at(value, fetch.created_path, fetch.date_format)
             author = optional(value, fetch.author_path)
+        dropped: tuple[tuple[str, int], ...] = ()
         if mime_type == "text/html":
             converted = to_markdown(text)
-            text, mime_type = converted.text, "text/markdown"
+            text, mime_type, dropped = converted.text, "text/markdown", converted.dropped
             title = title or converted.title
         if size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
@@ -1157,6 +1173,7 @@ class MappedReader:
             created_at=created or (listed.created_at if listed and fills else ""),
             author=author or (listed.author if listed and fills else ""),
             fields_digest=self.fields_digest,
+            dropped=dropped,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> Reply:
@@ -1180,7 +1197,7 @@ class MappedReader:
             try:
                 reply = await self._call(listing.call(), {"scope": self._scope}, deadline)
                 refuse(self._mapping, reply)
-                listed = at(_value(reply, listing.result), listing.items_path)
+                listed = at(reply.value(listing.result), listing.items_path)
                 if isinstance(listed, list) and listed:
                     _identity(at(listed[0], listing.id_path))
                     return True
@@ -1329,6 +1346,12 @@ class MappedSite(ABC):
             else Spacing(timeout_s=call_timeout_s, clock=clock)
         )
 
+    @property
+    def api_version(self) -> str:
+        """The upstream API version the mapping was reviewed against, which a
+        qualification report names; '' for none."""
+        return self.mapping.approved_api_version
+
     def _admit(self, profile: Profile) -> Mapping:
         """The mapping `profile` holds (`profiled_mapping`). A subclass with `own_keys`
         reads them here too, raising `ValueError` for a value it does not admit."""
@@ -1428,5 +1451,5 @@ class MappedOperation:
             await binder.verify(ends)
             reply = await binder.call(op.call, params, ends, marker=PARAM)
         refuse(self._mapping, reply)
-        value = _value(reply, op.result)
+        value = reply.value(op.result)
         return value if op.result_path is None else at(value, op.result_path)

@@ -9,9 +9,13 @@ copy, so agents can follow an issue to the change that fixed it, or read an inci
 severity, without reading the text again. This guide edits a profile on the dashboard,
 the server CLI and HTTP, previews each change before it is written and applies it.
 
-A profile belongs to a source that the server syncs. A source assigned to a worker takes
-none, and no link of its items is derived from their fields or text: its items are its
-worker's.
+A profile belongs to a source that the server syncs, or to one assigned to a worker
+subject. A source worker's own registration takes none: its items are its worker's. An
+assigned source's copies take its profile when they are next uploaded, with no backfill.
+Their derive reads every rule but strip rules and extractors with a key output, which
+only the server's own sync applies, so such a source's profile refuses both
+(`worker_source_rule`) and the dashboard's editor lists no strip rules for it
+([links and facets](document-worker-as-a-service.md#links-and-facets)).
 
 ## What a profile holds
 
@@ -333,8 +337,8 @@ first value and counts each other one it reads as `multi`.
   alone ([a GitHub source](../architecture/document-sources.md#a-github-source)).
 - **When.** Each item's facets are derived with its links: the sync writes them for the
   items it stores, and the backfill after an apply for the stored ones. An unchanged
-  item's values are not written again. An item an agent or a person writes, and a
-  worker's copy, get none.
+  item's values are not written again. An item an agent or a person writes gets none,
+  and a worker's copy gets its source's once one is applied, when it is next uploaded.
 
 `knowledge.get` with `explain: "facets"` also answers `facet_explain`: for each value,
 its rule, what it read (`metadata.<path>`, `title`, `text` or `derived`), and the map

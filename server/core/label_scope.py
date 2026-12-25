@@ -25,7 +25,7 @@ row's target, never the shadow (`present`, `present_answer`).
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -54,6 +54,11 @@ WRITE_LABELS_MIGRATION: Final = 394
 # own text when they append to a block stored in the shadow, so a labelled block is stored,
 # and the write-labels capability is enforced, only once every live build runs it.
 LABELLED_BLOCKS_MIGRATION: Final = 408
+# The migration that adds the label columns to the derived tables that carry removals
+# (schemas/migrations/420_derived_label_columns.sql). A derivation writes them, and derives
+# from a row that carries removals, only once every live build runs it: an older build's
+# rewrite of a derived row drops the columns.
+DERIVED_LABEL_MIGRATION: Final = 420
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -82,6 +87,71 @@ DEPENDENT_TABLES: Final = frozenset(
         "loom.chunk_ivf",
     }
 )
+# How a derived table keeps a labelled row's content from a reader outside its label:
+# `resolves_source`, it serves a row only with the source rows it came from, read under
+# the label scope; `carries_removals`, it holds text of its own and carries the removals
+# of its sources (`DEPENDENT_COLUMNS_DDL`), read through `where`. A row derived from heads
+# carries their removals and a `label_set_id` of 0, since a derivation never reads a shadow
+# row (`labels.derivable`); an item's links, facets and derivation record copy the owner
+# head's label columns, its set id included.
+DerivedRule = Literal["resolves_source", "carries_removals"]
+# A derived table another plane adds registers here in its own change
+# (`tests/unit/test_derived_tables.py`).
+DERIVED_TABLES: Final[Mapping[str, DerivedRule]] = MappingProxyType(
+    {
+        # Served only once every source row reads back under the scope
+        # (`summary_sources.current_summary_sources`).
+        "loom.session_summaries": "resolves_source",
+        # Each fact is served with the loom.memory rows it was derived from.
+        "loom.derived_facts": "resolves_source",
+        # The entity graph: a fact is served once a loom.memory row backs it
+        # (`store.graph_support`), and no row with a label or removals feeds it at this
+        # build: the extractor takes none, and a write of one states no relation and
+        # projects no edge (`graph_holders.derives_graph`). A build that does not run
+        # `DERIVED_LABEL_MIGRATION` projected entities and edges from rows that carry
+        # removals, and no graph read tests one, so a request whose scope leaves out rows of
+        # a namespace reads none of its graph (`app.graph_support.withheld`).
+        **dict.fromkeys(
+            (
+                "loom.entity_triples",
+                "loom.entity_edges",
+                "loom.entity_triple_rows",
+                "loom.entity_edge_rows",
+                "loom.entity_triple_memories",
+                "loom.entity_edge_memories",
+                "loom.entity_name_keys",
+                "loom.entity_canonical_map",
+                "loom.entity_type_rows",
+                "loom.entity_vectors",
+                "loom.entity_degree",
+                "loom.entity_decisions",
+            ),
+            "resolves_source",
+        ),
+        # Served with its decision, a loom.memory row read under the scope.
+        "loom.decision_sources": "resolves_source",
+        # Served with its memory row.
+        "loom.memory_code_links": "resolves_source",
+        # Served with the document heads they name, read under the scope.
+        "loom.document_links": "resolves_source",
+        "loom.document_link_targets": "resolves_source",
+        "loom.document_anchors": "resolves_source",
+        "loom.address_aliases": "resolves_source",
+        "loom.link_audit_labels": "resolves_source",
+        # Text of their own: a summary, a community's name, a thread's title.
+        "loom.entity_summaries": "carries_removals",
+        "loom.entity_communities": "carries_removals",
+        "loom.conversation_threads": "carries_removals",
+        # An item's links, facets and derivation record, copied from its head; the link
+        # ends through `item_link_ends_mv`.
+        "loom.item_links": "carries_removals",
+        "loom.item_link_ends": "carries_removals",
+        "loom.document_facets": "carries_removals",
+        "loom.item_derivations": "carries_removals",
+    }
+)
+# The derived tables that carry `label_set_id` and `reach_removed`.
+CARRYING_DERIVED: Final = frozenset(t for t, r in DERIVED_TABLES.items() if r == "carries_removals")
 # A table that holds every version of a head table carries the head columns too.
 LABELLED_HISTORY: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -258,7 +328,8 @@ def removal_holder(entry: str) -> str:
 
 
 def removal_parts(entry: str) -> tuple[str, int, str]:
-    """`(namespace, incarnation, rule)` of a removal entry `<ns>#<inc>:<rule>`."""
+    """`(namespace, incarnation, rule)` of a removal entry `<ns>#<inc>:<rule>`, or of a
+    namespace's label entry `<ns>#<inc>` with the rule ''."""
     holder = removal_holder(entry)
     namespace, incarnation = entry_parts(holder)
     return namespace, incarnation, entry[len(holder) + 1 :]
@@ -373,7 +444,11 @@ class LabelScope:
     read whole. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those."""
+    the ids the scope holds, and a capped shadow serves only those. `shadows_unread` says
+    the label sets, or the grant of a namespace one names, could not be read, so `shadows`
+    may lack a set the request reads: a read serves fewer rows, while a caller that keeps
+    the readable sets past the request (an erasure's plan) refuses instead. The condition
+    does not read it, so `cache_key` leaves it out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -383,6 +458,7 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    shadows_unread: bool = False
 
     @property
     def narrows(self) -> bool:
@@ -863,6 +939,17 @@ def _shadow_admits(get: Callable[..., Any], shadow: str, scope: LabelScope) -> b
     return bool(entries) and set_admitted(entries, scope.admit)
 
 
+def judged_rows[R: Mapping[str, Any]](rows: Sequence[R], *, deleted_column: str) -> list[R]:
+    """The rows `admits` judges one key or address by, of its newest row under each name
+    it is held under (`naming.key_names`): its live rows, those with no stamp in
+    `deleted_column`, else its newest deleted one, the later in `rows` of two at one
+    version. A tombstone carries the label of the row it replaced, so a row deleted or
+    moved stays hidden from a caller who could not read it, and a live row under the other
+    name outranks it."""
+    live = [row for row in rows if row.get(deleted_column) is None]
+    return live or sorted(rows, key=lambda row: int(row["version"]))[-1:]
+
+
 def present(namespace: str) -> str:
     """The namespace a reply names for a row served from `namespace`: its target, never
     its shadow."""
@@ -1206,15 +1293,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.item_links",
-                "loom.item_link_ends",
                 "loom.link_target_checks",
-                "loom.address_aliases",
                 "loom.address_alias_owners",
-                "loom.document_facets",
                 "loom.document_facet_items",
-                "loom.item_derivations",
-                "loom.link_audit_labels",
             ),
             _DERIVED_FROM_ITEM,
         ),
@@ -1261,7 +1342,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
-                "loom.memory_code_links",
                 "loom.memory_code_link_queue",
                 "loom.memory_event_refs",
                 "loom.memory_instruction_refs",
@@ -1340,26 +1420,9 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.chunk_term_freq",
                 "loom.chunk_terms",
                 "loom.conversation_states",
-                "loom.conversation_threads",
                 "loom.decision_proposals",
-                "loom.decision_sources",
-                "loom.derived_facts",
                 "loom.discussion_turns",
-                "loom.entity_canonical_map",
-                "loom.entity_communities",
-                "loom.entity_decisions",
-                "loom.entity_degree",
-                "loom.entity_edge_memories",
-                "loom.entity_edge_rows",
-                "loom.entity_edges",
-                "loom.entity_name_keys",
                 "loom.entity_pairs",
-                "loom.entity_summaries",
-                "loom.entity_triple_memories",
-                "loom.entity_triple_rows",
-                "loom.entity_triples",
-                "loom.entity_type_rows",
-                "loom.entity_vectors",
                 "loom.knowledge_gaps",
                 "loom.memory_categories",
                 "loom.memory_change_requests",
@@ -1374,7 +1437,6 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.memory_user_corrections",
                 "loom.query_nodes",
                 "loom.session_brief_marks",
-                "loom.session_summaries",
                 "loom.session_term_freq",
             ),
             _PIPELINE,
@@ -1385,11 +1447,8 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.context_blobs",
                 "loom.dataset_rows",
                 "loom.datasets",
-                "loom.document_anchors",
                 "loom.document_blobs",
                 "loom.document_drafts",
-                "loom.document_link_targets",
-                "loom.document_links",
                 "loom.document_marks",
                 "loom.document_open_marks",
                 "loom.document_parses",

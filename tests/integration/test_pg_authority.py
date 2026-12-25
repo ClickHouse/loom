@@ -1717,8 +1717,9 @@ def _announced_to(monkeypatch: pytest.MonkeyPatch, org: str, ns: str) -> None:
     tombstones."""
     from server.memory.app import webhooks
 
-    async def hooks() -> Any:
-        return {(org, ns): (("wh-delete-check", frozenset({"memory.tombstoned"})),)}
+    async def hooks() -> webhooks.Registry:
+        hook = webhooks.Subscription("wh-delete-check", frozenset({"memory.tombstoned"}))
+        return {(org, ns): (hook,)}
 
     monkeypatch.setattr(webhooks, "_fresh_hooks", hooks)
 

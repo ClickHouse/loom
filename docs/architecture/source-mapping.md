@@ -32,7 +32,9 @@ mapping and no tool channel.
 - `source_worker/loom_source_worker/mapping_read.py`: how the reader reads a result
   through a mapping: its paths, its dates (`date_of`), the revision that carries a link
   (`effective_revision`), the one transport of a mapping's calls (`transport`) and the
-  error state an answer matches (`error_state`).
+  error state an answer matches (`error_state`). The request an HTTP call sends
+  (`request_target`, `request_headers`), a tool result's bound (`sized`) and an answer's
+  value (`result_value`) are shared with the live operations of the source worker.
 - `source_worker/loom_source_worker/link_pattern.py` (`check`, `link_id`): the
   `link_pattern` template ([ids, links and moves](#ids-links-and-moves)).
 - `source_worker/loom_source_worker/readers/mapped.py` (`MappedReader`, `Binder`):
@@ -48,7 +50,8 @@ mapping and no tool channel.
   opens over it.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
   `SitemapReader`): lists a site's sitemap and fetches its pages, and
-  `readers/html_text.py` (`to_markdown`): a page's title and text.
+  `readers/html_text.py` (`to_markdown`, `DROPPED_KINDS`): a page's title, its text
+  and the elements the text left out ([HTML conversion](#html-conversion)).
 - `source_worker/loom_source_worker/readers/table.py` (`TableSource`, `TableReader`):
   lists and fetches the rows of a table over ClickHouse's HTTP interface.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
@@ -212,6 +215,32 @@ twice ([the complexity budget](#the-complexity-budget)). Version 2 adds these ke
 | `pacing`                                                                                                  | The upstream's own rate: `requests_per_second` and `concurrency`                                                                                                                                             |
 | `conformance`                                                                                             | The capability words the mapping claims and the recording they are judged on ([qualification](source-contract.md#qualification))                                                                             |
 | `fields`                                                                                                  | The field profile each fetched record is read through: `keep` paths and `redact` forms ([field profiles](mcp-source-worker.md#field-profiles))                                                               |
+| `api_version`                                                                                             | The upstream API version the mapping was reviewed against (`value`) and where the upstream reports the one it serves ([the API version](#the-api-version))                                                   |
+
+### The API version
+
+`api_version` names the upstream API version the mapping was reviewed against, in the
+mapping and so in the profile's digest, and where the upstream reports the version it
+serves. `value` is letters, digits and `.`, `_`, `:`, `-`, at most 64, the alphabet a
+qualification report writes a version in, so the report names the mapping's own. One
+place reports it:
+
+- `header`: an answer header, read on every HTTP answer that carries it;
+- `path` with `binding` (`list` or `fetch`): a JSON path, read in the first successful
+  answer of that call in a turn whose body is JSON, where a missing value reads as none;
+  a mapping with no listing reads it in the fetch, and a call whose `result` is `text`
+  reports none, so its mapping is refused;
+- `server_info`: the version a protocol server names in `serverInfo` when its session
+  opens, checked before its tools are listed. A host's channel and a recording report
+  none, so a mapping read through them is held to its tool pins alone.
+
+`request_header`, of an HTTP mapping only, sends `value` in that header with every
+request; it names no credential header. A binder that reads any other version raises
+`api_version_changed`, whose detail is the reported version cut to 64 visible ASCII
+characters, `unprintable` for one with any other character, or empty for none: never
+more of the upstream's text. The turn ends there, and the engine sends the error with
+`observed_api_version` only to a server that lists `api_version_hold`; any other server
+is sent `mapping_changed` ([the upstream's API version](../guides/document-worker-as-a-service.md#the-upstreams-api-version)).
 
 A path is a list of object keys, as in version 1, or a JSON path: `$` followed by at
 most 16 segments, each `.name`, `['name']`, `[n]` or `[*]`. Filters, recursion (`..`),
@@ -512,6 +541,65 @@ past the server's bound. A `text` result names no access path.
 
 What the engine does with the list is in [access lists](#access-lists).
 
+With `fetch.media_type: text/html` the fetched text is HTML: the document's text is its
+[conversion](#html-conversion) and its media type `text/markdown`, and a title the fetch
+did not give is the page's `<title>`.
+
+## HTML conversion
+
+`to_markdown` turns an HTML page into Markdown text, for the sitemap reader's pages, a
+mapping's `text/html` fetch and a table's `html` rows. It reads the page in one pass with
+the standard library's parser, and the bounds below keep the text within a small
+multiple of the page's size.
+
+- **Region.** The text is that of the page's `<main>` elements, of its `<article>`
+  elements when it has no `<main>`, and of its body otherwise. A region may open inside
+  a table, as on a page laid out in table cells (see the layout tables below). As in a
+  browser, the end tag of a region that opened outside a table closes nothing inside
+  that table, a layout table included, and the end of the layout table cell a region
+  opened in closes the region: its `</td>` or `</th>`, the next cell or row of that
+  table, or the table's end.
+- **Left out.** Scripts, styles, navigation, page headers and footers, asides, forms,
+  images, `<svg>` and `<canvas>` drawings, and `<iframe>`, `<video>`, `<audio>`,
+  `<object>` and `<embed>` elements leave no text, nor does an address a link points to.
+- **Headings and lists.** A heading keeps its level. A list inside a list is indented
+  two spaces a level, eight levels at most, and an ordered list's items keep their
+  numbers.
+- **Code blocks.** A `<pre>` is a fenced block as written, inside a fence longer than any
+  run of backticks in it. A `language-<name>` class of the `<pre>` or of its `<code>`,
+  whose name matches `[A-Za-z0-9_+-]{1,32}`, is the fence's info string.
+- **Tables.** A table is a GFM table: its first row is the header, then a `| --- |`
+  row. The header is as wide as the widest row; a shorter row is not filled, as GFM
+  reads its missing cells as empty. A row whose cells are all empty is left out, and a
+  `|` in a cell is written `\|`. A GFM cell is one line, so inside it a paragraph, a
+  line break, a list and a heading read as a space, and a table inside a cell reads as
+  its text. What a table holds in no row, as after a table the page never closes, is
+  read as outside a table and comes before the table's rows, where a browser shows it.
+- **Layout tables.** A `<pre>` inside a table row, and a `<main>` or `<article>`
+  anywhere inside a table, make the table the page's layout rather than its data: a
+  highlighter's line-numbered code and a page laid out in table cells are such tables.
+  Each row read before that element is a line of its cells' texts, and from there on
+  the table is read as outside a table: each `<pre>` is a fenced block with its
+  language, and each cell's text is apart from the one before it. A `<pre>` that opens
+  in a row and holds two or more lines of one number each, each one more than the line
+  before, is the line numbers a highlighter writes beside its code when the next `<pre>`
+  follows it in that row with nothing read between: it then leaves no text and is not
+  counted. One number alone, or such a column with no code block after it in its row,
+  stays a code block.
+
+`Converted.dropped` counts what the text left out, by kind: each element the second item
+above names, by its tag (`img`, `script`, `svg` and the rest), and each table inside a
+table cell that reads as the cell's text as `table_in_cell`. An element inside one
+already left out is not counted, nor is one in the page's head or outside the region the
+text is taken from, so a site's navigation around a page's `<main>` counts nothing. The reader gives the counts to the
+engine as `SyncDocument.dropped`, and each commit carries the turn's total
+([the engine's turn](#the-engines-turn)).
+
+The kinds are `DROPPED_KINDS`, a set the commit op holds too, and the server refuses a
+commit that names a kind outside its set. A new kind therefore joins the server's set a
+release before the converter counts it, and leaves it a release after the converter
+stops counting it, so no server of a rolling upgrade refuses a worker's commits.
+
 ## Removal
 
 `removed` answers `gone`, `present` or `unknown`, and raises `rate_limited` and nothing
@@ -719,15 +807,16 @@ level that calls a tool and pages by either.
 
 `ReaderError` carries one code and no upstream text.
 
-| Code                | Raised by the reader when                                                      |
-| ------------------- | ------------------------------------------------------------------------------ |
-| `mapping_changed`   | A mapped tool is missing, not read-only or differs from its pinned digest      |
-| `too_large`         | A result or text is over its bound, or holds the truncation marker             |
-| `denied`            | A result matches `denied`, or an HTTP answer is 403                            |
-| `not_found`         | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result        |
-| `upstream_disabled` | An answer matches an `upstream_disabled` error state                           |
-| `protocol`          | Any other error result, a not-found answer to `fetch`, or an unreadable result |
-| `timeout`           | A call did not answer by its deadline                                          |
+| Code                  | Raised by the reader when                                                      |
+| --------------------- | ------------------------------------------------------------------------------ |
+| `mapping_changed`     | A mapped tool is missing, not read-only or differs from its pinned digest      |
+| `too_large`           | A result or text is over its bound, or holds the truncation marker             |
+| `denied`              | A result matches `denied`, or an HTTP answer is 403                            |
+| `not_found`           | An HTTP answer is 404 or 410, or a fetch's `tombstone` marks the result        |
+| `upstream_disabled`   | An answer matches an `upstream_disabled` error state                           |
+| `api_version_changed` | The upstream reports another API version than `api_version.value`              |
+| `protocol`            | Any other error result, a not-found answer to `fetch`, or an unreadable result |
+| `timeout`             | A call did not answer by its deadline                                          |
 
 A code raised by a follow-up call of a fetch is marked `follow_up`: it says nothing of
 the document itself, so the turn counts the document `follow_up_failed` and takes it as
@@ -795,14 +884,13 @@ to another origin, to a path not admitted, or to a second redirect refuses with
 `protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
-body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
-the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of a
-Markdown source, after blank lines and one level-one heading, whose first line starts
-with the prefix is removed with the blank lines after it, before the revision is taken.
-The conversion writes no `>` for a quote, so the rule never reads a page's HTML, and
-`_Config` refuses the prefix without `markdown_alternate`. A list
-item is indented by the lists around it, eight levels at most, so the text stays within
-a small multiple of the page's size. The revision is the listed `<lastmod>`, and the
+body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title, the
+text and the elements it left out ([HTML conversion](#html-conversion)). With
+`drop_leading_blockquote_prefix`, a quoted block at the top of a Markdown source, after
+blank lines and one level-one heading, whose first line starts with the prefix is
+removed with the blank lines after it, before the revision is taken. The conversion
+writes no `>` for a quote, so the rule never reads a page's HTML, and `_Config` refuses
+the prefix without `markdown_alternate`. The revision is the listed `<lastmod>`, and the
 SHA-256 of the text when the listing gave none. The document's media type is
 `text/markdown`. Its tags are `path:<segment>` for each of the first `path_tag_segments`
 segments of its path, in lower case, without a segment whose tag would be over 64
@@ -965,10 +1053,11 @@ commit together, the listing by change keeps only its time, so the next call lis
 of its rows again and skips none. A checkpoint the reader did not write, one of an
 earlier worker release included, starts a walk, in which the rows whose copies have
 their revision upload nothing. A listed row without a time or an id raises
-`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order, as
-a time column finer than a millisecond causes, raises `protocol`: the cursor holds
-milliseconds, so no later page would name that row. A full page that does not move its
-leg's cursor raises `protocol` too.
+`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order
+raises `protocol`: the cursor holds milliseconds, so no later page would name that row.
+The `columns` check refuses a time column finer than a millisecond, which would cause
+it, before the first read. A full page that does not move its leg's cursor raises
+`protocol` too.
 
 A `snapshot` profile's call that starts a walk reads the item's row count, as the
 listing bounds its rows, from 1970 on, with the walk's first page, as a scalar subquery
@@ -996,11 +1085,12 @@ for a row over 4,000,000 bytes, and `fetch` raises `too_large`. The document's d
 the `date` column, and the row's time when the profile maps none. Its format is the
 row's `body_format` column, or the profile's `body_format` when the row names none: a
 `text` row is sent as `text/plain`, a `markdown` row as `text/markdown`, and an `html`
-row converted to Markdown, `too_large` when that is over the bound. Any other format
-raises `protocol`, logged once a turn with its length. Its tags are the row's, without a
-tag over 64 characters, a tag that starts with a prefix the put sets itself, and any
-tag after the 32nd. The `created_at` column is read as a time and the `author` column as
-a content column, so a field profile reads the author only when it keeps it; the engine
+row converted to Markdown, `too_large` when that is over the bound, with the elements
+its conversion left out ([HTML conversion](#html-conversion)). Any other format raises
+`protocol`, logged once a turn with its length. Its tags are the row's, without a tag
+over 64 characters, a tag that starts with a prefix the put sets itself, and any tag
+after the 32nd. The `created_at` column is read as a time and the `author` column as a
+content column, so a field profile reads the author only when it keeps it; the engine
 sends both only to a server that lists `put_dates`.
 
 A `per_document` row is read with its access columns. A row whose `acl_checked_at` is
@@ -1104,17 +1194,25 @@ A turn, in order:
    `put_batch` when the claim answer lists `put_batch`, and with `put` otherwise or once
    the server answered `put_batch` 404. A document the reader fetched under another id,
    a page that redirected, is compared with the copy at that id and never with the
-   listed id's; once the source holds it at its revision, the listed id's copy is
-   reported `gone`, and the full listing's absence check counts the new id as listed. A
-   new id on the exclusion list is not uploaded, and the listed id's copy is reported
-   `gone` at once. A text over 64 KiB is sent as one gzip member. An upload declares the
+   listed id's; its upload names the listed id as `moved_from` while the source holds a
+   copy there, so a first-run window keeps out only a document the source holds nowhere
+   ([assigned sources](source-governance.md#assigned-sources)). Once the source holds it
+   at its revision, the listed id's copy is reported `gone`, and the full listing's
+   absence check counts the new id as listed. A new id on the exclusion list is not
+   uploaded, and the listed id's copy is reported `gone` at once. A text over 64 KiB is
+   sent as one gzip member. An upload declares the
    document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
    carries the document's `tags`. An upload the server refuses for the one document, as
    for a tag it does not store, is counted `failed`. Before each upload the engine asks
    `backend.still_bound`; `false` ends the turn with `reconnect_required`. After each
    page, the uploads still waiting for a batch are sent, then one `commit` carries the
    next `seq`, the page's checkpoint and the counts so far, so no checkpoint passes a
-   document whose upload was not answered. A batch holds `SyncLimits.batch_entries`
+   document whose upload was not answered. Once a fetched document's conversion left an
+   element out, each commit also carries `dropped_elements`, the turn's total by kind so
+   far, with no feature word: a server that does not read it names it in
+   `ignored_args`, and the next commit to one that does carries the whole total. The
+   server refuses a kind outside `DROPPED_KINDS` with 422 and shows the last commit's
+   total as the source's `sync.dropped_elements`. A batch holds `SyncLimits.batch_entries`
    uploads (500) and 16 MiB at most, and goes under the `Idempotency-Key`
    `<claim digest>:<n>`, the first 32 hex digits of the claim's SHA-256 and the batch's
    number in the turn, so neither the key nor the replay cache names the claim. A batch
