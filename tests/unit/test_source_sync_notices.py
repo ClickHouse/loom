@@ -1,6 +1,6 @@
 """Each write of a source's status sends its state notice once that write landed: a turn's
-end, a worker's commit and an edit of the sync detail (a check's release, a probe's
-record). A source not shared with its namespace sends none."""
+end, a worker's commit and an edit of the sync detail (`edit_sync_detail`). A source not
+shared with its namespace sends none."""
 
 from __future__ import annotations
 
@@ -93,27 +93,20 @@ def test_a_mirrored_sources_turn_sends_none(
     assert announced == []
 
 
-@pytest.mark.parametrize(
-    ("credential_mode", "access"), [("shared", MIRRORED_ACCESS), ("connected", MIRRORED_ACCESS)]
-)
-def test_a_source_not_shared_with_its_namespace_is_never_stamped(
-    fake: _Store,
-    monkeypatch: pytest.MonkeyPatch,
-    announced: _Announced,
-    credential_mode: str,
-    access: str,
+def test_a_source_not_shared_with_its_namespace_records_no_notice(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
 ) -> None:
+    """Access alone decides: the same failing detail records a notice once the source is
+    shared with its namespace."""
     src = _added(fake, monkeypatch, announced)
-    private = dataclasses.replace(src, credential_mode=credential_mode, access=access)
     detail = {"status": "failed"}
-    assert source_notices.stamp(private, detail) is None and NOTIFIED not in detail
+    mirrored = dataclasses.replace(src, access=MIRRORED_ACCESS)
+    assert source_notices.record(mirrored, detail) is None and NOTIFIED not in detail
     shared = dataclasses.replace(src, access=NAMESPACE_ACCESS)
-    assert source_notices.stamp(shared, detail) is not None
+    assert source_notices.record(shared, detail) is not None
 
 
-def test_a_commit_to_needs_reconnect_sends_one_notice(
-    world: _World, announced: _Announced, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_commit_to_needs_reconnect_sends_one_notice(world: _World, announced: _Announced) -> None:
     src = world.assign()
     assert src.access == NAMESPACE_ACCESS
     announced.read_stored = lambda: world.detail().get(NOTIFIED)
@@ -128,7 +121,8 @@ def test_a_commit_to_needs_reconnect_sends_one_notice(
 def test_an_edit_that_clears_a_failing_status_sends_one_notice(
     fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, status: str
 ) -> None:
-    """A probe's or a check's release clears the status through the one edit path."""
+    """A writer that sets or clears a status outside a turn does it through the one edit
+    path, which sends the notice."""
     src = _added(fake, monkeypatch, announced)
 
     def set_to(value: str) -> Any:

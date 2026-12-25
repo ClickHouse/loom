@@ -40713,14 +40713,14 @@ class WebhookDelivery(TypedDict, total=False):
 
 
 class WebhookListInput(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: Required[str]
     namespace: Required[str]
 
 
 class WebhookListBody(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -40800,7 +40800,7 @@ class WebhookRegisterOutput(TypedDict, total=False):
 
 
 class WebhookRemoveInput(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST"
 
     org: Required[str]
     namespace: Required[str]
@@ -40808,7 +40808,7 @@ class WebhookRemoveInput(TypedDict, total=False):
 
 
 class WebhookRemoveBody(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

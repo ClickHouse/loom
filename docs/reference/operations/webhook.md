@@ -28,7 +28,7 @@ The namespace's webhook events of the last 3 days and their delivery state.
 
 ## `webhook.list`
 
-The namespace's memory webhooks.
+The namespace's webhooks.
 
 `POST /v1/webhook.list` · MCP `loom_webhook_list` · role `admin` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -61,7 +61,7 @@ Register a URL that is told when memory in the namespace changes, or when a sour
 
 ## `webhook.remove`
 
-Remove one memory webhook; none of its events is sent after the call, save a POST already in flight.
+Remove one webhook; none of its events is sent after the call, save a POST already in flight.
 
 `POST /v1/webhook.remove` · MCP `loom_webhook_remove` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 

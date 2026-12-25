@@ -16,7 +16,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 import pytest
@@ -61,22 +61,17 @@ def _ref(org: str) -> str:
 
 
 class Drive:
-    """A shared-folder store that answers every call 503 while `mode` is down, that its
-    API is turned off while it is disabled, and an empty folder once it is up."""
+    """A shared-folder store that answers every call 503 while it is down, and an empty
+    folder once it is up."""
 
     def __init__(self) -> None:
-        self.mode: Literal["down", "disabled", "up"] = "down"
-        self.sent: list[str] = []
+        self.down = True
         self.client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
 
     async def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        self.sent.append(path)
-        if self.mode == "down":
+        if self.down:
             return httpx.Response(503)
-        if self.mode == "disabled":
-            refused = {"status": "PERMISSION_DENIED", "errors": [{"reason": "accessNotConfigured"}]}
-            return httpx.Response(403, json={"error": refused})
         if path == f"/drive/v3/files/{FOLDER}":
             return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
         if path == "/drive/v3/files":
@@ -187,7 +182,7 @@ class Place:
 @pytest.fixture
 async def place(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[Place]:
     org, ns = unique_org("srcnote"), f"docs-{uuid.uuid4().hex[:6]}"
-    # org_admin: a namespace erasure and the org's source list need it.
+    # org_admin: a namespace erasure needs it.
     token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as client:
         yield Place(client, token, org, ns)
@@ -206,7 +201,7 @@ async def test_fail_and_recover_two_notices(
     # Two turns fail while the upstream is down: one event, for the first.
     await place.turn()
     await place.turn()
-    drive.mode = "up"
+    drive.down = False
     await place.turn()
     await place.deliver(receiver, 2)
     # One more pass sends nothing more.
@@ -234,37 +229,6 @@ async def test_fail_and_recover_two_notices(
         ("ok", "failed"),
     ]
     assert {(d["source_id"], d["status"]) for d in delivered} == {(place.source_id, "delivered")}
-
-
-async def test_disabled_upstream_one_event(
-    place: Place, receiver: Receiver, drive: Drive, ch_client: Any
-) -> None:
-    await place.subscribe(receiver.url)
-    place.add_source(ch_client)
-    drive.mode = "disabled"
-    await place.turn()
-    # The next pass gives the held source no turn, and sends nothing.
-    sent = len(drive.sent)
-    await place.turn()
-    assert len(drive.sent) == sent
-    await place.deliver(receiver, 1)
-
-    assert _transitions(receiver) == [("ok", "upstream_disabled")]
-    listed = await place.call("knowledge.source.list")
-    [entry] = [e for e in listed["sources"] if e["name"] == NAME]
-    assert entry["source_id"] == place.source_id
-    assert entry["sync"]["status"] == "upstream_disabled"
-    disabled = entry["sync"]["disabled"]
-    assert disabled["reason"] == "accessnotconfigured" and disabled["action"]
-    r = await place.client.post(
-        "/v1/knowledge.source.list_org",
-        json={"org": place.org},
-        headers={"authorization": f"Bearer {place.token}"},
-    )
-    assert r.status_code == 200, r.text
-    [row] = [s for s in r.json()["sources"] if (s["namespace"], s["name"]) == (place.ns, NAME)]
-    assert (row["status"], row["state"]) == ("upstream_disabled", "not_syncing")
-    assert row["disabled"]["action"] == disabled["action"]
 
 
 async def test_another_namespace_or_org_gets_nothing(

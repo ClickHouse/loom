@@ -1,11 +1,11 @@
 """A source's state notices: one `source.state_changed` to its namespace's webhooks per
 move into or out of a failing state (`server/knowledge/domain/source_notices.py`).
 
-Every write of a source's status stamps the detail it writes (`stamp`), inside the sources
-lease, so the record of the notice lands in the same version as the status, and sends the
-notice once that write returned (`send`): a write that fails sends nothing, and a retry
-finds the record and sends no second notice. A source not shared with its namespace sends
-none, since a namespace's webhook must not learn it exists.
+Every write of a source's status records the notice in the detail it writes (`record`),
+inside the sources lease, so the record lands in the same version as the status, and
+sends the notice once that write returned (`send`): a write that fails sends nothing, and
+a retry finds the record and sends no second notice. A source not shared with its
+namespace sends none, since a namespace's webhook must not learn it exists.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from server.memory.domain.webhook_events import source_change
 from server.settings import settings
 
 
-def stamp(src: KnowledgeSource, after: dict[str, Any]) -> Notice | None:
+def record(src: KnowledgeSource, after: dict[str, Any]) -> Notice | None:
     """The notice the write of `after` sends, recorded in `after` itself; None for a
     source not shared with its namespace, and when no notice is due. At most one notice
     of a transition per `source_probe_interval_seconds`."""

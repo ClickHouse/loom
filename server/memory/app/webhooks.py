@@ -64,6 +64,7 @@ from server.memory.api.models_webhook import (
 )
 from server.memory.app import provenance
 from server.memory.domain.webhook_events import (
+    NO_MEMORY,
     SOURCE_EVENT_TYPES,
     SOURCE_NOTICE_MIGRATION,
     EventType,
@@ -263,17 +264,9 @@ async def announce_erasure(org: str, namespaces: Sequence[str] | None, erasure_i
     user_id saga answers only the org-wide view, never a receiver's token."""
     if namespaces is None:
         namespaces = await namespaces_with_hooks(org)
-    no_memory = {
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "memory_key": "",
-        "memory_id": "",
-        "version": 0,
-    }
     await announce(
         [
-            ("memory.erased", {"org": org, "namespace": ns, **no_memory, "erasure_id": erasure_id})
+            ("memory.erased", {"org": org, "namespace": ns, **NO_MEMORY, "erasure_id": erasure_id})
             for ns in namespaces
         ],
         actor="-",

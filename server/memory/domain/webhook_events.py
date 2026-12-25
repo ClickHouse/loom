@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Final, Literal, Protocol, get_args
 
 EventType = Literal[
     "memory.written",
@@ -32,6 +32,16 @@ SOURCE_EVENT_TYPES: tuple[EventType, ...] = ("source.state_changed",)
 # event type only once every live replica runs it. tests/unit/test_source_notice_migration.py
 # ties it to the file.
 SOURCE_NOTICE_MIGRATION = 409
+# The memory fields of an event that names no memory (an erasure, a source's state
+# notice): the identity tuple at its defaults ('-'), no key or id, version 0.
+NO_MEMORY: Final[Mapping[str, Any]] = {
+    "agent": "-",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "",
+    "memory_id": "",
+    "version": 0,
+}
 
 
 def backoff_seconds(attempts: int, steps: tuple[float, ...], ceiling: float) -> float:
@@ -131,18 +141,12 @@ def memory_change(memory: MemoryRef, version: int) -> dict[str, Any]:
 def source_change(
     *, org: str, namespace: str, source_id: str, previous: str, state: str, at: str
 ) -> dict[str, Any]:
-    """The change `announce` takes for a source's state notice: no memory, the identity
-    tuple at its defaults ('-'), version 0, and `at`, the transition's time, which the
-    event id is made from."""
+    """The change `announce` takes for a source's state notice: no memory (`NO_MEMORY`),
+    and `at`, the transition's time, which the event id is made from."""
     return {
         "org": org,
         "namespace": namespace,
-        "agent": "-",
-        "user_id": "-",
-        "session_id": "-",
-        "memory_key": "",
-        "memory_id": "",
-        "version": 0,
+        **NO_MEMORY,
         "source_id": source_id,
         "previous_state": previous,
         "source_state": state,

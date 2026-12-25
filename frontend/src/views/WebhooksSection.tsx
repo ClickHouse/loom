@@ -32,9 +32,10 @@ import { Alert, ListTime, Loading, Unavailable } from "../components/ui";
 /**
  * The namespace's webhooks: a URL told of every memory write, revision, delete, restore,
  * redaction and erasure, and of a source's move into or out of a failing state, signed
- * with a secret the server reads from an environment variable. The webhook ops are ADMIN: for any other role `unavailable` says
- * why, and the section shows it with Add webhook unavailable and reads nothing. Keyed by its
- * namespace where it is mounted, so a switch starts a fresh section.
+ * with a secret the server reads from an environment variable. The webhook ops are ADMIN:
+ * for any other role `unavailable` says why, and the section shows it with Add webhook
+ * unavailable and reads nothing. Keyed by its namespace where it is mounted, so a switch
+ * starts a fresh section.
  */
 export function WebhooksSection({ unavailable = null }: { unavailable?: string | null }) {
   const identity = useIdentity();

@@ -912,7 +912,7 @@ async def _commit(
                 done=input.done,
                 now=now,
             )
-        notice = source_notices.stamp(src, after)
+        notice = source_notices.record(src, after)
         await store.write_state(
             src.org,
             src.namespace,
@@ -991,7 +991,7 @@ async def _past_lease(
     whole: bool,
 ) -> int:
     """What a commit does outside the sources lease, which every write of the namespace's
-    sources waits for: the state notice its write stamped (`source_notices`); a revoked
+    sources waits for: the state notice its write recorded (`source_notices`); a revoked
     turn's retirement, whose entry is queued and state written, so the retirement worker
     finishes whatever this request's bound leaves; and after the last commit of a whole
     listing, the fields of the copies it left, read beside the request

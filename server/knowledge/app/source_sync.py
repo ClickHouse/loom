@@ -2953,7 +2953,7 @@ async def _write_state(
                 detail.pop("full", None)
                 if asked:
                     _settle_request(detail, turn, now, again=again)
-        notice = source_notices.stamp(fresh, detail)
+        notice = source_notices.record(fresh, detail)
         await store.write_state(
             src.org,
             src.namespace,

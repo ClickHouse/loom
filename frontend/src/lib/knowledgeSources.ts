@@ -2090,7 +2090,7 @@ export function syncBadge(
 }
 
 /** A sync block no turn has written: what `statusBadge` fills in around a status. */
-export const BLANK_SYNC: KnowledgeSourceSync = {
+const BLANK_SYNC: KnowledgeSourceSync = {
   requested_at: "",
   last_synced_at: "",
   status: "",
@@ -2103,10 +2103,9 @@ export const BLANK_SYNC: KnowledgeSourceSync = {
   error: "",
 };
 
-/** `syncBadge` for a caller that holds a status and a few of the block's fields, not a
- *  whole sync block. */
-export function statusBadge(status: string, extra: Partial<KnowledgeSourceSync> = {}): SyncBadge {
-  return syncBadge({ ...BLANK_SYNC, ...extra, status });
+/** `syncBadge` for a caller that holds a bare status, not a whole sync block. */
+export function statusBadge(status: string): SyncBadge {
+  return syncBadge({ ...BLANK_SYNC, status });
 }
 
 /** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a

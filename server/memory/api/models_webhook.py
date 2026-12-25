@@ -56,7 +56,7 @@ class WebhookRegisterOutput(BaseModel):
 
 
 class WebhookListInput(BaseModel):
-    """The namespace's memory webhooks."""
+    """The namespace's webhooks."""
 
     org: str
     namespace: str
@@ -68,8 +68,8 @@ class WebhookListOutput(BaseModel):
 
 
 class WebhookRemoveInput(BaseModel):
-    """Remove one memory webhook; none of its events is sent after the call, save a
-    POST already in flight."""
+    """Remove one webhook; none of its events is sent after the call, save a POST
+    already in flight."""
 
     org: str
     namespace: str

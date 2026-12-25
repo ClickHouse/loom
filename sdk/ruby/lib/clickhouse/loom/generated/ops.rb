@@ -4871,7 +4871,7 @@ module ClickHouse
         end
 
         # `webhook.list` (admin, Idempotency-Key, experimental).
-        # The namespace's memory webhooks.
+        # The namespace's webhooks.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("webhook.list", body, fields, request_options)
@@ -4885,7 +4885,7 @@ module ClickHouse
         end
 
         # `webhook.remove` (admin, Idempotency-Key, experimental).
-        # Remove one memory webhook; none of its events is sent after the call, save a
+        # Remove one webhook; none of its events is sent after the call, save a POST
         # Required: org, namespace, webhook_id.
         def remove(body = nil, request_options: nil, **fields)
           call_op("webhook.remove", body, fields, request_options)

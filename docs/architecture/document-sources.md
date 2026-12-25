@@ -3920,9 +3920,9 @@ sends none: a namespace's webhook must not learn of a source its readers do not 
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
   for any other: never run, ok, importing, rate-limited, budget unavailable. A move
   between two failing statuses is a transition too.
-- **Where.** Every write of a source's sync state that can move it stamps the detail it
-  writes (`server/knowledge/app/source_notices.py`): a native turn's `_write_state`, a
-  worker source's commit and `edit_sync_detail`. The stamp runs inside the sources lease,
+- **Where.** Every write of a source's sync state that can move it records the notice in
+  the detail it writes (`source_notices.record`): a native turn's `_write_state`, a worker
+  source's commit and `edit_sync_detail`. The record is made inside the sources lease,
   against the detail read under it, and the event is announced once the write returned
   and the lease is released: a write that fails sends nothing, and two writers never both
   send one move.

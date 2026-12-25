@@ -3692,7 +3692,7 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
         detail = domain.json_object(state.get("detail", ""))
         if not edit(detail):
             return False
-        notice = source_notices.stamp(fresh, detail)
+        notice = source_notices.record(fresh, detail)
         await _write_detail(fresh, state, detail)
     await source_notices.send(fresh, notice)
     return True

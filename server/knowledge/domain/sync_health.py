@@ -31,14 +31,16 @@ Schedule = Literal["pull", "worker"]
 # The statuses a turn leaves when the source stopped syncing: a failure, one only a
 # person ends (a refused credential, a revoked grant, a governance block), a worker
 # source's read that its worker refused (`WorkerFailure`), a credential that no longer
-# opens, or a worker source's owner whose account lapsed. The sync turns pass some
-# statuses as text (`TurnResult.fail`); a unit test finds each one in one of the sets.
+# opens or that its upstream has refused as revoked for a day (`credential_revoked`), or
+# a worker source's owner whose account lapsed. The sync turns pass some statuses as
+# text (`TurnResult.fail`); a unit test finds each one in one of the sets.
 FAILING: Final = frozenset(
     {
         turns.FAILED,
         *turns.NEEDS_PERSON,
         *get_args(WorkerFailure),
         "credential_invalid",
+        "credential_revoked",
         "owner_unavailable",
     }
 )
