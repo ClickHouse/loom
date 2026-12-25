@@ -837,17 +837,23 @@ def test_withdraw_is_a_dry_run_that_names_the_record(
     code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
     assert (code, err) == (0, "") and "needs review" not in out and "not current" in out
     # A record that holds for a name that needs review already (another pair of it still
-    # differs) sends it nowhere: the line is left out.
-    server.disputes = [_dispute(exceptions=[_allowed()])]
+    # differs), or for one whose definitions apply to different things, sends the name
+    # nowhere: the line is left out.
+    for state in ("suspected", "alternatives"):
+        server.disputes = [_dispute(exceptions=[_allowed()], state=state)]
+        code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
+        assert (code, err) == (0, "")
+        assert out.split("\n") == [
+            f"would withdraw: {ALLOWED_LINE}",
+            "  reason      The EU text changed.",
+            HINT,
+            "",
+        ]
+    # A confirmation that holds keeps its name out of review as an allow does.
+    server.disputes = [_dispute(confirmations=[_confirmed(EU, US)], state="confirmed")]
     code, out, err = _run(capsys, "withdraw", "RW", "--reason", "The EU text changed.")
-    assert (code, err) == (0, "")
-    assert out.split("\n") == [
-        f"would withdraw: {ALLOWED_LINE}",
-        "  reason      The EU text changed.",
-        HINT,
-        "",
-    ]
-    assert server.calls == [(READ, {**SCOPE, "term": "RW"})] * 4
+    assert (code, err) == (0, "") and "The name needs review again once it is withdrawn." in out
+    assert server.calls == [(READ, {**SCOPE, "term": "RW"})] * 6
 
 
 @pytest.mark.parametrize("kind", ["allowed", "confirmed"])
