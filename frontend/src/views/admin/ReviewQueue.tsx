@@ -88,6 +88,7 @@ import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { bringBack } from "../../lib/bringBack";
 import { focusViewHeading, keyedTarget } from "../../lib/place";
+import { ApiError } from "../../lib/errors";
 import { fmtInt, formatValue, truncate, SENSITIVE_READ_BY_KEY } from "../../lib/format";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { useNamespaceRoleRead, type NamespaceRole } from "../../lib/namespaceRole";
@@ -1520,7 +1521,7 @@ function ConflictsPanel() {
   const readsOut = useRef(new Set<Set<string>>());
   // A third memory can still name a peer the decision made active. Its
   // unchanged reference is not evidence that the peer was flagged again.
-  const earlierLinks = useRef(new Map<string, { links: ConflictVersions; settled?: ConflictRevision }>());
+  const earlierLinks = useRef(new Map<string, ConflictVersions>());
   const rememberDecisions = (history: ConflictDecision[] | undefined, after: number) => {
     for (const decision of history ?? []) {
       if (decision.sequence <= after) continue;
@@ -1528,7 +1529,7 @@ function ConflictsPanel() {
         if (laterRevision(version, decidedAt.current.get(key))) decidedAt.current.set(key, version);
       }
       for (const [key, links] of decision.unseen ?? []) {
-        earlierLinks.current.set(key, { links, settled: decision.resolved?.get(key) });
+        earlierLinks.current.set(key, links);
         for (const out of readsOut.current) out.add(key);
       }
     }
@@ -1554,16 +1555,15 @@ function ConflictsPanel() {
       if (!earlier) return true;
       const fresh = row.conflict_with.some((id) => {
         const other = partners.get(id);
-        return other?.conflict_with.includes(row.memory_id) && id !== row.memory_id && newer(other, earlier.links);
+        return other?.conflict_with.includes(row.memory_id) && id !== row.memory_id && newer(other, earlier);
       });
-      if (!fresh && more) {
-        waiting.set(row.memory_id, row);
-        return false;
-      }
-      // A restatement has no reciprocal peer. Compare it with this decision's
-      // receipt. An unseen peer has no visible text to break a rounded tie.
+      // A restatement has no reciprocal peer. When we know a decided version,
+      // undecided already checked it, even if a later reply omitted versions.
       if (!fresh) {
-        if (!earlier.settled || !laterRevision(revision(row), earlier.settled)) return false;
+        if (!decidedAt.current.has(key)) {
+          if (more) waiting.set(row.memory_id, row);
+          return false;
+        }
         recheckFlags = true;
       }
       previous.delete(key);
@@ -2320,6 +2320,11 @@ function ConflictsPanel() {
     }
     if (confirming.aborted || signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
     setBusy(true);
+    const unresolved = () => {
+      if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
+      toast("That conflict could not be resolved. It may have changed. Refreshing the queue.", "error");
+      reread(true);
+    };
     try {
       const res = await resolveConflict(
         { org: identity.org, namespace: identity.namespace },
@@ -2328,12 +2333,8 @@ function ConflictsPanel() {
         { ...(pair && { peer_id: pair.memory_id }), ...(reason.trim() && { reason: reason.trim() }) },
       );
       const sameVisit = !signal.aborted && visit.current === myVisit && queueNow.current === myQueue;
-      // Nothing was resolved (the row is gone or out of scope): the queue is read again
-      // rather than dropping a row on a claim.
       if (!res.resolved) {
-        if (!sameVisit || queueSignal.current?.aborted) return;
-        toast("That conflict could not be resolved; it may have changed. The queue was read again.", "error");
-        setReload((n) => n + 1);
+        unresolved();
         return;
       }
       const gone = new Set([current.memory_id, ...res.affected_memory_ids]);
@@ -2407,6 +2408,18 @@ function ConflictsPanel() {
       refreshCounts(myVisit, myQueue, counted === null && emptied ? dropped : undefined);
     } catch (e) {
       if (visit.current !== myVisit || queueNow.current !== myQueue || queueSignal.current?.aborted) return;
+      // If the resolver has unlinked this pair, the server interprets a
+      // scoped allow as a request to approve two definitions.
+      if (
+        pair &&
+        decision === "allow" &&
+        e instanceof ApiError &&
+        e.status === 422 &&
+        e.serverMessage.includes("names no live namespace-wide definition")
+      ) {
+        unresolved();
+        return;
+      }
       toastError("Couldn't resolve the conflict", e);
     } finally {
       if (visit.current === myVisit) setBusy(false);
