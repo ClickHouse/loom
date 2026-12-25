@@ -125,6 +125,11 @@ _PAIR = (
     "pair read for supersession: a row outside the request's scope is never served, "
     "compared or counted"
 )
+_LABEL_HEADS = (
+    "the label columns of a key's heads under the target and its shadow, each judged with "
+    "`admits` and none served: a write's pair read for supersession, and stewardship's "
+    "test of a target `live_revisions` served no row for (`stewardship._unserved`)"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -199,7 +204,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.key_supersession:keys_held_elsewhere",
             "server.memory.app.key_supersession:live_rows",
             "server.memory.app.observe:handle_observe_crystallize",
-            "server.memory.app.ops:handle_memory_outcome_run",
+            "server.memory.app.ops:_recalled_rows",
             "server.memory.app.period_digest:_skipped_period_keys",
             "server.memory.app.period_digest:_source_memories",
             "server.memory.app.pipeline:_existing_keys_named",
@@ -855,6 +860,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
             "server.memory.store.reads:label_heads_by_identity_keys",
+        ),
+        _LABEL_HEADS,
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.reads:live_heads_of_key",
             "server.memory.store.records:active_records_of_key",
         ),

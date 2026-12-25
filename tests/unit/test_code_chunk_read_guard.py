@@ -62,6 +62,9 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/embed_queue.py:pending_embed_rows_by_keys": _ALL,
     "server/code/store/index/compaction.py:distinct_keys": _ALL,
     "server/code/store/index/compaction.py:optimize_final": _ALL,
+    "server/code/store/index/prefix_twin.py:purge_twin": (
+        "deletes superseded twin rows of the namespace the pass serves: a shared branch has none"
+    ),
     "server/code/store/index/prefix_twin.py:fill_twin": (
         "fills the twin of the namespace it is given: the command names the store of a shared "
         "branch, the pin its own namespace after the copy"

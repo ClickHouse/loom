@@ -53,6 +53,9 @@ COMPUTED_TARGETS = {
         "a branch's view of the store written as chunk rows of its own: every column, the "
         "stamps included, comes from the view (the store row and the member row)"
     ),
+    ("server/code/store/index/prefix_twin.py", "purge_sql"): (
+        "a code index table: a twin's own rows, copied within one (org, namespace)"
+    ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",

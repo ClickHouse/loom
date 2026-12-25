@@ -509,6 +509,7 @@ OpName = Literal[
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
+    "namespace.remove_category",
     "namespace.restore",
     "namespace.rollback",
     "namespace.search_categories",
@@ -1120,6 +1121,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
+    "namespace.remove_category",
     "namespace.restore",
     "namespace.rollback",
     "namespace.search_categories",
@@ -6737,6 +6739,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "namespace.remove_category": OpSpec(
+        "namespace.remove_category",
+        "NamespaceRemoveCategoryInput",
+        "NamespaceRemoveCategoryBody",
+        "NamespaceRemoveCategoryOutput",
+        True,
+        "writer",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
     "namespace.restore": OpSpec(
         "namespace.restore",
         "NamespaceRestoreInput",
@@ -8808,6 +8822,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
+        "writer_proposals": "writer_proposals",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
         "working_for": "",
@@ -9783,6 +9798,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_register": "namespace.register",
     "loom_namespace_register_category": "namespace.register_category",
     "loom_namespace_register_ontology": "namespace.register_ontology",
+    "loom_namespace_remove_category": "namespace.remove_category",
     "loom_namespace_rollback": "namespace.rollback",
     "loom_namespace_search_categories": "namespace.search_categories",
     "loom_namespace_set_inherited_ontology": "namespace.set_inherited_ontology",
@@ -40185,6 +40201,9 @@ class NamespaceGetOutput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[str]]
     review_policy: NotRequired[Optional[str]]
+    writer_proposals: NotRequired[Optional[str]]
+    writer_proposals_exempt: NotRequired[bool]
+    writer_proposals_ready: NotRequired[bool]
     memory_protection: NotRequired[Optional[str]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     memory_protection_ready: NotRequired[bool]
@@ -40520,6 +40539,7 @@ class NamespaceEntry(TypedDict, total=False):
     visibility: NotRequired[Literal["private", "public"]]
     curator_mode: NotRequired[str]
     review_policy: NotRequired[str]
+    writer_proposals: NotRequired[str]
     memory_protection: NotRequired[str]
     clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     user_corrections: NotRequired[Optional[bool]]
@@ -40852,6 +40872,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     owner_email: Required[str]
+    expected_owner_email: NotRequired[Optional[str]]
     description: NotRequired[Optional[str]]
     kind: NotRequired[Optional[Literal["memory", "code", "bench"]]]
     tags: NotRequired[Optional[list[str]]]
@@ -40893,6 +40914,7 @@ class NamespaceRegisterInput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    writer_proposals: NotRequired[Optional[Literal["off", "required"]]]
     memory_protection: NotRequired[Optional[Literal["off", "people"]]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     archived_on: NotRequired[Optional[str]]
@@ -40954,6 +40976,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     owner_email: Required[str]
+    expected_owner_email: NotRequired[Optional[str]]
     description: NotRequired[Optional[str]]
     kind: NotRequired[Optional[Literal["memory", "code", "bench"]]]
     tags: NotRequired[Optional[list[str]]]
@@ -40995,6 +41018,7 @@ class NamespaceRegisterBody(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    writer_proposals: NotRequired[Optional[Literal["off", "required"]]]
     memory_protection: NotRequired[Optional[Literal["off", "people"]]]
     clean_up_auto: NotRequired[Optional[Literal["", "misleading", "misleading_and_unused"]]]
     archived_on: NotRequired[Optional[str]]
@@ -41020,6 +41044,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     classification: NotRequired[Literal["standard", "restricted"]]
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
+    writer_proposals: NotRequired[str]
     memory_protection: NotRequired[str]
     clean_up_auto: NotRequired[Literal["", "misleading", "misleading_and_unused"]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
@@ -41148,6 +41173,29 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     sha256: NotRequired[str]
     written: NotRequired[bool]
     layer_effect: NotRequired[Optional[Literal["follows", "copies"]]]
+
+
+class NamespaceRemoveCategoryInput(TypedDict, total=False):
+    "Remove a category while no memory is filed under it. No memory and no link is"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    if_match_sha256: Required[str]
+
+
+class NamespaceRemoveCategoryBody(TypedDict, total=False):
+    "Remove a category while no memory is filed under it. No memory and no link is"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    if_match_sha256: Required[str]
+
+
+class NamespaceRemoveCategoryOutput(TypedDict, total=False):
+    removed: Required[bool]
+    category_id: NotRequired[str]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):
@@ -41890,12 +41938,18 @@ class TuneApplyResult(TypedDict, total=False):
     detail: NotRequired[str]
     revision: NotRequired[Optional[int]]
     undo: NotRequired[Optional["TuneUndo"]]
+    undo_category: NotRequired[Optional["TuneCategoryUndo"]]
 
 
 class TuneUndo(TypedDict, total=False):
     op: Required[str]
     restore_revision: Required[int]
     expected_revision: Required[int]
+
+
+class TuneCategoryUndo(TypedDict, total=False):
+    op: Required[str]
+    if_match_sha256: Required[str]
 
 
 class NamespaceValidateInput(TypedDict, total=False):

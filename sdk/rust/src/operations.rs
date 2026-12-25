@@ -5587,6 +5587,25 @@ impl crate::Client {
         self.call("namespace.register_category", &request, options)
             .await
     }
+    /// Call `namespace.remove_category`.
+    pub async fn namespace_remove_category(
+        &self,
+        request: crate::NamespaceRemoveCategoryInput,
+    ) -> Result<crate::NamespaceRemoveCategoryOutput, crate::Error> {
+        self.namespace_remove_category_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.remove_category` with per-request options and metadata.
+    pub async fn namespace_remove_category_with_options(
+        &self,
+        request: crate::NamespaceRemoveCategoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceRemoveCategoryOutput>, crate::CallFailure> {
+        self.call("namespace.remove_category", &request, options)
+            .await
+    }
     /// Call `namespace.list_categories`.
     pub async fn namespace_list_categories(
         &self,

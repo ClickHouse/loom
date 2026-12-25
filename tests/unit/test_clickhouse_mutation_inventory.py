@@ -916,6 +916,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # the vector mapping names; none carries a projection.
         ("server/code/app/index/store_sweep.py", "_free_claimed"): 2,
         ("server/code/store/index/content_store.py", "drop_chunk_rows"): 1,
+        # The twin purge's delete, from the twin its caller passes, a helper whose call is
+        # listed in `_UNREAD_HELPER_CALLS`.
+        ("server/code/store/index/prefix_twin.py", "purge_sql"): 1,
     }
 )
 
@@ -928,6 +931,11 @@ _UNREAD_HELPER_CALLS = Counter(
     {
         # The two lexical tables and the chunk tables (`content_store.store_tables`).
         ("server/code/app/index/store_pin.py", "pin", "drop_chunk_rows"): 1,
+        # The twin the vector-table map names for a label, a table of the twin's columns,
+        # which the count and the copy name: of the schema's tables only
+        # `loom.code_chunks_prefix` and `loom.code_chunks` hold them, and neither carries a
+        # projection.
+        ("server/code/store/index/prefix_twin.py", "purge_twin", "purge_sql"): 1,
         # A Postgres statement, for each table of the lists the loop unpacks.
         ("server/core/authority_copy.py", "forget_org", "_batch_sql"): 1,
         # A method's parameter: the ClickStack backend's OpenTelemetry tables, in the

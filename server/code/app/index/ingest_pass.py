@@ -31,6 +31,7 @@ from server.code.app.index import (
     store_fill,
     store_sweep,
     tier_lags,
+    twin_purge,
 )
 from server.code.app.index.denylist import scope_at
 from server.code.app.index.entry_lock import (
@@ -877,11 +878,13 @@ async def _steady_state(
 ) -> None:
     """The walk every pass owes an entry whose first index exists: retiring the
     paths its rules refuse, the queued dependents while reconciliation is off
-    (`_drain_pending_unscheduled`), the reconcile heal, the extractor re-chunk, then the
-    registration facts of the files whose facts were not read
-    (`registration_fill.fill_registrations`), each in rounds that stop starting at the pass
-    budget. The `embedding` → `ready` flip runs after the cursors, in `_post_steps`."""
-    for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
+    (`_drain_pending_unscheduled`), the reconcile heal, the purge of the prefix twin rows
+    FINAL no longer serves (`twin_purge`), the extractor re-chunk, then the registration
+    facts of the files whose facts were not read (`registration_fill.fill_registrations`),
+    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
+    runs after the cursors, in `_post_steps`."""
+    steps = (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile, twin_purge.maybe_purge)
+    for step in steps:
         await step(repo, cfg, head, result, budget=budget)
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)

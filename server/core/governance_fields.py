@@ -51,6 +51,8 @@ FieldKind = Literal[
 # (`instances.schema_version` counts ClickHouse migrations). Every inventory entry is
 # covered from it.
 OUTBOX_MIGRATION: Final = 279
+# The namespace writer rule must be enforced on every live replica before it can be set.
+WRITER_PROPOSALS_MIGRATION: Final = 411
 # The broadest place a record is filed wins when one change holds fields of several.
 _FILED_ORDER: Final[tuple[FiledOn, ...]] = ("namespace", "org", "deployment")
 
@@ -273,6 +275,14 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         values={"people": "restrictive", "": "widening"},
         default="",
         since=HOLD_COLUMNS_MIGRATION,
+    ),
+    ("loom.namespaces", "writer_proposals"): FieldRule(
+        "per_value",
+        "namespace",
+        _NS_REDO,
+        values={"required": "restrictive", "": "widening"},
+        default="",
+        since=WRITER_PROPOSALS_MIGRATION,
     ),
     # -- legal holds: a hold keeps rows from deletion
     ("loom.legal_holds", ""): FieldRule(

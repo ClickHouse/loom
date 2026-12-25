@@ -127,7 +127,9 @@ const USER_STAYS =
   "The user id is the end user an agent or app named when it wrote the rows. What a person wrote with their own account is filed under another user id and stays: only an erasure of its namespace removes it. Their words and items in meetings, chats and other sources stay too: 'A person's words and items across sources' removes those.";
 
 function signIn(roles: string[], grant: "admin" | "writer" = "writer") {
-  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles };
+  // An org admin's own token is one the server admits past its claim and grants.
+  const reads_org = roles.includes("org_admin");
+  const whoami: WhoAmI = { authenticated: true, subject: "alice", org: "dev", roles, reads_org };
   useStore.setState({
     identity: { org: "dev", namespace: "ns1", agent: "loom-ui" },
     whoami,
@@ -266,6 +268,20 @@ describe("ErasuresPanel", () => {
       "Needs admin on ns1. This token acts as writer there: its own role, and any grant it acts within there, limit it.",
     );
     act(() => useStore.setState({ myNamespaces: mine("admin") as never }));
+    expect(screen.getByRole("button", { name: "Export data" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("offers a flat admin token the export of a namespace only where its grant there is admin", async () => {
+    // The gate caps the claim at the grant the token's subject holds on ns1: writer.
+    signIn(["admin"]);
+    render(<ErasuresPanel />);
+    expect(await screen.findByText("No erasures yet")).toBeInTheDocument();
+    const exp = screen.getByRole("button", { name: "Export data" });
+    expect(exp).toHaveAttribute("aria-disabled", "true");
+    expect(exp).toHaveAccessibleDescription("Needs admin on ns1. An admin of it can grant that.");
+    await userEvent.click(exp);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => signIn(["admin"], "admin"));
     expect(screen.getByRole("button", { name: "Export data" })).not.toHaveAttribute("aria-disabled");
   });
 
@@ -510,7 +526,7 @@ describe("ErasuresPanel", () => {
   });
 
   it("exports the scope page by page into one JSON file", async () => {
-    signIn(["admin"]);
+    signIn(["admin"], "admin");
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const next = { op: "erasure.export", arguments: { cursor: "c2" } };
@@ -540,7 +556,7 @@ describe("ErasuresPanel", () => {
   });
 
   it("offers Resume after a refused page and finishes the same file", async () => {
-    signIn(["admin"]);
+    signIn(["admin"], "admin");
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     const next = { op: "erasure.export", arguments: { cursor: "c2" } };

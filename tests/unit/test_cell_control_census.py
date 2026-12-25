@@ -201,7 +201,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_table", "CREATE TABLE IF NOT EXISTS", "{name}"): 1
     },
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
-    "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
+    "server/code/store/index/prefix_twin.py": {
+        ("fill_sql", "INSERT INTO", "{table}"): 1,
+        ("purge_sql", "INSERT INTO", "{table}"): 1,
+        ("purge_sql", "DELETE FROM", "{table}"): 1,
+    },
     # Freeing a repository's store deletes rows of the code chunk tables, and a pin writes and
     # drops chunk rows of the branch's own.
     "server/code/app/index/store_sweep.py": {

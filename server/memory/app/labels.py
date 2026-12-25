@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import grant_cache, label_scope, naming, pg, request_work
+from server.core import audit_label, grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
     DerivationPendingError,
@@ -871,9 +871,13 @@ async def split_key(
     identity: Identity, rows: Sequence[MemoryRow], *, own_actor: str = ""
 ) -> Pair[MemoryRow]:
     """`key_pair`'s split of a key's live versions `rows` (`memory_repo.live_heads_of_key`)
-    by the request's label scope of the target."""
+    by the request's label scope of the target. The version served, a writer's own too, is
+    noted for the request's audit rows that name it (`audit_label.note`)."""
     current = await label_scope.scope(identity.org, [naming.target_of(identity.namespace)])
-    return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+    pair = rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
+    if pair.served is not None:
+        audit_label.note(pair.served)
+    return pair
 
 
 async def key_pairs(

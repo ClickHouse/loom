@@ -841,6 +841,18 @@ _PATHS: dict[str, PathRule] = {
             "keeps the check as the recovery point held it"
         ),
     ),
+    "code.twin_purge": PathRule(
+        "housekeeping",
+        frozenset({"loom.code_chunks_prefix"}),
+        "worker",
+        reason=(
+            "deletes a namespace's prefix-twin rows up to a cutoff once a copy past it of "
+            "each key the twin and its base table both serve has landed: what goes is older "
+            "versions, tombstones and keys the index dropped, which no answer serves, and "
+            "rows a twin fill landed around the copy, copies of rows the base table "
+            "serves, which a rerun of the fill writes again"
+        ),
+    ),
     # The check after a store cannot tell an erasure from a redact, nor from a mark it
     # could not read, so its deletes are the cache's own and on neither removal's path.
     "code.store_sweep": PathRule(
