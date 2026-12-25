@@ -21104,6 +21104,14 @@ in ClickHouse as before.
      `tests/unit/test_speaker_derived_step.py` checks the
      gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
      the mixed-version gate does not check this rule.
+869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
+     migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
+     candidates its verdict already found and answers them with a `next`; N-1 answers without
+     both. The update that `next` names is one N-1 serves with the same result, so either
+     build can take it. A resend of a keyed call gets the stored answer, with or without the
+     list, from either build. N-1 does not know the setting `memory_set_older_max`. A rollback
+     needs no step. `tests/unit/test_older_notes.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

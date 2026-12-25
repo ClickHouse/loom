@@ -1491,9 +1491,10 @@ def inspect_items(input: Any, out: Any) -> list[Item]:
 def peer_items(input: Any, out: Any) -> list[Item]:
     """memory.set, memory.pin, memory.bulk_set and memory.set_from_messages: the close rows
     each write's conflict check served as its `peers`, a dry run's included. The check reads
-    no version, so none is recorded."""
+    no version, so none is recorded. For memory.set also the earlier notes it lists as
+    `older`, at the version their read noted."""
     namespace = str(getattr(out, "namespace", "") or input.namespace)
-    peers = [*getattr(out, "peers", ())]
+    peers = [*getattr(out, "peers", ()), *getattr(out, "older", ())]
     peers += [p for written in getattr(out, "written", ()) for p in written.peers]
     return keyed_items((namespace, p.memory_key) for p in peers)
 
