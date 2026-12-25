@@ -140,7 +140,9 @@ def reported_usage(trial: Path):
                 continue
             if event.get("type") == "result":
                 usage = event.get("usage")
-                totals = usage if isinstance(usage, dict) else {}
+                # A budget stop writes zero usage, so its token counts stay unknown.
+                stopped = event.get("subtype") == "error_max_budget_usd"
+                totals = usage if isinstance(usage, dict) and not stopped else {}
             if (
                 event.get("type") == "assistant"
                 and event.get("parent_tool_use_id") is None

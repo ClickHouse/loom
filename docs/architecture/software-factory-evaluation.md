@@ -22,10 +22,11 @@ stay outside public result bundles.
 `run --attempt-budget-usd <usd>` ends each coding session once Claude Code's
 reported spend passes that amount, so a session can spend more than it;
 `plan --attempt-budget-usd <usd>` shows the value among the solver options. The
-stopped attempt is still graded and kept as an agent error. Its cost ends near the
-cap and still counts in the paired cost targets, so the cap, like the model, defines
-its own cohort. Without the flag, coding sessions have no dollar cap, and the cap
-never covers the blind judge, Loom's own model calls or setup. The corrections study
+stopped attempt is still graded and kept as an agent error, and its token counts
+stay unknown because Claude Code reports zero usage for it. Its whole cost still
+counts in the paired cost targets, so the cap, like the model, defines its own
+cohort. Without the flag, coding sessions have no dollar cap, and the cap never
+covers the blind judge, Loom's own model calls or setup. The corrections study
 refuses the flag and stops between attempts with `--max-spend-usd`. `--budget-usd`,
 a gateway allowance, is refused.
 

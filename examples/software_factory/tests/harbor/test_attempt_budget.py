@@ -1,4 +1,5 @@
-"""The launcher's per-attempt cap reaches the frozen plan and every live solver session."""
+"""The launcher's per-attempt cap reaches the frozen plan and every live solver session,
+and a session it stops is graded, kept as an agent error and leaves its tokens unknown."""
 
 import io
 import json
@@ -15,6 +16,7 @@ from harbor.environments.base import ExecResult
 from harbor.models.trial.error_policy import policy_for
 
 from examples.software_factory.harbor import one_shot, study
+from examples.software_factory.harbor.native_metrics import measurements
 
 ROOT = Path(__file__).resolve().parents[4]
 # The result event the pinned Claude Code printed when `--max-budget-usd` stopped it.
@@ -138,3 +140,16 @@ class AttemptBudget(TestCase):
             )
         self.assertEqual(result["status"], "agent_error")
         self.assertTrue(result["harbor_reward_valid"])
+
+    def test_budget_stop_leaves_its_tokens_unknown(self):
+        # The fixture came from the pinned version; a new pin needs a new capture.
+        solver = json.loads((ROOT / "examples/software_factory/harbor/agent.json").read_text())
+        self.assertEqual(solver["version"], "2.1.326")
+        with tempfile.TemporaryDirectory() as directory:
+            trial = Path(directory)
+            (trial / "agent").mkdir()
+            (trial / "agent/claude-code.txt").write_text(BUDGET_STOP.read_text())
+            row = measurements({}, trial)
+        self.assertIsNone(row["solver_token_source"])
+        for key in ("model_input_tokens", "model_output_tokens", "model_total_tokens"):
+            self.assertIsNone(row[key])
