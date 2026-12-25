@@ -5,13 +5,15 @@ the dry run's counts and the counts taken again. Fake stores."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError as ModelInvalid
 
 from server.auth import authz, machines, namespace_labels
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
@@ -19,6 +21,7 @@ from server.core import grant_cache
 from server.core.ch import decision_reads_var, sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     LoomServerError,
     OverloadedError,
     PreconditionFailedError,
@@ -252,6 +255,17 @@ async def test_a_grant_without_its_hash_answers_a_dry_run(world: World) -> None:
     assert len(world.audit) == 1
 
 
+@pytest.mark.parametrize("sent", ["A" * 64, "a" * 63, "g" * 64, " " + "a" * 63])
+def test_a_hash_that_is_not_lower_case_hex_names_the_field(sent: str) -> None:
+    """Fails when a malformed `preview_sha256` reaches the handler, where it would cost a
+    decision read of the audit log and answer `preview_required`, instead of a 422 that
+    names the field."""
+    with pytest.raises(ModelInvalid) as e:
+        _ask(preview_sha256=sent)
+    assert [err["loc"] for err in e.value.errors()] == [("preview_sha256",)]
+    assert _ask(preview_sha256="").preview_sha256 == ""
+
+
 async def test_the_hash_ignores_counts_and_follows_grants_labels_and_lapsing_entries(
     world: World,
 ) -> None:
@@ -290,6 +304,31 @@ async def test_a_confirm_grants_with_both_counts(world: World) -> None:
     assert (world.claims, world.classified) == ([(ORG, COL)], [(True, True)])
     assert world.grant_reads == [(False, False), (True, True)]
     assert world.lapse_stored == [True]
+
+
+async def test_a_failed_count_stops_the_others(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a count that raises leaves the others running once the dry run has
+    failed: they would hold connections past the published-reads block they began in."""
+    stopped: list[str] = []
+
+    async def still_counting(org: str, namespace: str, *, stored_only: bool) -> tuple[int, None]:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(namespace)
+        return 0, None
+
+    async def unread(org: str, namespace: str) -> tuple[int, int]:
+        await asyncio.sleep(0)
+        raise BackendUnavailableError("documents could not be counted")
+
+    monkeypatch.setattr(public_grant, "memory_tally", still_counting)
+    monkeypatch.setattr(public_grant, "own_document_counts", unread)
+    with pytest.raises(BackendUnavailableError):
+        await grants.handle_grants_create(_ask(dry_run=True))
+    assert (stopped, world.audit) == ([COL], [])
 
 
 async def test_a_change_while_the_dry_run_counts_refuses_its_confirm(
@@ -466,7 +505,7 @@ async def test_a_confirm_stores_the_public_row(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the confirm's write, through the grant store, holds anything but one
-    active row of `public` as viewer."""
+    active row of `public` as viewer, with the expiry and reason it was sent."""
     rows: list[dict[str, Any]] = []
 
     async def nothing(*_: Any, **__: Any) -> None:
@@ -492,27 +531,50 @@ async def test_a_confirm_stores_the_public_row(
     monkeypatch.setattr(grants, "current_auth", lambda: None)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(grants_repo, "insert_row", insert_row)
+    ends = datetime.now(UTC).replace(microsecond=0) + timedelta(days=30)
     h = await _dry_run()
-    out = await grants.handle_grants_create(_ask(preview_sha256=h))
-    (row,) = rows
-    assert (row["namespace"], row["subject"], row["role"], row["status"]) == (
-        COL,
-        "public",
-        "viewer",
-        "active",
+    out = await grants.handle_grants_create(
+        _ask(preview_sha256=h, expires_at=ends, reason="launch notes")
     )
-    assert row["revoked_at"] is None and out.granted_at == row["granted_at"]
+    (row,) = rows
+    assert isinstance(row.pop("version"), int)
+    assert row == {
+        "org": ORG,
+        "namespace": COL,
+        "subject": "public",
+        "role": "viewer",
+        "status": "active",
+        "pending_role": None,
+        "pending_since": None,
+        "granted_at": out.granted_at,
+        "granted_by": "admin",  # no caller: auth is off
+        "revoked_at": None,
+        "field_classes": [],
+        "expires_at": ends.replace(tzinfo=None),
+        "reason": "launch notes",
+    }
+    assert out.expires_at == row["expires_at"]
 
 
 async def test_the_op_audit_row_holds_both_counts(world: World) -> None:
     h = await _dry_run()
     world.items, world.bare = 1003, 1002
-    asked = _ask(preview_sha256=h)
+    ends = datetime.now(UTC).replace(microsecond=0) + timedelta(days=30)
+    asked = _ask(preview_sha256=h, expires_at=ends, reason="launch notes")
     out = await grants.handle_grants_create(asked)
     subject = grants.grants_create_audit_subject(asked, out.model_dump(mode="json"))
     assert (subject["dry_run"], subject["preview_hmac"]) == (False, public_previews.keyed(h))
     opened = "items_without_removals"
     assert (subject["previewed"][opened], subject["applied"][opened]) == (2, 1002)
+    # The rest of the input as any grant's row keeps it: the plain hash by its length alone.
+    added = {"dry_run", "preview_hmac", "previewed", "applied"}
+    kept = {k: v for k, v in audit.input_subject(asked).items() if k not in added}
+    assert {k: v for k, v in subject.items() if k not in added} == kept
+    assert (subject["expires_at"], subject["reason"]) == (
+        asked.model_dump(mode="json")["expires_at"],
+        {"chars": len("launch notes")},
+    )
+    assert subject["preview_sha256"] == {"chars": 64}
     dry = _ask(dry_run=True)
     out = await grants.handle_grants_create(dry)
     subject = grants.grants_create_audit_subject(dry, out.model_dump(mode="json"))

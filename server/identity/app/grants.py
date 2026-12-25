@@ -63,11 +63,13 @@ log = logging.getLogger(__name__)
 
 # A revoke that finds the grant made admin under it starts over this many times.
 _REVOKE_TRIES = 3
-# The refusal of a grant written under the reserved subject `public`
-# (`principals.is_public`) by any path but a collection's confirmed public grant.
+# What every refusal of the reserved subject `public` (`principals.is_public`) starts with.
+_PUBLIC_IS_RESERVED = "public is a reserved subject"
+# The refusal of a grant written under `public` by any path but a collection's confirmed
+# public grant.
 PUBLIC_RESERVED = (
-    "public is a reserved subject: no grant is written under it but a collection's "
-    "confirmed public grant (grants.create with its dry run's preview_sha256)"
+    f"{_PUBLIC_IS_RESERVED}: no grant is written under it but a collection's confirmed "
+    "public grant (grants.create with its dry run's preview_sha256)"
 )
 
 
@@ -102,9 +104,7 @@ async def adopt_namespace(
     from server.core.ch import get_client
 
     if is_public(new_admin):
-        raise public_reserved(
-            "public is a reserved subject: name the person who adopts the namespace"
-        )
+        raise public_reserved(f"{_PUBLIC_IS_RESERVED}: name the person who adopts the namespace")
     if is_collection(namespace):
         raise ValidationError("a collection is not adopted; a platform admin can grant on it")
     ch = get_client()
@@ -283,19 +283,18 @@ def grants_create_audit_subject(
     input: GrantsCreateInput, response: dict[str, Any]
 ) -> dict[str, Any]:
     """What `grants.create`'s audit row records: the input, as any op's
-    (`audit.input_subject`); for `public`, whether it granted, the hash keyed as the dry
-    run's record holds it (`public_previews.keyed`), and on a confirm what the dry run and
-    the grant counted as opened (`PublicGrantOpened`), which every reader of the
+    (`audit.input_subject`); for `public` also whether it granted, the hash keyed as the
+    dry run's record holds it (`public_previews.keyed`), and on a confirm what the dry run
+    and the grant counted as opened (`PublicGrantOpened`), which every reader of the
     collection is told as stored."""
+    subject = audit.input_subject(input)
     if not is_public(input.subject):
-        return audit.input_subject(input)
+        return subject
     preview = response.get("preview") or {}
     answered = preview.get("preview_sha256") or input.preview_sha256
     return {
-        "org": input.org,
-        "namespace": input.namespace,
+        **subject,
         "subject": PUBLIC,
-        "role": input.role,
         "dry_run": not response.get("granted"),
         "preview_hmac": public_previews.keyed(answered) if answered else "",
         "previewed": _opened(response.get("previewed")),

@@ -186,8 +186,10 @@ _read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
 )
 # The read-aheads running: each takes a pool slot of its own.
 _ahead: set[asyncio.Task[Any]] = set()
-# What the current `stored_reads` block has read, by what was read; None outside one.
-_stored: ContextVar[dict[Hashable, Any] | None] = ContextVar("grant_cache_stored", default=None)
+# The reads of the current `stored_reads` block, by what each reads; None outside one.
+_stored: ContextVar[dict[Hashable, asyncio.Task[Any]] | None] = ContextVar(
+    "grant_cache_stored", default=None
+)
 
 
 @contextmanager
@@ -208,12 +210,29 @@ def stored_reads() -> Iterator[None]:
 
 
 async def _stored_value(
-    stored: dict[Hashable, Any], key: Hashable, read: Callable[[], Awaitable[Any]]
+    stored: dict[Hashable, asyncio.Task[Any]],
+    key: Hashable,
+    read: Callable[[], Awaitable[Any]],
 ) -> Any:
-    """`key`'s value as the current `stored_reads` block read it, read now the first time."""
-    if key not in stored:
-        stored[key] = await read()
-    return stored[key]
+    """`key`'s value as the current `stored_reads` block reads it: the first reader starts
+    the read and every other, concurrent or later, awaits that one. The read is a task of
+    its own, so a cancelled reader does not fail the others; a failed one leaves the block,
+    so the next reader reads again and nothing stands in for it."""
+    task = stored.get(key)
+    if task is None:
+        task = stored[key] = asyncio.ensure_future(read())
+        _running.add(task)
+        task.add_done_callback(functools.partial(_stored_done, stored, key))
+    return await asyncio.shield(task)
+
+
+def _stored_done(
+    stored: dict[Hashable, asyncio.Task[Any]], key: Hashable, task: asyncio.Task[Any]
+) -> None:
+    _running.discard(task)
+    # A failure is read here too, so one nobody awaited is not logged as lost.
+    if (task.cancelled() or task.exception() is not None) and stored.get(key) is task:
+        del stored[key]
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:

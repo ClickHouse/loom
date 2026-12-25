@@ -23,8 +23,9 @@ first refuses the grant.
 
 from __future__ import annotations
 
-import asyncio
-from typing import NamedTuple
+import hmac
+from collections.abc import Coroutine
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError as ModelInvalid
 
@@ -32,11 +33,11 @@ from server.auth import authz, machines, namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change
 from server.core import grant_cache, label_scope, naming
+from server.core.background import gather_or_cancel
 from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.label_scope import Withheld
-from server.core.logging_config import request_id_var
 from server.core.principals import PUBLIC
 from server.identity.api.models_grants import (
     FEEDING_SOURCES_MAX,
@@ -123,7 +124,7 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
     async with account_change(org, ns):
         if await stored_restricted(org, ns):
             raise _restricted()
-        if input.preview_sha256 != await stored_hash(org, ns):
+        if not hmac.compare_digest(input.preview_sha256, await stored_hash(org, ns)):
             raise PreconditionFailedError(
                 "the collection's grants, label settings or lapsing removals changed since "
                 "the dry run: run it again and confirm its preview_sha256",
@@ -185,9 +186,17 @@ async def counts(
             return lapsed
         return await namespace_labels.lapse_preview(org, _grant(namespace))
 
-    (withheld, cut), (sources, sources_cut), published = await asyncio.gather(
-        lapse(), feeding_sources(org, namespace), _published_counts(org, namespace)
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        lapse(),
+        feeding_sources(org, namespace),
+        _published_counts(org, namespace),
     )
+    places: tuple[list[Withheld], bool]
+    listed: tuple[list[FeedingSource], bool]
+    published: _Published
+    places, listed, published = await gather_or_cancel(*reads)
+    (withheld, cut), (sources, sources_cut) = places, listed
     return PublicGrantCounts(
         items_without_removals=published.items_without_removals,
         items_readable=published.items_readable,
@@ -218,16 +227,22 @@ async def _published_counts(org: str, namespace: str) -> _Published:
         # The label scope the counts share, built before they are gathered: their tasks
         # share the request's memo once it holds one.
         await label_scope.scope(org, [namespace])
-        (memories, _), (records, _), (items, without_removals), shadow = await asyncio.gather(
+        # `gather_or_cancel` takes awaitables of one type: the results are typed here.
+        tallies: tuple[Coroutine[Any, Any, Any], ...] = (
             memory_tally(org, namespace, stored_only=True),
             record_tally(org, namespace),
             own_document_counts(org, namespace),
             shadow_rows_withheld(org, namespace),
         )
+        memories: tuple[int, object]
+        records: tuple[int, object]
+        documents: tuple[int, int]
+        shadow: int
+        memories, records, documents, shadow = await gather_or_cancel(*tallies)
     return _Published(
-        items_readable=items,
-        items_without_removals=without_removals,
-        rows_readable=memories + records,
+        items_readable=documents[0],
+        items_without_removals=documents[1],
+        rows_readable=memories[0] + records[0],
         shadow_rows_withheld=shadow,
     )
 
@@ -284,7 +299,6 @@ async def record_preview(
         namespace=namespace,
         actor=actor,
         subject={"preview_hmac": public_previews.keyed(preview_sha256), "counts": opened},
-        request_id=request_id_var.get() or "",
     )
 
 

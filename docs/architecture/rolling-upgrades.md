@@ -21040,14 +21040,15 @@ in ClickHouse as before.
      (`reason: "rollout_incomplete"`, a retry after 30 s) and writes nothing. Every build
      with migration 347 reads such a row on its collection alone, at most as viewer
      (rule 660), so no replica serves a child of the collection under `public`. N-1 knows
-     neither `dry_run` nor `preview_sha256` on `grants.create`. A build that carries the
-     guard on such keys refuses a call that sends either with 422 `UNKNOWN_ARGUMENT`
-     before its handler runs (`arg_check.refusal`); one without it drops them and serves
-     the call as a grant to `public`, which every build since rule 598's refuses with 422
-     `public_reserved`, as it does a grant to `public` sent without them. Either way a
-     build since rule 598's grants nothing, and an older one may store a grant under
-     `public` however the call is sent (rule 598), so the guard changes nothing here and
-     the release order needs no gate. Every build answers the dry runs'
+     neither `dry_run` nor `preview_sha256` on `grants.create`: it refuses a call that
+     sends either with 422 `UNKNOWN_ARGUMENT` before its handler runs
+     (`arg_check.refusal`), and a grant to `public` sent without them with 422
+     `public_reserved` (rule 598), so it stores nothing under `public` however the call is
+     sent, a retry of N's 503 included. No build without both refusals serves beside N:
+     a 1.4 build, which has neither and stores a grant to `public` as asked, stops before
+     the first release after it boots ([the full
+     stop](#the-first-release-after-14-needs-a-full-stop)), and every build after 1.4
+     carries both, so the release order needs no gate. Every build answers the dry runs'
      `grants.public_preview` audit rows and the confirms' `grants.create` rows as stored
      to every reader of the collection, N-1 too, as any row of an event it does not know.
      So they hold what the grant opens in the collection itself and no read scope or

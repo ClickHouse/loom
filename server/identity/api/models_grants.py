@@ -75,7 +75,7 @@ class GrantsCreateInput(BaseModel):
     # within the last 24 hours, which grants once the collection's grants, label settings
     # and lapsing removals are still what that dry run saw. Any other subject refuses it,
     # 422 `nothing_to_preview`.
-    preview_sha256: str = Field(default="", max_length=64)
+    preview_sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
 
 
 class WithheldTarget(BaseModel):
