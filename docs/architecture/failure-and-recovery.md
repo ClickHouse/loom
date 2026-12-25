@@ -1789,6 +1789,13 @@ the same sequence values on one pooled shard get distinct ids and read only thei
 `place` refuses the ids a rewound sequence issues again
 ([content directory](content-directory.md)).
 
+The access groups' case runs the same way
+(`scripts/gates/testsupport/fault_gate/access_cases.py`): with a reader's principals kept
+from before two revocations, the head check refuses the row whose list no longer names the
+reader, and main's check, which reads its group evidence on every call, refuses the
+mirrored row whose group membership was revoked, so nothing is admitted ([content
+shards](content-shards.md#access-groups)).
+
 The full timelines run each night and on dispatch, from about one hour on Lite and an hour
 and a half on content shards to about three under the Postgres authority. A pull request
 that changes the gate runs `--self-check` on each profile, which plants a violation of each

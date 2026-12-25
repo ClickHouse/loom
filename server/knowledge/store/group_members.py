@@ -7,7 +7,7 @@ version; the source's over-cap row is its group `CAP_GROUP`. A crawl publication
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Protocol
 
@@ -17,6 +17,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.knowledge.domain.group_cap import CAP_GROUP
+from server.knowledge.domain.org_identity import DIRECT_SOURCE_ID
 
 GROUPS = "loom.knowledge_group_members"
 # The longest the over-cap count may run: it scans every membership of the source.
@@ -152,3 +153,32 @@ async def over_cap_members(
             settings={"max_execution_time": OVER_CAP_SECONDS},
         )
     return [str(row["email"]) for row in rows]
+
+
+async def groups_naming(
+    org: str, emails: Collection[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """The (source id, group) of every live group of the org whose current membership row
+    names one of `emails` (lower-cased), each member compared with its spaces trimmed and
+    lower-cased as a mirror read compares it (`source_access.group_members`): the
+    upstream groups a reader's principals carry, the org identity source's among them.
+    Read by member across the org's mirrors, past every committed write, and not capped:
+    a reader in more groups than `knowledge_identity_max_groups_per_reader` keeps them all.
+    The over-cap rows and the org identity source's direct rows are left out."""
+    wanted = sorted({e.lower() for e in emails})
+    if not wanted:
+        return []
+    client = ch or _default_client()
+    with query_tag("knowledge.access.principals"), decision_reads(), own_write_reads():
+        rows = await client.query_all(
+            f"SELECT DISTINCT source_id, `group` FROM {GROUPS} FINAL WHERE org = {{org:String}} "
+            "AND NOT deleted AND `group` != {cap_group:String} AND source_id != {direct:String} "
+            "AND arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members)",
+            params={
+                "org": org,
+                "cap_group": CAP_GROUP,
+                "direct": DIRECT_SOURCE_ID,
+                "emails": wanted,
+            },
+        )
+    return [(str(r["source_id"]), str(r["group"])) for r in rows]

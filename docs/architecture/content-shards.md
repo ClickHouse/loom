@@ -157,6 +157,74 @@ keeps the figure of the pool it was made on. Every run of the runner therefore s
 on each table whose figure differs (`content_migrate.set_figure`), before it applies a file:
 a run after a member is resized or replaced brings every table to the new pool.
 
+## Access groups
+
+A namespace's writer interns each distinct (source, access list) as an access group
+(`server/knowledge/domain/access_groups.py`). Its id is the first 16 bytes of the SHA-256
+of (`ns_id`, source id, the list's stored form from `access_list.to_json`), kept in a
+`FixedString(16)`: every bucket and process that interns one list makes one id and one set
+of `access_members` rows, which ReplacingMergeTree keeps once, and a collision at 10^9
+groups of a namespace is below 10^-20. Each writer bucket keeps its own `access_groups` row
+for a group with a dense 32-bit index from the bucket's range, `(bucket % 64) << 26` plus a
+sequence. A shard holds at most 64 consecutive buckets of a namespace, so two buckets of
+one slice never share a range, and an index depends on its bucket number alone, so a split
+keeps every index. A writer that takes a bucket's lease reads the bucket's largest index on
+the shard (`access_groups.largest_index`) and interns above it; a batch whose new groups
+would pass the bucket's 2^26 indexes is refused whole (`IndexesExhausted`). The sequence is
+cumulative: a deleted group's index comes back only when it was the bucket's largest, after
+the pass that deleted the group rebuilt the bitmaps under the bucket's lease.
+
+A group's members are the principals its list names, each the first 16 bytes of the SHA-256
+of a key: `e:<email>` and `d:<domain>` as `access_list.key_spelling` spells them,
+`g:<source>:<group>` for an upstream group with the source whose memberships prove it (the
+org identity source for a source that declares `group_evidence: org`), `owner` for a list
+with an owning account, `anyone`, and the Unicode buckets `email_unicode` and
+`domain_unicode` for a list's non-ASCII entries. A list's domain and `anyone` rows are
+`fetch_only` when the list is shared org-wide or by link and its source does not set
+`discover_org_wide`: search and listing skip them, unless the source sets it at read time,
+and a fetch by address counts them. An unread list's group has no members.
+
+In an ordinary namespace, direct writes and uploads are group 0 (16 zero bytes, the nil
+source) and each connector source has a namespace-wide group (`namespace_wide = 1`) with no
+member rows; both pass for every reader of the namespace. A mirror namespace has neither,
+so a mirrored head with no group, or with an unread list, admits nobody. A permission change
+writes a new head row for the same content version with the new group: segments, postings
+and vectors stay.
+
+The head check's access term (`access_groups.access_sql`) passes a head whose group, in the
+caller's org and namespaces, has a member row naming one of the caller's principals, or is
+a namespace-wide group of an ordinary namespace. The statement sends principals, never
+groups, and joins `access_members` on its candidates' groups, since a reader of a namespace
+of per-file shares may read tens of millions of groups. A reader in thousands of upstream
+groups has more principals than one form field holds, so they are bound in as many
+parameters as they need (`ch_params.one_of`). The term only narrows: a mirrored
+copy is admitted by main's check over its group's list (`ReadPlan.admits`, through
+`access_scope.mirror_admitted`), with the plan's group evidence read on every call, its
+`discoverable` rule for search and listing, and no admission kept. A caller's principals
+match every list main's check admits it to, so the narrowing loses no row. A person's
+principals are their verified addresses and every upstream group whose current membership
+row names one of them, uncapped (`group_members.groups_naming`); they are kept per reader
+under the grant fence, for `grant_cache_ttl_seconds` at most. A bot reads as the emails and
+groups its sources map it to, and a caller with no person as `anyone`. An interned list
+never changes, so lists are kept by group id.
+
+What a request withholds is `copy_freshness.withheld`'s answer turned into terms on the
+head's own address and tags (`access_groups.withheld_sql`), the predicates of
+`Withheld.hides_address`: a copy address of a withheld source by the source id it names, or
+any copy address where the stamps were not read; any other address carrying a withheld
+`source:<name>` tag, or any `source:` tag where the withhold cards were not read. The
+namespaces the request's audience cut leave its scope, and a strict caller is refused where
+main's strict `kept` refuses (`access_scope.refuses`); the documents' tags are the heads'
+own, read by the statement that applies them. The vector leg may subtract the `ALL` bitmap
+rows of the withheld copy sources (`AccessScope.withheld_sources`), which only saves reads.
+
+A compaction pass deletes a group with its members only when it found no head row of any
+state referencing it at two passes at least a day apart: the first records the groups it
+finds unreferenced (`access_groups.unreferenced_now`) as `pass_sets` rows of kind
+`access_group`, and the next returns those still held and still unreferenced
+(`access_groups.unreferenced`). A batch inserts the group and member rows of every group it
+references, stored or not, so a batch that lands after a deletion restores them.
+
 ## Statements
 
 Every statement sent to a shard joins `placement` or reads heads, holds, access groups or

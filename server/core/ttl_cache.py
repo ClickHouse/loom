@@ -215,6 +215,8 @@ CACHE_NAMES = frozenset(
         "insights.mentor_profiles",
         "insights.mentor_reads",
         "insights.mentor_sessions",
+        "knowledge.access_group_lists",
+        "knowledge.access_principals",
         "knowledge.anchor_check_states",
         "knowledge.anchor_write_stamps",
         "knowledge.bm25_corpus",

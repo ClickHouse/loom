@@ -216,7 +216,7 @@ async def test_a_copy_check_of_the_ranked_legs_runs_between_two_batches(
     async def refreshed(self: ReadPlan) -> None:
         return None
 
-    async def admitted_sets(self: ReadPlan, sets: Any) -> frozenset[Any]:
+    async def admitted_sets(self: ReadPlan, sets: Any, *, shown: bool) -> frozenset[Any]:
         order.append("lists")
         judging.set()
         await slow.wait()  # the first batch holds the plan until the ranked check waits
