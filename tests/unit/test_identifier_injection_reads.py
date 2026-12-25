@@ -444,6 +444,39 @@ def test_a_parent_read_of_chunks_with_no_parent_key_reads_nothing() -> None:
     ]
 
 
+def test_under_the_postgres_authority_the_parent_read_is_of_the_heads(monkeypatch: Any) -> None:
+    """Under the Postgres authority a long `memory.set` value's chunks reach ClickHouse at
+    its commit, before its row is published to `loom.memory_embeddings`. The parent read
+    names the classes of a parent key's live heads, and whether one is an `external` head
+    no attestation covers, from the heads in one statement (`pg_memory.parent_heads`), as
+    the chunk leg does, and reads no ClickHouse. Fails when it reads the published rows."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    reads: list[tuple[str, str, list[Any], list[str]]] = []
+
+    async def parent_heads(
+        org: str, namespace: str, keys: list[Any], memory_keys: list[str]
+    ) -> pg_memory.ParentRead:
+        reads.append((org, namespace, list(keys), list(memory_keys)))
+        heads = pg_memory.KeyHeads(None, None, ("external", "imported"), True)
+        return pg_memory.ParentRead({}, {"refunds": heads})
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "parent_heads", parent_heads)
+    ch = _ChunksThenParents([], {"refunds": ["asserted"], "gone": ["asserted"]})
+    rows = asyncio.run(memory_repo.with_parent_classes(_CHUNK_ROWS, org="o", namespace="n", ch=ch))
+    assert ch.calls == [] and reads == [("o", "n", [], ["gone", "refunds"])]
+    assert [
+        (r["memory_key"], r["parent_classes"], r["parent_unattested_external"]) for r in rows
+    ] == [
+        ("chunk:s:0", ["external", "imported"], True),
+        ("chunk:s:1", ["external", "imported"], True),
+        ("chunk:s:2", [], False),
+        ("chunk:s:3", [], False),
+    ]
+
+
 def test_memory_ask_reads_the_parents_of_every_injected_chunk_once(monkeypatch: Any) -> None:
     """The identifier injection reads the parents of the chunks every lookup took in one
     statement after them, and leaves its facts as the reads returned them; a failed

@@ -310,7 +310,7 @@ def _disputed(claim_class: str) -> Any:
 # beside a row written in Loom names. Every input carries the class its row stores, or none:
 # '' is a row stored before rows kept a class, a statement that selects none, or a hit that
 # keeps none, so it fails closed as copied. A hit that names only the copied class of the
-# text it repeats names '' for Loom's own text.
+# text it repeats, and a governed definition, names '' for Loom's own text.
 _INPUTS: dict[str, tuple[Any, str]] = {
     "own_rows": (
         lambda: ([_classed(c) for c in ("asserted", "extracted", "observed", "derived")], []),
@@ -344,8 +344,21 @@ _INPUTS: dict[str, tuple[Any, str]] = {
         lambda: ([_classed("", memory_key="observation:k", source="observation")], []),
         "",
     ),
-    # A code hit keeps no class of its own.
+    # A governed definition names its source's copied class, '' for Loom's own text.
+    "own_definition": (
+        lambda: ([_classed("", memory_key="definition/sla", source="fact", governed=True)], []),
+        "",
+    ),
+    "copied_definition": (
+        lambda: (
+            [_classed("external", memory_key="definition/sla", source="fact", governed=True)],
+            [],
+        ),
+        "external",
+    ),
+    # A code hit and a record keep no class of their own.
     "code": (lambda: ([_classed("", memory_key="code:f.py", source="code_index")], []), "imported"),
+    "record": (lambda: ([_classed("", memory_key="record:r1", source="record")], []), "imported"),
     # A search's computed aggregate over the facts of Loom's own memories names `derived`.
     "own_aggregate": (lambda: ([_classed("derived", memory_key="derived_aggregate")], []), ""),
 }
@@ -472,6 +485,7 @@ async def test_the_bridge_follow_names_its_query_by_the_class_of_the_pool_it_rea
             memory_ask_entity_follow_top_k=6,
             memory_ask_decompose_max_parts=4,
             memory_ask_decompose_part_top_k=8,
+            memory_ask_exclude_unverified_external=True,
         ),
         target_k=10,
         window=10,

@@ -76,7 +76,10 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
             return MemoryAskOutput(
                 source="abstained",
                 abstain=True,
-                abstain_reason="every hit at the time asked is an external row nobody attested",
+                abstain_reason=(
+                    "every hit served with its text at the time asked is an external row"
+                    " nobody attested"
+                ),
                 **served,
             )
     # The response cache holds answers written from today's memory: it is neither read

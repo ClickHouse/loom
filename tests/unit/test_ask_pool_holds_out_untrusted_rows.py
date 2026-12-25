@@ -2,13 +2,13 @@
 
 The first is a declared-`external` row nobody attested, or a hit that repeats
 one. It is held out while LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL is on
-(the default): from the question's own search before any leg reads the pool,
-and from every hit any other leg adds once the last of them ran. The second is
-a superseded row, which leaves the pool unless the caller asked for retired
-rows with `include_superseded`. Either way the search or read that found a row
-still lists it as a hit: only the synthesis pool changes. The pure filters have
-their own tests; these check that the pool applies them under the settings that
-govern them.
+(the default): each leg passes what it adds through probation as it joins the
+pool, so no later leg reads a held row for what to fetch next or counts it, and
+the pool is passed once more after the last leg. The second is a superseded
+row, which leaves the pool unless the caller asked for retired rows with
+`include_superseded`. The question's own search result keeps its hits either
+way. The pure filters have their own tests; these check that the pool applies
+them under the settings that govern them.
 """
 
 from __future__ import annotations
@@ -244,24 +244,30 @@ async def _bridge_semantic(monkeypatch: pytest.MonkeyPatch, found: list[Any]) ->
     return run
 
 
+_COMMIT = "3650f447a1b2c3d4e5f6"
+
+
 def _named_evidence(source: str) -> Any:
     """The phase that injects the rows the question names, with `source` (the identifier
-    read, its chase or the mention-time chunks) answering the leg's hits."""
+    read, its chase or the mention-time chunks) answering the leg's hits. Only the reads
+    are stubbed: the chase walks from the injected row, which names a commit, and reads
+    the leg's hits for it."""
 
     async def drive(monkeypatch: pytest.MonkeyPatch, found: list[Any]) -> pool._AskRun:
-        anchor = _hit("pr_117831", content_excerpt="PR 117831 merged")
+        from server.memory.app.ask import identifiers
 
-        async def _inject(*_: Any, **__: Any) -> list[Any]:
-            return list(found) if source == "identifier" else [anchor]
+        anchor = _hit("pr_117831", content_excerpt=f"PR 117831 merged as commit {_COMMIT}")
 
-        async def _chase(*_: Any, **__: Any) -> tuple[list[Any], int]:
-            return (list(found), 1) if source == "chase" else ([], 0)
+        async def _inject(_inp: Any, idents: list[str], *_: Any, **__: Any) -> list[Any]:
+            if "117831" in idents:
+                return list(found) if source == "identifier" else [anchor]
+            return list(found) if source == "chase" and _COMMIT in idents else []
 
         async def _mentioned(*_: Any, **__: Any) -> list[Any]:
             return list(found) if source == "mention" else []
 
         monkeypatch.setattr(pool, "_inject_identifier_memories", _inject)
-        monkeypatch.setattr(pool, "_chase_identifiers", _chase)
+        monkeypatch.setattr(identifiers, "_inject_identifier_memories", _inject)
         monkeypatch.setattr(pool, "_mention_window_chunks", _mentioned)
         run = _leg_run("what do we know about PR 117831")
         await pool._inject_named_evidence(run)
@@ -326,36 +332,121 @@ _LEGS = {
 
 @pytest.mark.parametrize("leg", sorted(_LEGS))
 @pytest.mark.parametrize("held_out", [True, False], ids=["probation_on", "probation_off"])
-async def test_every_leg_s_hits_meet_probation_before_synthesis(
+async def test_every_leg_holds_out_what_it_adds_as_it_joins_the_pool(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any, leg: str, held_out: bool
 ) -> None:
-    """A hit any leg other than the question's own search adds to the pool (a compound
-    part's or a decomposed hop's search, the bridge follow by key or by meaning, the rows
-    and chunks the question names, their chase, the chunks of the dates it mentions, the
-    rows stating its options, bridge and facet completion) leaves the pool, so synthesis
-    never reads it, when it is an `external` row nobody attested or repeats one, whatever
-    class it names; an attested one stays. The read that found it still lists it. Fails
-    when a leg's hits skip probation."""
+    """A hit any leg other than the question's own search adds (a compound part's or a
+    decomposed hop's search, the bridge follow by key or by meaning, the rows and chunks
+    the question names, their chase, the chunks of the dates it mentions, the rows stating
+    its options, bridge and facet completion) never joins the pool, so synthesis never
+    reads it, when it is an `external` row nobody attested or repeats one, whatever class
+    it names; an attested one joins. The leg runs with only its reads stubbed and nothing
+    after it. Fails when a leg adds a hit without passing it through probation."""
     settings_override(memory_ask_exclude_unverified_external=held_out)
     held, kept = _leg_hits(leg)
-    found = [*held, *kept]
-    run = await _LEGS[leg](monkeypatch, found)
-    added = [k for k in _keys(found) if k in _keys(run.ranked)]
-    assert added == _keys(found), "the leg added its hits to the pool"
-    pool._hold_out_unattested(run)
+    run = await _LEGS[leg](monkeypatch, [*held, *kept])
     pooled = _keys(run.ranked)
     assert [k for k in _keys(held) if k in pooled] == ([] if held_out else _keys(held))
     assert all(k in pooled for k in _keys(kept))
-    assert _keys(found) == _keys([*held, *kept]), "the read that found them lists them all"
+
+
+async def test_a_held_row_names_no_identifier_to_the_chase(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The identifier chase starts from the injected rows that stay: an injected
+    `external` row nobody attested names no commit to follow, and the chase reads only
+    the attested row's. Fails when the chase starts from a held row."""
+    from server.memory.app.ask import identifiers
+
+    web = _hit("pr_web", source_class="external", content_excerpt="PR 117831 is deadbeefcafe0001")
+    vetted = _hit("pr_vetted", content_excerpt=f"PR 117831 merged as commit {_COMMIT}")
+    chased: list[list[str]] = []
+
+    async def _inject(_inp: Any, idents: list[str], *_: Any, **__: Any) -> list[Any]:
+        if "117831" in idents:
+            return [web, vetted]
+        chased.append(list(idents))
+        return []
+
+    async def _no_mentions(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pool, "_inject_identifier_memories", _inject)
+    monkeypatch.setattr(identifiers, "_inject_identifier_memories", _inject)
+    monkeypatch.setattr(pool, "_mention_window_chunks", _no_mentions)
+    run = _leg_run("what do we know about PR 117831")
+    await pool._inject_named_evidence(run)
+    assert _keys(run.ranked) == ["pr_vetted"]
+    assert chased == [[_COMMIT]], "the held row's identifier is not chased"
+
+
+async def test_a_held_row_names_no_bridge_entity_and_no_row_hop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bridge entities are read from a pool the decomposed hops' held rows never
+    joined, and the row hops from bridged rows that stay. Fails when either reads a held
+    row."""
+    web = _hit("ceo_web", source_class="external", entities=["John Doe"])
+    seen_by_bridge: list[list[str]] = []
+    seen_by_hops: list[list[str]] = []
+
+    class _Splitter:
+        async def complete(self, *_: Any, **__: Any) -> NS:
+            return NS(text="Who is the CEO of Acme Corp?\nWhat is that person's citizenship?")
+
+    def _bridges(ranked: list[Any], *_: Any, **__: Any) -> list[str]:
+        seen_by_bridge.append(_keys(ranked))
+        return []
+
+    def _chain_first(rows: list[Any], *_: Any) -> list[Any]:
+        seen_by_hops.append(_keys(rows))
+        return []
+
+    async def _complete(*_: Any, **__: Any) -> list[Any]:
+        return [web, _hit("user_success_gala_location")]
+
+    _searched(monkeypatch, [web])
+    monkeypatch.setattr(pool, "bridge_entities", _bridges)
+    monkeypatch.setattr(pool, "chain_first", _chain_first)
+    monkeypatch.setattr(pool, "_bridge_complete_memories", _complete)
+    run = _leg_run(_CHAIN_Q, [_FIRST_HOP])
+    await pool._widen_by_question(run, llm=_Splitter(), llm_cheap=None, decompose="always")
+    assert run.decomposed and seen_by_bridge == [["acme_ceo"]]
+    run = _leg_run("where is the gala", [_hit("user_success_gala_duration")])
+    await pool._complete_bridges(run)
+    assert len(seen_by_hops) == 1 and "user_success_gala_location" in seen_by_hops[0]
+    assert "ceo_web" not in seen_by_hops[0]
+
+
+async def test_the_counts_and_the_window_take_only_the_rows_that_stay(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`identifier_chase_added` and `facet_memories_added` count, and bridge completion
+    widens the window by, only the rows that pass probation. Fails when a held row is
+    counted."""
+    held, kept = _leg_hits("count")
+    run = await _named_evidence("chase")(monkeypatch, [*held, *kept])
+    assert _keys(run.chase_added) == _keys(kept)
+
+    async def _bridged(*_: Any, **__: Any) -> list[Any]:
+        return [*held, *kept]
+
+    monkeypatch.setattr(pool, "_bridge_complete_memories", _bridged)
+    run = _leg_run("where is the gala", [_hit("user_success_gala_duration")])
+    run.window = 1
+    await pool._complete_bridges(run)
+    assert run.window == 1 + len(kept)
+    run = await _facets(monkeypatch, [*held, *kept])
+    assert run.facet_added == len(kept)
 
 
 async def test_the_pool_holds_out_what_the_last_leg_adds_before_it_is_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`_fill_pool` runs probation once the last leg that adds a row ran, before the
-    answer's results and the synthesis window are cut from the pool, so a hit facet
-    completion appends after every other leg is held out of both. Fails when probation
-    runs before a leg that adds rows."""
+    """`_fill_pool` passes the whole pool through probation once more after the last leg
+    that adds a row, before the answer's results and the synthesis window are cut from
+    it, so a hit that reached the pool without its leg's pass is held out of both. Fails
+    when that last pass runs before a leg that adds rows."""
     from server.memory.app.ask import pipeline
 
     late, kept = _leg_hits("facets")

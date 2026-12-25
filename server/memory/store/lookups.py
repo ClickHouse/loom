@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, pg
 from server.core.repo_base import _CHClient, _default_client
 
 # --- The cosine-ordered fact read reaches the vector through a keyed re-read ---
@@ -185,14 +185,25 @@ async def with_parent_classes(
     (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds,
     and `parent_unattested_external`: whether one of those rows is an `external` row no
     attestation covers (`verified`), which memory.ask's probation reads for the chunk, as
-    the chunk leg's parent-date join names it; false for a chunk whose parent the read
-    finds no row of. One keyed read over the parent keys `rows` name, after the chunk
-    reads: the parent keys bound as constants let the `memory_key` skip index prune, where
-    a join keyed by a chunk read's subquery would run its scan of the chunks' text a second
-    time."""
+    the chunk leg names it; false for a chunk whose parent the read finds no row of. One
+    keyed read over the parent keys `rows` name, after the chunk reads: the parent keys
+    bound as constants let the `memory_key` skip index prune, where a join keyed by a chunk
+    read's subquery would run its scan of the chunks' text a second time.
+
+    Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
+    the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
+    commits, before its row is published to `loom.memory_embeddings`, where a read would
+    find no row of the parent and name the chunk Loom's own."""
     keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
-    found: list[dict[str, Any]] = []
-    if keys:
+    parents: dict[str, tuple[list[str], bool]] = {}
+    if keys and pg.enabled():
+        from server.memory.store import pg_memory
+
+        read = await pg_memory.parent_heads(org, namespace, [], keys)
+        parents = {
+            k: (list(h.classes), bool(h.unattested_external)) for k, h in read.key_heads.items()
+        }
+    elif keys:
         ch = ch or _default_client()
         params: dict[str, Any] = {"org": org, "keys": keys}
         names = await label_scope.where(params, org=org, targets=[namespace])
@@ -210,17 +221,14 @@ async def with_parent_classes(
             """,
             params=params,
         )
-    parents = {str(p["memory_key"]): p for p in found}
+        parents = {
+            str(p["memory_key"]): (list(p["parent_classes"]), bool(p["parent_unattested_external"]))
+            for p in found
+        }
     out: list[dict[str, Any]] = []
     for r in rows:
-        parent = parents.get(str(r.get("parent_memory_key") or ""))
-        out.append(
-            {
-                **r,
-                "parent_classes": list(parent["parent_classes"]) if parent else [],
-                "parent_unattested_external": bool(parent and parent["parent_unattested_external"]),
-            }
-        )
+        classes, unattested = parents.get(str(r.get("parent_memory_key") or ""), ([], False))
+        out.append({**r, "parent_classes": classes, "parent_unattested_external": unattested})
     return out
 
 

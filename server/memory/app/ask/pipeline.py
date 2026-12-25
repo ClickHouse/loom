@@ -129,6 +129,7 @@ async def _fast_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
             targets=sorted(run.precedent_scopes or ()),
+            held_out=bool(_settings.memory_ask_exclude_unverified_external),
         )
         if _prior is not None:
             return MemoryAskResult(
@@ -303,10 +304,11 @@ def _start_knowledge_read(
 async def _fill_pool(
     run: Any, *, llm: Any, llm_cheap: Any, decompose: str | None
 ) -> tuple[bool, bool, bool]:
-    """Retrieval, the question-shaped legs and the completions that add rows,
-    then the hard tag belt after the last of them; sets the run's results and
-    synthesis pool. Returns the reader notes the question's shape switched on
-    (inference, temporal derive, chain)."""
+    """Retrieval, the question-shaped legs and the completions that add rows, each
+    passing what it adds through probation, then a last probation pass and the hard
+    tag belt after the last of them; sets the run's results and synthesis pool.
+    Returns the reader notes the question's shape switched on (inference, temporal
+    derive, chain)."""
     # Loom's model answers from this pool and never read the request's instruction file:
     # the searches leave out nothing that file carries. A pool that holds unattested
     # external rows out has the aggregate the searches compute leave them out too.
@@ -324,9 +326,9 @@ async def _fill_pool(
         await _complete_facets(run)
 
     # Probation, the hard tag belt and the authority's check, after the last leg that adds
-    # a row: the question's own search met probation before the legs read the pool, and
-    # what every other leg added meets it here.
-    _hold_out_unattested(run)
+    # a row. Each leg already held out what it added; this pass is the last check over
+    # the whole pool.
+    run.ranked = _hold_out_unattested(run, run.ranked)
     run.ranked = await _tag_belt(run.ranked, run.search_input)
     run.ranked = await _served_pool(run.ranked, run.search_input)
     # The reranks and injections above order by recency and identifiers: a governed

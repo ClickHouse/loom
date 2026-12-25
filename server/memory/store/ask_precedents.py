@@ -17,6 +17,7 @@ from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.precedents import Evidence, Precedent
+from server.memory.store.sql import probationary_sql
 
 TABLE = "loom.memory_ask_precedents"
 
@@ -25,12 +26,16 @@ async def evidence_for(
     org: str,
     idents: list[tuple[str, str]],
     *,
+    hold_unattested: bool = False,
     ch: _CHClient | None = None,
 ) -> Evidence:
     """Current content_sha256 of every live (namespace, memory_key) in
     `idents` the request may read. A pair with no such row is absent from the result,
     which the validity check reads as a changed window. A pair in a derived shadow is read
-    under its target's scope, which admits only the shadow's label sets the request holds."""
+    under its target's scope, which admits only the shadow's label sets the request holds.
+    With `hold_unattested`, a row memory.ask's probation holds out (`probationary_sql`, read
+    in the same statement) is absent too: a window that held one is not the window a pool
+    holding it out reads."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
@@ -39,7 +44,7 @@ async def evidence_for(
     names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await ch.query_all(
         f"""
-        SELECT namespace, memory_key, content_sha256
+        SELECT namespace, memory_key, content_sha256, {probationary_sql()} AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {names}
@@ -53,7 +58,7 @@ async def evidence_for(
     out: dict[tuple[str, str], str] = {}
     for r in rows:
         ident = (str(r.get("namespace") or ""), str(r.get("memory_key") or ""))
-        if ident in wanted:
+        if ident in wanted and not (hold_unattested and r.get("held")):
             out[ident] = hash_text(r.get("content_sha256"))
     return Evidence(out)
 

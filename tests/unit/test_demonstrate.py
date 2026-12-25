@@ -171,9 +171,10 @@ async def test_a_copied_example_names_its_class_and_the_answer_takes_it(
 async def test_an_example_reads_a_chunk_or_digest_s_empty_class_as_loom_s_own(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A chunk, session digest, entity summary or observation hit names only the copied
-    class of the text it repeats, so an example of one that names '' is Loom's own text and
-    names none, while a memory row's '' names no class and reads as `imported`
+    """A chunk, session digest, entity summary, observation or governed definition hit
+    names only the copied class of the text it repeats, so an example of one that names ''
+    is Loom's own text and names none, while a memory row's '' names no class and reads as
+    `imported`
     (`provenance.hit_class`, as memory.ask's answer class reads them). Fails when every
     '' is read as `imported`: an example of Loom's own chunk is then fenced as copied."""
     import server.memory.app.search as ms
@@ -196,17 +197,30 @@ async def test_an_example_reads_a_chunk_or_digest_s_empty_class_as_loom_s_own(
             ("old", 0.6, "fact", ""),
         )
     ]
+    # A governed definition names its source's copied class, '' for Loom's own text.
+    hits.insert(
+        2,
+        SimpleNamespace(
+            memory_key="definition/sla",
+            content_excerpt="definition/sla",
+            similarity=0.75,
+            tags=["label:x"],
+            source_class="",
+            source="fact",
+            governed=True,
+        ),
+    )
 
     async def _search(inp: Any):
         return SimpleNamespace(results=list(hits))
 
     monkeypatch.setattr(ms, "handle_memory_search", _search)
     out = await h.handle_memory_demonstrate(
-        MemoryDemonstrateInput(org="o", namespace="n", query="q", k=4)
+        MemoryDemonstrateInput(org="o", namespace="n", query="q", k=5)
     )
-    assert [d.source_class for d in out.demonstrations] == ["", "", "external", "imported"]
+    assert [d.source_class for d in out.demonstrations] == ["", "", "", "external", "imported"]
     assert out.source_class == "imported"
-    hits[2:] = []
+    hits[3:] = []
     out = await h.handle_memory_demonstrate(
         MemoryDemonstrateInput(org="o", namespace="n", query="q", k=4)
     )

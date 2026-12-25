@@ -333,12 +333,15 @@ async def _chase_identifiers(
     ranked: list[Any],
     hops: int,
     cap: int,
+    keep: Callable[[list[Any]], list[Any]],
 ) -> tuple[list[Any], int]:
     """Walk identifier → memories → new identifiers for up to `hops` hops.
     Each hop is one `_inject_identifier_memories` read over
     the identifiers the previous hop's memories named; chased rows rank just
-    under the direct injections (0.9) so the direct hit stays first. Stops
-    when a hop names nothing new, adds nothing new, or `cap` rows are held.
+    under the direct injections (0.9) so the direct hit stays first. A hop's rows
+    pass `keep` (memory.ask's probation) first, so a row it drops names no identifier
+    to the next hop and counts against no cap. Stops when a hop names nothing new,
+    adds nothing new, or `cap` rows are held.
     Returns (rows added, hops walked). Fail-open: an error ends the walk."""
     added: list[Any] = []
     seen_all = list(seen)
@@ -350,7 +353,7 @@ async def _chase_identifiers(
             break
         seen_all.extend(idents)
         try:
-            rows = await _inject_identifier_memories(search_input, idents, have + added)
+            rows = keep(await _inject_identifier_memories(search_input, idents, have + added))
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "identifier_chase_cut", e)
             logger.debug("identifier chase stopped: %s", e)

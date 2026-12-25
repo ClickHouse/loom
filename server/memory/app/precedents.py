@@ -104,11 +104,15 @@ async def fast_reuse(
     shape_sha256: str = "",
     max_age_hours: int = 1,
     targets: Iterable[str] = (),
+    held_out: bool = False,
 ) -> Precedent | None:
     """The stored precedent for `key`, served BEFORE retrieval, when the row is
     eligible, no plane any of its namespaces reads (`targets`, the ones the key read,
     beside `namespace`) has been written since its window was retrieved, the blacklist
     has not changed, and every memory row it cites is still live with the same hash.
+    When `held_out` (the ask's pool holds probationary rows out), a window memory row
+    probation holds is a miss too: a build or a run that held out fewer rows wrote that
+    answer from a row this ask's synthesis may not read.
     None on any miss or any error; the caller then retrieves and takes the
     post-retrieval precedent path, which may still serve the same row.
     Always None under the Postgres authority: the marks and the evidence are ClickHouse's,
@@ -146,7 +150,12 @@ async def fast_reuse(
         # key to re-read; their planes are covered by the marks above.
         idents = [(ns, k) for ns, k in prec.evidence.hashes if not ns.startswith("#")]
         local = Evidence({i: h for i, h in prec.evidence.hashes.items() if i[0].startswith("#")})
-        fresh = merge(await repo.evidence_for(org, idents) if idents else Evidence({}), local)
+        read = (
+            await repo.evidence_for(org, idents, hold_unattested=held_out)
+            if idents
+            else Evidence({})
+        )
+        fresh = merge(read, local)
     except Exception as e:  # noqa: BLE001 — a precedent read never blocks an answer
         log.warning("memory.ask precedent fast lookup failed (open): %s", e)
         return None

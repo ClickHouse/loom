@@ -255,20 +255,22 @@ def _ask_pool_size(
     )
 
 
-def _hold_out_unattested(run: _AskRun) -> None:
-    """Probation: a hit that is an `external` row nobody attested, or that repeats one,
-    leaves the pool and so the synthesis window and the answer's `results`; the search or
-    read that found it still serves it as a hit (`probation.is_probationary`). It runs on
-    the question's own search before any leg reads the pool, and again once the last leg
-    that adds a row ran (`pipeline._fill_pool`), so a hit every other leg adds meets it
-    too."""
+def _hold_out_unattested(run: _AskRun, hits: Iterable[Any]) -> list[Any]:
+    """`hits` less those probation holds: a hit that is an `external` row nobody attested,
+    or that repeats one (`probation.is_probationary`). Each leg passes what it adds through
+    it before the row joins the pool, so a held row is never in the synthesis window, the
+    answer's `results` or its receipt, and no later leg reads it for what to fetch next or
+    counts it; `pipeline._fill_pool` passes the whole pool once more after the last leg.
+    Only a direct `memory.search` still lists such a hit."""
+    hits = list(hits)
     if not run.settings.memory_ask_exclude_unverified_external:
-        return
+        return hits
     from server.memory.domain.probation import exclude_unverified_external
 
-    run.ranked, held = exclude_unverified_external(run.ranked)
+    kept, held = exclude_unverified_external(hits)
     if held:
         logger.info("memory.ask held %d unverified external row(s) out of synthesis", held)
+    return kept
 
 
 async def _retrieve(run: _AskRun) -> None:
@@ -290,9 +292,7 @@ async def _retrieve(run: _AskRun) -> None:
         run.search_input = search_input = _with(
             search_input, namespace_scope=settled.namespace_scope
         )
-    run.ranked = list(run.retrieval.results or [])
-    # Probation, before any leg reads the pool for what to fetch next.
-    _hold_out_unattested(run)
+    run.ranked = _hold_out_unattested(run, run.retrieval.results or [])
     # Superseded rows leave the pool; the sentences in chunks
     # and summaries that restate them are masked.
     run.superseded_dropped = 0
@@ -342,7 +342,9 @@ async def _widen_by_question(
             except Exception as exc:  # noqa: BLE001 — additive
                 degradations.partial("memory.ask", "compound_part_dropped", exc)
                 continue
-            run.ranked.extend(h for h in _sub.results or [] if pooled.add(h))
+            run.ranked.extend(
+                h for h in _hold_out_unattested(run, _sub.results or []) if pooled.add(h)
+            )
     # Multi-hop decomposition: a question whose answer needs
     # two facts in sequence gets one embedding that sits between them and a
     # window spent on whichever fact is closer. Split it, retrieve each part,
@@ -362,6 +364,9 @@ async def _widen_by_question(
             part_top_k=int(_settings.memory_ask_decompose_part_top_k or 8),
             stats=run.decomp_stats,
         )
+        # The hops' rows meet probation before the bridge entities are read from the pool;
+        # every other row in it already did.
+        run.ranked = _hold_out_unattested(run, run.ranked)
     # An inference question is answered as an inference.
     inference_note = is_inference_question(question)
     # A when-question's reader derives from relative phrases.
@@ -407,7 +412,7 @@ async def _widen_by_question(
                     degradations.partial("memory.ask", "entity_follow_dropped", exc)
                     continue
             added = 0
-            for h in _sub_hits:
+            for h in _hold_out_unattested(run, _sub_hits):
                 if pooled.add(h):
                     run.ranked.append(h)
                     added += 1
@@ -471,7 +476,9 @@ async def _inject_named_evidence(run: _AskRun) -> None:
     chase_hops_done = 0
     chase_added: list[Any] = []
     if inject_idents and _settings.memory_ask_identifier_injection:
-        injected = await _inject_identifier_memories(search_input, inject_idents, run.ranked)
+        injected = _hold_out_unattested(
+            run, await _inject_identifier_memories(search_input, inject_idents, run.ranked)
+        )
         if injected:
             run.ranked = injected + run.ranked
             run.results = run.ranked[: run.target_k]
@@ -494,13 +501,18 @@ async def _inject_named_evidence(run: _AskRun) -> None:
                 ranked=run.ranked,
                 hops=_hops,
                 cap=int(_settings.memory_ask_identifier_chase_cap or 8),
+                # Each hop's rows meet probation before they name the next hop's
+                # identifiers or count against the caps.
+                keep=lambda rows: _hold_out_unattested(run, rows),
             )
             if chase_added:
                 run.ranked = injected + chase_added + run.ranked[len(injected) :]
                 run.results = run.ranked[: run.target_k]
                 run.synth_pool = run.ranked[: run.window]
     # A mention-time question also reads the transcript clock.
-    _mention_added = await _mention_window_chunks(search_input, query_text, run.ranked)
+    _mention_added = _hold_out_unattested(
+        run, await _mention_window_chunks(search_input, query_text, run.ranked)
+    )
     if _mention_added:
         run.ranked = _mention_added + run.ranked
         run.results = run.ranked[: run.target_k]
@@ -547,8 +559,11 @@ async def _complete_options(run: _AskRun) -> None:
         if len(_opt_texts) >= 2:
             # Option texts are Title Case ("Corporate Attorney"); the memory says
             # "corporate attorney" — match without case.
-            _opt_hits = await _inject_identifier_memories(
-                search_input, _opt_texts, run.ranked, case_insensitive=True
+            _opt_hits = _hold_out_unattested(
+                run,
+                await _inject_identifier_memories(
+                    search_input, _opt_texts, run.ranked, case_insensitive=True
+                ),
             )
             if _opt_hits:
                 # Prepend, as identifier injection does: appended rows sit past
@@ -597,8 +612,12 @@ async def _complete_bridges(run: _AskRun) -> None:
                 _prefixes.append(_kp)
         if _prefixes:
             _bridge_max = int(_settings.memory_ask_bridge_completion_max or 24)
-            _bridge_extra = await _bridge_complete_memories(
-                search_input, _prefixes, run.ranked, limit=_bridge_max
+            # Probation before a row widens the window or names the row hops' prefixes.
+            _bridge_extra = _hold_out_unattested(
+                run,
+                await _bridge_complete_memories(
+                    search_input, _prefixes, run.ranked, limit=_bridge_max
+                ),
             )
             if _bridge_extra:
                 bridge_added = len(_bridge_extra)
@@ -619,7 +638,7 @@ async def _complete_bridges(run: _AskRun) -> None:
             # Joe Hockey's country"). Two hops at most, eight prefixes each, the same row
             # cap; the chain bridge below repeats none of these.
             _hop_rows: list[Any] = chain_first(
-                list(run.ranked[:_top_n]) + list(_bridge_extra or []), run.query_text
+                list(run.ranked[:_top_n]) + _bridge_extra, run.query_text
             )
             _hop_seen: set[str] = set(_prefixes)
             _row_hops_added = 0
@@ -628,8 +647,11 @@ async def _complete_bridges(run: _AskRun) -> None:
                 if not _hop_prefixes:
                     break
                 _hop_seen.update(_hop_prefixes)
-                _hop_extra = await _bridge_complete_memories(
-                    search_input, _hop_prefixes, run.ranked, limit=_bridge_max
+                _hop_extra = _hold_out_unattested(
+                    run,
+                    await _bridge_complete_memories(
+                        search_input, _hop_prefixes, run.ranked, limit=_bridge_max
+                    ),
                 )
                 if not _hop_extra:
                     break
@@ -665,11 +687,15 @@ async def _complete_facets(run: _AskRun) -> None:
             [getattr(h, "memory_key", "") for h in run.ranked[:12]], run.query_text
         )
         if facets:
-            extra = await _facet_complete_memories(
-                search_input,
-                facets,
-                run.ranked,
-                limit=int(_settings.memory_ask_facet_completion_max or 60),
+            # Probation before a row counts in `facet_memories_added` or widens the window.
+            extra = _hold_out_unattested(
+                run,
+                await _facet_complete_memories(
+                    search_input,
+                    facets,
+                    run.ranked,
+                    limit=int(_settings.memory_ask_facet_completion_max or 60),
+                ),
             )
             if extra:
                 facet_added = len(extra)

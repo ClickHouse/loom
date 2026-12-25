@@ -797,20 +797,23 @@ Behaviour, each a setting in the
 
 | Setting                                       | Behaviour                                                                                                                                                                                                                                                                                            |
 | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; the search that found them still serves them as hits. |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; only a direct `memory.search` still lists such a hit. |
 
-The setting holds such rows and chunks out of the pool whichever leg added them: the
-question's own search before another leg reads the pool for what to fetch next, and, once
-the last leg ran, the searches of a compound question's parts and of a multi-hop
-question's hops, the bridge-entity follow, the rows and chunks the question names
-outright and their chase, the chunks of the sessions its dates mention, the rows that
-state each option of a multiple-choice question, and bridge and facet completion. A held
-row leaves the answer's `results` too; the search or read that found it still lists it.
-An injected chunk whose parent rows could not be read is held. An answer as of a past
-time holds out an `external` hit whose version no attestation of that version covers,
-and keeps it in `results`. The rows the legs inject by identifier, complete by facet or
-key prefix and follow by key name the class their row stores and whether an attestation
-binds their text, as a search's fact hits do.
+The setting holds such rows and chunks out of the pool whichever leg added them, as they
+join it: the question's own search, the searches of a compound question's parts and of a
+multi-hop question's hops, the bridge-entity follow, the rows and chunks the question
+names outright and each hop of their chase, the chunks of the sessions its dates mention,
+the rows that state each option of a multiple-choice question, and bridge and facet
+completion. No later leg reads a held row for what to fetch next, and the answer's
+`identifier_chase_added` and `facet_memories_added` count only the rows that stay.
+`memory.ask` drops a held row from both the answer's `results` and its receipt; only a
+direct `memory.search` lists such a hit. An injected chunk whose parent rows could not be
+read is held. An answer as of a past time holds out of synthesis an `external` hit whose
+version no attestation of that version covers, and keeps it in `results`; a shared copy at
+another time names `imported`, so it is never held there. The rows the legs inject by
+identifier, complete by facet or key prefix and follow by key name the class their row
+stores and whether an attestation binds their text, as a search's fact hits do. A stored
+answer whose window holds a row probation holds is not served again without retrieving.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
