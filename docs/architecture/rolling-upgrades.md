@@ -6810,7 +6810,7 @@ in ClickHouse as before.
      document catalog's and upload records' copies (rule 417),
      `texts_copied:knowledge_published`, which keeps the text of each document head
      committed within the restore horizon as its published copy and stores every head
-     without its text (rule 807), `queue_carried:memory_projection_failures`, which copies
+     without its text (rule 813), `queue_carried:memory_projection_failures`, which copies
      the active and abandoned projection failures (rule 423),
      `queue_carried:memory_webhook_outbox`, which copies the webhook events of the last 3
      days not yet delivered (rule 432),
