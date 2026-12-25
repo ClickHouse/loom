@@ -2676,9 +2676,10 @@ A documents vector statement is held to 250 ms at p95 and 1 s of CPU a search. E
 scope is a namespace of org `scale-docs`, `class-<class>-<rows>`, loaded straight into
 the class's table from the corpus's vectors (documents through `documents_scale.py`'s
 loader, five chunks a document) and kept for later runs. A namespace that holds another
-count stops the run. A copy that a leg needs with another codec, index or part layout is
-a scratch table in the database `loom_bench`, dropped by its exact name when the run
-ends.
+count of the loader's rows withholds the class or leg that needs it. A copy that a leg
+needs with another codec, index or part layout is a scratch table in the database
+`loom_bench`, created only under a name no table holds and dropped by that name when the
+leg or the run ends.
 
 **Evidence.** Only a corpus listed in `bench/corpora/documents_scale.json`, run at its
 own width, is evidence: random vectors rank no neighbour a graph can miss and need no
@@ -2699,25 +2700,32 @@ whose op or setting the build lacks is withheld as "not built":
 
 - `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
   largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
-  30 and 100 (at least the shortlist floor's), against the exact scan. The passing cell
-  of least median CPU sets `vector_codes_first_multiplier_<class>`; a class with no
-  passing cell sets `vector_method_default_<class>` to `exact`. A column's codec is fixed
-  when its table is created, so the codec is reported, not set.
+  30 and 100, against the exact scan. A multiplier is raised to the server's shortlist
+  floor, and multipliers raised to one value are one cell. The passing cell of least
+  median CPU sets `vector_codes_first_multiplier_<class>`; a class with no passing cell
+  sets `vector_method_default_<class>` to `exact`. A column's codec is fixed when its
+  table is created, so the codec is reported, not set.
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
-  searched 300 times at 4 a second by the codes-first statement beside the
-  [load mix](#load-mix). Straight lines of CPU and p95 against rows give the rows where
+  searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
+  codes-first statement and once by the exact one, up to the first scope past both bars.
+  For each statement, straight lines of CPU and p95 against rows give the rows where
   either reaches its bar; the lower, rounded down to 10,000, sets
-  `vector_method_threshold_<class>`. A fit with R² under 0.9 is unresolved and sets
-  nothing.
-- `graph`: the graph's loaded bytes per quantization against the block model, its
-  cold-load time and its merge-rebuild CPU, on scratch tables; and on the largest
-  documents scope, recall and CPU over `vector_hnsw_ef_search` (64 to 512) and
-  `vector_hnsw_rescore_multiplier` (4 to 16). The cheapest cell that meets the probe rule
-  sets both.
+  `vector_method_threshold_<class>` for the codes-first statement and
+  `vector_method_threshold_exact_<class>` for the exact one. A fit with R² under 0.9 is
+  unresolved and sets nothing. The load mix withholds the leg only when it fell short of
+  its schedule or reached its spend cap, never for the entries it leaves out as not
+  built. `vector_method_not_helping_share` is not measured and keeps its default.
+- `graph`: the graph's loaded bytes per quantization against the block model (off by a
+  share of the loaded bytes, as `bench/vector_loaded_bytes.py` counts it), its cold-load
+  time and its merge-rebuild CPU, on scratch tables of one and eight parts; and on the
+  largest documents scope, recall and CPU over `vector_hnsw_ef_search` (64 to 512) and
+  `vector_hnsw_rescore_multiplier` (4 to 16). The smallest `ef`, then the smallest
+  rescore multiplier, that meets the probe rule sets both.
 - `ivf`: the probe-list method's settings, when the server serves the method.
 - `part-budget`: the planning time and restart attach time of a scratch graph table at
-  500, 1,000, 2,500 and 5,000 parts; the most parts planned within 25 ms and attached
-  within 60 s set `vector_index_part_budget`.
+  500, 1,000, 2,500 and 5,000 parts, its merges stopped again after each attach and each
+  count read from `system.parts`; the most parts planned within 25 ms and attached within
+  60 s set `vector_index_part_budget`.
 - `min-chunks`: the first documents scope of the ladder where the graph beats the scan on
   both p95 and CPU sets `knowledge_vector_index_min_chunks`.
 - `metadata-filter`: searches of the largest documents scope on its graph whose filters
@@ -2736,14 +2744,13 @@ whose op or setting the build lacks is withheld as "not built":
   p95, reads and the search rate each sustains.
 - `stored-bytes`: the documents harness's leg of that name, when the checkout has it.
 
-**Settings.** The measured values form a plan. Without `--apply-settings` the run prints
-it and changes nothing. With it, a live setting is written through
-`/v1/admin/settings.set` with the value in force at the start as `expected`, so a value
-an administrator changed during the run is kept and its row says so, and every write
-shows in `settings.history`. A restart setting is merged into `--settings-file`, the
-YAML settings file `LOOM_SETTINGS_FILE` names, keeping the settings it holds. A value a
-table's definition holds is reported for a rebuild, never applied. A leg that moves a setting to measure it restores the value in
-force when it ends, whatever stops it.
+**Settings.** The measured values form a plan, and every setting in it is live. Without
+`--apply-settings` the run prints it and changes nothing. With it, each setting is
+written through `/v1/admin/settings.set` with the value in force at the start as
+`expected`, so a value an administrator changed during the run is kept and its row says
+so, and every write shows in `settings.history`. A setting the server does not list is
+withheld unsent. A leg that moves a setting to measure it restores the value in force
+when it ends, whatever stops it.
 
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
 token or the store refuses the setup, 3 for a refused admission or a withheld run. How to

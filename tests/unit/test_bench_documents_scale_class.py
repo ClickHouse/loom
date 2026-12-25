@@ -16,7 +16,6 @@ from typing import Any
 
 import httpx
 import pytest
-import yaml
 
 from bench import documents_scale as ds
 from bench import documents_scale_class as dsc
@@ -24,7 +23,6 @@ from bench import documents_scale_corpus as cf
 from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.settings import Settings, settings
-from server.settings._file import read_settings_file
 from server.settings._live import is_live
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,27 +36,36 @@ class _Result:
 
 class _Ch:
     """A ClickHouse client that records every statement. The spend reads `usd` (one
-    value a read, the last repeated); a count answers `count`."""
+    value a read, the last repeated); a scratch table exists when `tables` names it; a
+    count answers `count`."""
 
-    def __init__(self, usd: list[float] | None = None, count: int = 0) -> None:
+    def __init__(
+        self, usd: list[float] | None = None, count: int = 0, tables: set[str] | None = None
+    ) -> None:
         self.usd = list(usd or [0.0])
         self.count = count
+        self.tables = tables or set()
         self.commands: list[str] = []
         self.queries: list[str] = []
 
     def command(self, sql: str, **_kw: Any) -> None:
         self.commands.append(sql)
 
-    def query(self, sql: str, **_kw: Any) -> _Result:
+    def query(self, sql: str, **kw: Any) -> _Result:
         self.queries.append(sql)
         if "upstream_cost_usd" in sql:
             return _Result([(self.usd.pop(0) if len(self.usd) > 1 else self.usd[0],)])
+        if "FROM system.tables" in sql and "name = {t:String}" in sql:
+            return _Result([(int(kw["parameters"]["t"] in self.tables),)])
         return _Result([(self.count,)])
+
+
+FLOOR = settings.vector_search_quantized_min_shortlist
 
 
 def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.ClassRun:
     ch = ch or _Ch()
-    return dsc.ClassRun(
+    run = dsc.ClassRun(
         "http://bench",
         {},
         ch,
@@ -71,6 +78,8 @@ def _run(ch: Any = None, cls: dsc.ClassName = "10m", cap: float = 10.0) -> dsc.C
         {"Authorization": "Bearer admin"},
         dsc.Scratch(ch),
     )
+    run.settings = {dsc.SHORTLIST_FLOOR: {"name": dsc.SHORTLIST_FLOOR, "value": FLOOR}}
+    return run
 
 
 # --- admission ----------------------------------------------------------------------------
@@ -208,7 +217,8 @@ def test_every_leg_has_a_runner() -> None:
 
 
 def _cell(m: float, cpu: float, probes: tuple[float, ...], codec: str = "rabitq") -> dsc.GridCell:
-    return dsc.GridCell(codec, m, dsc.effective_multiplier(m), dsc.Recall(probes), 10.0, cpu)
+    eff = dsc.effective_multiplier(m, FLOOR)
+    return dsc.GridCell(codec, (m,), eff, dsc.Recall(probes), 10.0, cpu)
 
 
 GOOD = (1.0,) * 9 + (0.95,)
@@ -236,14 +246,17 @@ def test_one_probe_under_the_floor_fails_the_probe_rule() -> None:
 def test_a_class_with_no_passing_cell_plans_its_default_method_exact(cls: Any) -> None:
     out, measured = dsc.grid_outcome(cls, [_cell(10, 1.0, (0.5,) * 10)], "rabitq")
     assert out["verdict"] == "fail"
-    assert measured == [dsc.Measured(f"vector_method_default_{cls}", "exact", "live", "codes-grid")]
+    assert measured == [dsc.Measured(f"vector_method_default_{cls}", "exact", "codes-grid")]
+
+
+def test_a_grid_with_no_cell_of_the_live_codec_stores_nothing() -> None:
+    with pytest.raises(dsc.NotBuilt, match="no cell of the live codec rabitq"):
+        dsc.grid_outcome("memory", [_cell(10, 1.0, GOOD, "turboquant")], "rabitq")
 
 
 def test_a_passing_grid_stores_the_multiplier_and_reports_the_codec_fixed() -> None:
     out, measured = dsc.grid_outcome("code", [_cell(10, 1.0, GOOD)], "rabitq")
-    assert measured == [
-        dsc.Measured("vector_codes_first_multiplier_code", 10, "live", "codes-grid")
-    ]
+    assert measured == [dsc.Measured("vector_codes_first_multiplier_code", 10, "codes-grid")]
     assert out["codec"].startswith("rabitq (fixed")
 
 
@@ -254,11 +267,24 @@ def test_a_better_cell_on_another_codec_is_information_only() -> None:
     assert out["other_codec"]["codec"] == "turboquant"
 
 
-@pytest.mark.parametrize("m", dsc.GRID_MULTIPLIERS)
-def test_the_effective_multiplier_is_never_under_the_shortlist_floor(m: int) -> None:
-    eff = dsc.effective_multiplier(m)
-    assert eff == shortlist_multiplier(dsc.TOP_K, m) and eff >= min(m, 1000)
-    assert eff * dsc.TOP_K >= settings.vector_search_quantized_min_shortlist
+@pytest.mark.parametrize("m", [*dsc.GRID_MULTIPLIERS, 0.5, 8.9, 9.0, 9.05, 12.5, 2000.0])
+def test_the_effective_multiplier_is_the_servers_rule(m: float) -> None:
+    # At this process's floor it is what the server's own rule sends.
+    assert dsc.effective_multiplier(m, FLOOR) == shortlist_multiplier(dsc.TOP_K, m)
+
+
+@pytest.mark.parametrize("floor", [FLOOR, 30, 500])
+def test_the_effective_multiplier_follows_the_servers_floor(floor: int) -> None:
+    for m in dsc.GRID_MULTIPLIERS:
+        eff = dsc.effective_multiplier(m, floor)
+        assert eff >= m and eff * dsc.TOP_K >= floor
+    assert dsc.effective_multiplier(3, 30) == 3
+
+
+def test_multipliers_the_floor_raises_to_one_value_are_one_cell() -> None:
+    # A floor of 90 rows raises 3 and 5 to the same 9.05 for ten rows.
+    assert dsc.grid_multipliers(90) == {9.05: (3, 5), 10: (10,), 30: (30,), 100: (100,)}
+    assert list(dsc.grid_multipliers(10).values()) == [(m,) for m in dsc.GRID_MULTIPLIERS]
 
 
 def test_recall_counts_tied_neighbours() -> None:
@@ -297,6 +323,136 @@ def test_a_scan_over_target_at_every_rung_fails() -> None:
     assert threshold is None and out["verdict"] == "fail"
 
 
+def test_a_threshold_is_held_to_its_settings_bounds() -> None:
+    assert dsc.bounds_of("vector_method_threshold_documents") == (10_000, 50_000_000)
+    assert dsc.bounds_of("vector_method_threshold_exact_memory") == (1_000, float("inf"))
+    # The exact scan crosses its CPU target at 1,249,750 rows: no upper bound cuts it.
+    rungs = [dsc.Rung(n, 10 + 0.0001 * n, 0.1 + 0.0004 * n) for n in dsc.LADDER]
+    assert dsc.fit_threshold(rungs, 500.0, 250.0, (1_000, float("inf")))[0] == 1_240_000
+    assert dsc.fit_threshold(rungs, 500.0, 250.0, (10_000, 1_000_000))[0] == 1_000_000
+    under, out = dsc.fit_threshold(rungs, 0.5, 250.0, (1_000, float("inf")))
+    assert under is None and out["reason"] == "the scan misses its cpu target below 10,000 rows"
+
+
+def _mix_report(*, rate: str = "pass") -> dict[str, Any]:
+    """A load mix's report whose link, facet and live entries were not built."""
+    left_out = ("links.depth1", "facet.counts", "live.query")
+    entries = {
+        name: {"name": name, "verdict": "withheld", "reason": "not built"} for name in left_out
+    }
+    entries["search.semantic"] = {"name": "search.semantic", "verdict": "pass", "reason": "ok"}
+    return {
+        "not_built": {name: "not built" for name in left_out},
+        "entries": entries,
+        "rows": {"rate": dsc.row(rate, "on schedule" if rate == "pass" else "short 9%")},
+        "verdict": {"verdict": "withheld", "reasons": ["not built: links.depth1"]},
+    }
+
+
+def _beside_mix(monkeypatch: pytest.MonkeyPatch, report: dict[str, Any]) -> dsc.ClassRun:
+    async def run_mix(_load: Any, _plan: Any, _mirrored: Any, extra: Any) -> Any:
+        return report, await extra()
+
+    monkeypatch.setattr(dsc.dsl, "run_mix", run_mix)
+    run = _run()
+    run.load = object()  # type: ignore[assignment]
+    return run
+
+
+def test_entries_the_mix_left_out_withhold_nothing_beside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _beside_mix(monkeypatch, _mix_report())
+
+    async def stream() -> str:
+        return "measured"
+
+    mix, got = dsc.under_mix(run, 1.0, stream)
+    assert got == "measured" and dsc.mix_withholds(mix) == ""
+    assert mix["verdict"] == "pass"
+    assert mix["left_out"] == ["facet.counts", "links.depth1", "live.query"]
+
+
+def test_a_mix_that_fell_short_of_its_rate_withholds_the_leg(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _beside_mix(monkeypatch, _mix_report(rate="withheld"))
+
+    async def stream() -> None:
+        return None
+
+    mix, _ = dsc.under_mix(run, 1.0, stream)
+    assert dsc.mix_withholds(mix) == "the load mix was withheld: short 9%"
+
+
+def test_a_mix_the_spend_cap_stopped_stops_the_leg(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _beside_mix(monkeypatch, _mix_report(rate="withheld"))
+    run.ch.usd = [20.0]
+
+    async def stream() -> None:
+        return None
+
+    with pytest.raises(dsc.SpendCapReached):
+        dsc.under_mix(run, 1.0, stream)
+
+
+def _ladder(
+    monkeypatch: pytest.MonkeyPatch, cost: Any, report: dict[str, Any] | None = None
+) -> tuple[dsc.ClassRun, list[str]]:
+    """A run whose ladder statements cost `cost(rows)` (p95 ms, CPU ms), beside a mix
+    whose not-built entries were left out of its schedule."""
+    run = _beside_mix(monkeypatch, report or _mix_report())
+    sent: list[str] = []
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda self, cls, n: f"class-{cls}-{n}")
+
+    async def stream(_run: Any, sql: str, *_a: Any) -> dict[str, Any]:
+        sent.append(sql)
+        return {"shortfall": "", "skipped": 0, "failed": 0}
+
+    def stats(_ch: Any, comments: list[str], _since: float) -> dict[str, Any]:
+        (comment,) = comments
+        p95, cpu = cost(int(comment.rsplit(".", 1)[1]))
+        return {comment: {"p95_ms": p95, "cpu_ms_median": cpu}}
+
+    monkeypatch.setattr(dsc, "statement_stream", stream)
+    monkeypatch.setattr(dsc, "statement_stats", stats)
+    return run, sent
+
+
+def test_a_threshold_rung_is_measured_beside_a_mix_that_left_entries_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run, sent = _ladder(monkeypatch, lambda n: (10 + 0.0001 * n, 0.1 + 0.0004 * n))
+    rungs = dsc.ladder_rungs(run, "memory", 10.0)
+    assert isinstance(rungs, list)
+    assert [r.rows for r in rungs] == dsc.ladder(run.size, "memory")
+    assert all("vector_search_use_quantized_codes = 1" in sql for sql in sent)
+
+
+def test_the_ladder_ends_at_the_first_rung_past_both_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Past 250 ms and 500 ms of CPU from 500,000 rows on.
+    run, sent = _ladder(monkeypatch, lambda n: (n / 1000, n / 500))
+    rungs = dsc.ladder_rungs(run, "memory", None)
+    assert isinstance(rungs, list)
+    assert [r.rows for r in rungs] == [50_000, 200_000, 500_000]
+    assert all("vector_search_use_quantized_codes = 0" in sql for sql in sent)
+
+
+def test_the_thresholds_store_the_codes_first_and_the_exact_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run, _sent = _ladder(monkeypatch, lambda n: (10 + 0.0001 * n, 0.1 + 0.0004 * n))
+    run.chosen["vector_codes_first_multiplier_memory"] = 10.0
+    out = dsc.threshold_class(run, "memory")
+    assert out["verdict"] == "pass" and set(out) >= {"codes", "exact"}
+    assert [(m.name, m.value) for m in run.measured] == [
+        ("vector_method_threshold_memory", 1_240_000),
+        ("vector_method_threshold_exact_memory", 1_240_000),
+    ]
+
+
 def test_the_ladder_stops_at_the_class_largest_scope() -> None:
     size = dsc.CLASS_SIZES["10m"]
     assert dsc.ladder(size, "documents")[-1] == 2_000_000  # the largest collection is 3M
@@ -310,13 +466,36 @@ def test_the_ladder_stops_at_the_class_largest_scope() -> None:
 
 def test_the_part_budget_is_the_most_parts_within_both_bounds() -> None:
     timings = [
-        dsc.PartTiming(500, 5.0, 1.0),
-        dsc.PartTiming(1_000, 12.0, 3.0),
-        dsc.PartTiming(2_500, 24.0, 70.0),
-        dsc.PartTiming(5_000, 40.0, 9.0),
+        dsc.PartTiming(500, 500, 5.0, 1.0),
+        dsc.PartTiming(1_000, 1_000, 12.0, 3.0),
+        dsc.PartTiming(2_500, 2_500, 24.0, 70.0),
+        dsc.PartTiming(5_000, 5_000, 40.0, 9.0),
     ]
     assert dsc.choose_part_budget(timings) == 1_000
-    assert dsc.choose_part_budget([dsc.PartTiming(500, 30.0, 1.0)]) is None
+    assert dsc.choose_part_budget([dsc.PartTiming(500, 500, 30.0, 1.0)]) is None
+
+
+def test_a_rung_timed_at_another_count_of_parts_sets_no_budget() -> None:
+    assert dsc.choose_part_budget([dsc.PartTiming(1_000, 1, 1.0, 1.0)]) is None
+
+
+def test_an_attached_probe_has_its_merges_stopped_again() -> None:
+    run = _run()
+    dsc.attach_s(run, "loom_bench.parts_probe")
+    assert run.ch.commands == [
+        "DETACH TABLE loom_bench.parts_probe",
+        "ATTACH TABLE loom_bench.parts_probe",
+        "SYSTEM STOP MERGES loom_bench.parts_probe",
+    ]
+
+
+def test_the_part_budget_copies_the_graph_table_holding_the_bench_rows() -> None:
+    ch = _Ch()
+    held = iter([0, 0, 3])
+    ch.query = lambda sql, **kw: _Result([(next(held),)])  # type: ignore[method-assign]
+    assert dsc.held_graph_table(_run(ch)) == "loom.chunk_vectors_3"
+    with pytest.raises(dsc.NotBuilt, match="run the graph leg"):
+        dsc.held_graph_table(_run(_Ch(count=0)))
 
 
 def test_the_concurrent_read_default_is_kept_only_where_faster() -> None:
@@ -392,23 +571,26 @@ def test_a_vector_statement_orders_by_the_bare_distance_with_the_codes_settings(
 
 def test_the_plan_refuses_a_name_that_is_no_setting() -> None:
     with pytest.raises(dsc.PlanRefused, match="no setting"):
-        dsc.plan([dsc.Measured("vector_no_such_setting", 1, "live", "graph")])
+        dsc.plan([dsc.Measured("vector_no_such_setting", 1, "graph")])
 
 
-def test_the_plan_refuses_a_field_that_is_not_live_as_live() -> None:
+def test_the_plan_refuses_a_field_that_is_not_live() -> None:
     restart = next(
         n for n, f in Settings.model_fields.items() if n.startswith("vector_") and not is_live(f)
     )
     with pytest.raises(dsc.PlanRefused, match="not LIVE"):
-        dsc.plan([dsc.Measured(restart, 1, "live", "graph")])
-    assert dsc.plan([dsc.Measured(restart, 1, "restart", "graph")])[0].kind == "restart"
+        dsc.plan([dsc.Measured(restart, 1, "graph")])
 
 
-def test_every_setting_the_run_writes_live_is_live() -> None:
+def test_every_setting_the_run_writes_is_live() -> None:
     names = [
         *(f"vector_codes_first_multiplier_{c}" for c in VECTOR_CLASSES),
         *(f"vector_method_default_{c}" for c in VECTOR_CLASSES),
-        *(f"vector_method_threshold_{c}" for c in VECTOR_CLASSES),
+        *(
+            dsc.THRESHOLD_SETTINGS[scan].format(c)
+            for scan in ("codes", "exact")
+            for c in VECTOR_CLASSES
+        ),
         "vector_hnsw_ef_search",
         "vector_hnsw_rescore_multiplier",
         "vector_index_part_budget",
@@ -416,20 +598,20 @@ def test_every_setting_the_run_writes_live_is_live() -> None:
         "vector_filter_postfilter_min_share",
         "vector_filter_fetch_multiplier",
     ]
-    planned = dsc.plan([dsc.Measured(n, 1, "live", "leg") for n in names])
+    planned = dsc.plan([dsc.Measured(n, 1, "leg") for n in names])
     assert [m.name for m in planned] == names
 
 
 def test_the_plan_keeps_one_value_per_setting_with_its_current_value() -> None:
     planned = dsc.plan(
         [
-            dsc.Measured("vector_hnsw_ef_search", 64, "live", "graph"),
-            dsc.Measured("vector_hnsw_ef_search", 128, "live", "graph"),
+            dsc.Measured("vector_hnsw_ef_search", 64, "graph"),
+            dsc.Measured("vector_hnsw_ef_search", 128, "graph"),
         ],
         {"vector_hnsw_ef_search": 256},
     )
-    assert planned == [dsc.Measured("vector_hnsw_ef_search", 128, "live", "graph", 256)]
-    assert "vector_hnsw_ef_search | 256 | 128 | live | graph" in dsc.plan_table(planned)
+    assert planned == [dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256)]
+    assert "vector_hnsw_ef_search | 256 | 128 | graph" in dsc.plan_table(planned)
 
 
 def _settings_server(status: dict[str, int]) -> tuple[httpx.Client, list[dict[str, Any]]]:
@@ -446,10 +628,10 @@ def _settings_server(status: dict[str, int]) -> tuple[httpx.Client, list[dict[st
     return httpx.Client(base_url="http://bench", transport=httpx.MockTransport(handle)), sent
 
 
-def test_apply_sets_each_live_value_with_the_value_in_force_as_expected(tmp_path: Path) -> None:
+def test_apply_sets_each_value_with_the_value_in_force_as_expected() -> None:
     http, sent = _settings_server({})
-    planned = [dsc.Measured("vector_hnsw_ef_search", 128, "live", "graph", 256)]
-    applied = dsc.apply(planned, http, tmp_path / "s.yaml")
+    planned = [dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256)]
+    applied = dsc.apply(planned, http)
     assert sent == [{"name": "vector_hnsw_ef_search", "value": 128, "expected": 256}]
     assert applied[0]["verdict"] == "pass"
     assert applied[0]["history"] == [{"name": "vector_hnsw_ef_search", "actor": "a"}]
@@ -458,10 +640,10 @@ def test_apply_sets_each_live_value_with_the_value_in_force_as_expected(tmp_path
 def test_a_value_changed_during_the_run_is_withheld_and_the_apply_goes_on() -> None:
     http, sent = _settings_server({"vector_hnsw_ef_search": 409})
     planned = [
-        dsc.Measured("vector_hnsw_ef_search", 128, "live", "graph", 256),
-        dsc.Measured("vector_index_part_budget", 1000, "live", "part-budget", 2500),
+        dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256),
+        dsc.Measured("vector_index_part_budget", 1000, "part-budget", 2500),
     ]
-    applied = dsc.apply(planned, http, None)
+    applied = dsc.apply(planned, http)
     assert [a["verdict"] for a in applied] == ["withheld", "pass"]
     assert applied[0]["reason"] == "changed during the run"
     assert len(sent) == 2
@@ -470,10 +652,10 @@ def test_a_value_changed_during_the_run_is_withheld_and_the_apply_goes_on() -> N
 def test_a_refused_value_fails_and_stops_the_apply() -> None:
     http, sent = _settings_server({"vector_hnsw_ef_search": 422})
     planned = [
-        dsc.Measured("vector_hnsw_ef_search", 128, "live", "graph", 256),
-        dsc.Measured("vector_index_part_budget", 1000, "live", "part-budget", 2500),
+        dsc.Measured("vector_hnsw_ef_search", 128, "graph", 256),
+        dsc.Measured("vector_index_part_budget", 1000, "part-budget", 2500),
     ]
-    applied = dsc.apply(planned, http, None)
+    applied = dsc.apply(planned, http)
     assert (
         applied[0]["verdict"] == "fail" and "refused vector_hnsw_ef_search" in applied[0]["reason"]
     )
@@ -481,47 +663,15 @@ def test_a_refused_value_fails_and_stops_the_apply() -> None:
     assert len(sent) == 1
 
 
-def test_restart_values_go_to_the_settings_file_and_render_values_are_reported(
-    tmp_path: Path,
-) -> None:
+def test_a_setting_the_server_does_not_list_is_withheld_unsent() -> None:
     http, sent = _settings_server({})
-    path = tmp_path / "class-settings.yaml"
-    planned = [
-        dsc.Measured("vector_search_quantized_codes", False, "restart", "graph"),
-        dsc.Measured("graph quantization", "i8", "render", "graph"),
-    ]
-    path.write_text("version: 1\nsettings:\n  memory_search_default_mode: rrf\n")
-    applied = dsc.apply(planned, http, path)
+    planned = dsc.plan(
+        [dsc.Measured("vector_method_threshold_exact_code", 90_000, "thresholds")], {}
+    )
+    applied = dsc.apply(planned, http)
     assert sent == []
-    assert yaml.safe_load(path.read_text()) == {
-        "version": 1,
-        "settings": {"memory_search_default_mode": "rrf", "vector_search_quantized_codes": False},
-    }
-    assert read_settings_file(str(path), set(Settings.model_fields)) == {
-        "memory_search_default_mode": "rrf",
-        "vector_search_quantized_codes": False,
-    }
-    by_kind = {a["kind"]: a for a in applied}
-    assert by_kind["render"]["reason"] == "needs a copy or graph rebuild"
-    assert by_kind["restart"]["verdict"] == "pass"
-
-
-def test_a_settings_file_the_server_would_refuse_is_left_and_fails_the_row(
-    tmp_path: Path,
-) -> None:
-    http, _sent = _settings_server({})
-    path = tmp_path / "class-settings.yaml"
-    path.write_text("version: 2\nsettings: {}\n")
-    planned = [dsc.Measured("vector_search_quantized_codes", False, "restart", "graph")]
-    got = dsc.apply(planned, http, path)[0]
-    assert got["verdict"] == "fail" and "version 2" in got["reason"]
-    assert path.read_text() == "version: 2\nsettings: {}\n"
-
-
-def test_a_restart_value_with_no_settings_file_is_withheld() -> None:
-    http, _sent = _settings_server({})
-    planned = [dsc.Measured("vector_search_quantized_codes", False, "restart", "graph")]
-    assert dsc.apply(planned, http, None)[0]["verdict"] == "withheld"
+    assert applied[0]["verdict"] == "withheld"
+    assert applied[0]["reason"] == "the server has no setting vector_method_threshold_exact_code"
 
 
 # --- shared state -------------------------------------------------------------------------
@@ -532,6 +682,8 @@ def test_the_cleanup_drops_only_the_tables_the_run_created() -> None:
     scratch = dsc.Scratch(ch)
     scratch.create("codes_rabitq_memory", "CREATE TABLE loom_bench.codes_rabitq_memory (x UInt8)")
     scratch.create("parts_probe", "CREATE TABLE loom_bench.parts_probe (x UInt8)")
+    scratch.create("hnsw_i8", "CREATE TABLE loom_bench.hnsw_i8 (x UInt8)")
+    scratch.drop("loom_bench.hnsw_i8")
     ch.commands.clear()
     scratch.drop_all()
     assert ch.commands == [
@@ -539,6 +691,15 @@ def test_the_cleanup_drops_only_the_tables_the_run_created() -> None:
         "DROP TABLE IF EXISTS loom_bench.codes_rabitq_memory SYNC",
         "DROP DATABASE IF EXISTS loom_bench SYNC",
     ]
+
+
+def test_a_scratch_table_another_run_holds_is_never_taken_over() -> None:
+    ch = _Ch(count=1, tables={"parts_probe"})
+    scratch = dsc.Scratch(ch)
+    with pytest.raises(dsc.SetupRefused, match="loom_bench.parts_probe exists"):
+        scratch.create("parts_probe", "CREATE TABLE loom_bench.parts_probe (x UInt8)")
+    scratch.drop_all()
+    assert ch.commands == ["CREATE DATABASE IF NOT EXISTS loom_bench"]
 
 
 def test_the_cleanup_leaves_the_database_holding_tables_of_others() -> None:
@@ -582,7 +743,7 @@ def test_each_loader_writes_columns_its_table_has(cls: str) -> None:
 
 def test_a_scope_of_other_classes_is_written_from_the_numbered_corpus() -> None:
     ch = _Ch(count=0)
-    with pytest.raises(SystemExit):  # the fake corpus holds no rows past its count
+    with pytest.raises(cf.ScopeRefused, match="holds 0 rows outside the hold-out"):
         cf.load_scope(ch, LISTED, "tracker", ds.ORG, "class-tracker-50000", 50_000, agent="a")
     ch = _Ch()
     counts = iter([0, 60_000, 50_000])
@@ -593,9 +754,151 @@ def test_a_scope_of_other_classes_is_written_from_the_numbered_corpus() -> None:
     assert f"FROM {LISTED.numbered} WHERE r < {{rows:UInt64}}" in insert
 
 
-def test_a_scope_holding_another_count_stops_the_run() -> None:
-    with pytest.raises(SystemExit, match="holds 7 rows"):
+def test_a_scope_holding_another_count_is_refused() -> None:
+    with pytest.raises(cf.ScopeRefused, match="holds 7 rows"):
         cf.load_scope(_Ch(count=7), LISTED, "memory", ds.ORG, "ns", 50_000, agent="a")
+
+
+def test_a_memory_scope_with_written_probes_still_counts_as_loaded() -> None:
+    # The scope holds the loader's rows and the scoped leg's conflict writes.
+    loaded, written = 2_500_000, 120
+    ch = _Ch()
+    own = cf.SCOPE_LOADERS["memory"].own
+
+    def count(sql: str, **_kw: Any) -> _Result:
+        ch.queries.append(sql)
+        return _Result([(loaded if own in sql else loaded + written,)])
+
+    ch.query = count  # type: ignore[method-assign]
+    assert cf.load_scope(ch, LISTED, "memory", ds.ORG, "ns", loaded, agent="a") == loaded
+    assert ch.commands == []
+    assert not dsc.CONFLICT_KEY.startswith("scope-")
+
+
+def test_a_refused_scope_withholds_its_class_and_the_run_goes_on() -> None:
+    def measure(_run: dsc.ClassRun, cls: Any) -> dsc.Row:
+        if cls == "memory":
+            raise cf.ScopeRefused("the memory scope holds 7 rows")
+        return dsc.row("pass", "measured")
+
+    rows: dict[str, Any] = {}
+    dsc.each_class(_run(), rows.__setitem__, ("memory", "code"), measure)
+    assert rows == {
+        "memory": dsc.row("withheld", "the memory scope holds 7 rows"),
+        "code": dsc.row("pass", "measured"),
+    }
+
+
+def test_a_refused_scope_withholds_a_leg_of_no_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    def leg(_run: dsc.ClassRun, _put: dsc.Put) -> None:
+        raise cf.ScopeRefused("the documents scope holds 7 rows")
+
+    monkeypatch.setitem(dsc.RUNNERS, "min-chunks", leg)
+    run = _run()
+    assert dsc.run_legs(run, ["min-chunks"], admitted=True) == "withheld"
+    assert run.result["legs"]["min-chunks"]["leg"]["reason"] == "the documents scope holds 7 rows"
+
+
+# --- codecs and workers -------------------------------------------------------------------
+
+
+class _Refusing(_Ch):
+    """A ClickHouse whose create of a codec probe raises `errors[codec]`."""
+
+    def __init__(self, errors: dict[str, Exception]) -> None:
+        super().__init__()
+        self.errors = errors
+
+    def command(self, sql: str, **kw: Any) -> None:
+        for codec, error in self.errors.items():
+            if f"Quantized('{codec}'" in sql:
+                raise error
+        super().command(sql, **kw)
+
+
+def test_a_codec_clickhouse_refuses_is_reported_not_served_once_a_run() -> None:
+    unknown = Exception("Code: 117. DB::Exception: Unknown quantization method 'turboquant'.")
+    ch = _Refusing({"turboquant": unknown})
+    run = _run(ch)
+    assert dsc.served_codecs(run) == (("rabitq",), ("turboquant",))
+    probes = len(ch.commands)
+    assert dsc.served_codecs(run) == (("rabitq",), ("turboquant",))
+    assert len(ch.commands) == probes  # probed once a run
+
+
+def test_an_error_that_is_no_codec_refusal_is_no_answer() -> None:
+    denied = Exception("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
+    with pytest.raises(Exception, match="ACCESS_DENIED"):
+        dsc.served_codecs(_run(_Refusing({"rabitq": denied})))
+
+
+def _workers(state: str | None) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/admin/workers.status"
+        workers = {} if state is None else {dsc.GRAPH_BUILDER: {"state": state}}
+        return httpx.Response(200, json={"workers": workers})
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.parametrize(
+    ("state", "grace_s", "idle"),
+    [
+        ("healthy", 0.0, False),
+        ("degraded", 0.0, False),
+        ("waiting", 60.0, False),
+        ("waiting", 0.0, True),
+        ("stalled", 600.0, True),
+        ("disabled", 600.0, True),
+        (None, 600.0, True),
+    ],
+)
+def test_a_worker_that_makes_no_progress_is_named(
+    monkeypatch: pytest.MonkeyPatch, state: str | None, grace_s: float, idle: bool
+) -> None:
+    run = _run()
+    transport = _workers(state)
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    why = dsc.worker_idle(run, dsc.GRAPH_BUILDER, grace_s=grace_s)
+    assert bool(why) == idle
+    if idle:
+        assert "LOOM_BACKGROUND_WORKERS=on" in why
+
+
+def test_a_worker_status_that_cannot_be_read_names_no_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = httpx.MockTransport(lambda _r: httpx.Response(503, json={"detail": "busy"}))
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    assert dsc.worker_idle(_run(), dsc.GRAPH_BUILDER) == ""
+
+
+def test_a_graph_no_worker_builds_is_withheld_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/admin/workers.status":
+            return httpx.Response(200, json={"workers": {dsc.GRAPH_BUILDER: {"state": "stalled"}}})
+        if path == "/v1/knowledge.vector_search_status":
+            return httpx.Response(200, json={"state": "building", "serving": False})
+        return httpx.Response(200, json={"refusal": "", "state": "building"})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(
+        dsc.ClassRun,
+        "http",
+        lambda self: httpx.Client(base_url="http://bench", transport=transport),
+    )
+    monkeypatch.setattr(dsc.time, "sleep", lambda _s: pytest.fail("waited for no worker"))
+    with pytest.raises(dsc.NotBuilt, match=f"the {dsc.GRAPH_BUILDER} worker is stalled"):
+        dsc.set_method(_run(), "class-documents-3000000", "hnsw")
 
 
 def test_a_documents_scope_goes_in_through_the_documents_loader(

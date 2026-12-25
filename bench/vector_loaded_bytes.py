@@ -37,17 +37,26 @@ from server.core.vectors.index import arena
 CACHE_BYTES = "SELECT value FROM system.metrics WHERE metric = 'VectorSimilarityIndexCacheBytes'"
 
 
-def ddl(table: str, dim: int, quantization: str) -> str:
+def ddl(table: str, dim: int, quantization: str, partition_by: str = "") -> str:
+    """A graph table of `id` and `embedding` under the index Loom's vector tables declare,
+    partitioned by `partition_by` when given."""
     index = vector_index_ddl.index_type(dim, quantization)
+    partition = f"PARTITION BY {partition_by} " if partition_by else ""
     return (
         f"CREATE TABLE {table} (id UInt32, embedding Array(BFloat16) CODEC(NONE), "
         f"INDEX h embedding TYPE {index} GRANULARITY {vector_index_ddl.GRANULARITY}) "
-        "ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 16"
+        f"ENGINE = MergeTree {partition}ORDER BY id SETTINGS index_granularity = 16"
     )
 
 
 def cache_bytes(client: clickhouse_connect.driver.Client) -> int:
     return int(client.query(CACHE_BYTES).result_rows[0][0])
+
+
+def off_by(observed: int, modelled: int) -> float:
+    """How far the model is from the observed bytes, as a share of the observed: 1.0
+    when nothing was observed."""
+    return (observed - modelled) / observed if observed else 1.0
 
 
 def leg(client: clickhouse_connect.driver.Client, rows: int, args: argparse.Namespace) -> dict:
@@ -105,7 +114,7 @@ def main() -> int:
     failed = False
     for rows in (int(n) for n in args.rows.split(",")):
         got = leg(client, rows, args)
-        off = (got["observed"] - got["modelled"]) / got["observed"] if got["observed"] else 1.0
+        off = off_by(got["observed"], got["modelled"])
         failed |= abs(off) > args.tolerance
         print(f"| {rows:,} | {got['modelled']:,} | {got['observed']:,} | {off:+.2%} |")
     if failed:
