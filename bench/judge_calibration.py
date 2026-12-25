@@ -68,6 +68,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
+    JUDGED,
     MixedFingerprintError,
     is_unstable,
     load_thresholds,
@@ -268,6 +269,16 @@ def human_majority(labels: Iterable[HumanLabel]) -> dict[str, str]:
     return out
 
 
+def answer_label(repeat_labels: Sequence[str]) -> str:
+    """An answer's judge label over its repeats: the majority of the repeats that decided
+    (CORRECT or WRONG); UNDECIDED when none decided and one left it undecided; ERROR when
+    every repeat errored."""
+    decided = [label for label in repeat_labels if label in JUDGED]
+    if decided:
+        return majority_label(decided)
+    return "UNDECIDED" if "UNDECIDED" in repeat_labels else "ERROR"
+
+
 def _rate(k: int, n: int) -> float:
     return round(k / n, 4) if n else 0.0
 
@@ -296,7 +307,7 @@ def build_snapshot(
                 f"answer {j.answer_id} has {len(j.repeat_labels)} judge run; self-agreement "
                 "needs --repeats 2 or more"
             )
-    said = {j.answer_id: majority_label(j.repeat_labels) for j, _ in rows}
+    said = {j.answer_id: answer_label(j.repeat_labels) for j, _ in rows}
     usable = [(j, people) for j, people in rows if said[j.answer_id] != "ERROR"]
     broken = len(rows) - len(usable)
     if rows and broken / len(rows) > failure_limit:

@@ -89,7 +89,7 @@ Token basis: before measured, after measured.
 
 - answer quality, B vs A0: withheld: an arm's broken-run share exceeds the failure limit
 - answer quality, B vs A5: withheld: an arm's broken-run share exceeds the failure limit
-- Cost: Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is claimed.
+- Cost: Quality was not shown non-inferior (`fail`, `advisory`, `unresolved` or `withheld`): no saving is claimed.
 - Time: Time saving claimed: the upper bound of B/A5 time to answer is below 1.
 
 ## cohort-b

@@ -564,7 +564,7 @@ def test_item_ids_are_declared_ids_of_at_most_64_characters(tmp_path: Path) -> N
         ({"answer": "a"}, "items: rs-c01: gold has no evidence list"),
         (
             {"answer": "a", "evidence": [{"namespace": "n", "source_uri": "u"}]},
-            "items: item rs-c01: gold provenance is missing; a judged item's gold answer and "
+            "items: rs-c01: gold provenance is missing; a judged item's gold answer and "
             "evidence are written or verified by a person",
         ),
         (
@@ -573,7 +573,7 @@ def test_item_ids_are_declared_ids_of_at_most_64_characters(tmp_path: Path) -> N
                 "evidence": [{"namespace": "n", "source_uri": "u"}],
                 "provenance": "model_written",
             },
-            "items: item rs-c01: gold provenance is model_written; a judged item's gold answer "
+            "items: rs-c01: gold provenance is model_written; a judged item's gold answer "
             "and evidence are written or verified by a person",
         ),
     ],

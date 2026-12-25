@@ -318,7 +318,7 @@ def judged_gold(items: Sequence[Item]) -> GoldProvenance:
             if it.gold is not None and it.stratum != UNJUDGED_STRATUM
         )
     except GoldProvenanceError as e:
-        raise PlanInputError(f"items: {e}") from e
+        raise PlanInputError(f"items: {str(e).removeprefix('item ')}") from e
 
 
 def _item(raw: Any, n: int) -> Item:

@@ -64,7 +64,6 @@ from bench._gate import (
     judged_set_size,
     majority_label,
     paired_gate,
-    snapshot_calibration,
 )
 from bench.bootstrap import (
     BootResult,
@@ -88,7 +87,6 @@ from bench.goal_records import (
     load_manifest,
 )
 from bench.trace_decompose import DECISION_QUESTIONS
-from server.observability.judge_trust import TrustSnapshot
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -139,8 +137,8 @@ COHORT_NAMES: Final[Mapping[str, str]] = {DECISION_QUESTIONS: "decision question
 
 # not a setting: the sentences docs/benchmarks/methodology.md states, chosen in order.
 COST_SENTENCES: Final = (
-    "Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is "
-    "claimed.",
+    "Quality was not shown non-inferior (`fail`, `advisory`, `unresolved` or `withheld`): no "
+    "saving is claimed.",
     "Tokens per question or time to answer is not below A0 (the B/A0 upper bound on tokens per "
     "question or time to answer is not below 1): the cohort's cutover is held until a lever "
     "closes the gap or the owner records a named exception with the figures.",
@@ -414,18 +412,12 @@ def judge_context_for(m: Manifest) -> JudgeContext:
     )
 
 
-def _own_snapshot(m: Manifest) -> TrustSnapshot | None:
-    """The manifest's trust snapshot when it is of the plan's judge."""
-    s = m.trust_snapshot
-    return s if s is not None and m.plan and s.fingerprint == m.plan.judge_fingerprint else None
-
-
 def calibration_for(m: Manifest) -> JudgeCalibration | None:
     """The snapshot's people-labelled rates when the manifest names a snapshot of the plan's
-    judge; else the run's calibration.json. A snapshot of another judge says nothing about
-    this one: its verdicts read advisory, and its rates are not used."""
-    s = _own_snapshot(m)
-    return m.calibration if s is None else snapshot_calibration(s)
+    judge (`JudgeContext.calibration`); else the run's calibration.json. A snapshot of
+    another judge says nothing about this one: its verdicts read advisory, and its rates
+    are not used."""
+    return judge_context_for(m).calibration or m.calibration
 
 
 def _quality_gate(
@@ -1114,8 +1106,8 @@ def _arm_figures(arm: _Arm) -> dict[str, Any]:
 def _judge_j(m: Manifest) -> tuple[float | None, str]:
     """The label judge's Youden J: its trust snapshot's, the run's calibration, else the
     plan's; the gates' Δ/J correction reads the same calibration (`calibration_for`)."""
-    if (s := _own_snapshot(m)) is not None:
-        return s.youden_j, "trust snapshot"
+    if m.plan is not None and (own := judge_context_for(m).calibration) is not None:
+        return round(own.youden, 4), "trust snapshot"
     if m.calibration is not None:
         return round(m.calibration.youden, 4), "calibration"
     if m.plan is not None and m.plan.judge_youden_j is not None:

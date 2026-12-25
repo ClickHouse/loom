@@ -719,14 +719,16 @@ people. `--mode snapshot` measures it against people's labels and writes the
 per answer with a label per repeat (`--judgments`), and people's labels, from a file
 (`--labels`) or read from Loom (`--labels-from loom`):
 
-- Only a label whose labeler is a person counts. Each person's last label of an answer
-  counts once: `correct` votes CORRECT, `wrong` and `partly_correct` vote WRONG, and
-  `unsure` withdraws the person's vote. The side most people voted for is the majority;
-  an answer whose people tie has none and is left out.
-- The judge's label of an answer is the majority of its repeats. An answer with one
-  repeat is refused (self-agreement needs two), and so are rows of two fingerprints and an
-  answer with two rows. An answer whose repeats all errored is broken; a broken share
-  above `--failure-limit` (5% by default) is refused.
+- Only a label whose labeler is a person counts. With `--labels`, the file declares each
+  label's `labeler_kind`; `--labels-from loom` reads the kind Loom stored. Each person's
+  last label of an answer counts once: `correct` votes CORRECT, `wrong` and
+  `partly_correct` vote WRONG, and `unsure` withdraws the person's vote. The side most
+  people voted for is the majority; an answer whose people tie has none and is left out.
+- The judge's label of an answer is the majority of its repeats that decided (CORRECT or
+  WRONG). An answer none of whose repeats decided is UNDECIDED when one repeat left it
+  undecided, and broken when every repeat errored. An answer with one repeat is refused
+  (self-agreement needs two), and so are rows of two fingerprints and an answer with two
+  rows. A broken share above `--failure-limit` (5% by default) is refused.
 - A refusal exits 2 and writes nothing. A snapshot is written whether it passes or not,
   and the line after it says `PASSING`, or `FAILING` with each figure that misses.
   `--cohorts` names the main cohorts the check reads. No labeler key reaches the
@@ -1223,7 +1225,7 @@ nothing. An answer app gets the answer-quality verdict against A0 and no sentenc
 
 | Cost | Sentence                                                                                                                                                                                                                                                 |
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1    | Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is claimed.                                                                                                                                                           |
+| 1    | Quality was not shown non-inferior (`fail`, `advisory`, `unresolved` or `withheld`): no saving is claimed.                                                                                                                                               |
 | 2    | Tokens per question or time to answer is not below A0 (the B/A0 upper bound on tokens per question or time to answer is not below 1): the cohort's cutover is held until a lever closes the gap or the owner records a named exception with the figures. |
 | 3    | Tokens and time to answer are below A0 and cost-of-pass is at least 15% lower than A5 at non-inferior quality: the saving is claimed.                                                                                                                    |
 | 4    | Tokens and time to answer are below A0, and cost-of-pass is less than 15% below A5: the migration is justified on governance, one credential boundary, erasure and quality.                                                                              |

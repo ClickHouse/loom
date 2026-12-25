@@ -298,6 +298,53 @@ def test_judgments_that_cannot_measure_the_judge_write_nothing(
     assert err.startswith("no trust snapshot: ") and message in err
 
 
+def test_an_answer_whose_repeats_never_decided_is_undecided_not_broken(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Repeats that decided outvote the rest; with none, UNDECIDED outranks ERROR.
+    assert jc.answer_label(("UNDECIDED", "WRONG")) == "WRONG"
+    assert jc.answer_label(("CORRECT", "CORRECT", "UNDECIDED")) == "CORRECT"
+    assert jc.answer_label(("UNDECIDED", "UNDECIDED")) == "UNDECIDED"
+    assert jc.answer_label(("UNDECIDED", "ERROR")) == "UNDECIDED"
+    assert jc.answer_label(("ERROR", "ERROR")) == "ERROR"
+    rows = [_row(f"ans-{n:03d}", "CORRECT", "CORRECT") for n in range(1, 17)] + [
+        _row("ans-017", "UNDECIDED", "UNDECIDED"),
+        _row("ans-018", "UNDECIDED", "ERROR"),
+        _row("ans-019", "UNDECIDED", "WRONG"),
+        _row("ans-020", "ERROR", "ERROR"),
+    ]
+    judgments = _write_judgments(tmp_path / "judgments.jsonl", rows)
+    labels = tmp_path / "labels.jsonl"
+    jc.write_labels(
+        labels,
+        [
+            _label(f"ans-{n:03d}", "correct" if n <= 17 else "wrong", p)
+            for n in range(1, 21)
+            for p in ("p1", "p2")
+        ],
+    )
+    thresholds = tmp_path / "thresholds.json"
+    thresholds.write_text('{"min_labels": 1, "min_per_cohort": 1, "self_agreement": 0.8}')
+    out = tmp_path / "snapshot.json"
+    argv = ["--mode", "snapshot", "--judgments", str(judgments), "--labels", str(labels)]
+    assert jc.main([*argv, "--trust-thresholds", str(thresholds), "--out", str(out)]) == 0
+    written = json.loads(out.read_text())
+    # One broken answer of 20 is within the 5% limit; two of the 19 left are undecided,
+    # and the undecided one people call WRONG is a wrong answer the judge did not catch.
+    assert {k: written[k] for k in ("broken", "labels", "n_pos", "n_neg")} == {
+        "broken": 1,
+        "labels": 19,
+        "n_pos": 16,
+        "n_neg": 1,
+    }
+    assert (written["undecided_rate"], written["wrong_recall"]) == (0.1053, 0.5)
+    assert (written["agreement"], written["self_agreement"]) == (1.0, 0.8421)
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        f"trust snapshot {FP}: FAILING — wrong-answer recall 0.5 < 0.8; undecided 10.5% > 10% "
+        f"-> {out}"
+    )
+
+
 def test_unreadable_labels_or_thresholds_write_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

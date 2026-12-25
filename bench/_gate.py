@@ -87,11 +87,11 @@ import math
 import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from types import ModuleType
-from typing import Any, ClassVar, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, get_args
 
 try:
     from bench.bootstrap import (
@@ -109,14 +109,12 @@ except ModuleNotFoundError:  # `python bench/<runner>.py` puts bench/ on sys.pat
         paired_sign_flip,
         t_interval,
     )
-from server.observability.judge_trust import (
-    FINGERPRINT_RE,
-    TrustSnapshot,
-    TrustThresholds,
-    parse_snapshot,
-    parse_thresholds,
-    passes,
-)
+
+# The trust rules are imported where a judged gate reads them: importing the
+# server.observability package loads the server's settings and ClickHouse client,
+# which a gate over fixed labels never needs.
+if TYPE_CHECKING:
+    from server.observability.judge_trust import TrustSnapshot, TrustThresholds
 
 JUDGED = ("CORRECT", "WRONG")
 
@@ -384,7 +382,7 @@ class JudgeContext:
     judge_models: tuple[str, ...]
     snapshot: TrustSnapshot | None
     gold: GoldProvenance | None  # None: a model built the gold and no person verified it
-    thresholds: TrustThresholds = field(default_factory=TrustThresholds)
+    thresholds: TrustThresholds | None = None  # None: the defaults
     # "<arm>: <model>" for each compared arm a judge model answers, ranks or reranks in
     circular: tuple[str, ...] = ()
 
@@ -429,6 +427,12 @@ def require_people_gold(items: Iterable[Mapping[str, Any]], *, key: str = "id") 
     return "person_verified" if verified else "person_written"
 
 
+def _is_fingerprint(value: object) -> bool:
+    from server.observability.judge_trust import FINGERPRINT_RE
+
+    return isinstance(value, str) and FINGERPRINT_RE.fullmatch(value) is not None
+
+
 def _no_fingerprint(source: str) -> MixedFingerprintError:
     return MixedFingerprintError(
         f"{source}: no judge fingerprint; re-judge it with this checkout so its results name "
@@ -444,7 +448,7 @@ def require_one_fingerprint(*result_sets: Mapping[str, Any]) -> str:
     for n, rs in enumerate(result_sets, start=1):
         source = str(rs.get("source") or f"set {n}")
         fp = rs.get("judge")
-        if not isinstance(fp, str) or not FINGERPRINT_RE.fullmatch(fp):
+        if not _is_fingerprint(fp):
             raise _no_fingerprint(source)
         first.setdefault(fp, source)
     if not first:
@@ -462,10 +466,10 @@ def rows_fingerprint(rows: Iterable[Mapping[str, Any]], *, source: str) -> str:
     """The one `judge` fingerprint a file's rows name. Raises MixedFingerprintError when a
     row names none or the rows name two."""
     counts = Counter(str(r.get("judge") or "") for r in rows)
-    if not counts or any(not FINGERPRINT_RE.fullmatch(fp) for fp in counts):
+    if not counts or not all(map(_is_fingerprint, counts)):
         raise _no_fingerprint(source)
     if len(counts) > 1:
-        named = ", ".join(f"{fp}: {n} rows" for fp, n in counts.most_common())
+        named = ", ".join(f"{fp}: {n} row{'s' * (n != 1)}" for fp, n in counts.most_common())
         raise MixedFingerprintError(
             f"{source}: rows name {len(counts)} judges ({named}); one result set has one judge"
         )
@@ -504,6 +508,8 @@ def _read(path: str, what: str) -> str:
 def load_snapshot(path: str) -> TrustSnapshot | None:
     """`--trust-snapshot`: None for ''; raises ValueError naming the path of a file that
     cannot be read or parsed."""
+    from server.observability.judge_trust import parse_snapshot
+
     if not path:
         return None
     text = _read(path, "trust snapshot")
@@ -516,6 +522,8 @@ def load_snapshot(path: str) -> TrustSnapshot | None:
 def load_thresholds(path: str) -> TrustThresholds:
     """`--trust-thresholds`: the defaults for ''; raises ValueError naming the path of a
     file that cannot be read or parsed."""
+    from server.observability.judge_trust import TrustThresholds, parse_thresholds
+
     if not path:
         return TrustThresholds()
     text = _read(path, "trust thresholds")
@@ -559,7 +567,8 @@ def people_gold_refusal(args: argparse.Namespace, gold: GoldProvenance | None) -
     if gold is None and getattr(args, "gate", False):
         return (
             "gold provenance is model_written; a judged item's gold answer and evidence are "
-            "written or verified by a person, so --gate is refused and run health prints alone"
+            "written or verified by a person, so --gate is refused; run without --gate for run "
+            "health and the report"
         )
     return ""
 
@@ -587,6 +596,8 @@ def trusted_verdict(
         return "advisory", f"no trust snapshot for {fingerprint}"
     if snapshot.fingerprint != fingerprint:
         return "advisory", f"the trust snapshot is for {snapshot.fingerprint}, not {fingerprint}"
+    from server.observability.judge_trust import passes
+
     ok, reasons = passes(snapshot, thresholds)
     if not ok:
         return "advisory", "trust snapshot fails: " + "; ".join(reasons)
@@ -1341,10 +1352,12 @@ def add_gate_arguments(
             f"--{prefix}",
             action="store_true",
             help="print the statistical verdict block of a published comparison: delta, 95%% "
-            "paired clustered bootstrap CI over majority labels, per-item flip rate and a "
-            "verdict pass|fail|unresolved (unresolved = the CI straddles the threshold; inside "
-            "a measured null band it is the noise floor, not a null). Run health is checked on "
-            "every comparison, with or without this flag, and a withheld comparison has no block",
+            "paired clustered bootstrap CI over majority labels, per-item flip rate, the judge "
+            "and its trust, and a verdict pass|fail|unresolved|advisory (unresolved = the CI "
+            "straddles the threshold; inside a measured null band it is the noise floor, not a "
+            "null; advisory = the judge is not trusted, and the statistical verdict prints beside "
+            "it). Run health is checked on every comparison, with or without this flag, and a "
+            "withheld comparison has no block",
         )
     p.add_argument(
         f"--{prefix}-band",
@@ -1380,16 +1393,17 @@ def add_gate_arguments(
     p.add_argument(
         "--trust-snapshot",
         default="",
-        help="the judge's trust snapshot (bench/judge_calibration.py --mode snapshot); its "
-        "rates from people's labels are the gate's calibration. Without a passing snapshot "
-        "of this judge's fingerprint, every verdict reads advisory",
+        help="judged gates only; a gate over fixed labels ignores it. The judge's trust "
+        "snapshot (bench/judge_calibration.py --mode snapshot); its rates from people's labels "
+        "are the gate's calibration. Without a passing snapshot of this judge's fingerprint, "
+        "every judged verdict reads advisory",
     )
     p.add_argument(
         "--trust-thresholds",
         default="",
-        help="a JSON file of the figures the trust snapshot must reach (min_labels, "
-        "min_per_cohort, agreement_lower, wrong_recall, undecided_max, self_agreement, "
-        "min_j, cohorts); '' = the defaults",
+        help="judged gates only; a gate over fixed labels ignores it. A JSON file of the "
+        "figures the trust snapshot must reach (min_labels, min_per_cohort, agreement_lower, "
+        "wrong_recall, undecided_max, self_agreement, min_j, cohorts); '' = the defaults",
     )
 
 

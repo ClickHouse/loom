@@ -11,6 +11,7 @@ import argparse
 import dataclasses
 import json
 import random
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, get_args
@@ -1241,6 +1242,20 @@ def test_a_judge_model_that_answers_in_a_compared_arm_is_circular() -> None:
     assert (judge.snapshot, judge.thresholds) == (None, TrustThresholds())
 
 
+def test_a_gate_over_fixed_labels_loads_no_server_settings() -> None:
+    # The trust rules load with the first judged gate: their package builds the server's
+    # settings and ClickHouse client on import.
+    code = (
+        "import sys\n"
+        "from bench._gate import paired_gate\n"
+        "paired_gate({'q': ['CORRECT']}, {'q': ['WRONG']}, judge=None)\n"
+        "loaded = {'server.settings', 'clickhouse_connect', 'numpy'} & sys.modules.keys()\n"
+        "assert not loaded, loaded\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True, timeout=60)
+
+
 def test_unreadable_trust_files_are_refused_naming_the_path(tmp_path: Path) -> None:
     assert load_snapshot("") is None and load_thresholds("") == TrustThresholds()
     missing = tmp_path / "missing.json"
@@ -1278,7 +1293,7 @@ def test_results_compare_under_one_judge_fingerprint_only() -> None:
     with pytest.raises(MixedFingerprintError) as e:
         rows_fingerprint(rows, source="run.csv")
     assert str(e.value) == (
-        f"run.csv: rows name 2 judges ({FP}: 3 rows, {OTHER}: 1 rows); one result set has one judge"
+        f"run.csv: rows name 2 judges ({FP}: 3 rows, {OTHER}: 1 row); one result set has one judge"
     )
     assert rows_fingerprint(rows[:3], source="run.csv") == FP
     for unnamed in ([], [{"judge": FP}, {"label": "CORRECT"}]):
@@ -1330,7 +1345,7 @@ def test_a_harness_without_people_gold_refuses_the_gate_flag() -> None:
     assert people_gold_refusal(argparse.Namespace(), None) == ""
     line = people_gold_refusal(argparse.Namespace(gate=True), None)
     assert line.startswith("gold provenance is model_written; a judged item's gold answer")
-    assert line.endswith("--gate is refused and run health prints alone")
+    assert line.endswith("--gate is refused; run without --gate for run health and the report")
 
 
 if __name__ == "__main__":

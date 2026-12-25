@@ -1803,6 +1803,8 @@ def stamp_conversation(
 
 
 async def run(args: argparse.Namespace) -> int:
+    # Before anything is spent: the registry it reads can refuse the judge.
+    judge = run_fingerprint(args.judge_model)
     ask_json = json.loads(args.ask_json) if getattr(args, "ask_json", "") else None
     if args.reader == "ask" and int(getattr(args, "repeats", 1) or 1) > 1:
         # --repeats measures the reader's own variance; a served cache hit
@@ -2033,7 +2035,6 @@ async def run(args: argparse.Namespace) -> int:
                     {"org": args.org, "namespace": ns, "agent": "locomo-bench"},
                 )
 
-    judge = run_fingerprint(args.judge_model)
     for r in results:
         r.judge = judge
     out = Path(args.out)

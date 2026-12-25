@@ -550,7 +550,7 @@
       "verdicts": {
         "cost": {
           "sentence": 1,
-          "text": "Quality was not shown non-inferior (`fail`, `unresolved` or `withheld`): no saving is claimed."
+          "text": "Quality was not shown non-inferior (`fail`, `advisory`, `unresolved` or `withheld`): no saving is claimed."
         },
         "quality:a0": {
           "reason": "an arm's broken-run share exceeds the failure limit",
