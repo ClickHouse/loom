@@ -124,8 +124,30 @@ def _too_small(needed: int) -> ValidationError:
     )
 
 
+def _closest_test(answer: CodeSymbolOutput, budget: int, examples: list[dict[str, Any]]) -> None:
+    """Keep the first verified test site even if its excerpt needs a separate read."""
+    unit = answer.definitions[0]
+    omitted = answer.edit_budget["omitted"]
+    first = examples[0]
+    if first.get("path") and first.get("line") and "context" in first:
+        unit.examples = [{k: v for k, v in first.items() if k != "context"}]
+        omitted["example_contexts"] = 1
+        omitted["examples"] -= 1
+        if _price(answer) <= budget:
+            return
+        omitted.pop("example_contexts")
+        omitted["examples"] += 1
+    for site in examples[1:8]:
+        unit.examples = [site]
+        omitted["examples"] -= 1
+        if _price(answer) <= budget:
+            return
+        omitted["examples"] += 1
+    unit.examples = []
+
+
 def _restore(answer: CodeSymbolOutput, budget: int, fields: list[tuple[Any, str, Any]]) -> None:
-    """Add complete rows in retrieval order. Never truncate a test, lesson or related body."""
+    """Prefer the nearest test, then add whole rows in retrieval order."""
     for obj, key, value in fields:
         omitted = answer.edit_budget["omitted"]
         old = getattr(obj, key)
@@ -141,6 +163,8 @@ def _restore(answer: CodeSymbolOutput, budget: int, fields: list[tuple[Any, str,
                     omitted[key] += 1
                     if key == "lessons":
                         answer.lessons_left_out += 1
+                    if key == "examples" and n == 1:
+                        _closest_test(answer, budget, value)
                     break
                 old = value[:n]
         else:

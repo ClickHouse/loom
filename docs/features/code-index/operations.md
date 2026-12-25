@@ -281,7 +281,10 @@ cannot be used with a prefix bundle.
 
 The window keeps up to three lines on each side before spending the rest on
 test examples, tests, callers, callees, related source, lessons and descriptions.
-Each list contributes up to eight rows in retrieval order when space is tight.
+Loom tries up to eight rows per list in retrieval order when space is tight.
+When the closest test excerpt is too large, Loom tries its path, line and
+evidence first. `edit_budget.omitted.example_contexts` counts the withheld
+excerpt. If the site alone cannot fit, Loom tries another complete example.
 `edit_budget.omitted` counts withheld rows or blocks. Remaining room expands
 the window. An ambiguous result, several definitions or a body without a
 verified extent cannot be cut to a single window. If required evidence exceeds

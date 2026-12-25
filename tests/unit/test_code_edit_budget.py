@@ -250,3 +250,26 @@ async def test_window_uses_the_verified_final_line(monkeypatch, ends_with_lf):
         "".join(verified.splitlines(keepends=True)[: window.start_line - 1]) + window.body
         == verified
     )
+
+
+@pytest.mark.parametrize("large_site", [False, True])
+def test_a_large_first_test_does_not_crowd_out_all_test_evidence(large_site):
+    answer = _answer()
+    site = {
+        "path": "tests/checkout.py",
+        "line": 81,
+        "evidence": "indirect_call",
+        "via": {"path": "s.py", "line": 4},
+    }
+    if large_site:
+        site["path"] = "a" * 4000
+    second = {"path": "tests/other.py", "line": 109, "context": {"text": "checkout()"}}
+    answer.definitions[0].examples = [dict(site, context={"text": "a" * 3500}), second]
+    answer.definitions[0].callers = {"count": 1, "top": [{"path": "api.py"}]}
+    out = pack_edit(answer, "src/cart.py:80", 600)
+    unit = out.definitions[0]
+    assert unit.examples == [second if large_site else site]
+    assert unit.callers
+    assert out.edit_budget["omitted"]["examples"] == 1
+    assert out.edit_budget["omitted"].get("example_contexts", 0) == int(not large_site)
+    assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 600
