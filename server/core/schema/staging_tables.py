@@ -1,11 +1,11 @@
 """Staging copies of a Loom table, which a restore, a deployment move and an absorb fill
-and then attach to the table: an attach fires no materialized view, so a copied row is not copied
-again into a table the copy also carries (`memory_versions` would hold every version
+and then attach to the table: an attach fires no materialized view, so a copied row is not
+copied again into a table the copy also carries (`memory_versions` would hold every version
 twice), and the target's views keep running for its own writes.
 
-`dev/restore_loom.py` stages each dumped file this way, `loom deployment move` each
-source partition (`server/cli/move_ch.py`), and `loom instance absorb` each table of the
-absorbed orgs (`server/cli/consolidate_ch.py`)."""
+`dev/restore_loom.py` stages each dumped file this way, `loom deployment move` each source
+partition (`server/cli/move_ch.py`), and `loom instance absorb` each source partition's rows
+of the absorbed orgs (`server/cli/consolidate_ch.py`)."""
 
 from __future__ import annotations
 

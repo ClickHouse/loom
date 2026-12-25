@@ -65,8 +65,8 @@ PARTITIONS_TABLE = "move_partitions"
 # move and an absorb copy its database too, recording it in the schema's records under the
 # alias (`telemetry_database`).
 _SLI_VIEW = "sli_minute_refresh"
-# Tables a restore or a move creates for itself, and the engine's own (".inner",
-# ".tmp.inner_id" of a refreshable view).
+# Tables a restore, a deployment move or an absorb creates for itself, and the engine's own
+# (".inner", ".tmp.inner_id" of a refreshable view).
 _OWN_PREFIXES = ("_restore_", "_move_", ".")
 # What the operator rebuild tools keep beside a table `<t>` (`server.core.schema.table_rebuild`):
 # the old table after their swap, kept for `--rollback`, and the twin a run fills.
