@@ -19,10 +19,10 @@ replayed by `history()` / `resume()`) and, in batches of `flush_every`, to
 keeping. `resume()` is `context.pack` for this scope plus the transcript
 tail. The blocking twin is `SyncAgent.session(...)`.
 
-`history()` reads the transcript as the client's `automatic_per_item` says
-(`loom.per_item`), so it holds the turns this token kept or labelled. A turn or a
-flush kept outside the namespace, where `history()` and `resume()` do not read it
-back, warns with `loom.LoomKeptWriteWarning`.
+`resume()` and `history()` read the pack and the transcript as the client's
+`automatic_per_item` says (`loom.per_item`), so they hold the rows and turns this token
+kept or labelled. A turn or a flush kept outside the namespace, where `history()` and
+`resume()` do not read it back, warns with `loom.LoomKeptWriteWarning`.
 """
 
 from __future__ import annotations
@@ -175,11 +175,14 @@ class Session:
         **pack_fields: Any,
     ) -> Resumed:
         """The context pack for this scope (the system prompt) and the recent
-        transcript. `history=0` skips the transcript read."""
-        pack = await self._capture_call(
-            "context.pack",
-            {"query": query, "mode": mode, "token_budget": token_budget, **pack_fields},
-        )
+        transcript. `history=0` skips the transcript read. Both are reads the client makes
+        on its own (`Agent.automatic_read`): the pack sends the client's
+        `automatic_per_item`, whatever `pack_fields` says."""
+        with self._capture():
+            pack = await self._read(
+                "context.pack",
+                {"query": query, "mode": mode, "token_budget": token_budget, **pack_fields},
+            )
         messages: list[dict[str, Any]] = []
         if history > 0 and self.transcript and not self._discard_if_protected():
             try:

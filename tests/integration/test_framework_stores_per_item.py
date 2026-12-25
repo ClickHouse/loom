@@ -182,6 +182,10 @@ async def test_the_openai_agents_session_reads_back_its_items(
         {"role": "user", "content": "x" * 5000},
     ]
     async with _agent("openai-agents", **identity("stores-openai-agents", setting)) as agent:
+        if not (await agent.capabilities()).has("memory.append_batch"):
+            pytest.skip(
+                "the session appends through memory.append_batch, which this server does not serve"
+            )
         session = LoomSession(agent, "trip-42", user_id="alice")
         await session.add_items(items)
         assert await session.get_items() == items

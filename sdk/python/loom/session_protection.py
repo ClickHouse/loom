@@ -38,7 +38,7 @@ class AutomaticCaptureSuppressed(Exception):
     Loom sets when the answer served per-item content its caller's principal did not
     write; the family's later automatic reads and saves stop. Rows the principal itself
     kept or labelled leave the family unmarked when they are read back, and a new
-    conversation is a new family (``create``)."""
+    conversation is a new family (``SessionProtection.create``)."""
 
     def __init__(self) -> None:
         super().__init__("Automatic session capture is suppressed")

@@ -314,7 +314,8 @@ process.
   identity as `call` does, sends `include_per_item` with the client's
   `automatic_per_item` and the header `X-Loom-Read: automatic`, and returns the response
   dict. The framework adapters' recall callbacks and knowledge readers read through it,
-  and so do the stores, sessions and `Session.history` when they read back their own rows
+  and so do the stores, sessions, `Session.resume` and `Session.history` when they read
+  back their own rows
   ([per-item content in automatic
   reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
   `loom.per_item.left_out(answer)` is how many per-item documents and rows the caller may

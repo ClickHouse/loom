@@ -62,7 +62,7 @@ STORES: list[tuple[str, str, frozenset[str]]] = [
         "LoomDocumentStore",
         frozenset({"knowledge.get", "knowledge.list"}),
     ),
-    ("sdk/python/loom/session.py", "Session", frozenset({"conversation.get"})),
+    ("sdk/python/loom/session.py", "Session", frozenset({"context.pack", "conversation.get"})),
 ]
 
 # The functions whose reads a model or a person chooses, which read as deliberate reads do.
@@ -86,10 +86,11 @@ OWN_SCOPE_READS = frozenset(
         "knowledge.search",
     }
 )
-# A typed client read sends no mark: `<agent>.memory.get`, `<agent>.conversation.threads`.
+# A typed client read sends no mark: `<agent>.memory.get`, `<agent>.conversation.threads`
+# (the generated client), `<agent>.conversations.get` (the hand-written one).
 TYPED_READS = {
     (client, method)
-    for client in ("memory", "knowledge", "conversation")
+    for client in ("memory", "knowledge", "conversation", "conversations")
     for method in ("get", "list", "search", "bulk_get", "keys", "threads")
 }
 
@@ -178,6 +179,7 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         "    def a(self):\n"
         "        self.agent.memory.get('k')\n"
         "        self.agent.conversation.threads()\n"
+        "        self.agent.conversations.get('t')\n"
         "        self.agent.call('memory.list', {})\n"
         "        self._capture_call('conversation.get', {})\n"
         "        self.agent.call('memory.set', {})\n"
@@ -199,6 +201,7 @@ def test_the_scan_sees_typed_reads_plain_calls_wrappers_and_module_helpers(
         ("automatic", ["memory.search"]),
         ("plain", ["conversation.get"]),
         ("plain", ["memory.list"]),
+        ("typed", []),
         ("typed", []),
         ("typed", []),
     ]
@@ -428,16 +431,24 @@ def test_the_strands_store_searches_as_an_automatic_read(
 
 
 @pytest.mark.parametrize("setting", ["own", False, True])
-def test_a_session_reads_back_its_transcript_as_an_automatic_read(
+def test_a_session_resumes_and_reads_back_its_transcript_as_automatic_reads(
     setting: per_item.AutomaticPerItem,
 ) -> None:
     turn = {"role": "user", "content": "hi"}
-    agent, sent = _agent(setting, {"conversation.get": {"found": True, "messages": [turn]}})
+    agent, sent = _agent(
+        setting,
+        {
+            "context.pack": {"rendered": "plan"},
+            "conversation.get": {"found": True, "messages": [turn]},
+        },
+    )
 
     async def go() -> None:
         session = agent.session("thread-1", user_id="alice", flush_every=1)
         await session.append(turn)
-        assert await session.history() == [turn]
+        # A value the caller hands the pack gives way to the client's setting.
+        resumed = await session.resume(query="plan", include_per_item=not setting)
+        assert (resumed.system, resumed.messages) == ("plan", [turn])
         await agent.close()
 
     asyncio.run(go())
@@ -445,14 +456,12 @@ def test_a_session_reads_back_its_transcript_as_an_automatic_read(
         ("conversation.create", None, "-"),
         ("conversation.append", None, "-"),
         ("memory.set_from_messages", None, "-"),
+        ("context.pack", "automatic", setting),
         ("conversation.get", "automatic", setting),
     ]
-    _, read, _ = sent[-1]
-    assert (read["thread_id"], read["user_id"], read["session_id"]) == (
-        "thread-1",
-        "alice",
-        "thread-1",
-    )
+    for _, read, _ in sent[-2:]:
+        assert (read["user_id"], read["session_id"]) == ("alice", "thread-1")
+    assert sent[-1][1]["thread_id"] == "thread-1"
 
 
 # ---------------------------------------------------------------- the kept warning

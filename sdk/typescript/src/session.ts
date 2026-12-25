@@ -19,10 +19,10 @@
  * extracts the facts worth keeping. `resume()` is `context.pack` for this
  * scope plus the transcript tail — the system prompt and the recent turns.
  *
- * `history()` reads the transcript as the client's `automaticPerItem` says
- * (`per-item.ts`), so it holds the turns this token kept or labelled. A turn or a
- * flush kept outside the namespace, where `history()` and `resume()` do not read it
- * back, warns with a `LoomKeptWriteWarning`.
+ * `resume()` and `history()` read the pack and the transcript as the client's
+ * `automaticPerItem` says (`per-item.ts`), so they hold the rows and turns this token
+ * kept or labelled. A turn or a flush kept outside the namespace, where `history()` and
+ * `resume()` do not read it back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
@@ -200,7 +200,9 @@ export class Session {
   /**
    * What a restarted process needs: the context pack for this scope (the
    * system prompt) and the recent transcript. A session that never wrote a
-   * transcript resumes with `messages: []`.
+   * transcript resumes with `messages: []`. Both are reads the client makes on its own
+   * (`Agent.automaticRead`): the pack sends the client's `automaticPerItem`, whatever
+   * `opts.pack` says.
    */
   async resume(opts: ResumeOptions = {}): Promise<Resumed> {
     const body = {
@@ -210,7 +212,9 @@ export class Session {
       token_budget: opts.tokenBudget ?? 2000,
     } as Body<"context.pack">;
     const wantHistory = (opts.history ?? 20) > 0 && this.transcript;
-    const pack = await this.call("context.pack", body, true);
+    const pack = await this.observed(() =>
+      this.agent.automaticRead("context.pack", body, this.scope(), this.control(true)),
+    );
     let messages: ConversationEntry[] = [];
     if (wantHistory && !this.discardProtected()) {
       try {

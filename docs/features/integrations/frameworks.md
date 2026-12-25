@@ -225,19 +225,22 @@ under the user it reads, and none that another writer kept in the same scope; a 
 kept anywhere else warns, as below. `False` reads back none, and `True` reads every one
 the token's per-item check admits. The reads behind a store's clear, pop, delete and update
 take the setting too, so at `False` they do not reach a kept row: a cleared session
-keeps it, and it comes back once the setting serves it.
+keeps it, and it comes back once the setting serves it. The checks before a save take the
+setting as well: at `False`, Haystack's `write_documents` writes over a kept document
+under every duplicate policy, and Agno's upsert of a kept memory's id gives it a new
+`created_at`.
 
-| Adapter                              | Reads of its own rows                                                               |
-| ------------------------------------ | ----------------------------------------------------------------------------------- |
-| LangGraph and LangGraph.js           | `LoomStore` (`memory.get`, `memory.list`, `memory.bulk_get`, `memory.search`)       |
-| OpenAI Agents, Python and TypeScript | `LoomSession` (`memory.list`, `memory.get`)                                         |
-| Strands, Python and TypeScript       | `LoomMemoryStore.search` (`memory.search`)                                          |
-| Agno                                 | `LoomMemoryDb` (`memory.list`, `memory.get`)                                        |
-| Haystack                             | `LoomDocumentStore` (`knowledge.list`, `knowledge.get`)                             |
-| Mastra                               | `LoomMemoryStorage` (`memory.list`, `memory.get`)                                   |
-| `Session`, Python and TypeScript     | `history()`, and so `resume()` (`conversation.get`)                                 |
-| Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)  |
-| n8n                                  | Loom Chat Memory (`memory.list`, `memory.get`), as its Per-Item Content option says |
+| Adapter                              | Reads of its own rows                                                                |
+| ------------------------------------ | ------------------------------------------------------------------------------------ |
+| LangGraph and LangGraph.js           | `LoomStore` (`memory.get`, `memory.list`, `memory.bulk_get`, `memory.search`)        |
+| OpenAI Agents, Python and TypeScript | `LoomSession` (`memory.list`, `memory.get`)                                          |
+| Strands, Python and TypeScript       | `LoomMemoryStore.search` (`memory.search`)                                           |
+| Agno                                 | `LoomMemoryDb` (`memory.list`, `memory.get`)                                         |
+| Haystack                             | `LoomDocumentStore` (`knowledge.list`, `knowledge.get`)                              |
+| Mastra                               | `LoomMemoryStorage` (`memory.list`, `memory.get`)                                    |
+| `Session`, Python and TypeScript     | `resume()` (`context.pack`, `conversation.get`) and `history()` (`conversation.get`) |
+| Spring AI and LangChain4j            | the chat memory's conversation window (`conversation.get`, `conversation.threads`)   |
+| n8n                                  | Loom Chat Memory (`memory.list`, `memory.get`), as its Per-Item Content option says  |
 
 A save that drew on per-item content can be kept in another namespace, or under another
 user, than the store reads; the write's answer then names where in its

@@ -57,7 +57,7 @@ const STORES: Record<string, string[]> = {
   "integrations/openai-agents.ts": ["memory.list", "memory.get"],
   "integrations/mastra-memory.ts": ["memory.get", "memory.list"],
   "integrations/strands.ts": ["memory.search"],
-  "session.ts": ["conversation.get"],
+  "session.ts": ["context.pack", "conversation.get"],
 };
 const OWN_SCOPE_READS = [
   "memory.get",
@@ -206,19 +206,26 @@ describe("the stores' own reads", () => {
     expect(sent[1].body).toMatchObject({ user_id: "alice", bodies: "full", explain: false });
   });
 
-  it("a session reads back its transcript marked and writes it unmarked", async () => {
+  it("a session resumes and reads back its transcript marked and writes it unmarked", async () => {
     const turn = { role: "user" as const, content: "hi" };
-    const { agent, sent } = harness({ "conversation.get": { found: true, messages: [turn] } });
+    const { agent, sent } = harness({
+      "context.pack": { rendered: "plan", sections: {}, section_count: 0, token_budget: 2000 },
+      "conversation.get": { found: true, messages: [turn] },
+    });
     const session = agent.session("thread-1", { userId: "alice", flushEvery: 1 });
     await session.append(turn);
-    expect(await session.history()).toEqual([turn]);
+    // A value the caller hands the pack gives way to the client's setting.
+    const resumed = await session.resume({ query: "plan", pack: { include_per_item: true } });
+    expect([resumed.system, resumed.messages]).toEqual(["plan", [turn]]);
     expect(marks(sent)).toEqual([
       ["conversation.create", null, "-"],
       ["conversation.append", null, "-"],
       ["memory.set_from_messages", null, "-"],
+      ["context.pack", "automatic", "own"],
       ["conversation.get", "automatic", "own"],
     ]);
-    expect(sent[3].body).toMatchObject({ thread_id: "thread-1", user_id: "alice", session_id: "thread-1" });
+    expect(sent[3].body).toMatchObject({ user_id: "alice", session_id: "thread-1" });
+    expect(sent[4].body).toMatchObject({ thread_id: "thread-1", user_id: "alice", session_id: "thread-1" });
   });
 });
 

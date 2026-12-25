@@ -19,7 +19,7 @@ import pytest
 from _toolset_fake import LISTING, REPLY, loaded_toolset
 from agents import FunctionTool
 from agents.tool_context import ToolContext
-from loom import Agent, LoomKeptWriteWarning
+from loom import Agent, LoomKeptWriteWarning, per_item
 from loom.capabilities import Capabilities
 from loom.errors import LoomError
 from loom.integrations.openai_agents import LoomSession, loom_tools
@@ -524,7 +524,7 @@ def test_a_runner_reads_and_extends_the_history_through_the_session() -> None:
 def _protected_session_agent(
     family: SessionProtection,
     respond: Callable[[httpx.Request], httpx.Response],
-    automatic_per_item: bool | str = "own",
+    automatic_per_item: per_item.AutomaticPerItem = "own",
 ) -> Agent:
     agent = Agent(
         org="acme",
@@ -533,7 +533,7 @@ def _protected_session_agent(
         base_url="http://inert.invalid",
         api_key="test-token",
         session_protection=family,
-        automatic_per_item=automatic_per_item,  # type: ignore[arg-type]
+        automatic_per_item=automatic_per_item,
         pacing=False,
         coalesce_sets=False,
         auto_run=False,

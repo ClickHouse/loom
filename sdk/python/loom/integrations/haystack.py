@@ -59,9 +59,11 @@ class LoomDocumentStore:
     ``automatic_per_item`` is the clients' setting of the same name, which the store's
     own reads and ``LoomRetriever``'s send (``loom.per_item``): they serve the documents
     this token kept or labelled as it says, the existence checks of ``write_documents``
-    and ``delete_documents`` included, so with ``False`` a kept document reads as
-    missing. It is serialized. A document kept outside the namespace, where the store
-    does not read it back, warns with ``loom.LoomKeptWriteWarning``.
+    and ``delete_documents`` included. So with ``False`` a kept document reads as
+    missing: ``delete_documents`` refuses it as missing, and ``write_documents`` writes
+    over it under every policy, ``FAIL`` and ``SKIP`` included. It is serialized. A
+    document kept outside the namespace, where the store does not read it back, warns
+    with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(

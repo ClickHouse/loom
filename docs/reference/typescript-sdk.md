@@ -156,8 +156,8 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   such as a recall before each turn: the body carries `include_per_item` set to the
   client's `automaticPerItem` and the request `X-Loom-Read: automatic`. The LangChain.js
   retrievers and the Google ADK memory service read through it, and so do the LangGraph.js
-  store, the OpenAI Agents session, the Mastra storage, the Strands store and
-  `Session.history` when they read back their own rows
+  store, the OpenAI Agents session, the Mastra storage, the Strands store,
+  `Session.resume` and `Session.history` when they read back their own rows
   ([per-item content in automatic
   reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 - **Answering for an audience**
