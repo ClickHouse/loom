@@ -11,8 +11,8 @@ script does:
       -> chunked POST to /v1/code.scip_ingest (<=8MB parts)
       -> poll /v1/code.scip_status until applied
 
-Deps (NOT server deps): `pip install 'protobuf>=7.35.1' httpx` — the protobuf
-runtime for the vendored bindings (vendor/scip_pb2.py), httpx for upload mode.
+Install pip packages 'protobuf>=7.35.1' and httpx for conversion and upload.
+For C++ with source add 'tree-sitter>=0.25' and 'tree-sitter-cpp>=0.23'.
 
 Usage:
     scip_to_delta.py --index index.scip --commit <sha> [--base <sha>]
@@ -1043,23 +1043,27 @@ CXX_SCHEME = "cxx"  # scip-clang's symbol scheme
 
 def _is_ctor_qname(qname: str) -> bool:
     parts = qname.split("::")
-    return len(parts) >= 2 and bool(parts[-1]) and parts[-1] == parts[-2]
+    if len(parts) < 2 or not parts[-2]:
+        return False
+    owner, leaf = parts[-2:]
+    # scip-clang can spell the class Widget and its constructor Widget<T>.
+    return leaf == owner or (leaf.startswith(owner + "<") and leaf.endswith(">"))
 
 
-def _ctor_overloads(data, scip_pb2, skips: _Skips) -> dict[str, list[str]]:
-    """class qualified name -> sorted constructor signature hints, from every
+def _ctor_overloads(data, scip_pb2, skips: _Skips) -> dict[str, list[tuple[str, str]]]:
+    """class qualified name -> sorted constructor names and signature hints, from every
     occurrence of a constructor symbol in the index (declarations in a class
     body are reference-role occurrences, so a class whose header is included
     by any indexed TU contributes its overloads even when its .cpp is not in
     this delta). The hash IS scip-clang's overload identity, so each entry is
     one symbol_id on the server."""
-    out: dict[str, set[str]] = {}
+    out: dict[str, set[tuple[str, str]]] = {}
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for occ in doc.occurrences:
             parsed = _parse_symbol(occ.symbol)
             if parsed is None or parsed[1] != "function" or not _is_ctor_qname(parsed[0]):
                 continue
-            out.setdefault(parsed[0].rsplit("::", 1)[0], set()).add(parsed[2])
+            out.setdefault(parsed[0].rsplit("::", 1)[0], set()).add((parsed[0], parsed[2]))
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -1105,6 +1109,7 @@ class _SourceLines:
         self._base = root / prefix if (root is not None and root_is_checkout and prefix) else root
         self._cache: dict[str, list[str] | None] = {}
         self.unaligned: set[str] = set()
+        self.invalid_utf8: set[str] = set()
 
     @property
     def available(self) -> bool:
@@ -1118,26 +1123,30 @@ class _SourceLines:
                 self._cache.clear()
             try:
                 assert self._base is not None
-                with open(self._base / rel, encoding="utf-8", errors="replace", newline="") as fh:
+                with open(
+                    self._base / rel, encoding="utf-8", errors="surrogateescape", newline=""
+                ) as fh:
                     text = fh.read()
             except OSError:
                 self._cache[rel] = None
             else:
+                if re.search(r"[\udc80-\udcff]", text):
+                    self.invalid_utf8.add(rel)
+                    text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
                 if _UNALIGNED_RE.search(text):
                     self.unaligned.add(rel)
                 self._cache[rel] = text.splitlines()
         return self._cache[rel]
 
 
-def _factory_type_ref(lines: list[str] | None, rng) -> bool:
-    """Is the type token at SCIP range `rng` the first template argument of a
-    constructing factory (`std::make_shared<` … `>`)? False without source."""
+def _factory_type_ref(lines: list[str] | None, rng) -> re.Match[str] | None:
+    """Match the factory prefix before the first type argument on its line."""
     if lines is None or not rng or len(rng) < 2:
-        return False
+        return None
     ln, col = int(rng[0]), int(rng[1])
     if ln < 0 or ln >= len(lines):
-        return False
-    return _CTOR_FACTORY_RE.search(lines[ln][:col]) is not None
+        return None
+    return _CTOR_FACTORY_RE.search(lines[ln][:col])
 
 
 def _factory_type_ref_span(
@@ -1420,18 +1429,8 @@ def _document(payload: bytes, scip_pb2):
 
 
 def _read_typed_ranges(doc) -> None:
-    """In a document whose first occurrence has no untyped range, each occurrence's
-    typed range (`single_line_range`, `multi_line_range`) put in the `repeated int32`
-    range every reader here takes. scip-java writes only the typed form. A producer
-    writes one form for a whole document, so one whose first occurrence has an untyped
-    range is read as it is, at no cost per occurrence. A typed enclosing range is not
-    read: spans bind a call by line alone, so between two one-line methods they would
-    bind it to the wrong one, and the JVM fallback, which bounds a body by column,
-    stays the regime of scip-java's documents (`_jvm_fallback`)."""
-    occurrences = doc.occurrences
-    if not occurrences or occurrences[0].range:
-        return
-    for occ in occurrences:
+    """Normalize each position independently. A typed position wins over a packed one."""
+    for occ in doc.occurrences:
         which = occ.WhichOneof("typed_range")
         if which == "single_line_range":
             r = occ.single_line_range
@@ -1552,7 +1551,7 @@ class _Run:
         src: _SourceLines,
         is_ts: bool,
         is_cxx: bool,
-        ctors: dict[str, list[str]],
+        ctors: dict[str, list[tuple[str, str]]],
         ancestors: dict[str, set[str]],
         exclude_generated: bool,
         *,
@@ -1622,11 +1621,12 @@ def _prepare(
         # any symbol is parsed (a term's kind is its definition's shape)
         _TS = _TsContext(ts_package_dirs(src.root if src.available else None), src)
         _ts_prepass(data, scip_pb2, _TS, skips)
-    ctors: dict[str, list[str]] = {}
+    ctors: dict[str, list[tuple[str, str]]] = {}
     # constructor calls through factories are a C++ form (`std::make_shared<T>`)
     is_cxx = scheme == CXX_SCHEME
     ctors_complete = True  # only each scan's own skips count, not another pass's
     if src.available and is_cxx:
+        _cpp_parser()
         before = skips.failures
         ctors = _ctor_overloads(data, scip_pb2, skips)
         ctors_complete = skips.failures == before
@@ -1724,6 +1724,31 @@ def _jvm_in_body(
     return line < end
 
 
+def _cpp_parser():
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    try:
+        from scip_cpp_sites import CppSites
+    except ImportError as exc:
+        raise SystemExit(
+            "C++ source needs pip install 'tree-sitter>=0.25' 'tree-sitter-cpp>=0.23'"
+        ) from exc
+    return CppSites
+
+
+def _factory_columns(lines: list[str] | None, encoding: int) -> list[str] | None:
+    """Match the ASCII factory patterns in the compiler's column units."""
+    if not lines or encoding == 3:
+        return lines
+
+    def pad(m):
+        c = m[0]
+        width = (2 if ord(c) > 0xFFFF else 1) if encoding == 2 else len(c.encode())
+        return "?" * width
+
+    return [s if s.isascii() else re.sub(r"[^\x00-\x7f]", pad, s) for s in lines]
+
+
 def _convert_document(doc, run: _Run) -> dict | None:
     """One document's file entry: its definitions, and the edges from them;
     None for a document the delta leaves out."""
@@ -1745,10 +1770,8 @@ def _convert_document(doc, run: _Run) -> dict | None:
     #  - scip-python (and other modern emitters) attach enclosing_range
     #    to definitions -> attribute a reference to the INNERMOST
     #    containing definition span (exact).
-    #  - scip-clang 0.4.0 emits no enclosing_range -> fall back to
-    #    nearest-preceding-definition (correct for sequential C++ TUs,
-    #    noise only for globals between function bodies). Spans win when
-    #    present: the fallback misattributes calls between nested defs.
+    #  - scip-clang can omit enclosing ranges. Use the checkout's syntax to
+    #    distinguish bodies from initializers and callbacks from invocations.
     fn_defs: list[tuple[int, int, str, str]] = []  # (line, column, qname, sig)
     # every definition's (line, column), any kind — a barrier for the fallback
     all_defs: list[tuple[int, int]] = []
@@ -1757,11 +1780,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
     type_refs: list[tuple[int, int, str]] = []  # TypeScript only
     # TypeScript only: (edge kind, line, column, symbol)
     held_refs: list[tuple[str, int, int, str]] = []
-    # (line, column, class qname) under a factory; the column picks the function the
-    # call is in when several start on its line
-    factory_refs: list[tuple[int, int, str]] = []
+    # A qualified type can have several occurrences for one factory invocation.
+    factory_refs: dict[tuple[int, int], None] = {}
+    factory_types: dict[tuple[int, int], str | None] = {}
     seen_defs: set[str] = set()
-    factory_ends = _factory_ends(doc, lines, bool(ctors) or not run.ctors_complete)
+    scan_factories = run.is_cxx and (bool(ctors) or not run.ctors_complete)
+    factory_lines = (
+        _factory_columns(lines, getattr(doc, "position_encoding", 0)) if scan_factories else lines
+    )
+    factory_ends = _factory_ends(doc, factory_lines, scan_factories)
     for occ in doc.occurrences:
         parsed = _parse_symbol(occ.symbol)
         if parsed is None:
@@ -1769,21 +1796,23 @@ def _convert_document(doc, run: _Run) -> dict | None:
         qname, kind, sig = parsed
         line = _line_of(occ.range)
         if (
-            kind == "class"
+            scan_factories
+            and kind == "class"
             and not occ.symbol_roles & 0x1
             and occ.symbol.rstrip().endswith("#")
-            and (qname in ctors or not run.ctors_complete)
         ):
-            if _factory_type_ref(lines, occ.range):
-                # `std::make_shared<T>(...)`: the type token is the only trace
-                # of the construction in this TU — a call to T's constructor
-                factory_refs.append((line, _col_of(occ.range), qname))
+            key = (line, _col_of(occ.range))
+            if factory_types.setdefault(key, qname) != qname:
+                factory_types[key] = None
+            if factory_match := _factory_type_ref(factory_lines, occ.range):
+                # Start at the factory token even when the type is itself a template.
+                factory_refs[line, factory_match.start()] = None
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
-                factory = _factory_type_ref_span(lines, occ.range, factory_ends)
+                factory = _factory_type_ref_span(factory_lines, occ.range, factory_ends)
                 if factory is not None:
-                    factory_refs.append((factory[0] + 1, factory[1], qname))
+                    factory_refs[factory[0] + 1, factory[1] - 1] = None
         if occ.symbol_roles & 0x1:  # SymbolRole.Definition
             all_defs.append((line, _col_of(occ.range)))
             if occ.symbol in seen_defs:
@@ -1853,6 +1882,12 @@ def _convert_document(doc, run: _Run) -> dict | None:
     body_lines = None if rel in run.src.unaligned else lines
     body_ends: dict[int, int] = {}
 
+    cpp_sites = None
+    if run.is_cxx and fn_defs and lines is not None and (refs or factory_refs):
+        if body_lines is None or rel in run.src.invalid_utf8:
+            raise ValueError("cannot align C++ source lines to the index")
+        cpp_sites = _cpp_parser()(body_lines, getattr(doc, "position_encoding", 0), fn_defs)
+
     def _jvm_fallback(d_line: int, d_col: int, line: int, col: int) -> bool:
         """The JVM fallback binds a reference only inside the preceding callable's
         body; a missing edge is the price of every doubt. A document whose callables
@@ -1900,11 +1935,16 @@ def _convert_document(doc, run: _Run) -> dict | None:
     edges = []
     for edge_kind, pending in (("calls", refs), ("uses_type", type_refs)):
         for ref_line, ref_col, sym in pending:
-            encl = _enclosing(ref_line, ref_col)
             target = _parse_symbol(sym)
-            if encl is None or target is None:
+            if target is None:
                 continue
             tq, _tkind, tsig = target
+            if cpp_sites is not None:
+                encl = cpp_sites.caller(ref_line, ref_col, constructor=_is_ctor_qname(tq))
+            else:
+                encl = _enclosing(ref_line, ref_col)
+            if encl is None:
+                continue
             # self-reference filter compares the OVERLOAD, not just the name:
             # render(double) calling render(int) is a real edge
             if (tq, tsig) != encl:
@@ -1916,20 +1956,24 @@ def _convert_document(doc, run: _Run) -> dict | None:
     # no arity), so a class with several constructors gets one edge per
     # overload at 0.8 — the parser tier's grade for a member resolved through
     # its class — and a single-constructor class keeps 1.0.
-    for line, col, cls in factory_refs:
-        encl = _enclosing(line, col)
-        if encl is None:
-            continue
-        sigs = ctors.get(cls, [])
-        ctor_name = f"{cls}::{cls.rsplit('::', 1)[-1]}"
-        for tsig in sigs:
-            if (ctor_name, tsig) == encl:
+    if cpp_sites is not None:
+        for line, col in factory_refs:
+            # A qualifier can have its own compiler occurrence and constructor.
+            target = cpp_sites.factory_type(line, col)
+            if target is None or not (cls := factory_types.get(target)):
                 continue
-            edge = _edge("calls", encl, ctor_name, tsig, line)
-            if len(sigs) > 1:
-                edge["confidence"] = 0.8
-            edges.append(edge)
-            run.factory_edges += 1
+            encl = cpp_sites.caller(line, col, factory=True)
+            if encl is None:
+                continue
+            overloads = ctors.get(cls, [])
+            for ctor_name, tsig in overloads:
+                if (ctor_name, tsig) == encl:
+                    continue
+                edge = _edge("calls", encl, ctor_name, tsig, line)
+                if len(overloads) > 1:
+                    edge["confidence"] = 0.8
+                edges.append(edge)
+                run.factory_edges += 1
     # the relationship edges (overrides / inherits) hang off the
     # implementer's definition line in this document
     def_lines: dict[str, int] = {}
@@ -2119,7 +2163,7 @@ def convert(
     `changed`: the relative paths to emit (None = every document).
     `source_root`: the directory the index's document paths are relative to (or the
     repository checkout when `source_root_is_checkout` is true), read
-    for the factory constructor test and the bound of every JVM fallback call edge.
+    for C++ caller ownership and factory construction, and to bound JVM fallback calls.
     None = the index's own project_root; "" = none (the delta then carries no factory
     constructor edges and does not claim the feature). A JVM document whose source
     the root does not hold carries no call edges, which one warning counts. `full`:
@@ -2342,7 +2386,7 @@ def main() -> int:
         "--source-root",
         default=None,
         help="directory at --commit that the index's document paths are relative to, "
-        "read for C++ factory constructor calls and to bound every JVM call edge: for one "
+        "read for C++ caller ownership, factory calls and JVM call bounds: for one "
         "module's scip-java index converted with --path-prefix, the module directory; for "
         "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
         "the index's project_root; '' reads none. A JVM document whose source it does not "

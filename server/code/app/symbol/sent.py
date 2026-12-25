@@ -45,13 +45,11 @@ from server.code.domain.index.overlay_merge import (
 )
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbol_rank import _prefer_scip, rank_named
-from server.code.store.index.symbols import FUNCTION_KINDS, NAME_ROWS
+from server.code.store.index.symbols import AFTER_DEFINITIONS, FUNCTION_KINDS, NAME_ROWS
 
 Row = dict[str, Any]
 Place = tuple[str, int, str]  # (path, first line, qualified name) of a sent definition
 
-# What a name finds after every definition of it, as `CodeRepo.symbols_by_name` sorts them
-_AFTER_DEFINITIONS = frozenset({"suite", "statement", "section"})
 # What the index row of a definition lends to its sent form
 _LENT = ("symbol_id", "tier_ids", "overload_ids", "resolved_by")
 
@@ -242,9 +240,9 @@ def _served(
             rows.append(r)
     fresh = [r for place, r in sent.items() if place not in twins]
     rows = [
-        *(r for r in fresh if r["kind"] not in _AFTER_DEFINITIONS),
+        *(r for r in fresh if r["kind"] not in AFTER_DEFINITIONS),
         *rows,
-        *(r for r in fresh if r["kind"] in _AFTER_DEFINITIONS),
+        *(r for r in fresh if r["kind"] in AFTER_DEFINITIONS),
     ]
     return rank_named(rows, _scoped(name)) if name else rows
 

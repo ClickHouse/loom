@@ -28,7 +28,7 @@ from pydantic import Field
 
 from . import spec_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots
-from ._syntax import canonical, https_origin, loads_once, visible_ascii
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
 from .loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
@@ -66,7 +66,9 @@ class _Settings(Strict):
     # The longest wait between two claims, in seconds.
     poll_seconds: Annotated[int, Field(ge=15, le=3600)] = 60
     # The uploads one turn sends at most.
-    documents_per_turn: Annotated[int, Field(ge=1, le=1000)] = 40
+    documents_per_turn: Annotated[int, Field(ge=1, le=10_000)] = 500
+    # The uploads one batch carries at most, to a server that takes batches.
+    batch_entries: Annotated[int, Field(ge=1, le=500)] = 500
 
 
 class _Stopped(Exception):
@@ -104,6 +106,9 @@ class _UntilStopped:
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().put_identities(arguments)
 
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        return await self._go().put_batch(arguments, key=key)
+
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().commit(arguments)
 
@@ -131,10 +136,15 @@ def parse_settings(raw: bytes) -> _Settings:
 
 def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
     """The profiles of the settings' directory and their backend. A file that is no
-    profile, and a profile its reader does not admit, stop the process."""
+    profile, and a profile its reader does not admit, stop the process; one that breaks
+    its table contract names its file, the rule's keys and the rule's code."""
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
         return profiles, ServiceBackend(profiles.values())
+    except ProfileRefused as refused:
+        if refused.code is None:
+            raise StartupError("invalid reader profile") from None
+        raise StartupError(f"invalid reader profile {refused} ({refused.code})") from None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 
@@ -239,7 +249,10 @@ async def _run(
             backend,
             readers=backend.readers,
             digests=backend.digests,
-            limits=SyncLimits(documents_per_turn=settings.documents_per_turn),
+            limits=SyncLimits(
+                documents_per_turn=settings.documents_per_turn,
+                batch_entries=settings.batch_entries,
+            ),
             poll_seconds=settings.poll_seconds,
             stop=stop,
         )

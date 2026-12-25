@@ -334,6 +334,7 @@ OpName = Literal[
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.put_batch",
     "knowledge.source.worker.put_identities",
     "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
@@ -489,6 +490,7 @@ OpName = Literal[
     "namespace.cancel_request",
     "namespace.confirm_ontology",
     "namespace.delete",
+    "namespace.export_ontology",
     "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
@@ -945,6 +947,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.put_batch",
     "knowledge.source.worker.put_identities",
     "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
@@ -1100,6 +1103,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.cancel_request",
     "namespace.confirm_ontology",
     "namespace.delete",
+    "namespace.export_ontology",
     "namespace.findings_history",
     "namespace.get",
     "namespace.guide_get",
@@ -4612,6 +4616,19 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "knowledge.source.worker.put_batch": OpSpec(
+        "knowledge.source.worker.put_batch",
+        "KnowledgeSourceWorkerPutBatchInput",
+        "KnowledgeSourceWorkerPutBatchBody",
+        "KnowledgeSourceWorkerPutBatchOutput",
+        True,
+        "writer",
+        "experimental",
+        60000,
+        False,
+        False,
+        client_timeout_s=180,
+    ),
     "knowledge.source.worker.put_identities": OpSpec(
         "knowledge.source.worker.put_identities",
         "KnowledgeSourceWorkerPutIdentitiesInput",
@@ -6494,6 +6511,18 @@ OPS: dict[str, OpSpec] = {
         60,
         True,
         False,
+    ),
+    "namespace.export_ontology": OpSpec(
+        "namespace.export_ontology",
+        "NamespaceExportOntologyInput",
+        "NamespaceExportOntologyBody",
+        "NamespaceExportOntologyOutput",
+        True,
+        "viewer",
+        "experimental",
+        200,
+        False,
+        True,
     ),
     "namespace.findings_history": OpSpec(
         "namespace.findings_history",
@@ -9342,6 +9371,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.audit": {"reply_offset": ""},
     "namespace.browse": {"reply_offset": "", "audience": "audience"},
     "namespace.confirm_ontology": {"audience": "audience"},
+    "namespace.export_ontology": {"reply_offset": "", "audience": "audience"},
     "namespace.findings_history": {"reply_offset": ""},
     "namespace.get": {"reply_offset": "", "audience": "audience"},
     "namespace.guide_get": {"reply_offset": "", "audience": "audience"},
@@ -9653,6 +9683,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_knowledge_source_worker_preview": "knowledge.source.worker_preview",
     "loom_knowledge_source_worker_profiles": "knowledge.source.worker_profiles",
     "loom_knowledge_source_worker_put": "knowledge.source.worker.put",
+    "loom_knowledge_source_worker_put_batch": "knowledge.source.worker.put_batch",
     "loom_knowledge_source_worker_put_identities": "knowledge.source.worker.put_identities",
     "loom_knowledge_source_worker_register": "knowledge.source.worker_register",
     "loom_knowledge_source_worker_renew": "knowledge.source.worker.renew",
@@ -9765,6 +9796,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_browse": "namespace.browse",
     "loom_namespace_cancel_request": "namespace.cancel_request",
     "loom_namespace_delete": "namespace.delete",
+    "loom_namespace_export_ontology": "namespace.export_ontology",
     "loom_namespace_findings_history": "namespace.findings_history",
     "loom_namespace_get": "namespace.get",
     "loom_namespace_guide_get": "namespace.guide_get",
@@ -12793,6 +12825,7 @@ class CodeSymbolOutput(TypedDict, total=False):
     neighbour_tokens: NotRequired[int]
     presence: NotRequired[list[dict[str, Any]]]
     summary: NotRequired[dict[str, list[str]]]
+    edit_budget: NotRequired[dict[str, Any]]
     edit_targets: NotRequired[list["CodeEditContextTarget"]]
     at_commit: NotRequired[dict[str, Any]]
     names_not_read: NotRequired[list[str]]
@@ -12803,7 +12836,7 @@ class CodeSymbolOutput(TypedDict, total=False):
 
 
 class CodeUnit(TypedDict, total=False):
-    "One whole semantic unit of code, as returned by every code.* op."
+    "An indexed unit or an explicitly marked source window."
 
     unit_id: NotRequired[str]
     path: Required[str]
@@ -14007,6 +14040,7 @@ class CodeReadInput(TypedDict, total=False):
     consumer: NotRequired[str]
     ranges: NotRequired[Union[list[str], list[Union["CodeReadRangeInput", str]], list[list[int]]]]
     path: NotRequired[Optional[str]]
+    expected_commit: NotRequired[str]
     start_line: NotRequired[Optional[int]]
     end_line: NotRequired[Optional[int]]
     prefix: NotRequired[Optional[str]]
@@ -14033,6 +14067,7 @@ class CodeReadBody(TypedDict, total=False):
     consumer: NotRequired[str]
     ranges: NotRequired[Union[list[str], list[Union["CodeReadRangeInput", str]], list[list[int]]]]
     path: NotRequired[Optional[str]]
+    expected_commit: NotRequired[str]
     start_line: NotRequired[Optional[int]]
     end_line: NotRequired[Optional[int]]
     prefix: NotRequired[Optional[str]]
@@ -16359,6 +16394,10 @@ class LabelPreview(TypedDict, total=False):
     admins_losing: NotRequired[list[str]]
     admins_losing_total: NotRequired[int]
     caller_keeps: NotRequired[bool]
+    working_for_rows: NotRequired[Optional[int]]
+    working_for_rows_not_by_named_bots: NotRequired[Optional[int]]
+    working_for_delegators_without_grant: NotRequired[Optional[int]]
+    working_for_delegators_capped: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -29902,6 +29941,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
+    absence_retires: NotRequired[bool]
     fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
@@ -29930,6 +29970,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_budget: NotRequired[int]
     absent: NotRequired[int]
     access_missing: NotRequired[int]
+    acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
     fields_dropped: NotRequired[int]
     redactions_domain: NotRequired[int]
@@ -30037,6 +30078,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
+    absence_retires: NotRequired[bool]
     fields_digest: NotRequired[Optional[str]]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
@@ -30121,6 +30163,58 @@ class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     source_uri: NotRequired[str]
     reason: NotRequired[str]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerPutBatchInput(TypedDict, total=False):
+    "Upload 1-500 documents of a claimed source in one call, each decided as a put"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    entries: Required[list["KnowledgeSourceWorkerBatchEntry"]]
+
+
+class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
+    "One document of a put_batch: a put's fields, its text as a put sends it, or the"
+
+    document_id: Required[str]
+    revision: Required[str]
+    text_sha256: Required[str]
+    title: Required[str]
+    source_link: NotRequired[str]
+    mime_type: Required[str]
+    modified_at: NotRequired[str]
+    created_at: NotRequired[str]
+    source_author: NotRequired[str]
+    tags: NotRequired[list[str]]
+    payload: Required[str]
+    payload_encoding: NotRequired[Literal["identity", "gzip", "base64"]]
+    access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
+
+
+class KnowledgeSourceWorkerPutBatchBody(TypedDict, total=False):
+    "Upload 1-500 documents of a claimed source in one call, each decided as a put"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    entries: Required[list["KnowledgeSourceWorkerBatchEntry"]]
+
+
+class KnowledgeSourceWorkerPutBatchOutput(TypedDict, total=False):
+    results: NotRequired[list["KnowledgeSourceWorkerBatchResult"]]
+
+
+class KnowledgeSourceWorkerBatchResult(TypedDict, total=False):
+    status: Required[str]
+    source_uri: NotRequired[str]
+    reason: NotRequired[str]
+    error_code: NotRequired[str]
+    retry_after_s: NotRequired[int]
 
 
 class KnowledgeSourceWorkerPutIdentitiesInput(TypedDict, total=False):
@@ -37541,6 +37635,7 @@ class RecallTurn(TypedDict, total=False):
     content: NotRequired[str]
     truncated: NotRequired[bool]
     matched_tokens: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class MemoryRecordConflictsInput(TypedDict, total=False):
@@ -37595,6 +37690,7 @@ class MemoryRecordConflictRow(TypedDict, total=False):
     incoming_memory_id: NotRequired[str]
     detected_at: NotRequired[Optional[str]]
     resolved_at: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryRecordHistoryInput(TypedDict, total=False):
@@ -37642,6 +37738,7 @@ class MemoryRecordRow(TypedDict, total=False):
     valid_basis: NotRequired[Optional[Literal["stated", "first_write"]]]
     since: NotRequired[Optional[Literal["current", "changed", "deleted"]]]
     superseded_at: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryRecordQueryInput(TypedDict, total=False):
@@ -37710,6 +37807,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
     if_record_version: NotRequired[Optional[str]]
+    source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37733,6 +37831,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
     if_record_version: NotRequired[Optional[str]]
+    source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37746,6 +37845,7 @@ class MemoryRecordWriteOutput(TypedDict, total=False):
     superseded_record_id: NotRequired[str]
     conflicts: NotRequired[int]
     finding: NotRequired[Optional["FindingLink"]]
+    source_class: NotRequired[str]
 
 
 class FindingLink(TypedDict, total=False):
@@ -40029,6 +40129,49 @@ class NamespaceDeleteOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     sources_retired: NotRequired[list[str]]
+
+
+class NamespaceExportOntologyInput(TypedDict, total=False):
+    "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    with_meta: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceExportOntologyBody(TypedDict, total=False):
+    "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs"
+
+    audience: NotRequired[Optional[str]]
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    with_meta: NotRequired[bool]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceExportOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    document: Required[str]
+    format: Required[Literal["yaml", "json"]]
+    terms: Required[int]
+    partial: Required["ExportPartial"]
+
+
+class ExportPartial(TypedDict, total=False):
+    code_refs_hidden: NotRequired[int]
+    unreadable: NotRequired[list[str]]
 
 
 class NamespaceFindingsHistoryInput(TypedDict, total=False):
@@ -45293,6 +45436,7 @@ class SearchQueryInput(TypedDict, total=False):
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
+    include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[
@@ -45370,6 +45514,7 @@ class SearchQueryBody(TypedDict, total=False):
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
     include_scoped: NotRequired[bool]
+    include_superseded: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
     sections: NotRequired[

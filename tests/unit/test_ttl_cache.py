@@ -556,6 +556,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
     "server/live/app/engines/clickhouse.py::_decoder": "none: a column type a live source names",
+    "server/memory/domain/definitions.py::unspaced": (
+        "none: one character of a text, no content alone"
+    ),
     "server/memory/domain/durable_facts.py::_peer_host_patterns": "none: a setting's value",
     "server/memory/domain/entity_kinds.py::_key_matcher": "none: an admin's entity kind pattern",
     "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
@@ -597,20 +600,32 @@ _MEMOS = frozenset({"cache", "lru_cache"})
 _UNTIMED_MEMO_TAGS = ("none: ", "stamped: ")
 
 
+def _is_memo(f: ast.expr) -> bool:
+    return (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in _MEMOS
+
+
 def _untimed_memos() -> set[str]:
-    """`<path>::<function>` of each module-level function in server/ that takes an
-    argument and that `functools.cache` or `functools.lru_cache` wraps."""
+    """`<path>::<name>` of each module-level function in server/ that takes an argument
+    and that `functools.cache` or `functools.lru_cache` wraps, and of each module-level
+    name assigned such a wrap of a function (`_key = lru_cache(maxsize=64)(fold)`)."""
     found = set()
     for path, tree in _server_trees():
         for node in tree.body:
+            if isinstance(node, ast.Assign | ast.AnnAssign):
+                v = node.value
+                if not (isinstance(v, ast.Call) and v.args):
+                    continue
+                if _is_memo(v.func.func if isinstance(v.func, ast.Call) else v.func):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    found |= {f"{path}::{t.id}" for t in targets if isinstance(t, ast.Name)}
+                continue
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             a = node.args
             if not (a.posonlyargs or a.args or a.kwonlyargs or a.vararg or a.kwarg):
                 continue
             for d in node.decorator_list:
-                f = d.func if isinstance(d, ast.Call) else d
-                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in _MEMOS:
+                if _is_memo(d.func if isinstance(d, ast.Call) else d):
                     found.add(f"{path}::{node.name}")
     return found
 

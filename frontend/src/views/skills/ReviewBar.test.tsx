@@ -107,11 +107,15 @@ const MOVED: SkillDetail = {
   history: [...(DRAFT.history ?? []), { act: "save", revision: 4, actor: "human:carol", at: "2026-01-03 00:00:00" }],
 };
 
+// An admin claim here is a `*` claim, which the server admits past what the token names
+// (`reads_org`).
 const person = (subject: string, roles = ["admin"]): WhoAmI => ({
   authenticated: true,
   subject,
   org: "dev",
   roles,
+  namespaces: roles.includes("admin") ? ["*"] : undefined,
+  reads_org: roles.includes("admin"),
   is_service_account: false,
 });
 

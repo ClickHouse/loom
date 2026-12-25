@@ -100,6 +100,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_HISTORY_SHARE` | `float` | `0.3` | live | Share of assistant_max_context_bytes the caller's earlier messages may fill, counted in UTF-8 bytes; a request's history_budget_chars may only lower it. |
 | `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS` | `int` | `4` | live | Tool calls of one model turn sent at once; they share the answer's cost allowance and are kept in call order. 1 sends them one at a time. |
 | `LOOM_ASSISTANT_REASONING_EFFORT` | `'' \| 'low' \| 'medium' \| 'high'` | `''` |  | Reasoning effort of an answer whose request names none ("" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai. |
+| `LOOM_ASSISTANT_THINKING` | `'' \| 'adaptive'` | `''` | live | Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
@@ -759,7 +760,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | After a commit, re-extract edges only on untouched files whose call sites or edges reference symbols it added, removed or tombstoned (or, opt-in, that include a touched header). Capped per commit; overflow drains through reconcile. A replay closed every gap at 20% of the ingest wall. |
+| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Reconciliation drains the overflow. |
 | `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES` | `int` | `200` |  | Dependent files re-extracted per commit; the overflow queues for reconcile. |
 | `LOOM_CODE_INGEST_DEPENDENTS_CONCURRENCY` | `int` | `4` |  | Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster. |
 | `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` | `int` | `5000` |  | Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted. |

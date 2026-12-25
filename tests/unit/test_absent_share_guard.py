@@ -420,6 +420,34 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
     assert _shown(monkeypatch).cut_reason == ""
 
 
+def test_a_reader_whose_absence_retires_nothing_clears_the_held_count(
+    world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the held count of a turn before stays after a turn whose reader retires
+    nothing by absence, as a table that marks each row it removes, so the source shows a
+    loss to accept that no turn reports again; or when such a turn clears the mark of a
+    changed field profile while its listing leaves copies it did not name, or retires
+    one of them. A commit that is not the last one clears nothing."""
+    src = _source(world, library, 40)
+    ops._done(ops._claim().claim, counts={"listed": 40}, fields_digest="", absence_checked=True)
+    world.tick(FULL_INTERVAL)
+    claim = ops._claim().claim
+    ops._commit(claim, 1, counts={"listed": 5}, fields_digest="cd" * 32)
+    _report(claim, _ids(30), declared=30, seq=2)
+    ops._done(claim, 3, counts={"listed": 10, "absent": 30})
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._commit(turn.claim, 1, counts={"listed": 10}, absence_retires=False)
+    assert world.detail()["absent_held"] == 30
+    ops._done(turn.claim, 2, counts={"listed": 10}, absence_retires=False)
+    after = world.detail()
+    sync = _shown(monkeypatch)
+    assert (after["absent_held"], sync.absent_held, sync.copies) == (0, 0, 0)
+    assert after["profile_changed"]["from"] == ""
+    assert len(library.copies(src.source_id)) == 40
+
+
 @pytest.mark.parametrize("left", ["held", "cut"])
 def test_a_listing_whose_absence_check_left_copies_keeps_the_profile_mark(
     world: ops._World, library: ops._Library, left: str

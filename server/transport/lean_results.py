@@ -601,6 +601,12 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
+# The values of those a hit keeps: the class `fence_structured` fences a copied hit by, and
+# the status of a replaced fact, which stands when its successor could not be read.
+SEARCH_HIT_SAID: Mapping[str, frozenset[str]] = {
+    "source_class": UNTRUSTED_CLASSES,
+    "status": frozenset({"superseded"}),
+}
 # What a memory hit of a search at another time keeps beside the rest: the version
 # served, when it was recorded, what happened to the key since, how its similarity was
 # measured and why a hit has no text. An absent value is kept: it is part of the answer.
@@ -961,8 +967,8 @@ def lean_search_result(
     reads_by_address: bool = True,
 ) -> Any:
     """`lean_result` for `loom_search`: the structured memory hits drop
-    `similarity` (rank_score carries the order), `status` (always active on a
-    served row), `source_class` (kept on a hit copied from outside Loom, whose text
+    `similarity` (rank_score carries the order), `status` (kept on a
+    replaced fact), `source_class` (kept on a hit copied from outside Loom, whose text
     `fence_structured` fences by it), `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
     `code_state` (the day a memory that names code was written), `user_id` when
@@ -1018,8 +1024,7 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            # A hit copied from outside Loom keeps the class `fence_structured` reads.
-            if k != "source_class" or h.get(k) not in UNTRUSTED_CLASSES:
+            if h.get(k) not in SEARCH_HIT_SAID.get(k, ()):
                 h.pop(k, None)
         if not explain:
             lean_decision(h)

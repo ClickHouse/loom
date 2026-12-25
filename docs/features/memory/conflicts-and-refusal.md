@@ -39,7 +39,15 @@ memories](../../architecture/memory-architecture.md#scoped-memories)): a write k
 one session is compared with that session's rows, one kept for a branch with that
 branch's rows, and a write that applies everywhere with the rows that apply everywhere,
 so an override for one session is never merged into, a duplicate of or retired behind
-the standing rule it sets aside, nor the other way round. Each write is judged:
+the standing rule it sets aside, nor the other way round. A row past its
+`valid_to` or `expires_at`, which no search serves, is compared with no write, pinned or not
+(a pinned one still [guards its key](#pinned-facts) from its own writer), and a write that
+is itself past its end answers `clear`, unless it would replace the text of a row its own
+writer pinned. Neither retires another row nor is retired by one: not by key under
+`newest_wins`, by the value-update pass or by a templated pair inside one batch.
+`memory.bulk_set` of the text its own ended key holds writes nothing, as for any unchanged
+entry, so a replayed extraction or import brings no ended fact back; `memory.set` of that
+text does. Each write is judged:
 
 - A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
   "C#" match) is a **merge**: nothing is written.
@@ -56,16 +64,16 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   contraction of "be" or "have" ("she's" / "she is") and a swap of function words alone
   ("a bug" / "the bug") stay a duplicate. The test reads words, not meaning, so a changed
   value can still be a duplicate in:
-    - the same words in another order ("tea over coffee" / "coffee over tea");
-    - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
-      Berlin", "is on call" / "was on call");
-    - texts that differ in more than one place, when they are short or the changed value has
-      one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
-      the login bug", "The API has no UI" / "The API does not have a CLI");
-    - texts in a script written without spaces, when one has a space or a mark the other
-      lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
-    - two texts of one word each that share few letters ("dark" / "light") or where one only
-      adds letters ("active" / "inactive").
+  - the same words in another order ("tea over coffee" / "coffee over tea");
+  - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
+    Berlin", "is on call" / "was on call");
+  - texts that differ in more than one place, when they are short or the changed value has
+    one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
+    the login bug", "The API has no UI" / "The API does not have a CLI");
+  - texts in a script written without spaces, when one has a space or a mark the other
+    lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
+  - two texts of one word each that share few letters ("dark" / "light") or where one only
+    adds letters ("active" / "inactive").
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.
@@ -73,7 +81,10 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   lease ends in 2025" → "... 2027") is an update: the older row retires (`refines`),
   unless the peer's `valid_at` is later than the new row's (a new row with a `valid_to`
   and no start is dated a second before it), or the peer's source stands above the
-  new row's ([standing](#standing)): either answers `conflict`.
+  new row's ([standing](#standing)): either answers `conflict`. When each key names its
+  own value, the older row is
+  [a member of a set](#members-of-a-set-under-newest_wins), not an earlier value, and
+  stays.
 
 A write merges into, or is a duplicate of, only a row that
 [automatic recall](search-and-ask.md#memories-kept-for-one-session-branch-or-person)
@@ -104,9 +115,9 @@ definitions under different keys that hold one name with different text are list
 namespace-wide row is revised only by a write of that row: a write of its key by another
 identity does not retire it, and a negative outcome's quarantine skips it. A
 `memory.bulk_set` entry whose value is byte-identical to a live row of the same agent and
-user, under another key or in another session, folds into that row, unless either is a
-`definition`: a definition is written as its own row and is never the row an entry folds
-into.
+user, under another key or in another session, folds into that row, unless either is past
+its `valid_to` or `expires_at` or is a `definition`: each is written as its own row and is
+never the row an entry folds into.
 
 A `requirement`, `hypothesis` or `experiment` row is judged against no row under another
 key either: no write-time verdict, no supersession by the value-update pass, the
@@ -161,6 +172,44 @@ allowed for ([what an exception binds](#what-an-exception-binds)).
 duplicate threshold follows the same order without the type step, ending at
 `LOOM_DUPLICATE_THRESHOLD` (0.97).
 
+### Members of a set under `newest_wins`
+
+"Alice is allergic to peanuts" and "Alice is allergic to shellfish" have the words of an
+update, and both are true. The keys tell the two apart. A key names the subject and the
+attribute, so a writer that puts the value in it (`alice_allergy_peanuts`,
+`alice_allergy_shellfish`) is listing the members of a set. The older row stays when its
+key holds a word of its own value, the new row's key holds a word of its own value, and
+neither word is in the other key or the other value.
+
+- Against a stored row the pair is a `conflict`: both rows are served, flagged for
+  review, and judged by the conflict resolver where it runs. A write that also replaces
+  another row answers `refines` and flags no pair: its row is marked for the resolver, and
+  where the resolver is off nothing judges the pair.
+- Inside one `memory.bulk_set` both rows are stored `active`, and the later one is marked
+  for the conflict resolver where it runs.
+
+Every other pair of that shape is an update: of "The default timeout is 30s" under
+`timeout` and "... 60s" under `default_timeout`, only the later one stays. The rule reads
+words only, so it has limits:
+
+- An update whose two keys both hold the value (`storage_sqlite`, then `storage_chdb`) is
+  a `conflict`, and both rows are served until it is settled. Write a changed value under
+  the same key, or under one that leaves the value out.
+- Members under keys that do not name them (`allergy_1` and `allergy_2`, `fact-1`, the
+  digests `memory.import` writes under), or where only one of the two does, still replace
+  each other.
+- A key can name the value in its other number or tense (`allergy_peanut`, "peanuts"), but
+  not in another language, spelling or abbreviation. The value must stand as its own word in
+  the key, set off by `_`, `-`, `/`, `:` or `.`: `aliceAllergyPeanuts` does not name
+  "peanuts".
+
+A `memory.set` or a `memory.bulk_set` entry that replaced a row the caller may read says so
+in `next`, with the `memory.restore` call that brings it back. It names no row left live,
+such as a locked one. A `memory.bulk_set` entry that a later entry of the same call replaced
+names that entry in its own `next`, with the same call. The answer of `memory.update` names
+no replaced row; [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
+lists what it retired.
+
 ### Verdicts
 
 Every write answers with `conflict_verdict`, the `peers` it was judged against (closest
@@ -172,7 +221,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | `merge`     | The same fact after canonicalisation is already stored.                                                                                                                                                                                        | No. The stored row is reinforced; `noop=true`, `merged_into_key`.  |
 | `duplicate` | Near-identical to a peer but not canonically equal.                                                                                                                                                                                            | Yes, `status='duplicate'` with `duplicate_of`.                     |
 | `conflict`  | Close to a peer but different.                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
-| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later or its source stands above the new row's.                                                                                                 | Yes; the replaced peer is superseded.                              |
+| `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                           | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis` or `experiment`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
 
 - Every verdict is deterministic and settled in the response.
@@ -196,7 +245,7 @@ first, at most five) and a `next` hint such as `memory.update(memory_key=<peer>,
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `auto_reinforce` (default) | A contradiction is flagged for review; an update the conflict resolver is sure of retires the older row as `superseded` (history kept), and a less sure one is flagged. Two sessions' rows of one key are judged as peers, never those of a `definition`, `requirement`, `hypothesis` or `experiment`. |
 | `manual_review`            | Both stay live and the pair waits for review: the conflict resolver flags or clears, never retires.                                                                                                                                                                                                    |
-| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row.                                               |
+| `newest_wins`              | A templated substitution, or an update the conflict resolver is sure of, retires the older row as `superseded` (history kept). A write for a key retires every older live row with that key, whoever wrote it, except a definition's namespace-wide row and a row past its end.                        |
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                                                                    |
 
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
@@ -237,7 +286,10 @@ pinned. A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too.
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  agent's or session's write is stored beside the pinned row once that row is past its
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
+  by the row's own agent, user and session, which would replace its text, is still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
   pin, and of the pinned text by another writer, whose row stands beside it. An update
   that changes only tags or other fields of a row beside the pin passes as well, unless
@@ -413,9 +465,11 @@ Replacements that are judged so:
   batch's one embed request, and the retired rows' texts take one more after the insert.
 
 None is judged when the write is a dry run, a proposal, a `definition`, `requirement`,
-`hypothesis` or `experiment`, an undecided write, an unchanged value, a write the verdict
-made a merge or a duplicate, a pipeline's revision, or under `append_only`, nor when the
-new row or the replaced one has no vector (`high`, or of type `episodic` or `profile`).
+`hypothesis` or `experiment`, an undecided write, a write past its `valid_to` or
+`expires_at`, an unchanged value, a write the verdict made a merge or a duplicate, a
+pipeline's revision, or under `append_only`, nor when the replaced row is past its
+`valid_to` or `expires_at`, nor when the new row or the replaced one has no vector
+(`high`, or of type `episodic` or `profile`).
 A pinned row and an undecided row are never flagged, nor a row the write's own verdict
 already flagged, nor one whose pair is allowed against the new text
 ([what an exception binds](#what-an-exception-binds)). A row whose pair was allowed

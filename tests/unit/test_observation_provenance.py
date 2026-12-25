@@ -307,3 +307,31 @@ async def test_the_removed_turn_read_answers_for_the_callers_own_turns_alone(
     writers = ()
     assert await conversations.removed_turns("o", "n", "a", "s", ["m1", "m2"]) == set()
     assert len(reads) == 1  # no writer: nothing is read
+
+
+@pytest.mark.asyncio
+async def test_a_request_s_turns_are_kept_under_the_class_its_facts_take(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the evidence row of a turn from an imported transcript keeps no class
+    (memory.recall serves the turn by it), or when a turn of a request that declares
+    none is kept as anything but `extracted`."""
+    from server.memory.app import evidence
+    from server.memory.app.extract import evidence as ev
+    from server.memory.store import refusals
+
+    inserted: list[tuple[str, list[dict[str, Any]]]] = []
+
+    async def insert(ch: Any, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        inserted.append((table, rows))
+
+    monkeypatch.setattr(refusals, "insert_content_rows", insert)
+    monkeypatch.setattr(evidence, "get_client", object)
+    said = [{"role": "user", "content": "The cache key hashes org and namespace."}]
+    for declared, kept in (("imported", "imported"), ("external", "external"), (None, "extracted")):
+        inserted.clear()
+        inp = _set_from_messages_input(messages=said, session_id="s", source_class=declared)
+        await ev._write_source_evidence(inp, said)
+        [(table, [row])] = inserted
+        assert table == "loom.memory_evidence"
+        assert (row["content"], row["source_class"]) == (said[0]["content"], kept)

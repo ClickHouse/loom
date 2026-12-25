@@ -83,7 +83,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
 3. **Guard the existing row** (`_guard_existing_row`). A byte-identical value is a
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
-   row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes.
+   row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes
+   and which refuses nothing past its `valid_to` or `expires_at`, nor a value whose own
+   `valid_to` has passed.
    A restatement that keeps its row's scope reads the pinned row of that scope instead. One
    that brings back the writer's own pinned row, expired or ended, reads who else holds the
    key there.
@@ -193,7 +195,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     inside the writer's scope (a promoted copy's vector has no memory row), from the
     namespace's serving vector method (codes first where the codes apply, full precision
     on `exact`), then those candidates' memory rows by key under `FINAL`, which decide
-    type, status and scope key. When every candidate is dead, of another type or of
+    type, status, scope key and whether the row is past its `valid_to` or `expires_at`
+    (`CURRENT_ROWS`, the reads' own rule: no search serves such a row, so it is no peer, and
+    a write past its own end reads none). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers: the read never widens and never scans
     the scope. Pinned rows are the exception: when every candidate was inside the reach
     and left places empty, a third statement reads the writer's scope's pinned rows of
@@ -205,7 +209,12 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     - under `newest_wins`, a templated substitution of a peer (same subject and
       predicate, different object): `refines`, which retires the peer, or `conflict`
       when the peer's `valid_at` is later than the new row's or its standing is above
-      the new row's ([standing](#standing-of-a-retiring-row));
+      the new row's ([standing](#standing-of-a-retiring-row)). Two keys that each hold a
+      word of their own value that the other key and value lack list the members of a set
+      (`updates_value`): the pair goes on to the two checks below. When the write
+      `refines` one peer, any other it would conflict with is not flagged; the row is
+      marked for the conflict resolver. A `conflict` with a later-dated peer names those
+      others too;
     - peer at or above `LOOM_DUPLICATE_THRESHOLD` with the same content words, unless
       each side states a value the other lacks (`values_differ`) or the two sides state
       different negations (`merge_guard.negations`: every negation word counts as one
@@ -323,14 +332,15 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     Conflict marks then go on the peers, or `refines` supersedes them.
 13. **After the write** (`_set_after_write`, `_set_post_insert`). Same-key supersession
     under `newest_wins` (`memory/app/key_supersession.py`, which never retires a
-    definition's namespace-wide row; under `auto_reinforce` and `manual_review` the
-    conflict resolver judges same-key rows, see below, and under `append_only` nothing is
-    marked) and the hash-only audit row are awaited in one round trip. The entity-graph
-    projection is scheduled beside the response (`memory/app/after_write.py`) and repaired
-    by `entity_extractor` if lost. The stated relations run after the supersession and a
-    revision's entity projection, whose dropped facts they close. A long value is also split
-    into `memory_chunks`, fail-open, while those steps run, since neither reads what the
-    other writes; a failure of those steps is raised once the chunk write has ended.
+    definition's namespace-wide row or a row past its end, nor any row behind one; under
+    `auto_reinforce` and `manual_review` the conflict resolver judges same-key rows, see
+    below, and under `append_only` nothing is marked) and the hash-only audit row are
+    awaited in one round trip. The entity-graph projection is scheduled beside the response
+    (`memory/app/after_write.py`) and repaired by `entity_extractor` if lost. The stated
+    relations run after the supersession and a revision's entity projection, whose dropped
+    facts they close. A long value is also split into `memory_chunks`, fail-open, while
+    those steps run, since neither reads what the other writes; a failure of those steps is
+    raised once the chunk write has ended.
     The restate probe's reads run beside them, since they read rows of other keys only;
     the flags it finds are written after the response.
 
@@ -785,9 +795,10 @@ blacklisted entry is skipped, not raised; pinned, locked and protected keys come
 
 An entry that repeats a key's stored bytes writes a version only when it names a new
 sensitivity, adds a pin or sets `ttl_seconds`; otherwise it counts in `skipped_unchanged`.
-Other fields, status among them, are not compared: a replayed extraction batch must not
-revive a superseded, rejected or proposed row over the write that retired it. An entry that
-does change the level, the pin or the expiry writes the row as active, as `memory.set` does.
+Other fields, status and the stored row's end among them, are not compared: a replayed
+extraction batch must not revive a superseded, rejected or proposed row over the write that
+retired it, nor bring an ended one back. An entry that does change the level, the pin or the
+expiry writes the row as active, as `memory.set` does.
 
 `memory.import` (`handle_memory_import` in `memory/app/memory_import.py`) writes through
 `handle_memory_bulk_set`, so an imported item meets every check above. The bulk write's
@@ -829,15 +840,13 @@ import reads the links of its keys before the write and adds only pairs never st
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
 row of keys and category names. It sends its entries to the bulk write oldest first, then
-in request order (`said_at` in `memory/domain/memory_import.py`), because under
-`newest_wins` the later of two statements of one attribute in a batch retires the earlier.
-An entry counts by its `valid_at`; one with no `valid_at` whose `valid_to` has passed
-counts a second before that end, the date the conflict check gives it (`conflict_date`),
-so the fact that replaced it is later and stays active; any other as said now. An entry's
-`valid_to` reaches the bulk entry as it is, so the memory row and its embedding row carry
-it and the conflict check dates the entry by it, as for a `memory.set` with that
-`valid_to`. `valid_to_written` in the answer is the proof `applied_fields` names for
-`entries[].valid_to`: a build that drops the nested field sends none.
+in request order, because under `newest_wins` the later of two statements of one attribute
+in a batch retires the earlier. An entry counts by its `valid_at`, any other as said now;
+one that has ended retires no entry and is retired by none. An entry's `valid_to` reaches
+the bulk entry as it is, so the memory row and its embedding row carry it and the conflict
+check reads it, as for a `memory.set` with that `valid_to`. `valid_to_written` in the
+answer is the proof `applied_fields` names for `entries[].valid_to`: a build that drops
+the nested field sends none.
 
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
@@ -876,7 +885,8 @@ turn's text and the answer would confirm what that writer's turn said.
 
 The storage identity includes the session, so a key that a later session states again is
 a second live row, and the conflict check skips same-key peers. Under `newest_wins` the
-newer write retires the older row, except a definition's namespace-wide row. Under
+newer write retires the older row, except a definition's namespace-wide row and a row past
+its `valid_to` or `expires_at`; a write past its own end retires none. Under
 `auto_reinforce` a shared key alone is not evidence of one attribute: extraction reuses
 generic keys (`assistant_recommended_3`, `user_attended`) for different items, and in a
 labelled sample of 60 same-key pairs from chat-history namespaces 52 were different
@@ -884,11 +894,12 @@ facts, 7 were restatements and 1 was an update.
 
 Those rows are judged by the conflict resolver like any other peers: under `auto_reinforce`
 and `manual_review`, a point write (`conflicts.same_key_mark`) and a bulk write mark each
-row whose key a live row of the same `user_id` from another session holds
-(`key_supersession.keys_held_elsewhere`). The anonymous user (`-`, or a `user_id` sent
-empty) is never marked so: its sessions are separate tasks, where a verdict could only
-clear a flag. Under `append_only` nothing is marked, and the resolver never judges a
-definition: its key is its identity ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
+row whose key a live row of the same `user_id` from another session holds, unless either
+is past its end (`key_supersession.keys_held_elsewhere`). The anonymous user (`-`, or a
+`user_id` sent empty) is never marked so: its sessions are separate tasks, where a verdict
+could only clear a flag. Under `append_only` nothing is marked, and the resolver never
+judges a definition: its key is its identity
+([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
 ### Standing of a retiring row
@@ -939,7 +950,9 @@ suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
 - **A write's answer.** A `refines` verdict whose peer was left live answers `conflict`
   (`domain.conflicts.refused_refines`), from `memory.set`, `memory.update` and each
   `memory.bulk_set` entry; its `peers` are the rows left live, without the ones that
-  retired. Every other refusal is settled after the verdict and leaves the answer as it
+  retired. The `next` of `memory.set` and of a bulk entry names the `memory.restore` call
+  of each row that did retire (`apply_refines`, `replaced`), whichever verdict it answers.
+  Every other refusal is settled after the verdict and leaves the answer as it
   was: a same-key refusal and a refusal of a pair inside one batch flag the new row
   once it is in, so the write still answers its own verdict and the status the row was
   written with. The flag shows on a read of either row, in `conflicts.list` and in the
@@ -1120,7 +1133,9 @@ was written or stated for (`carried`):
   straight one. A comma or dot inside the triple's subject or object ("Austin, Texas",
   "St. Louis", "1,000") is the name's, never a clause or sentence break, so an unchanged
   value still states it. The templated-substitution rule behind `newest_wins` pairs two
-  statements only when they share their beginning and differ in the span that ends them.
+  statements only when they share their beginning and differ in the span that ends them,
+  and never when each key names its own value (`allergy_peanuts` / `allergy_shellfish`):
+  the extraction prompt keeps the value out of a key, so such keys list members.
   Two statements about different subjects share their ending instead ("Basketball was
   created in the country of Soviet Union" / "Club Nouveau was created in …"), or differ
   in a span that carries the copula ("The capital of Soviet Union is Moscow" / "The

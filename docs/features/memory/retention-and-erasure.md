@@ -1143,10 +1143,11 @@ namespace erasure, which the recovery pass retries. The caches' `gone_by` is
 any server process, which is a refresh token's life. A process-wide memo of names or text
 from rows or requests (a speaker's or an entity's name, a file's text) answers from no
 entry older than that either. A cache or memo that never expires holds no content, only
-ids, counts, flags, times, locks, settings or names from the code, or the dashboard's own
-files, with one exception the record does not bound: an indexing process keeps the text
-of up to 2,048 Python modules it read for re-exports, the least recently read leaving
-first, until it restarts.
+ids, counts, flags, times, locks, settings, names from the code, configuration an admin
+stored (a column type a live source names, a binding's stored spec, a registered pattern
+or rule), single characters of a text, or the dashboard's own files, with one exception
+the record does not bound: an indexing process keeps the text of up to 2,048 Python
+modules it read for re-exports, the least recently read leaving first, until it restarts.
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
@@ -1812,9 +1813,11 @@ are not held: those that quote the person go at once, even from a held document.
    documents a hold keeps, the namespaces it reached and the decisions and derived
    records outside the namespaces this erasure could reach, which it records: an org-wide
    admin's confirmation erases them, or a later preview of the person by an admin of their
-   namespace, which lists them. It ends with `user_erasure_sentence`, what a user erasure
-   erases, which no person erasure does. Find it later by email: `loom erasure list
---email ana@acme.com`.
+   namespace, which lists them; a preview lists those an erasure by upstream ids alone
+   leaves only where it matches one of those ids in a namespace it searches. It ends with
+   `user_erasure_sentence`, what a
+   user erasure erases, which no person erasure does. Find it later by email:
+   `loom erasure list --email ana@acme.com`.
 6. For a request that covers all of a Loom user's personal data, once every erasure of
    the person's words has completed and the person has been answered, an org admin also
    erases the user id (`scope_type` `user_id`): the memories, documents and agent

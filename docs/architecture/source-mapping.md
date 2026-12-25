@@ -78,8 +78,9 @@ mapping and no tool channel.
   answered the same reader before that answer and answers it again after.
 - The engine is the only caller of a reader and of the Loom client, and a reader imports
   neither. The engine acts only on the source its claim answered.
-- The engine sends one op at a time, holds one document in memory, writes no file, keeps
-  no sync state between turns and logs no claim, title or text.
+- The engine sends one op at a time, holds one document in memory and at most one batch
+  of uploads (`batch_entries` documents, 16 MiB of JSON or the channel's cap), writes
+  no file, keeps no sync state between turns and logs no claim, title or text.
 - The engine reports no removal without evidence, and sends no op after a lost claim.
 
 ## The format
@@ -627,13 +628,27 @@ One reader over a table serves every source a team can write into a table, so no
 vendor needs a connector of its own. The team's job owns the upstream's API, its
 credential and its schedule; the reader owns only the copy.
 
-**Binding.** A profile names the namespaces it serves and, with a `container` column,
+**Contract.** A profile holds to table contract 1 (`readers/table_contract.py`): it
+declares `contract: 1`, an `access` mode, `namespace` or `per_document`, and a
+`deletion_mode`, `column` or `snapshot`, and names exactly one namespace. A profile that
+breaks a rule raises `ProfileRefused` with the rule's code when it is loaded: before
+its types are read for the keys it declares, and after them for the columns a mode
+needs. `ServiceBackend` adds the profile's file name, so the worker stops at start with
+`invalid reader profile <file>: <rule> (<code>)`, and `spec-check` reports the code as
+its finding's.
+
+**Binding.** A profile names the one namespace it serves and, with a `container` column,
 the values of that column it serves; both are inside the digest an administrator
 approves. `TableSource.reader` raises `tool_not_allowed` before any request for a
 binding in another namespace, for one whose single item is not one of those values,
 and for a `selected` source. Without a `container` column the only item is `*`. The
 assignment alone therefore cannot point an approved profile at another namespace or
-another container.
+another container. It raises `tool_not_allowed` too, with a log line that names both
+sides, when a `per_document` profile is bound to an assignment that is not mirrored, a
+`namespace` profile to a mirrored one, or a `per_document` profile to an assignment whose
+`permission_lag_bound_s` is longer than the profile's `permission_lag_s`. The age up to
+which a row's list is sent is that bound, or the profile's lag from a server that sends
+none.
 
 **Statements.** The statements are built once, when the profile is loaded, from the
 profile's database, table and column names, each of which matches
@@ -657,11 +672,18 @@ value among the item's rows has passed by the server's clock, and raises
 `upstream_unavailable` when it has. It then yields a `Page` for each statement:
 
 ```sql
-SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>]
+SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>, <acl_checked_at>]
 FROM <database>.<table> [FINAL]
 WHERE (<updated_at>, <id>) > ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
 ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
 ```
+
+A `per_document` profile's listing reads `acl_checked_at`, and an item's revision folds
+it in as `@acl:<milliseconds>` (`@acl:-` for `NULL`), so a row whose list alone was read
+again is fetched and uploaded with its new list. A mirrored source's every turn is full,
+so each listing reads every row's check time. The reader's `revision_carries_access` is
+true, so the engine does not fetch a row whose copy holds its revision to read its list
+again: that copy has the newest list the table holds.
 
 The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
 pair, so rows that share one time are each listed once. Its time is sent as seconds
@@ -686,6 +708,19 @@ sorts before the cursor, as a time column finer than a millisecond causes, raise
 `protocol`: the cursor holds milliseconds, so no later page would name that row. A
 full page that does not move the cursor raises `protocol` too.
 
+A `snapshot` profile's listing from the table's start reads the item's row count, as
+the listing bounds its rows, with its first page, as a scalar subquery of that page's
+statement, and once more after its last page. Its last page is `complete` only when both
+counts and the rows the listing named are equal. A row written or removed during the
+listing, before the cursor passed it, changes one of them, and the reader logs
+`table snapshot changed during its listing` with the three numbers. A row added and
+another removed both past the cursor change none, and the listing then named the table
+as it ended. Two rows of one key and one time are named once and counted twice, so such
+a listing is never complete: it fails closed, and retires nothing by absence. A `column`
+profile reads no count. The reader's `absence_retires` is true for `snapshot` and false
+for `column`, and the engine reports no copy absent for a reader whose absence retires
+nothing ([the engine's turn](#the-engines-turn)).
+
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
 reads the deleted and private marks again: no row, a row that is marked and a row whose
 body is `NULL` refuse with `protocol`, which costs the one document. A row whose text
@@ -693,9 +728,23 @@ or revision, or the title, link or a tag the reader keeps, holds half of a surro
 pair is not UTF-8 and refuses with `protocol` too. A title, link, date or revision that
 is `NULL`, and a date before 1970, read as none. The statement answers an empty body
 for a row over 4,000,000 bytes, and `fetch` raises `too_large`. The document's date is
-the `date` column, and the row's time when the profile maps none; its media type
-follows `body_format`. Its tags are the row's, without a tag over 64 characters, a tag
-that starts with a prefix the put sets itself, and any tag after the 32nd.
+the `date` column, and the row's time when the profile maps none. Its format is the
+row's `body_format` column, or the profile's `body_format` when the row names none: a
+`text` row is sent as `text/plain`, a `markdown` row as `text/markdown`, and an `html`
+row converted to Markdown, `too_large` when that is over the bound. Any other format
+raises `protocol`, logged once a turn with its length. Its tags are the row's, without a
+tag over 64 characters, a tag that starts with a prefix the put sets itself, and any
+tag after the 32nd. The `created_at` column is read as a time and the `author` column as
+a content column, so a field profile reads the author only when it keeps it; the engine
+sends both only to a server that lists `put_dates`.
+
+A `per_document` row is read with its access columns. A row whose `acl_checked_at` is
+`NULL`, or whose lists are no arrays of strings, or whose `acl_anyone` is neither 0 nor 1,
+raises `access_missing`, and one whose list was read longer ago than the age above raises
+`acl_stale`, each by the worker's clock: the engine counts it under its code, sends
+nothing of it and goes on, and the copy keeps the list it holds until that list passes
+the server's bound. Any other row's document carries its list, each entry trimmed and a
+blank one left out, with `checked_at` from the row.
 
 **Field profile.** A profile with `fields` reads a row as the record of the columns its
 keep paths name, each a plain column name: the fetch statement selects those columns
@@ -768,28 +817,57 @@ A turn, in order:
    revision, whether it is searchable and when its access list was read.
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
    whose copy is searchable and has the listed revision is skipped, unless a mirrored
-   source's list is due again ([access lists](#access-lists)). Any other is
-   fetched, and uploaded with `put` unless its copy is searchable and has the fetched
-   revision. A document the reader fetched under another id, a page that redirected, is
-   compared with the copy at that id and never with the listed id's; once the source
-   holds it at its revision, the listed id's copy is reported `gone`, and the full
-   listing's absence check counts the new id as listed. A new id on the exclusion list
-   is not uploaded, and the listed id's copy is reported `gone` at once. A text over
-   64 KiB is sent as one gzip member. A `put` declares the document's `mime_type`,
-   `text/plain` unless the reader set `text/markdown`, and carries the document's
-   `tags`. A `put` the server refuses for the one document, as for a tag it does not
-   store, is counted `failed`. Before each `put` the engine asks `backend.still_bound`;
-   `false` ends the turn with `reconnect_required`. After each page, one `commit`
-   carries the next `seq`, the page's checkpoint and the counts so far.
-5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
-   or 30 seconds before the claim ends, also when that time cuts a reader's request
-   after a commit of the turn landed. The page that was cut is not committed, so the
-   next turn lists it again, and the turn ends with `listing: partial`. A reader that
-   stops at its own bound leaves `more` true on its last page. That page is committed,
-   and the turn ends with `listing: partial` too, so the source is due again at once and
-   the next turn goes on from the cursor. Time that ends once the listing's last page
-   is committed cuts no page: the listing is complete, and only the absence check that
-   follows it is cut.
+   source's list is due again ([access lists](#access-lists)). Any other is fetched, and
+   uploaded unless its copy is searchable and has the fetched revision: in the next
+   `put_batch` when the claim answer lists `put_batch`, and with `put` otherwise or once
+   the server answered `put_batch` 404. A document the reader fetched under another id,
+   a page that redirected, is compared with the copy at that id and never with the
+   listed id's; once the source holds it at its revision, the listed id's copy is
+   reported `gone`, and the full listing's absence check counts the new id as listed. A
+   new id on the exclusion list is not uploaded, and the listed id's copy is reported
+   `gone` at once. A text over 64 KiB is sent as one gzip member. An upload declares the
+   document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
+   carries the document's `tags`. An upload the server refuses for the one document, as
+   for a tag it does not store, is counted `failed`. Before each upload the engine asks
+   `backend.still_bound`; `false` ends the turn with `reconnect_required`. After each
+   page, the uploads still waiting for a batch are sent, then one `commit` carries the
+   next `seq`, the page's checkpoint and the counts so far, so no checkpoint passes a
+   document whose upload was not answered. A batch holds `SyncLimits.batch_entries`
+   uploads (500) and 16 MiB at most, and goes under the `Idempotency-Key`
+   `<claim digest>:<n>`, the first 32 hex digits of the claim's SHA-256 and the batch's
+   number in the turn, so neither the key nor the replay cache names the claim. A batch
+   refused whole for its size or its input, or answered `BATCH_SPLIT`, is sent again in
+   halves until the entry at fault goes alone. The batch is also sent with the turn's
+   first upload to an id with no copy, whose answer says whether the namespace is over
+   its budget, and with its first past the claim's `remaining_documents`, whose answer
+   says whether the source is at its cap, before the turn fetches more such documents. A
+   refusal of embedding that starts partway through a turn can still cost up to a batch
+   of fetches more than a turn of puts. A reader failure that ends the turn sends the
+   batch before the last commit, so the next turn fetches none of it again, except
+   `reconnect_required`, as nothing more goes under a binding that is gone, and
+   `access_revoked`, whose last commit retires every copy of the source. After a 404 for
+   `put_batch` no `put` is sent past the turn's deadline; the page is not committed, and
+   the next turn reads what was not sent.
+5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads
+   (500), or 30 seconds before the claim ends, also when that time cuts a reader's
+   request after a commit of the turn landed. A turn whose claim answer lists
+   `put_batch` stops listing and fetching sooner, by the 180 seconds a batch may take to
+   answer (`BATCH_TIMEOUT_S`) or by half its reading time when that is less, so the
+   batch its deadline cuts, and the one a reader failure sends, are answered before the
+   last commit's 30 seconds when the call is answered at its first try. An entry's wait
+   that would end after the turn stops reading ends the turn as a rate limit does; a
+   client wait, a resend or a split can still outlast the claim. The turn then ends
+   `lost`, and the next turn finds in `stored` what was written. When the uploads reach
+   the bound while a batch holds some of them, the batch is sent and the bound read
+   again, so a mirrored refresh spends none of it, as by `put`. The page that
+   was cut is not committed, so the next turn lists it again, and the turn ends with
+   `listing: partial`. A reader that stops at its own bound leaves `more` true on its
+   last page. That page is committed, and the turn ends with `listing: partial` too, so
+   the source is due again at once and the next turn goes on from the cursor. Time that
+   ends once the listing's last page is committed cuts no page: the listing is complete,
+   and only the absence check that follows it is cut. That check sends no batch, so it
+   reads until the last commit's 30 seconds in every turn, and so does the
+   qualification of a turn that binds a revision of the spec, which lists nothing.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the
@@ -798,9 +876,10 @@ A turn, in order:
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`. From a bound reader that is a
    `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
-   `absence_cut` when the turn's time cut the absence check and `absence_checked` when
-   that check ran to its end; a server that does not read them names them in
-   `ignored_args` and records the rest.
+   `absence_cut` when the turn's time cut the absence check, `absence_checked` when
+   that check ran to its end, and `absence_retires: false` from a reader whose absence
+   retires nothing; a server that does not read them names them in `ignored_args` and
+   records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
@@ -808,7 +887,7 @@ The engine reports a removal only for a copy the source holds, and only on evide
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
 | `denied`    | Its fetch failed with `denied`                                                                                                                                               |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id, and the reader's `absence_retires` is true                                  |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only the upstream tells
@@ -834,6 +913,15 @@ start it at once, to be cut at the same place. The commit op refuses `absence_cu
 commit that is not `done`, on a listing that runs no absence check (one an `absent`
 observation is refused on), and on a turn that reported a copy `absent`.
 
+A reader whose upstream marks each document it deletes, a `column` table, sets
+`absence_retires` false: the engine sends no `absent` observation for it, and a copy its
+listing no longer names stays. Its check still reads every copy after a listing read
+whole, and the last commit carries `absence_checked` only when the listing named each
+one, so a changed field profile's mark stays while the copy of a dropped row is left.
+That commit also carries `absence_retires: false`, which clears a retirement the share
+guard held for the source, as one held while the profile was `snapshot`: no listing of
+the reader reports those copies absent again. Every other reader sets it true.
+
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
 listing that was cut, a listing that is not `complete` and an empty listing report
@@ -849,22 +937,27 @@ A `listed` source whose full listing does not fit one turn therefore reports no
 `absent`: a document that left its listing keeps its copy until a full turn reads the
 listing in one call.
 
-What is counted and what ends the turn:
+What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
+entry answered the same way, or answered `failed` with that refusal's code:
 
-| Event                                                                                                          | Result                                                                                           |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                |
-| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
-| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put  |
-| `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
-| `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                  |
-| A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                     |
-| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
-| `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |
-| An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                    |
-| An op is answered `RATE_LIMITED`, or a `put` is answered `MODEL_CALL_DEFERRED`                                 | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn |
-| An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
-| An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included; the claim ends by its age                |
+| Event                                                                                                          | Result                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                                                                                                                         |
+| A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent                                                                                                                  |
+| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put                                                                                                           |
+| `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent                                                                                                                    |
+| `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                                                                                                                           |
+| A fetch fails with `access_missing` or `acl_stale`                                                             | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
+| A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
+| `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`       | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
+| A `put_batch` entry is answered `failed` with `retry_after_s`                                                  | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
+| `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
+| `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                                                                                                                             |
+| An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                                                                                                                             |
+| An op is answered `RATE_LIMITED`, or a `put` or `put_batch` is answered `MODEL_CALL_DEFERRED`                  | The client waits `retry_after_s` once; a second answer, or a wait over 60 seconds, ends the turn                                                                                                          |
+| The channel fails under a `put_batch`, or it is answered `IDEMPOTENT_IN_PROGRESS`                              | The client sends it again once under its key after 1 second, or asks again at waits that double from 1 second for 180 seconds in all; past that the turn ends with `internal`, or as for a wait           |
+| An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                                                                                                                                     |
+| An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included, and the claim ends by its age; except `put_batch`, which sends the batch and the rest of the turn by `put`, none past the deadline                |
 
 A `timeout` at or past the turn's deadline, once a commit of the turn landed, is the
 bound of step 5, not a failure. Before any commit it ends the turn with `timeout`, so a
@@ -876,7 +969,9 @@ error. When an answer that asks for a wait ends the turn, the last commit has
 `listing: partial` and no error, so the next claim goes on from the checkpoint. While
 builds are replaced, one build may serve the claim and an older one answer a later op
 as unknown. That says nothing about the source, so the turn stops without its last
-commit and the source keeps its status.
+commit and the source keeps its status, except for `put_batch`: the turn sends the
+batch and the rest of its uploads by `put`, none past its deadline, and ends as a turn
+of puts does.
 `SyncLimits.max_put_bytes` is the longest `put` the backend's channel carries, measured
 as the JSON of the op's arguments; a backend with no cap leaves it unset.
 
@@ -912,14 +1007,17 @@ A mirrored source's copy is trusted only while its list is younger than the turn
 list was read more than half the bound ago, by the `wall` clock, or that `stored`
 answers with no `access_checked_at`, is not skipped at the listed revision: the
 document is fetched and sent again, and the server writes the new list to the copy
-alone and answers `unchanged`. On a mirrored turn such an answer spends none of
+alone and answers `unchanged`, or, in a batch, writes the copy whole with the vectors it
+holds and answers `stored`. On a mirrored turn neither answer spends any of
 `documents_per_turn`, so refreshing the lists of a large source is bounded by the turn's
 time and not by its upload count. A namespace turn skips a copy at the listed revision
-whatever its list's age.
+whatever its list's age, and so does a turn of a reader whose listed revision names when
+the list was read (`RevisionCarriesAccess`, a `per_document` table): a list read again
+upstream is a new revision, so a copy at the listed one holds the newest list there is.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
-`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the six ops.
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the seven ops.
 `tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
 models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 

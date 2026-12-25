@@ -57,6 +57,7 @@ from server.core.errors import (
     RunLabelUnavailableError,
     ScopeTooLargeError,
 )
+from server.core.principals import bot_of
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -1056,33 +1057,37 @@ async def chain_of(org: str, key: str, *, parent: str = "") -> tuple[str, ...]:
 
 DERIVATION_UNKNOWN_TEXT: Final = (
     "derived_from_run names no run this writer may cite: none recorded in this org within "
-    "run_reads_retention_days, or a run of another writer that has not registered this one "
-    "as its companion writer."
+    "run_reads_retention_days, a run of another writer that has not registered this one "
+    "as its companion writer, or another writer's run when neither it nor a run it "
+    "continues recorded a read."
 )
 
 
 async def cited(org: str, run_id: str, p: Principal, *, marked: bool = False) -> RunReads:
     """The record of the run a write cites (`derived_from_run`), with the runs it continues
     and its begin row; with `marked`, its markers too (`marked_reads`), for a write that a
-    run's lost reads refuse. Raises `DerivationUnknownError`, in one text for
-    every case, for a run with no begin row in this org, one begun before the record's
-    retention, and one of another family whose bot has not named the writer its companion
-    writer; `RunReadsUnavailable` when the record cannot be read."""
+    run's lost reads refuse. Raises `DerivationUnknownError`, in one text for every case
+    (`DERIVATION_UNKNOWN_TEXT`); `RunReadsUnavailable` when the record cannot be read."""
     b = await family_of_run(org, run_id)
     oldest = naive_utc_now() - timedelta(days=int(settings.run_reads_retention_days))
     if b is None or to_naive_utc(b.began_at) < oldest:
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
-    if b.family != p.family and not await companion_of(org, b.family, p.family):
+    own = b.family == p.family
+    if not own and not await companion_of(org, b.family, p.family):
         raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
     read = marked_reads if marked else label_reads
-    return replace(await read(org, labels.run_key(run_id), chain=True), begin=b)
+    found = replace(await read(org, labels.run_key(run_id), chain=True), begin=b)
+    # Only the writer's own empty run declares outside content; a cut chain is too wide.
+    if not (own or found.recorded or found.truncated):
+        raise DerivationUnknownError(DERIVATION_UNKNOWN_TEXT)
+    return found
 
 
 async def companion_of(org: str, parent_family: str, child_family: str) -> bool:
     """Whether the parent run's bot names the child's bot as its companion writer, read
     from the bot's row, never a cache. Raises `RunReadsUnavailable` when the row cannot be
     read: a link is never decided without it."""
-    name = labels.bot_name_of(parent_family)
+    name = bot_of(parent_family)
     if not name:
         return False
     try:

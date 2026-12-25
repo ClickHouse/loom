@@ -16,7 +16,9 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
-`DERIVED_STORES`, with why it needs no step, or that it keeps such text to its own TTL.
+`DERIVED_STORES`, with why it needs no step: its class says what this build writes and
+its reason why. Where an earlier build wrote text of such a copy there, the reason also
+says what those rows keep and what removes them.
 """
 
 from __future__ import annotations
@@ -80,13 +82,9 @@ DECISIONS_AFTER_KEY: Final = "rolling_decisions_after"
 REMOVED_DONE_KEY: Final = "rolling_removed_done"
 
 # Why a store outside the two purge maps (`document_purge.PURGED_TABLES`, the decision
-# purge's tables) needs no step to keep text derived from a rolling copy within the window,
-# or that it keeps such text to its own TTL.
+# purge's tables) needs no step to keep text derived from a rolling copy within the window.
 NEVER_WRITTEN: Final = "never written from a copy that may be rolling"
 NO_COPY_TEXT: Final = "holds no text of a copy"
-# A log whose text a copy can reach, kept to the log's own TTL: no step removes it within
-# the window.
-KEPT_TO_TTL: Final = "keeps what a copy lent it to its own TTL, which can outlast the window"
 # Every such store, with its class and the reason (tests/unit/test_rolling_derived_stores.py
 # pins the list against the schema and the code that writes each).
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
@@ -106,10 +104,18 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     ),
     "loom.search_misses": (NO_COPY_TEXT, "the asker and the normalized query"),
     "loom.search_trace_log": (
-        KEPT_TO_TTL,
-        "the query, the returned keys and their scores; a query Loom composed from records, "
-        "such as an entity memory.ask follows, can hold a rolling copy's words, kept to the "
-        "log's TTL",
+        NEVER_WRITTEN,
+        "the returned keys and their scores; a query Loom composed is stored as not captured "
+        "unless its composer read its records as no copy that may be rolling. A row an "
+        "earlier build logged keeps such a query to the log's 180-day TTL, and no step but "
+        "a namespace's erasure removes it sooner",
+    ),
+    "loom.query_nodes": (
+        NEVER_WRITTEN,
+        "past queries; a query Loom composed writes no node unless its composer read its "
+        "records as no copy that may be rolling. A node an earlier build wrote keeps such a "
+        "query with no TTL, and a provider rebuild embeds it again; no step but a namespace's "
+        "erasure removes it",
     ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
@@ -345,7 +351,6 @@ __all__ = [
     "DERIVED_STORES",
     "EXPIRED_KEY",
     "EXPIRY_SWEPT_KEY",
-    "KEPT_TO_TTL",
     "MAX_AGE_KEY",
     "MAX_ATTESTED_DAYS",
     "MIN_DAYS",
