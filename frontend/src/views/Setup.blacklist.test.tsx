@@ -22,6 +22,8 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async (): Promise<MyNamespaceEntry[]> => []),
     countMemories: vi.fn(async () => 12),
     listCodeRepos: vi.fn(async () => []),
+    // The create step reads the name first: no namespace is stored under it.
+    getNamespace: vi.fn(async () => null),
     registerNamespace: vi.fn(async () => ({ registered: true })),
     createToken: vi.fn(async () => ({
       token: "tok",

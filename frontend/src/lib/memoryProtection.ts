@@ -1,5 +1,6 @@
 /** A namespace's Protected memories rule (`memory_protection`): the words its control says,
- *  and the save that turns it on, which waits until every server runs the release. */
+ *  and the save that turns it on, which waits until every server runs the release. Also the
+ *  create of a namespace, which can set the rule: the read of its name, then the register. */
 import {
   getNamespace,
   registerNamespace,
@@ -75,6 +76,37 @@ async function ruleStored(register: Promise<{ ignored_args?: string[] }>): Promi
     if (isRolloutIncomplete(e)) return false;
     throw e;
   }
+}
+
+/** A namespace stored under a name: live, or deleted, which keeps its row and its grants. */
+export type StoredName = "live" | "deleted";
+
+/** What is stored under the name a create is about to register: null when no namespace is,
+ *  which a name that only holds rows answers too. Null also where the server refuses the
+ *  caller the read for want of a role, as it does for a name the caller holds no role on,
+ *  registered or not: the register that follows creates the name, is refused, or writes the
+ *  settings of a namespace the server lets the caller update. Any other failure throws, so
+ *  that the create writes nothing: a lost answer, and a refusal by the org's policy or one
+ *  whose role check could not run, after which the caller may hold a role on the name. */
+export async function storedName(id: Place): Promise<StoredName | null> {
+  try {
+    const row = await getNamespace(id);
+    if (!row) return null;
+    return row.active ? "live" : "deleted";
+  } catch (e) {
+    // `retryable` marks a role check that could not run: the caller may hold a role there.
+    const noRole = e instanceof ApiError && e.status === 403 && e.code === "AUTH_INSUFFICIENT";
+    if (noRole && e.detail.retryable !== true) return null;
+    throw e;
+  }
+}
+
+/** Why a create of `namespace` writes nothing, for its name field. A register of a deleted
+ *  name would make that namespace active again with the grants it kept. */
+export function takenLine(namespace: string, stored: StoredName): string {
+  return stored === "deleted"
+    ? `${namespace} is the name of a deleted namespace. Choose another name.`
+    : `${namespace} already exists. Choose another name.`;
 }
 
 /** Registers the name, with the rule on when `protect`. `ruleKept` is false when the

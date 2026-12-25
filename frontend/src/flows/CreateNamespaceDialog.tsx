@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -10,7 +10,7 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
-import { createNamespace, PROTECT_LATER, setsProtection } from "../lib/memoryProtection";
+import { createNamespace, PROTECT_LATER, setsProtection, storedName, takenLine } from "../lib/memoryProtection";
 import { existedLine, NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
@@ -25,12 +25,12 @@ interface Props {
  * The create-namespace dialog of the namespace picker and of Namespaces in your org.
  *
  * Anyone authenticated can create a namespace (`namespace.register` is
- * VIEWER-gated and makes the caller admin of a new name; on a name a first write
- * registered, its owner completes the registration and gains no role). Visibility defaults
+ * VIEWER-gated and makes the caller admin of a new name). Visibility defaults
  * to private — public is the deliberate choice for team scratchpads.
  *
- * After the call the SPA switches identity to the namespace, created or not, so the
- * user lands in it.
+ * The name is read first: one the read answers a namespace for, deleted or not, is not
+ * written, and the dialog stays open with the reason on the name field. After a register the
+ * SPA switches identity to the namespace, so the user lands in it.
  */
 export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAutoFocus }: Props) {
   const identity = useStore((s) => s.identity);
@@ -51,6 +51,13 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
   const [protect, setProtect] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Why the typed name is not created: a namespace is stored under it. "" once the name changes.
+  const [nameTaken, setNameTaken] = useState("");
+  const nameField = useRef<HTMLInputElement>(null);
+  // The focus goes to the field the reason is on, where a screen reader says it.
+  useEffect(() => {
+    if (nameTaken) nameField.current?.focus();
+  }, [nameTaken]);
 
   const reset = () => {
     setName("");
@@ -60,6 +67,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
     setProtect(true);
     setBusy(false);
     setError(null);
+    setNameTaken("");
   };
 
   // Namespaces are lowercase + kebab-case by convention; reject obviously
@@ -72,8 +80,19 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
     if (!canSubmit || !identity) return;
     setBusy(true);
     setError(null);
+    setNameTaken("");
+    // Whether only the read of the name was sent: its failure cannot have saved anything.
+    let read = true;
     try {
       const place = { org: identity.org, namespace: trimmed };
+      // A register of a stored name would write that namespace's settings.
+      const stored = await storedName(place);
+      if (stored) {
+        setNameTaken(takenLine(trimmed, stored));
+        setBusy(false);
+        return;
+      }
+      read = false;
       const fields = {
         owner_email: whoami?.subject || "",
         description: description.trim(),
@@ -83,7 +102,8 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
       const made = await createNamespace(place, fields, person && protect);
       const did = made.existed ? existedLine(trimmed) : `Created ${trimmed}`;
       if (!made.ruleKept) toast(`${did}. ${PROTECT_LATER}`, "info", { stays: true });
-      // A name that already existed had its settings written: that stays until read.
+      // A name registered since the read, or one the server refused to read and lets the caller
+      // update: its settings were written, which stays until read.
       else if (made.existed) toast(did, "info", { stays: true });
       else toast(did, "ok");
       // Switch to the namespace, created or not, and read list_mine afresh wherever it is
@@ -95,7 +115,7 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
       reset();
       onOpenChange(false);
     } catch (e) {
-      setError(humanizeError(e));
+      setError(humanizeError(e, { read }));
       setBusy(false);
     }
   };
@@ -121,15 +141,22 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
         }}
       >
         <TextField
+          ref={nameField}
           id="create-ns-name"
           label="Name (lowercase, kebab-case)"
           value={name}
-          onChange={setName}
+          onChange={(value) => {
+            setName(value);
+            setNameTaken("");
+          }}
           placeholder="my-team"
           autoFocus
           {...fieldError(
             "create-ns-name-error",
-            trimmed && !nameValid && "Use lowercase letters, digits, and dashes only. Start with a letter or digit.",
+            (trimmed &&
+              !nameValid &&
+              "Use lowercase letters, digits, and dashes only. Start with a letter or digit.") ||
+              nameTaken,
           )}
         />
         <TextField

@@ -925,10 +925,12 @@ read-only and says why. On a server whose sign-in is off, a stored **People only
 A signed-in person who creates a namespace gets the same rule as a checkbox, ticked: "Only
 people can change pinned and verified memories". While the rule cannot be stored yet, the
 namespace is created without it, and a notice says to turn it on later. A name that
-already exists is not created again: the create dialog changes its settings for a person
-who may change them, and says so; anyone else is refused. In Memories and in the drawer, a
-memory the rule covers has a **Protected** badge; a pinned memory without it is one an
-agent may change.
+already exists is not created. Where the dialog can read the name, a deleted namespace's
+too, nothing is written: it says the name is taken and stays open. Where the server
+refuses the read, the dialog sends the create: the server refuses a person with no role on
+that namespace, and for a person it lets update the namespace it changes the settings,
+which a notice says. In Memories and in the drawer, a memory the rule covers has a
+**Protected** badge; a pinned memory without it is one an agent may change.
 
 For whoever can manage a memory namespace, the dialog's **Extraction rules** block shows,
 read-only, what extraction never stores there: the rules **For the org**, those **Added

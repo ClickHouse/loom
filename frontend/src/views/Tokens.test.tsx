@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CodeRepoSummary, MyNamespaceEntry, TokenEntry, TokenCreated, WhoAmI } from "../api";
+import type { CodeRepoSummary, MyNamespaceEntry, NamespaceInfo, TokenEntry, TokenCreated, WhoAmI } from "../api";
+import { ApiError } from "../lib/errors";
 import { docsText } from "../lib/docsText";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -33,6 +34,7 @@ const created = (over: Partial<TokenCreated> = {}): TokenCreated => ({
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
+  toastError: vi.fn(),
 }));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -46,12 +48,15 @@ vi.mock("../api", async (importOriginal) => {
     createToken: vi.fn(async () => created()),
     isAuthDisabled: vi.fn(() => false),
     storedToken: vi.fn(() => null),
+    // The create step reads the name first: no namespace is stored under it.
+    getNamespace: vi.fn(async (): Promise<NamespaceInfo | null> => null),
     registerNamespace: vi.fn(async () => ({ registered: true })),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
   };
 });
 import {
   createToken,
+  getNamespace,
   isAuthDisabled,
   listCodeRepos,
   listCollections,
@@ -60,7 +65,7 @@ import {
   registerNamespace,
   storedToken,
 } from "../api";
-import { toast } from "../components/Toast";
+import { toast, toastError } from "../components/Toast";
 
 const ORG = "dev";
 function row(namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry {
@@ -89,6 +94,26 @@ const REPOS = [
 ] as unknown as CodeRepoSummary[];
 const admin: WhoAmI = { authenticated: true, subject: "a@x", org: ORG, roles: ["ADMIN"] };
 const WAIT = { timeout: 5000 };
+/** The namespace stored under `namespace`, as the create step's read of the name answers it. */
+const storedNs = (namespace: string, over: Partial<NamespaceInfo> = {}): NamespaceInfo => ({
+  namespace,
+  owner_email: "a@x",
+  description: "kept",
+  tags: [],
+  active: true,
+  consolidation_enabled: false,
+  conflict_threshold: null,
+  created_at: "",
+  updated_at: "",
+  ...over,
+});
+/** Opens "Only what you choose", types `name` as a namespace of its own and presses Create namespace. */
+const createNamespaceNamed = async (name: string) => {
+  await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+  await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT);
+  await userEvent.type(screen.getByLabelText("New namespace name"), name);
+  await userEvent.click(screen.getByRole("button", { name: "Create namespace" }));
+};
 
 const switchTo = (namespace: string) =>
   act(() => {
@@ -433,9 +458,118 @@ describe("the token form", () => {
     await waitFor(() => expect(within(order).getAllByRole("listitem")).toHaveLength(3), WAIT);
     expect(within(order).getAllByRole("listitem")[2]).toHaveTextContent("nightly-bot");
     expect(screen.getByRole("status")).toHaveTextContent("");
+    // The name was read first, and registered as no namespace was stored under it.
+    expect(getNamespace).toHaveBeenCalledExactlyOnceWith({ org: ORG, namespace: "nightly-bot" });
+    expect(registerNamespace).toHaveBeenCalledExactlyOnceWith(
+      { org: ORG, namespace: "nightly-bot" },
+      { owner_email: "a@x", description: "Namespace for a token" },
+    );
   });
 
-  it("only what you choose: a name created here that already existed says its settings were changed", async () => {
+  it("only what you choose: a name that exists and is listed is ticked, and nothing is written", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("ns-b"));
+    render(<Setup />);
+    await createNamespaceNamed("ns-b");
+    expect(registerNamespace).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read ns-b" })).toBeChecked(), WAIT);
+    expect(toast).toHaveBeenCalledExactlyOnceWith("ns-b already exists: ticked it", "info");
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("New namespace name")).toHaveValue("");
+    // At the role the person holds there, as its checkbox ticks it: a created one is at admin.
+    expect((await create()).namespaces).toEqual([{ namespace: "ns-b", role: "writer" }]);
+  });
+
+  it("only what you choose: a ticked name that exists keeps its place and its role", async () => {
+    vi.mocked(getNamespace).mockResolvedValueOnce(storedNs("ns-a"));
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Only what you choose" }, WAIT));
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+    await pickOption(/^Role on ns-a$/, /^Viewer$/);
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read ns-b" }));
+    await createNamespaceNamed("ns-a");
+    // Nothing was ticked, and the notice does not say it was.
+    await waitFor(
+      () => expect(toast).toHaveBeenCalledExactlyOnceWith("ns-a already exists and is ticked", "info"),
+      WAIT,
+    );
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect((await create()).namespaces).toEqual([
+      { namespace: "ns-a", role: "viewer" },
+      { namespace: "ns-b", role: "writer" },
+    ]);
+  });
+
+  it.each([
+    ["exists and is not listed", storedNs("elsewhere"), "elsewhere already exists. Choose another name."],
+    [
+      "was deleted, though the list still holds it",
+      storedNs("ns-b", { active: false }),
+      "ns-b is the name of a deleted namespace. Choose another name.",
+    ],
+  ])(
+    "only what you choose: a name whose namespace %s is the field's error, and nothing is ticked or written",
+    async (_which, stored, words) => {
+      vi.mocked(getNamespace).mockResolvedValueOnce(stored);
+      render(<Setup />);
+      await createNamespaceNamed(stored.namespace);
+      expect(registerNamespace).not.toHaveBeenCalled();
+      const field = screen.getByLabelText("New namespace name");
+      await waitFor(() => expect(field).toHaveAccessibleDescription(words), WAIT);
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveFocus();
+      expect(field).toHaveValue(stored.namespace);
+      expect(registerNamespace).not.toHaveBeenCalled();
+      expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+      expect(toast).not.toHaveBeenCalled();
+      expect(await axeViolations(field.closest("fieldset") as HTMLElement)).toEqual([]);
+      // The reason goes once the name changes.
+      await userEvent.type(field, "-2");
+      expect(field).not.toHaveAttribute("aria-invalid");
+    },
+  );
+
+  it("only what you choose: a failed read of the name stops the create, and nothing is written", async () => {
+    const failure = new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
+    vi.mocked(getNamespace).mockRejectedValueOnce(failure);
+    render(<Setup />);
+    await createNamespaceNamed("nightly-bot");
+    // Worded as a read: nothing was sent to be saved.
+    await waitFor(
+      () => expect(toastError).toHaveBeenCalledExactlyOnceWith("Failed to create namespace", failure, { read: true }),
+      WAIT,
+    );
+    expect(registerNamespace).not.toHaveBeenCalled();
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+    expect(screen.getByLabelText("New namespace name")).toHaveValue("nightly-bot");
+  });
+
+  it("only what you choose: a new name the server refuses to read is created", async () => {
+    vi.mocked(getNamespace).mockRejectedValueOnce(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" }));
+    render(<Setup />);
+    await createNamespaceNamed("nightly-bot");
+    await waitFor(() => expect(toast).toHaveBeenCalledExactlyOnceWith("Created nightly-bot", "ok"), WAIT);
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("only what you choose: a name the server refuses to read is left to the register call", async () => {
+    // The answer for a name the person holds no role on, whether or not it is registered.
+    vi.mocked(getNamespace).mockRejectedValueOnce(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" }));
+    const refused = new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "only an admin changes it" });
+    vi.mocked(registerNamespace).mockRejectedValueOnce(refused);
+    render(<Setup />);
+    await createNamespaceNamed("theirs");
+    await waitFor(
+      () => expect(toastError).toHaveBeenCalledExactlyOnceWith("Failed to create namespace", refused, { read: false }),
+      WAIT,
+    );
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+  });
+
+  // The read answered no namespace and the register one: the name was registered in between.
+  // A name the server refused to read and lets the caller update gets the same notice.
+  it("only what you choose: a name registered since the read says its settings were changed", async () => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,
       created: false,
