@@ -22353,7 +22353,9 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
     fact = {"memory_type": "semantic", "tags": ["canary"], "files": ["canary.py"]}
     fact["run_id"] = s.run_id
     plain = "The payment retry limit is five attempts"
-    shared = ok("teammate", "memory.set", memory_key=_TEAMS_OWN, value=plain, **fact)
+    # The extraction below reads the team's memories by search, in both teams.
+    waits = {"wait_for_verdict": True}
+    shared = ok("teammate", "memory.set", memory_key=_TEAMS_OWN, value=plain, **fact, **waits)
     # A receipt older than the run, without which `run.reliance` says its history is cut.
     ok("teammate", "memory.get", memory_key=_TEAMS_OWN)
     ok("owner", "run.begin", run_id=s.run_id, session_id=session, goal="raise the retry limit")
@@ -22376,15 +22378,7 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
             description="a private note to be saved",
         )
         saved = [
-            ok(
-                "owner",
-                "memory.set",
-                **fact,
-                memory_key=k,
-                value=v,
-                private=True,
-                wait_for_verdict=True,
-            )
+            ok("owner", "memory.set", **fact, **waits, memory_key=k, value=v, private=True)
             for k, v in notes.items()
         ]
         s.memory_ids = [saved[0]["memory_id"], shared["memory_id"]]
