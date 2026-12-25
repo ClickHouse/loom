@@ -41,12 +41,11 @@ from server.live.domain.model import (
 from server.live.store import sources
 from server.live.store import specs as spec_store
 from server.live.store.specs import ActiveOp
-from server.operations.base import Role
 from server.settings import settings
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
-from tests.unit.principals import principal
 
 OP = ch_operation(
     params=(Param("service", "string", required=True), Param("limit", "int", min=1, max=100))
@@ -785,30 +784,21 @@ async def test_coverage_names_one_leg_per_call(caller: ScriptedReach, store: Sto
 
 # ---- an audience
 
-
-def _for_group(monkeypatch: pytest.MonkeyPatch) -> auth_reach.Reach:
-    """A viewer of every namespace, read for `group:g`, which reads `team` alone: the
-    request's own reach, narrowed by the audience the gate binds."""
-
-    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
-        return True
-
-    async def reads(org: str, audience: Any) -> frozenset[str]:
-        return frozenset({"team"})
-
-    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
-    monkeypatch.setattr(auth_reach, "_namespaces", reads)
-    monkeypatch.setattr(query, "current_auth", lambda: principal("viewer", subject="sa:reader"))
-    group = auth_reach.Audience("group", name="g", sent="group:g")
-    return auth_reach.Reach(org="acme", audience=group)
+ADMINS = replace(OP, id="daily_admins", audience=("role:admin",))
 
 
+@pytest.fixture
+def own_reach(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_reach(monkeypatch)
+
+
+@pytest.mark.usefixtures("own_reach")
 async def test_under_an_audience_a_call_runs_only_where_the_audience_reads(
-    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+    store: Store, engine: TableEngine
 ) -> None:
     """`ops` is the caller's and not the audience's: its call answers exactly as an
     operation that does not exist, its registration is never read and nothing runs."""
-    with auth_reach.bound(_for_group(monkeypatch)):
+    with auth_reach.bound(GROUP):
         out = await query.handle_live_query(
             _input(_call(id="in"), _call("ops/jobs/daily", id="cut"), _call("ops/nowhere/daily"))
         )
@@ -825,15 +815,59 @@ async def test_under_an_audience_a_call_runs_only_where_the_audience_reads(
     assert out.coverage is not None and "audience" not in out.coverage.withheld
 
 
-async def test_under_an_audience_a_person_s_account_is_skipped_and_counted_in_coverage(
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_an_operation_kept_to_a_role_answers_as_missing(
     store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The caller is an admin of `team`, but the audience reads it as a viewer and is no
+    subject: an operation kept to admins answers as one that does not exist, and runs only
+    for the caller alone."""
+
+    async def active_spec(reg: Registration) -> Spec:
+        admins_only = replace(OP, audience=("role:admin",))
+        return Spec(reg.active_spec, reg.namespace, reg.source_name, {OP.id: admins_only})
+
+    monkeypatch.setattr(registrations, "active_spec", active_spec)
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(_input(_call()))
+    assert [c.status for c in out.calls] == ["not_found"]
+    assert engine.calls == []
+    with auth_reach.bound(ALONE):
+        out = await query.handle_live_query(_input(_call()))
+    assert [c.status for c in out.calls] == ["ok"]
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_list_no_operation_kept_to_a_role(
+    store: Store, catalogue: Catalogue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def active_operations(org: str, keys: Any, *, ch: Any = None) -> Any:
+        both = (ActiveOp(OP, "ok"), ActiveOp(ADMINS, "ok"))
+        return {(ns, name): both for ns, name, _ in keys}
+
+    monkeypatch.setattr(spec_store, "active_operations", active_operations)
+
+    async def matches(bound: auth_reach.Reach) -> list[str]:
+        with auth_reach.bound(bound):
+            out = await query.handle_live_query(_input(_call("team/events/dialy")))
+        [call] = out.calls
+        assert call.status == "not_found" and call.rewrite is not None
+        return [m["op"] for m in call.rewrite["operations"]]
+
+    assert await matches(GROUP) == ["team/events/daily"]
+    assert "team/events/daily_admins" in await matches(ALONE)
+
+
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_a_person_s_account_is_skipped_and_counted_in_coverage(
+    store: Store, engine: TableEngine
 ) -> None:
     """A source that reads a person's account runs for that person alone, never for an
     audience: its call is `skipped` with `audience`, its leg keeps the answer incomplete,
     and the summary names nothing the audience was cut from."""
     mail = replace(clickhouse_registration("mail"), credential_mode="connected", owner="ana")
     store.held[("team", "mail")] = mail
-    with auth_reach.bound(_for_group(monkeypatch)):
+    with auth_reach.bound(GROUP):
         out = await query.handle_live_query(_input(_call(), _call("team/mail/daily")))
     served, skipped = out.calls
     assert served.status == "ok"
@@ -846,11 +880,11 @@ async def test_under_an_audience_a_person_s_account_is_skipped_and_counted_in_co
     assert "mail" not in out.coverage.summary
 
 
+@pytest.mark.usefixtures("own_reach")
 async def test_for_the_caller_alone_the_same_calls_read_every_namespace_it_reads(
-    store: Store, engine: TableEngine, monkeypatch: pytest.MonkeyPatch
+    store: Store, engine: TableEngine
 ) -> None:
-    _for_group(monkeypatch)
-    with auth_reach.bound(auth_reach.Reach(org="acme")):
+    with auth_reach.bound(ALONE):
         out = await query.handle_live_query(_input(_call(), _call("ops/jobs/daily")))
     assert [c.status for c in out.calls] == ["ok", "ok"]
 

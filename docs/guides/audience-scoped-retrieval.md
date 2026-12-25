@@ -85,10 +85,11 @@ without naming them. Each repository's maintainers choose the audiences it is se
 ([audience grants](../features/code-index/repositories.md#audience-grants)).
 
 A live read (`live.query`, `loom_query` over MCP) runs a call only in a namespace both
-the person and the audience read: a call to an operation in any other answers
-`not_found`, as an operation that does not exist does, and runs nothing. A call to a
-source that reads a person's account answers `skipped` with reason `audience`, and its leg
-keeps the answer incomplete ([live queries](../features/live-queries.md#read-for-an-audience)).
+the person and the audience read: a call to an operation in any other, or to one its spec
+keeps to a role or a subject, answers `not_found`, as an operation that does not exist
+does, and runs nothing. A call to a source that reads a person's account answers `skipped`
+with reason `audience`, and its leg keeps the answer incomplete
+([live queries](../features/live-queries.md#read-for-an-audience)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
 lower-cased and stripped, so `group:Support` answers `group:support`. Compare it with

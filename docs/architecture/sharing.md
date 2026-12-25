@@ -278,10 +278,12 @@ not exist, and a read over many namespaces drops it. `live.query` names a namesp
 each call's address rather than in a field and checks each against the caller and the
 audience (`LiveReach.admits`): a call to an operation in a namespace the audience does
 not read answers `not_found`, as an operation that does not exist does, and runs nothing.
-A live source's rows carry no user, so a token pinned to one user is refused
-`live.query`, while a read for an audience, which serves the rows of no one user, is
-served (`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per
-request from the cached grant maps, never per namespace. Each search leg an audience
+So does an operation its spec keeps to a role or a subject (`LiveReach.audience_admits`):
+the audience reads as a viewer and is no subject, whatever the caller holds. A live
+source's rows carry no user, so a token pinned to one user is refused `live.query`, while
+a read for an audience, which serves the rows of no one user, is served
+(`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per request from
+the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
 search, count instead: their ranked reads also rank the namespaces the audience cut,

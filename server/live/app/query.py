@@ -1437,6 +1437,8 @@ def _entry(d: _Done, reason: CutReason, *, placeholder: bool = False) -> LiveCal
             arguments: dict[str, Any] = {"handle": handle_id, "offset": served, "limit": limit}
             if d.fmt != "objects":
                 arguments["format"] = d.fmt
+            # The handle is stored under the audience's principal set: its page asks for it.
+            arguments.update(auth_reach.sent_argument())
             nxt = NextCall(op="live.query", arguments=arguments)
         cut = Cut(
             reason=reason if n < len(table.rows) else d.more_reason, remaining=remaining, next=nxt
@@ -1533,8 +1535,10 @@ def _unreadable(
 
 
 def _again(call: Mapping[str, Any]) -> dict[str, Any]:
-    """The call that makes an expired handle's result again, as a `next` names it."""
-    return NextCall(op="live.query", arguments={"calls": [dict(call)]}).model_dump()
+    """The call that makes an expired handle's result again, as a `next` names it, for
+    the audience the request named."""
+    arguments = {"calls": [dict(call)], **auth_reach.sent_argument()}
+    return NextCall(op="live.query", arguments=arguments).model_dump()
 
 
 async def _drifted(
@@ -1774,6 +1778,7 @@ def _reduce_answer(
         arguments: dict[str, Any] = {"handle": m.handle_id, "reduce": wider}
         if fmt != "objects":
             arguments["format"] = fmt
+        arguments.update(auth_reach.sent_argument())
         widen = NextCall(op="live.query", arguments=arguments)
     if not m.total_exact:
         base = base.model_copy(update={"status": "partial"})
