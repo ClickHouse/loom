@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.memory.api.models_for_file import MemoryForFileInput
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import after_write, read_receipts
@@ -31,6 +32,7 @@ from server.memory.domain.context_layout import DISPUTE_READ, DISPUTE_UNSHOWN
 from server.memory.domain.decision_schema import FAILURE_TAG
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.read_receipts import MEMORY, receipts
+from server.memory.store.sql import INDEX_SET_CAP
 from tests.unit import receipt_fakes
 from tests.unit import test_dispute_mark as mark_tests
 from tests.unit.clickhouse_local import CLICKHOUSE, bytes_read, ddl, run
@@ -121,12 +123,15 @@ async def test_the_path_is_bound_and_a_stored_reference_is_compared_with_the_who
 _SCOPE = "namespace = {ns:String}"
 
 
-def _stored(key: str, version: int, files: list[str], namespace: str = "n") -> str:
-    """One version of `key` in `loom.memory` that names `files`."""
+def _stored(key: str, version: int, files: list[str], namespace: str = "n", **more: Any) -> str:
+    """One version of `key` in `loom.memory` that names `files`, with the `more` columns."""
+    row = {
+        **{"org": "o", "namespace": namespace, "agent": "a", "user_id": "-", "session_id": "-"},
+        **{"memory_key": key, "memory_type": "semantic", "value": "v", "files": files},
+        **{"version": version, **more},
+    }
     return (
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_type, value, files, version) VALUES ('o', '{namespace}', 'a', '-', '-',"
-        f" '{key}', 'semantic', 'v', {files!r}, {version})"
+        f"INSERT INTO loom.memory ({', '.join(row)}) VALUES ({', '.join(map(repr, row.values()))})"
     )
 
 
@@ -176,9 +181,9 @@ def test_the_file_read_judges_each_key_it_finds_by_its_newest_version() -> None:
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_file() -> None:
-    """`FINAL` reads every column of each granule it merges, so the merged read takes only
-    the keys found from `files`: over a namespace of rows about other files, it reads under
-    a quarter of the bytes the read without them does."""
+    """`FINAL` reads each column the read selects of every granule it merges, so the merged
+    read takes only the keys found from `files`: over a namespace of rows about other files,
+    it reads under a quarter of the bytes the read without them does."""
     others = (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_type, value, files, version) SELECT 'o', 'n', 'a', '-', '-',"
@@ -187,12 +192,87 @@ def test_the_file_read_reads_a_fraction_of_a_namespace_where_few_rows_name_the_f
     )
     setup = [ddl("memory"), others, _stored("named", 1, ["src/a.py"])]
     params = _file_params("src/a.py")
-    merged_whole = f"  AND arrayExists(f -> {mff._FILE_MATCH}, files)"
+    merged_whole = f"  AND arrayExists(f -> {mff._FILE_MATCH}, files){mff._ORDER}"
 
     keyed = bytes_read(setup, mff._namespace_sql(_SCOPE, mff._naming_file(_SCOPE)), params)
     whole = bytes_read(setup, mff._namespace_sql(_SCOPE, merged_whole), params)
 
     assert keyed * 4 < whole
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_file_read_judges_the_label_scope_on_each_keys_newest_version() -> None:
+    """The keys are read by the namespace names alone, so a removal the request does not
+    hold is judged on each key's newest version: a key whose newer version carries it is not
+    served, and one whose older version alone does is served at its newer one."""
+    params = _file_params("src/a.py")
+    scope = label_scope.LabelScope(targets=("n",), unheld={"n": ("gone",)})
+    names = label_scope.namespaces_sql(scope, params)
+    keys = label_scope.key_sql(scope, params)
+    setup = [
+        ddl("memory"),
+        _stored("hidden", 1, ["src/a.py"]),
+        _stored("hidden", 2, ["src/a.py"], reach_removed=["gone"]),
+        _stored("shown", 1, ["src/a.py"], reach_removed=["gone"]),
+        _stored("shown", 2, ["src/a.py"]),
+    ]
+
+    rows = run(setup, mff._namespace_sql(names, mff._naming_file(keys)), params)
+
+    assert {(r["memory_key"], int(r["version"])) for r in rows} == {("shown", 2)}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_own_and_taken_up_reads_judge_each_keys_newest_version() -> None:
+    """The own read finds its keys without its writer term and the taken-up read with its
+    repository term, and each judges a key's newest version on its whole condition: a key
+    another writer rewrote is not the caller's own, and one whose newer version moved to
+    another repository is not served."""
+    scope = "namespace IN {nss:Array(String)}"
+    params = _file_params("src/a.py") | {
+        "nss": ["n", "m"],
+        "actors": ["me"],
+        "any_actor": 0,
+        "repo_tags": ["repo:here"],
+    }
+    setup = [
+        ddl("memory"),
+        _stored("mine", 1, ["src/a.py"], actor="me"),
+        _stored("theirs", 1, ["src/a.py"], actor="you"),
+        _stored("rewritten", 1, ["src/a.py"], actor="me"),
+        _stored("rewritten", 2, ["src/a.py"], actor="you"),
+        _stored("here", 1, ["src/a.py"], namespace="m", tags=["repo:here"]),
+        _stored("there", 1, ["src/a.py"], namespace="m", tags=["repo:there"]),
+        _stored("moved", 1, ["src/a.py"], namespace="m"),
+        _stored("moved", 2, ["src/a.py"], namespace="m", tags=["repo:there"]),
+    ]
+
+    own = run(setup, mff._own_sql(scope, mff._naming_file(scope)), params)
+    taken_up = run(setup, mff._taken_up_sql(scope, scope), params)
+
+    assert {r["memory_key"] for r in own} == {"mine"}
+    assert {(r["row_namespace"], r["memory_key"]) for r in taken_up} == {
+        ("n", "mine"),
+        ("n", "theirs"),
+        ("n", "rewritten"),
+        ("m", "here"),
+    }
+
+
+def test_only_the_reads_by_file_cap_the_keys_they_hand_the_primary_index() -> None:
+    """A read by file hands the primary index the keys its pre-read found, at most
+    `INDEX_SET_CAP` of them; a read by code link binds its ids, which the cap would stop its
+    skip index from pruning by."""
+    scope = "namespace = {ns:String}"
+    capped = [
+        mff._namespace_sql(scope, mff._naming_file(scope)),
+        mff._own_sql(scope, mff._naming_file(scope)),
+        mff._taken_up_sql(scope, scope),
+    ]
+    linked = [mff._namespace_sql(scope, mff._LINKED), mff._own_sql(scope, mff._LINKED)]
+
+    assert all(sql.rstrip().endswith(INDEX_SET_CAP) for sql in capped)
+    assert not any(INDEX_SET_CAP in sql for sql in linked)
 
 
 @pytest.mark.asyncio
