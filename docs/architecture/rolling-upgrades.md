@@ -19495,26 +19495,26 @@ in ClickHouse as before.
      checks N's side; the mixed-version gate does not check this rule.
 
 811. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
-     migration). On every transport, N's `memory.for_file` fences, in its
-     `rendered`, `documents_rendered` and `printed` lines, the words a check line quotes
-     and the term it suggests on a row of any class, and the decision text a mark's note
-     quotes, and names a copied document's `source_class` on each `document_marks[]` row;
-     N's `reader_block` fences a check line's words and suggested term, and a copied hit's
+     migration). On every transport, N's `memory.for_file` fences, in its `rendered`,
+     `documents_rendered` and `printed` lines, the words a check line quotes and the
+     term it suggests on a row of any class, and the decision text a mark's note quotes,
+     and names a copied document's `source_class` on each `document_marks[]` row; N's
+     `reader_block` fences a check line's words and suggested term, and a copied hit's
      type, and N's `loom_search` prints the sentence that says what the markers mean
-     whenever its reader block fences text. A decision's `line` on N's `code.why`, `code.catch_up` and `code.review_brief`
-     fences them too and is cut to fit with them. N-1
-     serves those unfenced. A coding plugin's file hook compares a row's printed line to
-     leave out a line it already gave, so the first read from N after one from N-1 prints
-     such a row again. N's `memory.export_evidence` names a `source_class` on each chunk,
-     digest and typed link, and `loom export` on N writes it in each evidence and digest
-     file's `loom:` block, `''` for Loom's own; neither build's import reads it. N's
-     `memory.import_evidence` stores every chunk under a `source_url` that starts with
-     `okf:`: a source sent that does not is stored behind it, and a chunk sent with none
-     takes the default `source_trace`, `okf:import` on N and `okf-import` on N-1. N-1
-     stores the source as sent, so a chunk an N-1 replica imports while both serve can
-     keep a source with no mark, and an own export (`loom export --own`) carries it, as it
-     carries every such chunk written before N. A rollback leaves N's
-     `okf:` sources, which N-1 also reads as an import's mark. N's
+     whenever its reader block fences text. A decision's `line` on N's `code.why`,
+     `code.catch_up` and `code.review_brief` fences them too and is cut to fit with
+     them. N-1 serves those unfenced. A coding plugin's file hook compares a row's
+     printed line to leave out a line it already gave, so the first read from N after
+     one from N-1 prints such a row again. N's `memory.export_evidence` names a
+     `source_class` on each chunk, digest and typed link, and `loom export` on N writes
+     it in each evidence and digest file's `loom:` block, `''` for Loom's own; neither
+     build's import reads it. N's `memory.import_evidence` stores every chunk under a
+     `source_url` that starts with `okf:`: a source sent that does not is stored behind
+     it, and a chunk sent with none takes the default `source_trace`, `okf:import` on N
+     and `okf-import` on N-1. N-1 stores the source as sent, so a chunk an N-1 replica
+     imports while both serve can keep a source with no mark, and an own export
+     (`loom export --own`) carries it, as it carries every such chunk written before N.
+     A rollback leaves N's `okf:` sources, which N-1 also reads as an import's mark. N's
      `memory.instructions_plan` adds no memory whose class is `imported`, `external` or
      empty, rewrites no line to such text and lists each in `copied`; N-1 adds and
      rewrites them, so a plan from N-1 can still propose a copied rule while both serve,
@@ -19729,9 +19729,52 @@ in ClickHouse as before.
        until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
        checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
        checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
+819. **A definition claim names `imported` for a head that names no class** (no migration;
+     no wire field added or removed). On `memory.definitions.disputes` (`claims[]`) and on
+     each read that serves the other claims of a disputed definition
+     (`use_guidance.definition_dispute.others[]`, on the reads
+     [using retrieved guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance)
+     lists), N names the class a claim's head stores, and `imported` for one that stores
+     none or a class N does not know (`provenance.fenced_class`); N-1 names the stored
+     value, `""` for none. So over MCP N fences such a claim's body, term and scope, and
+     on `memory.definitions.disputes` its aliases and source resource too; N-1 fences them
+     only where the record they are listed under is itself copied. The dashboard's
+     definitions view and `loom definitions disputes` print the class beside a claim's
+     writer: `imported` on N for such a claim that names a writer, where N-1 prints the
+     stored class, and none for an empty one. Nothing is stored in another form, so a
+     rollback needs no step. `tests/unit/test_definition_disputes.py` and
+     `tests/unit/test_dispute_mark.py` check N's side; the mixed-version gate does not
+     check this rule.
 
-820. **Typed records, their conflicts and recalled turns store their class**
-     (`410_record_turn_source_class.sql`, Postgres `163_record_source_class.sql`). Both
+820. **`loom_search` fences the check lines on every page, and a reply measured as MCP
+     writes it counts the line on the markers whenever its text holds one** (no
+     migration; no stored form, wire field or setting differs). N's `loom_search` fences
+     the words a decision's check line quotes and the term it suggests on its plain hit
+     lines, a later page's and those of private notes, as its reader block does on the
+     first page, and its text then says once what the markers mean; N-1 prints those
+     check lines as written, without that sentence where nothing else is fenced. During
+     the rollout the pages of one search can read fenced from N and unfenced from N-1.
+     Over MCP N measures a `live.query` reply, a `knowledge.get` page, each passage and
+     graph it serves and each item of a read of several, and a `knowledge.catalog` page
+     with its entries, with the line that says what the markers mean whenever the text
+     measured holds a marker, also where nothing is fenced, such as a csv cell, a
+     Loom-written document or a card's description that holds text fenced earlier; the
+     least budget a refusal names counts that line when what it serves holds one. N-1
+     counts that line for a `live.query` reply and a `knowledge.get` answer only where
+     the transport fenced text, and never for a `knowledge.catalog` page. N's page can
+     then end earlier than N-1's and the least budget it names can be larger. A `next`
+     of either build names where its page stopped, which both read alike, so the pages N
+     and N-1 serve in turn join. Over HTTP both builds measure a reply alike. The coding
+     plugins' file hook leaves out a row it already gave whose line spans several lines,
+     with check lines or with the other definitions of a disputed definition under it,
+     from 1.2.730 on, against either build. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_unconfirmed_decision_surfaces.py`,
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_reply_budget.py`,
+     `tests/unit/test_untrusted_fence.py` and `tests/unit/test_catalog_cards.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+822. **Typed records, their conflicts and recalled turns store their class**
+     (`411_record_turn_source_class.sql`, Postgres `163_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),
      `loom.memory_record_conflicts` and `loom.memory_evidence`, and to the Postgres

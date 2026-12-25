@@ -1087,15 +1087,15 @@ def graph_chars(graph: Graph, source_class: str | None, budget: ReplyBudget) -> 
     names it (`ReplyBudget.part_as_sent`). When the transport fences copied text
     (`ReplyBudget.fences_copied_text`, MCP), as the reply fences it: a node's title by the
     node's class, or the answer's when it names none, and every edge's attributes, with
-    the line that says what the markers mean."""
+    the line that says what the markers mean when the reply fences any or the graph holds
+    a marker (`units.note_chars`)."""
     sent: Any = budget.part_as_sent("graph", graph.model_dump(mode="json"))
     if not budget.fences_copied_text:
         return units.reply_chars(sent)
     held, count = prompt_fence.fence_untrusted(
         {"source_class": source_class or "", "graph": sent}, prompt_fence.new_nonce()
     )
-    note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    return units.reply_chars(held["graph"]) + note
+    return units.reply_chars(held["graph"]) + units.note_chars(held["graph"], count)
 
 
 def widest_continuations(graph: Graph) -> Graph:

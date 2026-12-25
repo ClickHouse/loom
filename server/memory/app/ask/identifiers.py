@@ -18,7 +18,7 @@ from server.memory.app.ask.question_shapes import (
 )
 from server.memory.app.ask.result import _is_chunk_hit
 from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
-from server.memory.domain.search_types import row_identity
+from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations
 
@@ -174,21 +174,24 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
             continue
         have.add(k)
         try:
-            out.append(
-                _MemorySearchHit(
-                    memory_key=k,
-                    memory_type="episodic",
-                    content_excerpt=str(r.get("content_excerpt") or ""),
-                    distance=0.05,
-                    similarity=0.95,
-                    rank_score=0.95,
-                    source="chunk",
-                    valid_at=str(r.get("valid_at") or "")[:19],
-                )
+            hit = _MemorySearchHit(
+                memory_key=k,
+                memory_type="episodic",
+                content_excerpt=str(r.get("content_excerpt") or ""),
+                distance=0.05,
+                similarity=0.95,
+                rank_score=0.95,
+                source="chunk",
+                # The row the passage was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
+                valid_at=str(r.get("valid_at") or "")[:19],
             )
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
             degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
+        out.append(hit)
     return out
 
 
@@ -506,6 +509,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
                 # Injected chunks rank just under the injected facts.
                 rank_score=1.0 if not k.startswith("chunk:") else 0.95,
                 source="chunk" if k.startswith("chunk:") else "fact",
+                # A chunk's row is the memory it was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
                 # The fact's own clock (valid_at), not the ingest wall-clock:
                 # the latest-statement verifier compares this against the
                 # `[user @ ...]` turn stamps in chunks, and created_at is
@@ -517,6 +522,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             degradations.partial("memory.ask", "identifier_rows_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
         out.append(hit)
     return out
 

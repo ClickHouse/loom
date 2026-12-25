@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 321 tables + 8 views + 29 materialized views.
+-- Counts: 322 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (321)
+-- Tables (322)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -8321,6 +8321,29 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY (org, namespace)
 ORDER BY (org, namespace, agent, user_id, session_id, run_id, block_key)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.write_trace
+CREATE TABLE IF NOT EXISTS loom.write_trace
+(
+    `ts` DateTime64(3) DEFAULT now64(3),
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `operation` LowCardinality(String),
+    `request_id` String,
+    `step` LowCardinality(String) DEFAULT '',
+    `latency_ms` UInt32 DEFAULT 0,
+    `accepted_ms` UInt32 DEFAULT 0,
+    `lag_ms` UInt32 DEFAULT 0,
+    `span_ms` Map(String, UInt32) DEFAULT map(),
+    `ch_statements` UInt32 DEFAULT 0,
+    `provider_ms` UInt32 DEFAULT 0,
+    `failed` Bool DEFAULT false
+)
+ENGINE = MergeTree
+PARTITION BY toDate(ts)
+ORDER BY (org, namespace, operation, ts)
+TTL toDateTime(ts) + toIntervalDay(30)
+SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom_telemetry.sli_minute
 CREATE TABLE IF NOT EXISTS loom_telemetry.sli_minute
