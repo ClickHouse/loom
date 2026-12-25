@@ -412,8 +412,10 @@ async def _note_refusal(
     (`traits.learn_refusal`), on a route of `_OPTIONAL`; a field learned is logged. The
     request is not sent again, so an effort the model takes none of is left out of later
     answers, and one out of its range fails only this one. `thinking` is learned only from
-    a refusal whose subject it is (`_THINKING_REFUSED_RE`); any other refusal of a request
-    that asked for it says so in the log, as thinking may be its cause."""
+    a refusal whose subject it is (`_THINKING_REFUSED_RE`). Any other refusal goes to
+    `traits.learn_refusal`, so one that names the effort key is learned as a refusal of the
+    effort, which lasts until a restart; one it learns nothing from, of a request that asked
+    for thinking, says so in the log, as thinking may be its cause."""
     data: Any = None
     with contextlib.suppress(ValueError, UnicodeError):
         data = json.loads(await _body_prefix(response))

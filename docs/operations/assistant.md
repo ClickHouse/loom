@@ -118,16 +118,19 @@ for the models listed here. Claude Opus 4.8 and 4.7 reason only with it, as do C
 Sonnet 5 and 5.5, Claude Haiku 5.5 and the Claude Fable models) need none, and think as
 they do without it. Leave it empty for Claude 4.5 models (Opus, Sonnet, Haiku) and older:
 they take thinking only with a token budget, which Loom does not send, and refuse
-`adaptive`. On `anthropic`, a refusal whose message starts with the thinking field fails
-its answer with `provider_refused`, and later answers to that model go without thinking
-until a restart. A refusal worded otherwise is not learned: it fails every answer to that
-model until the setting is cleared, as every refusal does on `bedrock`, and the log line
-for each such `anthropic` refusal says the request asked for thinking. The other providers
-ignore the setting. In a rolling upgrade, set it once every replica runs a build that
-knows it. Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does,
-and a turn whose thinking uses up that cap fails as `model_failed`. The cap changes only
-at a restart, while `LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a
-starting figure), restart, then turn thinking on. Each turn reserves its whole cap against
+`adaptive`. On `anthropic`, a refusal whose message starts with the thinking field or
+with `adaptive thinking` fails its answer with `provider_refused`, and later answers to
+that model go without thinking until a restart. Any other refusal goes through the effort
+rules: one that names the effort key is learned as a refusal of the effort, which leaves
+the effort out of that model's answers until a restart, even once the setting is cleared.
+A refusal Loom learns nothing from fails every answer to that model until the setting is
+cleared, as every refusal does on `bedrock`, and on `anthropic` its log line says the
+request asked for thinking. The other providers ignore the setting. In a rolling upgrade,
+set it once every replica runs a build that knows it. Thinking counts toward
+`LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, and a turn whose thinking uses up
+that cap fails as `model_failed`. The cap changes only at a restart, while
+`LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a starting figure),
+restart, then turn thinking on. Each turn reserves its whole cap against
 `LOOM_ASSISTANT_ANSWER_CEILING_USD` and `LOOM_ASSISTANT_MAX_TOKENS`, so a larger cap needs
 a ceiling that holds it, and a long answer wraps up or ends as `token_budget` sooner.
 
