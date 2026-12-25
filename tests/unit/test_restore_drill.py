@@ -963,7 +963,7 @@ def test_the_rebuild_and_the_warm_up_take_the_class_timeouts(
     monkeypatch.setattr(index_state, "build_states", build_states)
     journal: Any = SimpleNamespace(points=[SimpleNamespace(point=NOW)], report=None)
     out = restore_drill.Measured()
-    with restore.bulk_deadline(dry_run=False, restored="clickhouse"):
+    with restore.bulk_deadline(dry_run=False):
         asyncio.run(
             restore_drill.measure(
                 None, journal, out, deadline=float("inf"), by_class=_warm_planes(_Store())

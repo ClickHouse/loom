@@ -594,9 +594,13 @@ loom knowledge source assign --namespace team-docs --name product-docs \
   a [Markdown source](#markdown-sources) is stored as that source. Otherwise the title is
   the page's `<title>`. The text is that of `<main>`, of the `<article>` elements in a
   page without `<main>`, and of the body otherwise, without scripts, styles,
-  navigation, page headers and footers, asides and forms. Headings, lists, code blocks,
-  table rows and link texts are kept. A page without a `<lastmod>`, or with one that is
-  not a date, is fetched every turn and uploaded when the SHA-256 of its text changed.
+  navigation, page headers and footers, asides, forms, images and embedded media.
+  Headings, nested lists, code blocks with their language, tables (as GFM tables) and
+  link texts are kept, and the source's `sync.dropped_elements` counts by kind what the
+  pages the last turn fetched left out, `{}` when it fetched none
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)). A page without
+  a `<lastmod>`, or with one that is not a date, is fetched every turn and uploaded when
+  the SHA-256 of its text changed.
 - **It retires what the site removed.** A copy is retired when its page answers 404 or
   410 while the sitemap answers before and after that answer, or when a sitemap that
   one turn read whole no longer names the page. A sitemap file that answered an error,
@@ -1312,8 +1316,11 @@ uploads its row again, as it does once the row's revision changes.
 - **It reads what changed.** A row whose copy has the row's revision is not read. Any
   other row is read by its id, with the container's value again, and uploaded with its
   title, link, date and tags, and with its author and creation time to a server that
-  stores them. An `html` row is uploaded as Markdown; a `text` or `markdown` row as it
-  is. A per-document row is uploaded with its list, or not at all.
+  stores them. An `html` row is uploaded as Markdown, and `sync.dropped_elements`
+  counts what its conversion left out
+  ([HTML conversion](../architecture/source-mapping.md#html-conversion)); a `text` or
+  `markdown` row is uploaded as it is. A per-document row is uploaded with its list, or
+  not at all.
 - **It retires what the table marks.** A row marked deleted is reported gone and its
   copy is retired. So is a row marked private, unless the profile sets `allow_private`:
   it is never read, it is not counted as a failure, and the copy of a row that turned

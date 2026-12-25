@@ -26,6 +26,7 @@ from server.core.read_envelope import ReplyBudget
 from server.live.api.models import LiveCallEstimate, LiveCallIn, LiveCallResult, LiveQueryInput
 from server.live.app import broker, engines, query, registrations
 from server.live.domain import jsonrows, outcomes
+from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import (
     EngineAnswer,
     Estimate,
@@ -47,6 +48,7 @@ from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration, source_row
 from tests.fixtures.live.registrations import ScriptedReach, reach
+from tests.unit import clickhouse_local
 
 OP = ch_operation(
     params=(Param("service", "string", required=True), Param("limit", "int", min=1, max=100))
@@ -169,11 +171,13 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
 @dataclass
 class Catalogue:
     """The ready registrations close matches come from, each with `OP` approved, the
-    namespaces whose registrations were read, and how many more there are past them."""
+    namespaces whose registrations were read, how many more there are past them, and the
+    credential mode of each registration `modes` names, `service` for every other."""
 
     heads: list[tuple[str, str]]
     unsearched: int = 0
     asked: list[list[str]] = field(default_factory=list)
+    modes: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -183,12 +187,14 @@ def catalogue(monkeypatch: pytest.MonkeyPatch, store: Store) -> Catalogue:
     async def ready_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
         return sorted({ns for ns, _ in held.heads})
 
-    async def ready_heads(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
+    async def ready_heads(
+        org: str, namespaces: Any, *, limit: int, skip_modes: Any = (), ch: Any = None
+    ) -> Any:
         held.asked.append(list(namespaces))
         rows = [
             {"namespace": ns, "source_name": name, "active_spec": "spec-1"}
             for ns, name in held.heads
-            if ns in namespaces
+            if ns in namespaces and held.modes.get((ns, name), "service") not in skip_modes
         ]
         return rows, len(rows) + held.unsearched
 
@@ -413,7 +419,9 @@ async def test_a_store_that_fails_under_close_matches_keeps_every_answer(
     engine: TableEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def failing(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
+    async def failing(
+        org: str, namespaces: Any, *, limit: int, skip_modes: Any = (), ch: Any = None
+    ) -> Any:
         raise ConnectionError("store down")
 
     monkeypatch.setattr(sources, "ready_heads", failing)
@@ -857,6 +865,54 @@ async def test_under_an_audience_close_matches_list_no_operation_kept_to_a_role(
 
     assert await matches(GROUP) == ["team/events/daily"]
     assert "team/events/daily_admins" in await matches(ALONE)
+
+
+@pytest.mark.parametrize("mode", ["connected", "obo"])
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_list_no_operation_of_a_persons_source(
+    store: Store, catalogue: Catalogue, mode: str
+) -> None:
+    """Fails when the close matches of a call under an audience that narrows the read
+    suggest an operation of a source that reads a person's account, whose every call there
+    answers `skipped: audience`, or when those for the caller alone leave it out."""
+    catalogue.heads.append(("team", "mail"))
+    catalogue.modes[("team", "mail")] = mode
+
+    async def matches(bound: auth_reach.Reach) -> list[str]:
+        with auth_reach.bound(bound):
+            out = await query.handle_live_query(_input(_call("team/mail/dialy")))
+        [call] = out.calls
+        assert call.status == "not_found" and call.rewrite is not None
+        return [m["op"] for m in call.rewrite["operations"]]
+
+    assert "team/mail/daily" not in await matches(GROUP)
+    assert "team/events/daily" in await matches(GROUP)
+    assert (await matches(ALONE))[0] == "team/mail/daily"
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_skipped_credential_mode_takes_no_place_under_the_heads_bound() -> None:
+    """The ready heads' statement runs on ClickHouse over `loom.live_sources`. Fails when a
+    registration of a skipped credential mode is read, takes a place under `limit` or is
+    counted in the total, so it would crowd out a source the audience may call and count
+    as one past the bound."""
+    columns = (
+        "org, namespace, source_name, version, source_id, engine, credential_mode, "
+        "check_state, active_spec"
+    )
+    rows = ", ".join(
+        f"('acme', 'team', '{name}', 1, 'id-{name}', 'clickhouse', '{mode}', 'ready', 'spec-1')"
+        for name, mode in (("a_mail", "connected"), ("b_box", "obo"), ("c_events", "service"))
+    )
+    ch = clickhouse_local.LocalCH(
+        clickhouse_local.ddl("live_sources"),
+        f"INSERT INTO loom.live_sources ({columns}) VALUES {rows}",
+    )
+    skip = sorted(PERSON_MODES)
+    heads, total = await sources.ready_heads("acme", ["team"], limit=1, skip_modes=skip, ch=ch)
+    assert ([h["source_name"] for h in heads], total) == (["c_events"], 1)
+    heads, total = await sources.ready_heads("acme", ["team"], limit=1, ch=ch)
+    assert ([h["source_name"] for h in heads], total) == (["a_mail"], 3)
 
 
 @pytest.mark.usefixtures("own_reach")

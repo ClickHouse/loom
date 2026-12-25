@@ -569,6 +569,8 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
             flow[block + "_more"] = flow.get(block + "_more", 0) + 1
     if (needed := _price(answer)) > budget:
         raise _too_small(needed)
+    if flow.get("source_mode") == "local_read":
+        return
     focuses = {hop["caller"]: hop["line"] for hop in flow.get("hops", [])}
     rows = symbols + flow.get("siblings", [])
     if not related:
@@ -651,6 +653,8 @@ async def edit_flow(input: CodeEditContextInput) -> CodeSymbolOutput:
         with code_span("edit_context.flow"):
             async with asyncio.timeout(remaining):
                 flow = await _snapshot(read, input)
+                if input.source_mode == "local_read" and "symbols" in flow:
+                    flow["source_mode"] = "local_read"
                 answer = CodeSymbolOutput(
                     definitions=[],
                     flow=flow,

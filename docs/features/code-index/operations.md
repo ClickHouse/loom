@@ -298,6 +298,21 @@ of one method get signatures only outside the path. A flow with no positive
 `token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
 the budget, the error gives the minimum.
 
+When your editor must read the working file before editing, pass
+`"source_mode":"local_read"` on a single edit or flow. For example, send
+`{"name":"src/cart.py:80","source_mode":"local_read","token_budget":600}`.
+The reply keeps signatures, sites and available test evidence. It omits
+definition bodies, related bodies and numbered flow previews. Test examples
+and dynamic dispatch sites can still include excerpts.
+
+A verified single target gives an inclusive `edit_budget.read_lines` pair
+centered on the edit with up to three lines of context on either side.
+Check the local file against `edit_budget.indexed_commit` before relying
+on these line numbers. An unverified target has no recommended range.
+A flow keeps the hop lines and file revisions. Use `source_mode: inline`
+(the default) to request the bodies. A batch or diff takes only the default.
+Enable the option on clients once each serving build supports it.
+
 For one `name` or `clues` lookup, a positive `token_budget` counts the entire
 operation result as compact JSON, estimated at four characters per token.
 For example, request `{"name":"src/cart.py:80","token_budget":600}`.
@@ -528,6 +543,14 @@ locations. The same retained-source reader backs `code.enclosing`, including typ
 and document-section fallback. The Python index keeps decorators in their
 owning function's source chunk, so a hit inside a decorator can return the
 complete definition. No token budget is imposed on these grep bodies.
+
+When a matching chunk ends in a recognized continuation note, Loom can read
+the source lines from the verified Git blob at the indexed revision. If the
+read fails or exceeds the scan budget, the response reports partial coverage.
+A literal must still occur inside a candidate chunk. A search can miss text
+across a chunk boundary. A final fragment without a marker can show only
+the retained part of the line. A cursor created with a different line mapping
+can return a partial page. Start a new search for complete results.
 
 `code.grep(context_lines=3)` adds up to three source lines on either side of
 each match in `contexts`. Each window gives its path, inclusive source line

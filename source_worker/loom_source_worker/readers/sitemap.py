@@ -54,7 +54,7 @@ from ..upstream_http import (
     is_path,
     media_type,
 )
-from .html_text import to_markdown
+from .html_text import Converted, to_markdown
 
 if TYPE_CHECKING:
     from ..service_backend import Profile
@@ -640,10 +640,10 @@ class SitemapReader:
         # no document; `removed` is the call that reports the page gone.
         if read.status != 200 or media_type(read.headers) != "text/html":
             raise ReaderError("protocol")
-        title, text = to_markdown(read.body.decode(charset(read.headers), "replace"))
+        converted = to_markdown(read.body.decode(charset(read.headers), "replace"))
         if self._config.markdown_alternate is not None:
             self._count("markdown_fallback")
-        return self._document(path, title, text)
+        return self._document(path, converted)
 
     async def locate(self, document_id: str, *, deadline: float) -> str | None:
         """The path the page `document_id` moved to, as `fetch` follows its redirect,
@@ -703,22 +703,23 @@ class SitemapReader:
                     text, stripped = _strip_leading_note(text, prefix)
                     if stripped:
                         self._count("leading_notes_stripped")
-                return self._document(path, title, text)
+                return self._document(path, Converted(title, text, ()))
         return await self._page(path, self._config.max_page_bytes, deadline)
 
-    def _document(self, path: str, title: str, text: str) -> SyncDocument:
+    def _document(self, path: str, page: Converted) -> SyncDocument:
         """The document of the page at `path`, linked to the page itself. Its revision
         is the page's own `<lastmod>`, else its text's hash."""
         lastmod = self._listed.get(path, "")
         return SyncDocument(
             id=path,
-            title=title or path,
-            text=text,
+            title=page.title or path,
+            text=page.text,
             link=self._origin.origin + path,
-            revision=lastmod or hashlib.sha256(text.encode()).hexdigest(),
+            revision=lastmod or hashlib.sha256(page.text.encode()).hexdigest(),
             modified_at=_modified(lastmod),
             tags=_path_tags(path, self._config.path_tag_segments),
             mime_type="text/markdown",
+            dropped=page.dropped,
         )
 
     async def _alternate(

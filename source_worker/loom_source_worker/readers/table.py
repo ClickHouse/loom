@@ -1305,7 +1305,7 @@ class TableReader:
             raise ReaderError("protocol")
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
-        text, mime_type = self._sent(body, body_format)
+        text, mime_type, dropped = self._sent(body, body_format)
         return SyncDocument(
             id=document_id,
             title=title,
@@ -1325,6 +1325,7 @@ class TableReader:
             facets_invalid=facets_invalid,
             labels=labels,
             derived_from_run=run,
+            dropped=dropped,
         )
 
     def _labels(self, row: dict[str, Any]) -> tuple[str, ...] | None:
@@ -1338,10 +1339,11 @@ class TableReader:
             raise ReaderError("protocol")
         return tuple(value)
 
-    def _sent(self, body: str, body_format: str) -> tuple[str, str]:
-        """The text a body of `body_format` is sent as, and its media type: HTML as
-        Markdown, refused `too_large` when that passes MAX_TEXT_BYTES. A format the
-        contract does not name is this row's defect, logged once a turn by its length."""
+    def _sent(self, body: str, body_format: str) -> tuple[str, str, tuple[tuple[str, int], ...]]:
+        """The text a body of `body_format` is sent as, its media type, and the elements
+        the conversion of HTML left out (`Converted.dropped`): HTML as Markdown, refused
+        `too_large` when that passes MAX_TEXT_BYTES. A format the contract does not name
+        is this row's defect, logged once a turn by its length."""
         mime_type = row_mime(body_format)
         if mime_type is None:
             if not self._format_logged:
@@ -1352,11 +1354,12 @@ class TableReader:
                     len(body_format),
                 )
             raise ReaderError("protocol")
-        if body_format == "html":
-            body = to_markdown(body).text
-            if (utf8_size(body) or 0) > MAX_TEXT_BYTES:
-                raise ReaderError("too_large")
-        return body, mime_type
+        if body_format != "html":
+            return body, mime_type, ()
+        converted = to_markdown(body)
+        if (utf8_size(converted.text) or 0) > MAX_TEXT_BYTES:
+            raise ReaderError("too_large")
+        return converted.text, mime_type, converted.dropped
 
     def _content(self, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
         """The row's title, body, link, tags, author, links and facets, and the body's

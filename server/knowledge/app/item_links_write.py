@@ -33,7 +33,7 @@ from itertools import batched, chain
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state, rollout_refusal
-from server.core import rmt_carry
+from server.core import label_scope, rmt_carry
 from server.core.ch import decision_reads, get_client, query_step_tag, sequential_reads
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
@@ -134,8 +134,11 @@ from server.knowledge.store import item_links as store
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.item_links import DerivationRecord
+from server.memory.app import labels
 from server.memory.app.provenance import writer_actor
+from server.memory.domain.labels import derivable
 from server.observability.metrics import (
+    count_labels_derivation_skipped,
     record_extractor_matches,
     record_links_deferred,
     record_links_refused,
@@ -212,8 +215,15 @@ _DEFAULT_PROFILE: Final = StoredProfile(SourceProfile())
 # worker's, so no link of theirs is derived from their fields or text until a namespace
 # admin applies one (`sources._set_profile`).
 _WORKER_COPY_PROFILE: Final = StoredProfile(SourceProfile(link_edges=False))
-# The columns of a stored row whose values a moved item's aliases carry.
-_IDENTITY: Final = ("source_class", "agent", "user_id", "session_id")
+# The columns of a stored row whose values a moved item's aliases carry, and its pending
+# record with the row's label columns too.
+_MOVED_HEAD: Final = (
+    "source_class",
+    "agent",
+    "user_id",
+    "session_id",
+    *label_scope.DEPENDENT_COLUMNS,
+)
 
 # The links counted into the source's sync state, and each mirrored source's registry
 # namespace and name by its id (one read a pass), while a sync turn runs.
@@ -549,7 +559,9 @@ async def plan(
     and `aliases` own, and with `facets` their facet values: one keyed read of the
     owners' links, and of their aliases, facets and records when asked; no read of links
     for a write that states none and owns none. A pending record (`records`) rewrites
-    every wanted row and sends every owned link tombstone again. With `retract` a live
+    every wanted row and sends every owned link tombstone again, and so does one written
+    under other label columns than the owner head's (`_relabelled`) for the links and
+    facet values, which carry them. With `retract` a live
     row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
     which lets its assertions state the decision relations. It writes nothing: a preview
     runs it alone."""
@@ -590,7 +602,10 @@ async def plan(
         )
         kept, capped = cap(kept, max(0, settings.knowledge_links_per_item_max - others))
         record = stored.get(uri)
-        rewrite = record is not None and record.state == "pending"
+        pending = record is not None and record.state == "pending"
+        # An owner whose label columns changed writes its links and facet values again,
+        # which carry them; an alias carries none.
+        rewrite = pending or (record is not None and _relabelled(record, e))
         links = diff(
             owned,
             kept,
@@ -608,7 +623,7 @@ async def plan(
             item=e.item,
             writer=e.writer,
             reasons=aliases,
-            rewrite=rewrite,
+            rewrite=pending,
             now=now,
             now_ns=now_ns,
         )
@@ -669,6 +684,8 @@ async def plan(
 
 def _link_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     e = o.entry
+    # A tombstone carries the owner head's label columns, as every new version does.
+    label = e.item.label_columns()
     return (
         [
             store.link_row(
@@ -681,7 +698,10 @@ def _link_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, 
             )
             for w in o.links.inserts
         ],
-        [store.owned_row(p.org, p.namespace, e.item.owner_uri, t) for t in o.links.tombstones],
+        [
+            {**store.owned_row(p.org, p.namespace, e.item.owner_uri, t), **label}
+            for t in o.links.tombstones
+        ],
     )
 
 
@@ -706,13 +726,14 @@ def _alias_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str,
 
 def _facet_rows(p: Plan, o: Owned) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     e = o.entry
+    label = e.item.label_columns()
     return (
         [
             facets_store.facet_row(e.item, e.writer, w.value, version=w.version)
             for w in o.facets.inserts
         ],
         [
-            facets_store.owned_row(p.org, p.namespace, e.item.owner_uri, t)
+            {**facets_store.owned_row(p.org, p.namespace, e.item.owner_uri, t), **label}
             for t in o.facets.tombstones
         ],
     )
@@ -754,22 +775,31 @@ def _recorded(o: Owned) -> dict[str, str]:
     return digests
 
 
+def _relabelled(record: DerivationRecord, e: Entry) -> bool:
+    """Whether the owner head's label columns changed since its record was written: every
+    row the owner holds is then written again with the head's new ones."""
+    return (record.label_set_id, tuple(record.reach_removed)) != (
+        e.item.label_set_id,
+        tuple(e.item.reach_removed),
+    )
+
+
 def _settled(o: Owned, state: RecordState) -> bool:
     """Whether the owner's record needs no new version once its rows are written: it
-    reads `state` at the owner's revision, text, source and the profile digests of the
-    classes this write sets (`_stamped`), or, for a retraction, there is none. A part
-    the write keeps from the record forces no new version."""
+    reads `state` at the owner's revision, text, source, label columns and the profile
+    digests of the classes this write sets (`_stamped`), or, for a retraction, there is
+    none. A part the write keeps from the record forces no new version."""
     r, item = o.record, o.entry.item
     if r is None:
         return state == "retracted"
     if state == "retracted":
         return r.state == "retracted"
-    return (r.state, r.revision, r.content_sha256, r.source_name) == (
-        "current",
-        item.revision,
-        o.entry.content_sha256,
-        item.source_name,
-    ) and digest_current(r.profile_digest, _stamped(o.entry))
+    return (
+        (r.state, r.revision, r.content_sha256, r.source_name)
+        == ("current", item.revision, o.entry.content_sha256, item.source_name)
+        and not _relabelled(r, o.entry)
+        and digest_current(r.profile_digest, _stamped(o.entry))
+    )
 
 
 async def _write(p: Plan, *, records: RecordState | None, recorded_only: bool = False) -> None:
@@ -1103,6 +1133,13 @@ class NamedItem(NamedTuple):
     source_id: str  # a mirrored copy's registration id; '' for one keyed by name
 
 
+def _head_label(head: object) -> dict[str, Any]:
+    """The label columns of an owner's stored row or head read, which every link, facet
+    value and derivation record of the item copies (`ItemRef`)."""
+    label = label_scope.carried(head, label_scope.DEPENDENT_COLUMNS)
+    return {"label_set_id": label["label_set_id"], "reach_removed": tuple(label["reach_removed"])}
+
+
 def _named(
     org: str,
     namespace: str,
@@ -1110,13 +1147,16 @@ def _named(
     revision: int,
     tags: Sequence[str],
     registry: Mapping[str, tuple[str, str]],
+    *,
+    head: object = None,
 ) -> NamedItem | None:
     """How a derive names the source item at `source_uri` with `tags` in `namespace`. A
     mirrored copy (`source_id`: its address and `source-id:` tag agree; it carries its
     source's `source:<name>` tag too) is keyed by the source's id under the registration
     namespace `registry` gives it (`_registered`); any other by the name in its
     `source:<name>` tag under `namespace`. None for a mirrored copy `registry` does not
-    hold and for an item with neither tag."""
+    hold and for an item with neither tag. `head`: the item's stored row, whose label
+    columns the rows derived from it copy (None: a lookup that writes none)."""
     if sid := source_id(source_uri, tags):
         if (source := registry.get(sid)) is None:
             return None
@@ -1125,7 +1165,9 @@ def _named(
         source = (namespace, key)
     else:
         return None
-    return NamedItem(ItemRef(org, namespace, source_uri, revision, key, source[0]), source, sid)
+    label = _head_label(head) if head is not None else {}
+    item = ItemRef(org, namespace, source_uri, revision, key, source[0], **label)
+    return NamedItem(item, source, sid)
 
 
 async def _derived_items(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> list[_Derived]:
@@ -1135,7 +1177,11 @@ async def _derived_items(org: str, pairs: Sequence[tuple[DocumentRow, str]]) -> 
     out = [
         _Derived(row, actor, *named)
         for row, actor in pairs
-        if (named := _named(org, row.namespace, row.source_uri, row.revision, row.tags, registry))
+        if (
+            named := _named(
+                org, row.namespace, row.source_uri, row.revision, row.tags, registry, head=row
+            )
+        )
     ]
     if unknown := len(pairs) - len(out):
         record_links_refused({"source_unknown": unknown})
@@ -1410,7 +1456,9 @@ async def _derive(
     other steps ran. A profile row that does not decode raises ProfileUnreadable, a
     kind's gate whose fleet cannot be read the gate's refusal (`source_profile.kind_gate`),
     and a failed read as the store raised it, before anything is written, so the wave's
-    items read `pending`."""
+    items read `pending`. An owner held back until every live build copies label columns
+    (`_held_back`) derives nothing: what it holds is withdrawn last (`_withhold`)."""
+    pairs, held = await _held_back(pairs)
     items = await _derived_items(org, pairs)
     classes = derive_classes()
     named = frozenset(d.source for d in items)
@@ -1507,7 +1555,63 @@ async def _derive(
             facets=owns_facets(),
         )
         await _write(p, records="current")
+    withheld: dict[str, list[tuple[DocumentRow, str]]] = {}
+    for row, actor in held:
+        withheld.setdefault(row.namespace, []).append((row, actor))
+    for ns, group in withheld.items():
+        await _withhold(org, ns, group)
     return named
+
+
+# The derivation a held-back owner counts under (`loom.labels.derivation_skipped`).
+_DERIVE_WORKER: Final = "item_links"
+
+
+def _plain(row: DocumentRow) -> bool:
+    """Whether `row` derives before every live build copies an owner's label columns: no
+    shadow row, label set or removal (`labels.derivable`)."""
+    kept, _ = derivable([{"namespace": row.namespace, **_head_label(row)}], gated=False)
+    return bool(kept)
+
+
+async def _held_back(
+    pairs: Sequence[tuple[DocumentRow, str]],
+) -> tuple[list[tuple[DocumentRow, str]], list[tuple[DocumentRow, str]]]:
+    """`pairs` (row, actor) split into the owners that derive and those held back: until
+    every live build copies an owner head's label columns onto the links, facet values
+    and record derived from it (`labels.derivation_gated`), an owner that is a shadow row
+    or carries a label set or removals derives none, since an older build's rewrite of one
+    would drop them. Those held back are counted in `loom.labels.derivation_skipped`; the
+    gate is read only when there is one."""
+    kept: list[tuple[DocumentRow, str]] = []
+    held: list[tuple[DocumentRow, str]] = []
+    for pair in pairs:
+        (kept if _plain(pair[0]) else held).append(pair)
+    if not held or await labels.derivation_gated():
+        return list(pairs), []
+    count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
+    return kept, held
+
+
+async def _withhold(org: str, namespace: str, held: Sequence[tuple[DocumentRow, str]]) -> None:
+    """Tombstone the source-written links and facet values of the owners `_held_back`
+    holds back, (row, actor), and mark their records `pending` (`_mark_pending`), so the
+    sync's catch-up derives them once every live build copies their label columns. Its
+    reads choose what is tombstoned, so they are decision reads."""
+    entries = [_entry_of(org, namespace, r.source_uri, r, actor) for r, actor in held]
+    with decision_reads():
+        p = await plan(
+            org,
+            namespace,
+            entries,
+            asserters=SOURCE_ASSERTERS,
+            aliases=frozenset(),
+            records=False,
+            retract=True,
+            facets=True,
+        )
+    await _write(p, records=None)
+    await _mark_pending(org, namespace, [(r.source_uri, r, r, actor, None) for r, actor in held])
 
 
 async def _after_removal(org: str, sources: Iterable[tuple[str, str]]) -> None:
@@ -1534,7 +1638,7 @@ async def unsourced(org: str, namespace: str, rows: Sequence[DocumentRow]) -> No
     longer selects it; an item with none gets none."""
     entries = [
         Entry(
-            ItemRef(org, namespace, r.source_uri, r.revision),
+            ItemRef(org, namespace, r.source_uri, r.revision, **_head_label(r)),
             _writer(r, r.actor),
             aliases=(_lookup(r),),
             content_sha256=r.content_sha256,
@@ -1579,7 +1683,7 @@ def _entry_of(org: str, namespace: str, uri: str, row: DocumentRow | None, actor
     if row is None:
         return Entry(ItemRef(org, namespace, uri, 0), Writer(actor=actor, source_class=""))
     return Entry(
-        ItemRef(org, namespace, uri, row.revision, _source_key(row)),
+        ItemRef(org, namespace, uri, row.revision, _source_key(row), **_head_label(row)),
         _writer(row, actor),
         content_sha256=row.content_sha256,
     )
@@ -2200,7 +2304,9 @@ async def _carried(doc: DocumentRow, dst: DocumentRow, actor: str) -> None:
         out = row._replace(actor=actor, version=version)
         return store.owned_row(dst.org, dst.namespace, there_uri, out)
 
-    link_rows = [moved(r, there.get(k)) for k, r in links.items()]
+    # A carried link is `dst`'s: it takes the label columns of `dst`'s head.
+    label = label_scope.carried(dst, label_scope.DEPENDENT_COLUMNS)
+    link_rows = [{**moved(r, there.get(k)), **label} for k, r in links.items()]
     alias_rows = [moved(r, their.get(k)) for k, r in aliases.items()]
     for rows, insert in ((link_rows, store.insert_links), (alias_rows, store.insert_aliases)):
         for statement in statements(
@@ -2216,10 +2322,10 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
     earlier address resolves to it and reports the move. The aliases carry the identity
     of the old item's stored row, which the sync writes the new one with, so they go
     with its user. A new owner with no live derivation record takes a `pending` one under
-    the source's key first: until the item is written, the source's catch-up and its
-    removal find the aliases by it and retract them. Nothing before the gate, or with
-    no row stored at `old_uri`. Raises on a store error: a move is in no text a later
-    derive could read, and the sync meets it again."""
+    the source's key first, with that row's label columns: until the item is written, the
+    source's catch-up and its removal find the aliases by it and retract them. Nothing
+    before the gate, or with no row stored at `old_uri`. Raises on a store error: a move
+    is in no text a later derive could read, and the sync meets it again."""
     if not await links_open():
         return
     try:
@@ -2233,7 +2339,7 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
     with query_step_tag("knowledge.links.move"):
         with sequential_reads():
             heads = await documents_store.head_columns(
-                org, namespace, [old_uri], _IDENTITY, deleted=True
+                org, namespace, [old_uri], _MOVED_HEAD, deleted=True
             )
             live = await store.live_aliases(org, namespace, [old_uri, new_uri])
             record = (await store.derivation_records(org, namespace, [new_uri])).get(new_uri)
@@ -2257,7 +2363,9 @@ async def record_move(src: KnowledgeSource, old_uri: str, new_uri: str) -> None:
             user_id=str(head["user_id"]),
             session_id=str(head["session_id"]),
         )
-        item = ItemRef(org, namespace, new_uri, 0, record_key(src), src.namespace)
+        item = ItemRef(
+            org, namespace, new_uri, 0, record_key(src), src.namespace, **_head_label(head)
+        )
         p = await plan(
             org,
             namespace,
@@ -2303,7 +2411,13 @@ async def preview_plan[T](
             r,
             r.actor,
             ItemRef(
-                r.org, r.namespace, r.source_uri, r.revision, _source_key(r), registry_namespace
+                r.org,
+                r.namespace,
+                r.source_uri,
+                r.revision,
+                _source_key(r),
+                registry_namespace,
+                **_head_label(r),
             ),
             (registry_namespace, ""),
         )

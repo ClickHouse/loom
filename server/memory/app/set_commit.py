@@ -42,7 +42,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import after_write, pg_admission, restates, webhooks
+from server.memory.app import after_write, graph_holders, pg_admission, restates, webhooks
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
@@ -436,6 +436,13 @@ class _SetWrite:
         and it flags none (`_within_shadow`)."""
         return self.stored_in != self.input.namespace
 
+    @property
+    def projects_graph(self) -> bool:
+        """The row's entities reach the entity graph: it is stored in the target with no
+        removals (`graph_holders.derives_graph`), since no graph read hides what a
+        removal hides."""
+        return not self.stored_apart and graph_holders.derives_graph(self.memory_row)
+
 
 async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
     """`step`'s result, or the committed write's pending error once it ran: a write whose
@@ -674,15 +681,16 @@ async def _revision_graph_beside(w: _SetWrite, ch: Any) -> None:
             # In flight until ClickHouse has the row: a walk after the record ends memoizes
             # what it reads there, and the lane's insert of the row marks no graph write.
             await pg_publish.own_write_published()
-        await asyncio.gather(
-            *_entity_projection_tail(
-                input,
-                memory_id=w.memory_id,
-                content_sha256=w.new_sha,
-                revised=True,
-                answered_at_commit=True,
+        if w.projects_graph:
+            await asyncio.gather(
+                *_entity_projection_tail(
+                    input,
+                    memory_id=w.memory_id,
+                    content_sha256=w.new_sha,
+                    revised=True,
+                    answered_at_commit=True,
+                )
             )
-        )
         await _relations_and_follow(w, ch)
 
     org, namespace = input.org, input.namespace
@@ -945,7 +953,7 @@ async def _plain_graph_followups(w: _SetWrite, ch: Any) -> None:
     if _graph_beside_answer(w):
         await _revision_graph_beside(w, ch)
         return
-    if (not high or declared) and not w.stored_apart:
+    if (not high or declared) and w.projects_graph:
         await asyncio.gather(
             *_entity_projection_tail(
                 input,
@@ -1690,7 +1698,7 @@ async def _set_post_insert(
     tail: list[Awaitable[Any]] = [_receipt_for_set(w, ch, verdict)]
     if not w.stored_apart:
         tail.append(_supersession())
-    if project and not w.stored_apart:
+    if project and w.projects_graph:
         tail += _entity_projection_tail(
             input,
             memory_id=memory_id,

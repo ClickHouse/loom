@@ -482,11 +482,11 @@ async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The instance export's probe of a namespace's derived shadow: one live memory, one
-    live document and one deletion refusal."""
+    """The instance export's probe of a namespace's derived shadow for a deletion
+    refusal."""
     from server.cli import instance_export
 
-    await instance_export.refuse_labelled_shadows(ch, {ORG: [NS]})
+    await instance_export.refuse_shadow_refusals(ch, {ORG: [NS]})
 
 
 async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:

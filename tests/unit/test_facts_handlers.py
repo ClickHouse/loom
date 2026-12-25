@@ -412,7 +412,7 @@ async def test_facts_traverse_colours_nodes_by_community(
     assert out.seed_community_id == 0
     assert {n.entity: n.community_id for n in out.nodes} == {"alice": 1, "zed": None}
     lookup = [p for q, p in ch.query_all_calls if "FROM loom.entity_communities" in q][0]
-    assert set(lookup["ents"]) == {"user", "alice", "zed"} and lookup["nss"] == ["ns"]
+    assert set(lookup["ents"]) == {"user", "alice", "zed"} and lookup["ls_t0"] == "ns"
 
 
 @pytest.mark.asyncio
