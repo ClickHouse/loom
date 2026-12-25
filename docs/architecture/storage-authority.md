@@ -3099,6 +3099,10 @@ ClickHouse under either authority; then:
    the records hold.
    A pass that cannot read the records sends nothing, releases its claims and fails;
    the next pass claims them again.
+   A request's own publication reads no record: a row that carries a stored document's
+   id or text is built from a read of the namespace's own document, which serves no
+   head of such a document while ClickHouse holds no row of its address (below), and a
+   text write stores another id.
    A second copy collapses into the first (`ReplacingMergeTree(version)`), and a
    repeated retirement retires nothing more.
 
@@ -3166,6 +3170,18 @@ The read of the records is
 sequentially consistent, which on a self-hosted replicated ClickHouse holds only while
 every Loom process reads one replica
 ([read-your-writes](clickhouse.md#read-your-writes)).
+Before `knowledge.get` of a namespace's own document or a writer's read answers a head
+still owed above ClickHouse's row, it reads the `purged` records at that head's address.
+A head that carries the document id such a record names, or was committed before the
+record entered `purged` and is not above a version the record holds, is confirmed with a
+sequentially consistent read and, while ClickHouse holds no row of its address, is not
+served and is kept. The two reads of the facts of a head answer it, so its source
+answers as one whose head ClickHouse lacks (above): `knowledge.get` and a metadata edit
+answer no document, and a write or a delete is refused with 409 (`conflict` with
+`expected_revision`) and deletes and records nothing, until the reconcile of the
+Postgres restore deletes the head. Where ClickHouse holds a row of the address the newer
+of the two answers, so a delete not yet published still reads deleted. A read that
+cannot read the records fails.
 A removal record holds the version of the head its removal read (`removed_version`, 0
 on a record that holds none). A head is such a document's when it
 carries the document id the record names, or when it was committed before the record

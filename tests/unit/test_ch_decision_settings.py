@@ -2371,7 +2371,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
-    # unpublished, and which claimed deliveries a publication sends.
+    # unpublished, which claimed deliveries a publication sends, and which heads still
+    # owed a read of a namespace's own document serves.
     "purged removal records": lambda c: document_removals.purges(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
