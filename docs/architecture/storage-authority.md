@@ -3250,18 +3250,19 @@ source's key, for the restore horizon (`effective_horizon_minutes`: twice
 reconcile after a ClickHouse restore can publish again what the restored backup lacks
 (`schemas/pg_migrations/162_knowledge_published.sql`). The statement that settles a
 publication, the writer's own (`complete_own`) or the delivery worker's (`complete`),
-inserts the copy of each version whose head is still at it, in the same statement. The
-table is partitioned by the hour of `published_at`: a boot and `loom migrate` add the
-current hour and the 48 after it (`server/core/hourly_partitions.py`, shared with the
-memory journal), and each pass of the knowledge retention worker adds those due and drops
-each partition whose hour ended the horizon or more ago, once the process adopted the
-deployment's setting overrides. Nothing points into a copy, so no row is carried forward.
-A publication whose hour has no partition fails and leaves its delivery owed;
-`loom.pg.published_ahead_s` and its two alert rules watch for that
-([monitoring](../operations/monitoring.md#retention-sweeps)). A statement on the copies
-that does not prune their partitions (a key drop, an erasure, a purge) locks each one with
-its two indexes, three locks a partition, about 300 by default: under the journal's bound
-above, and no transaction takes both.
+inserts the copy of each version whose head is still at it, in the same statement. A
+reconcile that moves a head onto ClickHouse's row (`pg_documents.follow_clickhouse`, below)
+keeps that row's text as its copy in the same transaction. The table is partitioned by the
+hour of `published_at`: a boot and `loom migrate` add the current hour and the 48 after it
+(`server/core/hourly_partitions.py`, shared with the memory journal), and each pass of the
+knowledge retention worker adds those due and drops each partition whose hour ended the
+horizon or more ago, once the process adopted the deployment's setting overrides. Nothing
+points into a copy, so no row is carried forward. A publication whose hour has no partition
+fails and leaves its delivery owed; `loom.pg.published_ahead_s` and its two alert rules
+watch for that ([monitoring](../operations/monitoring.md#retention-sweeps)). A statement on
+the copies that does not prune their partitions (a key drop, an erasure, a purge) locks
+each one with its two indexes, three locks a partition, about 300 by default: under the
+journal's bound above, and no transaction takes both.
 
 The copies are a peak, not a store: each holds what its delivery held for a horizon. At
 the default daily backup interval that is about 49 to 50 hours of publications. A cell's
