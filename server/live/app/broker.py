@@ -63,7 +63,7 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -547,13 +547,20 @@ async def run_service(
     operation: str,
     params: Mapping[str, Any],
     deadline: float,
+    *,
+    max_rows: int | None = None,
+    fields: Collection[str] | None = None,
 ) -> LegResult:
-    """One call of an approved operation for Loom's own work (a probe, a link pass), by
-    name: under no caller's reach, through `run_service_legs`, and always from the
-    upstream. Parameters its declaration refuses read `refused` with the refusal's
-    reason, and an engine this build runs no operation of reads `unavailable:
-    registration_refused`; neither sends anything. Raises LookupError for a registration
-    or an approved operation that is not there."""
+    """One call of an approved operation for Loom's own work (a probe, a link pass, an
+    entity catalogue), by name: under no caller's reach, through `run_service_legs`, and
+    always from the upstream, keeping at most `max_rows` rows (None: no row bound but the
+    answer's bytes) and of each only the operation's columns named in `fields`, in the
+    operation's order (None: every one). Neither widens a bound the upstream side applies
+    first: a mapped operation's source worker answers at most the operation's own
+    `max_rows` rows within its `max_result_bytes`. Parameters its declaration refuses
+    read `refused` with the refusal's reason, and an engine this build runs no operation
+    of reads `unavailable: registration_refused`; neither sends anything. Raises
+    LookupError for a registration or an approved operation that is not there."""
     # Imported here: the engines' runners hold their rows under this module's leases.
     from server.live.app import engines
 
@@ -588,6 +595,8 @@ async def run_service(
         runner=adapter.runner,
         operation=op,
         params=bound.values if isinstance(bound, spec_domain.Bound) else {},
+        max_rows=max_rows,
+        fields=None if fields is None else tuple(c for c, _ in op.columns if c in fields),
     )
     if not isinstance(bound, spec_domain.Bound):
         return not_run(leg, "refused", bound.reason)

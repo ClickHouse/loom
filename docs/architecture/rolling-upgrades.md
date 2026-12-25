@@ -20874,6 +20874,50 @@ in ClickHouse as before.
      rows until then. `tests/unit/test_source_passes.py` checks the gate; the
      mixed-version gate does not check this rule.
 
+862. **A row whose label carries per-item entries is served only once every live build
+     checks each item** (`427_label_item_sets.sql`, `169_label_item_sets.sql`;
+     `label_scope.PER_ITEM_LABEL_MIGRATION`). The migrations add `label_item_sets` and
+     `label_sets.item_set_id` and `item_count`, whose default 0 is a set that carries no
+     items, so N-1 reads every set it wrote as before. N-1 reads a label set by its
+     entries alone and would serve a row whose label carries items to every reader those
+     entries admit, so N writes no such row: only a later build that waits for every
+     live process to run this migration does. N's reads check each item of a set they
+     load, and refuse a set whose items load short or that a whole purge retired. A
+     rollback below the migration is refused by `loom doctor --rollback-to` while a shadow
+     row's label set carries items, and under the Postgres memory authority while any
+     label set carries items.
+     `tests/unit/test_label_scope_per_item.py`, `tests/unit/test_namespace_labels_items.py`
+     and `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+863. **A live spec's entity catalogues and an entity kind's live binding are stored once
+     every process reads them** (`428_entity_catalog_gate.sql`, no statement;
+     `entity_catalog.ENTITY_CATALOG_MIGRATION`). N stores a spec's `catalogues` in its
+     header row and in its digest, and an entity kind's `live` binding in its stored spec.
+     N-1 refuses a spec document with `catalogues` as a shape error, recomputes a stored
+     spec's digest without them (so its approve answers 422 `spec_incomplete` for a
+     pending spec that holds some), refuses an entity spec with `live`, null included, as
+     a shape error, and reads a stored kind without its binding. So N answers
+     `live.source.set_spec` with catalogues and `namespace.register_ontology` with an
+     `entity.live` it sets or changes with 503 `OVERLOADED`, reason `rollout_incomplete`,
+     the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, storing nothing,
+     until `machines.fleet_at` says every live process runs migration 428; a spec without
+     catalogues keeps its canonical form and its digest, so it is stored and approved on
+     either build. N keeps a stored binding that an entity spec leaves out, and N's
+     dashboard leaves `live` out of every entity kind save, so that save reaches either
+     build. N's `entity_catalog` worker runs no catalogue until then either. A
+     catalogue's state row is a `loom.code_index_state` row under the `entity_catalog:`
+     prefix, which `CodeRepo.state_generation` leaves out; a key a later build adds to it
+     survives N's rewrite. After a rollback N-1 runs no catalogue, serves a stored kind
+     without its binding and an approved spec without its catalogues, and leaves the
+     state rows and the records catalogues wrote as they are. N in turn reads a stored
+     declaration with a later build's field as absent: the spec's operations still serve,
+     the declaration does not run, and its recomputed digest answers an approve
+     `spec_incomplete`.
+     `tests/unit/test_entity_catalog_validate.py` checks the `live.source.set_spec` gate,
+     `tests/unit/test_namespace_ontology_entity.py` the live binding's, and the
+     mixed-version gate checks that N refuses a live binding while N-1 serves.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

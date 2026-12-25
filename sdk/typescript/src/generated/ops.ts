@@ -17578,6 +17578,7 @@ export interface LiveSpecDiff {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
 }
 
 export interface LiveOpChange {
@@ -17593,6 +17594,44 @@ export interface LiveHeaderChange {
   fields?: string[];
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
+}
+
+export interface LiveCatalogueChange {
+  operation: string;
+  change: "added" | "changed" | "removed";
+  fields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+}
+
+export interface LiveCatalogueState {
+  operation: string;
+  entity_kind: string;
+  state?: string;
+  rows?: number;
+  last_accepted_at?: string;
+  last_run_at?: string;
+  failures?: number;
+  partitions?: LiveCataloguePartition[];
+  last_error?: string;
+  last_error_text?: string;
+  dropped?: Record<string, number>;
+  columns?: CatalogueColumns | null;
+  partition_column?: string;
+}
+
+export interface LiveCataloguePartition {
+  name: string;
+  rows: number;
+  accepted_at: string;
+}
+
+export interface CatalogueColumns {
+  key: string;
+  names?: string[];
+  aliases?: string[];
+  match_keys?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
 }
 
 export interface LiveSourceRow {
@@ -17639,6 +17678,7 @@ export interface LiveSourceRow {
   outcomes_24h?: Record<string, number> | null;
   org_cap?: number | null;
   rate?: KnowledgeSourceRate | null;
+  catalogues?: LiveCatalogueState[];
 }
 
 export interface LiveSourceApproveInput {
@@ -17735,6 +17775,7 @@ export interface LiveSourceSetSpecOutput {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
   hosts_added?: string[];
 }
 
@@ -20014,6 +20055,8 @@ export interface MemoryGetByIdInput {
 }
 
 export interface MemoryGetByIdOutput {
+  version?: number | null;
+  version_text?: string | null;
   audience?: string | null;
   kind_state?: KindState | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
@@ -20043,7 +20086,6 @@ export interface MemoryGetByIdOutput {
   memory_type?: string | null;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   confidence?: number | null;
-  version?: number | null;
   created_at?: string | null;
   expires_at?: string | null;
   valid_at?: string | null;
@@ -21212,12 +21254,19 @@ export interface MemoryPromoteOutput {
   ignored_args?: string[];
 }
 
+export interface ReviewedProposal {
+  memory_id: string;
+  version: number | string;
+  content_sha256: string;
+}
+
 export interface MemoryProposalDecideInput {
   org: string;
   namespace: string;
   memory_keys: string[];
   decision: "accept" | "reject" | "reopen";
   approved_sha256?: Record<string, string>;
+  approved_rows?: Record<string, ReviewedProposal>;
   reason?: string;
 }
 
@@ -21228,6 +21277,7 @@ export interface MemoryProposalDecision {
   reason?: string;
   code?: string;
   memory_id?: string;
+  version_text?: string;
   self_accepted?: boolean;
   citation_check?: ProposalCitationCheck | null;
 }
@@ -21281,6 +21331,7 @@ export interface MemoryProposalsInput {
 export interface MemoryProposal {
   memory_key: string;
   memory_id: string;
+  version_text?: string;
   content_sha256?: string;
   agent?: string;
   actor?: string;
@@ -22444,20 +22495,23 @@ export interface MemoryTouchInput {
   memory_keys?: string[];
   ttl_seconds?: number | null;
   clear_expiry?: boolean;
+  clear_expiry_at_version?: number | string | null;
   on_expire?: "" | "tombstone" | "demote" | "anonymize";
   expire_reason?: string;
 }
 
 export interface MemoryTouchResult {
+  version?: number | null;
+  version_text?: string | null;
   memory_key: string;
   touched: boolean;
-  version?: number | null;
   expires_at?: string | null;
 }
 
 export interface MemoryTouchOutput {
-  touched: boolean;
   version?: number | null;
+  version_text?: string | null;
+  touched: boolean;
   expires_at?: string | null;
   results?: MemoryTouchResult[];
   touched_count?: number;
@@ -23616,6 +23670,7 @@ export interface EntitySpec {
   tie_rule?: TieRule;
   suggest_min_score?: number;
   person?: boolean;
+  live?: LiveBinding | null;
 }
 
 export interface MatchKeySpec {
@@ -23626,6 +23681,12 @@ export interface MatchKeySpec {
 export interface TieRule {
   context?: string | null;
   window_s?: number;
+}
+
+export interface LiveBinding {
+  registration: string;
+  operation: string;
+  key_param: string;
 }
 
 export interface OntologyDerivedRule {

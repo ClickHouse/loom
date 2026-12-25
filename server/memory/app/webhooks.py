@@ -45,7 +45,7 @@ from urllib.parse import urlsplit
 
 from server.auth import machines
 from server.auth.context import current_auth
-from server.core import ch, hosts, jobs, pg, rmt_carry
+from server.core import ch, hosts, jobs, naming, pg, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
@@ -265,7 +265,10 @@ async def announce(
     filter only. Without them it reaches unfiltered subscriptions alone.
     The event's actor and request id come from the call, never
     from the row: a version row's `actor` is its writer's, which a background pass or a
-    restore carries forward. `actor` and `request_id` override them. Never raises."""
+    restore carries forward. `actor` and `request_id` override them. A change in a
+    derived shadow (`<namespace>~derived`) leaves no event: its row carries a label no
+    receiver was checked against. Never raises."""
+    changes = [(e, c) for e, c in changes if not naming.is_shadow(str(c.get("namespace", "")))]
     if not changes:
         return False
     rows: list[dict[str, Any]] = []

@@ -166,6 +166,7 @@
  "knowledge_derived_from_max",
  "knowledge_derived_rule_max_path",
  "knowledge_entity_catalog_history_days",
+ "knowledge_entity_catalog_refresh_s",
  "knowledge_entity_name_candidates_max",
  "knowledge_entity_suggestions_max",
  "knowledge_extractor_audit_min_labels",

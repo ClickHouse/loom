@@ -4,7 +4,10 @@
 // the server's and are shown as they are; a leg's outcome is worded by Health → Sources'
 // `outcomeSummary`, the one wording of coverage, so this module declares no outcome words.
 import type {
+  CatalogueColumns,
   CredentialMode,
+  LiveCatalogueChange,
+  LiveCatalogueState,
   LiveCheckItem,
   LiveLimits,
   LiveMatcher,
@@ -267,6 +270,112 @@ export function diffRows(diff: Pick<LiveSpecDiff, "changes">): DiffBlock[] {
         after: worded(field, c.after?.[field]),
         statement: STATEMENTS.has(field),
       })),
+    };
+  });
+}
+
+// ---- entity catalogues
+
+const CATALOGUE_CHIPS: Readonly<Record<string, string>> = {
+  awaiting_approval: "Awaiting approval",
+  first_run: "First run pending",
+  fresh: "Fresh",
+  stale: "Stale",
+  removed: "Removed",
+};
+
+/** A catalogue's state as its chip reads it; a state a later server adds, as it is. */
+export function catalogueChip(state: string): string {
+  return CATALOGUE_CHIPS[state] ?? state;
+}
+
+// What a run left out, by the server's reason: counts only, never a value.
+const CATALOGUE_DROPS: Readonly<Record<string, string>> = {
+  duplicate_key: "repeated keys",
+  key_invalid: "invalid keys",
+  contact_in_clear: "contacts in a key, attribute or partition",
+  limit: "rows past a record bound",
+  match_key_undeclared: "undeclared match keys",
+  attribute_undeclared: "undeclared attributes",
+  alias_invalid: "invalid aliases",
+  address_invalid: "match values no address holds",
+  contact: "contacts in names, aliases or match values",
+  spec_mismatch: "records the kind's spec refuses",
+  person_excluded: "erased people",
+  foreign_origin: "keys another source owns",
+};
+
+/** What a catalogue's last run left out, each reason in words with its count; a reason a
+ *  later server adds, as it is. '' when it left nothing out. */
+export function catalogueDropWords(dropped: Readonly<Record<string, number>> | undefined): string {
+  return Object.entries(dropped ?? {})
+    .map(([reason, n]) => `${CATALOGUE_DROPS[reason] ?? reason} ${n.toLocaleString()}`)
+    .join(", ");
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** What a catalogue reads, after its key: its names, its attribute columns and its
+ *  partition column. */
+function readsWords(columns: Partial<CatalogueColumns>, partition: unknown): string {
+  const names = (columns.names ?? []).map(String);
+  const attributes = Object.entries(asRecord(columns.attributes)).map(([a, c]) => `${a}=${String(c)}`);
+  return [
+    `key ${String(columns.key ?? "")}`,
+    names.length ? `names ${names.join(", ")}` : "no names",
+    attributes.length ? `attributes ${attributes.join(", ")}` : "no attributes",
+    typeof partition === "string" && partition ? `partition column ${partition}` : "one partition",
+  ].join(" · ");
+}
+
+/** A namespace admin's line of what a catalogue reads; null where the row carries no
+ *  declaration. */
+export function catalogueDetailLine(c: Pick<LiveCatalogueState, "columns" | "partition_column">): string | null {
+  if (!c.columns) return null;
+  const words = readsWords(c.columns, c.partition_column);
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function catalogueValue(value: unknown): string {
+  if (value === undefined || value === null) return "-";
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return text.length > VALUE_CHARS ? `${text.slice(0, VALUE_CHARS - 1)}…` : text;
+}
+
+/** One catalogue a spec's approval adds, changes or removes: its line, and for a changed
+ *  one each field before and after. */
+export interface CatalogueChangeBlock {
+  operation: string;
+  line: string;
+  fields: string[];
+}
+
+/** The catalogue changes of a spec's diff, in the words `loom live source` prints. */
+export function catalogueChangeLines(changes: readonly LiveCatalogueChange[] | undefined): CatalogueChangeBlock[] {
+  return (changes ?? []).map((c) => {
+    const before = asRecord(c.before);
+    const after = asRecord(c.after);
+    if (c.change === "added") {
+      const reads = readsWords(asRecord(after.columns), after.partition_column);
+      return {
+        operation: c.operation,
+        line: `New catalogue: ${c.operation} -> ${String(after.entity_kind ?? "")} · ${reads}`,
+        fields: [],
+      };
+    }
+    if (c.change === "removed") {
+      return {
+        operation: c.operation,
+        line: `Removed catalogue: ${c.operation} -> ${String(before.entity_kind ?? "")}`,
+        fields: [],
+      };
+    }
+    return {
+      operation: c.operation,
+      line: `Changed catalogue: ${c.operation}`,
+      fields: c.fields.map((f) => `${f}: ${catalogueValue(before[f])} -> ${catalogueValue(after[f])}`),
     };
   });
 }

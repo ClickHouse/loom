@@ -79,12 +79,60 @@ export interface LiveHeaderChange {
   after: Record<string, unknown>;
 }
 
+/** Which column of an operation's answer holds each part of a catalogue's records. */
+export interface CatalogueColumns {
+  key: string;
+  names: string[];
+  aliases: string[];
+  match_keys: Record<string, string>;
+  attributes: Record<string, string>;
+}
+
+/** One entity catalogue approving a spec adds, changes or removes: an added or removed
+ *  one with its whole declaration, a changed one with the fields that differ. */
+export interface LiveCatalogueChange {
+  operation: string;
+  change: "added" | "changed" | "removed";
+  fields: string[];
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+}
+
+export interface LiveCataloguePartition {
+  name: string;
+  rows: number;
+  accepted_at: string;
+}
+
+/** An entity catalogue a source's spec declares, with its state. The fields after
+ *  `failures` are a namespace admin's, empty for anyone else. */
+export interface LiveCatalogueState {
+  operation: string;
+  entity_kind: string;
+  /** awaiting_approval, first_run, fresh, stale or removed; a later server may add one. */
+  state: string;
+  rows: number;
+  last_accepted_at: string;
+  last_run_at: string;
+  failures: number;
+  partitions: LiveCataloguePartition[];
+  last_error: string;
+  /** What failed and what to change, for `last_error`. */
+  last_error_text: string;
+  /** Counts of what runs kept out, by reason: never a value. */
+  dropped: Record<string, number>;
+  columns: CatalogueColumns | null;
+  partition_column: string;
+}
+
 export interface LiveSpecDiff {
   added: string[];
   changed: string[];
   removed: string[];
   changes: LiveOpChange[];
   header: LiveHeaderChange | null;
+  /** A server a release behind leaves it out. */
+  catalogue_changes?: LiveCatalogueChange[];
 }
 
 /** The spec a source waits to approve, as a namespace admin's row shows it. */
@@ -106,6 +154,7 @@ export interface LiveSetSpecAnswer {
   removed: string[];
   changes: LiveOpChange[];
   header: LiveHeaderChange | null;
+  catalogue_changes?: LiveCatalogueChange[];
   hosts_added: string[];
 }
 
@@ -193,6 +242,8 @@ export interface LiveSourceRow {
   outcomes_24h?: Record<string, number> | null;
   org_cap?: number | null;
   rate?: KnowledgeSourceRate | null;
+  /** The entity catalogues the spec declares; a server a release behind leaves it out. */
+  catalogues?: LiveCatalogueState[];
   audience?: string;
 }
 

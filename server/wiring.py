@@ -16,8 +16,9 @@ person's own call that exempts it from a namespace's memory protection, what add
 protection's refusal the request a person may be sent, the reader of the
 required regression suites a memory commit asks, the content tables and writer the
 governance journal's guard and governed writes read, the reader of the orgs past their
-deletion's Postgres batches the release leg levels the legal hold record with, and the
-live sources' cards the knowledge catalogue lists.
+deletion's Postgres batches the release leg levels the legal hold record with, the
+live sources' cards the knowledge catalogue lists, and the check a label's per-item
+entries are read through.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -40,10 +41,8 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp, reviewers
     from server.identity.app.directory import IdentityDirectory
-    from server.knowledge.app import anchor_lag, catalog, hold_release
-    from server.knowledge.app.composites import CompositeCards
+    from server.knowledge.app import anchor_lag, hold_release
     from server.knowledge.domain.live_chunks import live_chunk_sql
-    from server.live.app.cards import LiveCards
     from server.memory.app import (
         blacklist_guard,
         change_requests,
@@ -78,8 +77,7 @@ def wire() -> None:
         pg_registry.register_mirror()
         pg_code_repos.register_mirror()
     set_row_stamper(retention_stamp.stamp_rows)
-    catalog.register_provider(LiveCards())
-    catalog.register_provider(CompositeCards())
+    _wire_knowledge()
     use_directory(IdentityDirectory())
     use_private_notes(private_notes.availability)
     use_observer(schedule)
@@ -145,3 +143,16 @@ def wire() -> None:
             ),
         )
     )
+
+
+def _wire_knowledge() -> None:
+    """The catalogue's live and composite cards, and the check a label's per-item entries
+    are read through."""
+    from server.core import label_scope
+    from server.knowledge.app import catalog, item_check
+    from server.knowledge.app.composites import CompositeCards
+    from server.live.app.cards import LiveCards
+
+    catalog.register_provider(LiveCards())
+    catalog.register_provider(CompositeCards())
+    label_scope.install_item_check(item_check.check)

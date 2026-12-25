@@ -362,6 +362,72 @@ def test_cli_audience_words_match_the_tab() -> None:
     for entry in cli_live.AUDIENCE_LABELS:
         assert f'"{entry}"' in tab, entry
     assert cli_live.HOSTS_LINE.removesuffix(": {hosts}") + "." in tab
+    for words in (cli_live.CATALOGUE_ADDED, cli_live.CATALOGUE_CHANGED, cli_live.CATALOGUE_REMOVED):
+        assert f"`{words}: " in tab, words
+
+
+_DECLARATION = {
+    "operation": "accounts",
+    "entity_kind": "instance",
+    "columns": {
+        "key": "id",
+        "names": ["name"],
+        "aliases": [],
+        "match_keys": {},
+        "attributes": {"region": "region"},
+    },
+    "partition_column": None,
+    "identity_attributes": ["region"],
+}
+
+
+def test_a_spec_that_only_changes_catalogues_prints_each_one() -> None:
+    """An approval that adds, changes or removes an entity catalogue prints it after the
+    operation lines, so no catalogue change reaches an approval unseen."""
+    diff = {
+        "changes": [],
+        "header": None,
+        "catalogue_changes": [
+            {
+                "operation": "accounts",
+                "change": "added",
+                "fields": list(_DECLARATION),
+                "before": None,
+                "after": _DECLARATION,
+            },
+            {
+                "operation": "hosts",
+                "change": "changed",
+                "fields": ["partition_column", "columns"],
+                "before": {"partition_column": "region", "columns": {"key": "id"}},
+                "after": {"partition_column": "zone", "columns": {"key": "host_id"}},
+            },
+            {
+                "operation": "teams",
+                "change": "removed",
+                "fields": list(_DECLARATION),
+                "before": {**_DECLARATION, "entity_kind": "team"},
+                "after": None,
+            },
+        ],
+    }
+    assert cli_live.diff_lines(diff) == [
+        "  New catalogue: accounts -> instance · key id · names name · attributes region=region"
+        " · one partition",
+        "  Changed catalogue: hosts",
+        "    partition_column: region -> zone",
+        '    columns: {"key":"id"} -> {"key":"host_id"}',
+        "  Removed catalogue: teams -> team",
+    ]
+
+
+def test_a_catalogue_without_names_or_attributes_says_so() -> None:
+    bare = {**_DECLARATION, "columns": {"key": "id"}, "partition_column": "region"}
+    change = {"operation": "a", "change": "added", "fields": [], "before": None, "after": bare}
+    assert cli_live.catalogue_lines([change]) == [
+        "  New catalogue: a -> instance · key id · no names · no attributes"
+        " · partition column region"
+    ]
 
 
 def test_a_key_on_one_side_of_a_change_prints_a_dash() -> None:

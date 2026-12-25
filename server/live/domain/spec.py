@@ -10,6 +10,8 @@ bind. Each refusal names a field path and a fixed rule, never a value. `canonica
 one form a digest, a stored row and a diff read, and `parse_spec(canonical(s)) == s`. The
 same shape holds a mapped spec's operations (`server.live.domain.mapped`), each with its
 own credential mode and its object as the spec writes it, which this parser refuses.
+The spec document's entity catalogues are no engine's: `with_catalogues` reads them
+around any engine's parser, which never sees them.
 
 `bind` turns a call's parameters into the values a statement binds: JSON types taken as
 they are (the string "5" is no int), relative times resolved against one `now`, and each
@@ -29,11 +31,16 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, ClassVar, Final, Literal
 
-from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, TypeAdapter
 from pydantic import ValidationError as ShapeError
 
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.knowledge.domain.catalogue_declaration import (
+    CATALOGUES_MAX,
+    CatalogueDeclaration,
+    readable,
+)
 from server.live.domain import mapped, sqltext
 from server.live.domain.digests import params_digest, spec_digest
 from server.live.domain.guard import GuardRefusal
@@ -723,6 +730,75 @@ def _spec(shaped: LiveSpecIn, *, namespace: str, source_name: str) -> Spec:
     return replace(spec, digest=spec_digest(canonical(spec)))
 
 
+# ---- the entity catalogues a spec declares
+
+# The spec document's header field of entity catalogues: read here for every engine
+# (`with_catalogues`), never by an engine's own parser or shape (`LiveSpecIn`).
+CATALOGUES: Final = "catalogues"
+_DECLARATIONS: Final = TypeAdapter(
+    Annotated[list[CatalogueDeclaration], Field(max_length=CATALOGUES_MAX)]
+)
+
+
+def catalogues_of(raw: Mapping[str, Any]) -> tuple[list[dict[str, Any]], list[SpecRefusal]]:
+    """The entity catalogues the spec document `raw` declares, as their JSON forms sorted
+    by operation, and every refusal of them: a shape the declarations refuse is a `shape`
+    refusal for each error, at its field path under `catalogues`, and an operation
+    declared twice `duplicate_id`. ([], []) for a document without catalogues."""
+    sent = raw.get(CATALOGUES)
+    if sent is None:
+        return [], []
+    try:
+        declared = _DECLARATIONS.validate_python(sent)
+    except ShapeError as e:
+        return [], [
+            SpecRefusal(field_path((CATALOGUES, *err["loc"])), "shape", err["type"])
+            for err in e.errors(include_url=False, include_input=False, include_context=False)
+        ]
+    seen: set[str] = set()
+    refused: list[SpecRefusal] = []
+    for i, d in enumerate(declared):
+        if d.operation in seen:
+            refused.append(SpecRefusal(f"{CATALOGUES}[{i}].operation", "duplicate_id", d.operation))
+        seen.add(d.operation)
+    if refused:
+        return [], refused
+    forms = [d.model_dump(mode="json") for d in declared]
+    return sorted(forms, key=lambda d: str(d["operation"])), []
+
+
+def declarations(s: Spec) -> list[CatalogueDeclaration]:
+    """The entity catalogues `s` declares, in operation order."""
+    return [CatalogueDeclaration.model_validate(d) for d in s.header.get(CATALOGUES, ())]
+
+
+def _carrying(s: Spec, catalogues: Sequence[Mapping[str, Any]]) -> Spec:
+    """`s` with `catalogues` in its header and its digest; `s` itself when there are none,
+    so a spec without catalogues keeps the digest its engine gave it."""
+    if not catalogues:
+        return s
+    out = replace(s, header={**s.header, CATALOGUES: list(catalogues)})
+    return replace(out, digest=spec_digest(canonical(out)))
+
+
+def with_catalogues(
+    parse: Callable[..., Spec | list[SpecRefusal]],
+) -> Callable[..., Spec | list[SpecRefusal]]:
+    """An engine's spec parser `parse` that also reads the spec document's entity
+    catalogues. The engine's parser never sees the `catalogues` key, so no engine refuses
+    or drops a declaration whatever shape it reads, and the spec it gives carries them in
+    its header and its digest. The refusals are the engine's, then the catalogues'."""
+
+    def parsed(raw: Mapping[str, Any], **options: Any) -> Spec | list[SpecRefusal]:
+        catalogues, refused = catalogues_of(raw)
+        got = parse({k: v for k, v in raw.items() if k != CATALOGUES}, **options)
+        if isinstance(got, list):
+            return got + refused
+        return refused or _carrying(got, catalogues)
+
+    return parsed
+
+
 # ---- each engine's rules of what an operation runs
 
 # (operation, its field path) -> the refusals of one rule set.
@@ -885,12 +961,18 @@ def parse_spec(
 
 def stored_spec(raw: Mapping[str, Any], *, namespace: str, source_name: str) -> Spec | None:
     """A spec as its stored rows give it, in canonical form; its digest is recomputed.
-    None when the rows no longer hold the spec's shape."""
+    None when the rows no longer hold the spec's shape. A catalogue this build cannot read
+    (a later build's field) is left out: the operations still serve, and the digest is
+    then another spec's, which no approval takes."""
+    decls, _ = readable(raw.get(CATALOGUES) or ())
     try:
-        shaped = LiveSpecIn.model_validate(raw)
+        shaped = LiveSpecIn.model_validate({k: v for k, v in raw.items() if k != CATALOGUES})
     except ShapeError:
         return None
-    return _spec(shaped, namespace=namespace, source_name=source_name)
+    return _carrying(
+        _spec(shaped, namespace=namespace, source_name=source_name),
+        [d.model_dump(mode="json") for d in decls],
+    )
 
 
 def stored_operation(raw: Mapping[str, Any]) -> Operation | None:
@@ -949,13 +1031,17 @@ def canonical_operation(op: Operation) -> dict[str, Any]:
 
 def canonical(spec: Spec) -> dict[str, Any]:
     """The spec as `LiveSpecIn` dumps it: the card texts by table, the operations by id,
-    each parameter in declared order. Its digest covers the card texts and every
-    operation, so a changed word anywhere is another spec."""
-    return {
+    each parameter in declared order, and its entity catalogues by operation only when it
+    declares some, so a spec without them keeps the digest it always had. Its digest covers
+    every part, so a changed word anywhere is another spec."""
+    form: dict[str, Any] = {
         "description": spec.header.get("description"),
         "cards": dict(sorted(spec.header.get("cards", {}).items())),
         "operations": [canonical_operation(spec.operations[i]) for i in sorted(spec.operations)],
     }
+    if catalogues := spec.header.get(CATALOGUES):
+        form[CATALOGUES] = sorted(catalogues, key=lambda d: str(d["operation"]))
+    return form
 
 
 # ---- what an approval would change
@@ -999,12 +1085,56 @@ class HeaderChange:
 
 
 @dataclass(frozen=True, slots=True)
+class CatalogueChange:
+    operation: str
+    change: Literal["added", "changed", "removed"]
+    # The declaration's keys that differ, in `_CATALOGUE_FIELDS` order: every one when it
+    # is added or removed.
+    fields: tuple[str, ...]
+    # Those keys' values in the active spec, or the whole declaration when removed.
+    before: dict[str, Any] | None
+    # Those keys' values in the new spec, or the whole declaration when added.
+    after: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
 class SpecDiff:
     added: tuple[str, ...]
     changed: tuple[str, ...]
     removed: tuple[str, ...]
     changes: tuple[OpChange, ...]
     header: HeaderChange | None
+    catalogue_changes: tuple[CatalogueChange, ...] = ()
+
+
+_CATALOGUE_FIELDS: Final = ("entity_kind", "columns", "partition_column", "identity_attributes")
+
+
+def _catalogue_changes(
+    before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
+) -> tuple[CatalogueChange, ...]:
+    """The catalogues approving changes, compared per operation on their JSON forms."""
+    old = {str(d["operation"]): dict(d) for d in before}
+    new = {str(d["operation"]): dict(d) for d in after}
+    out: list[CatalogueChange] = []
+    for op in sorted(old.keys() | new.keys()):
+        was, now = old.get(op), new.get(op)
+        if was is None:
+            out.append(CatalogueChange(op, "added", _CATALOGUE_FIELDS, None, now))
+        elif now is None:
+            out.append(CatalogueChange(op, "removed", _CATALOGUE_FIELDS, was, None))
+        elif was != now:
+            fields = tuple(f for f in _CATALOGUE_FIELDS if was.get(f) != now.get(f))
+            out.append(
+                CatalogueChange(
+                    op,
+                    "changed",
+                    fields,
+                    {f: was.get(f) for f in fields},
+                    {f: now.get(f) for f in fields},
+                )
+            )
+    return tuple(out)
 
 
 def audience_widens(old: Sequence[str], new: Sequence[str]) -> bool:
@@ -1033,8 +1163,8 @@ def _changed(op_id: str, old: dict[str, Any], new: dict[str, Any]) -> OpChange:
 
 def spec_diff(active: Spec | None, new: Spec) -> SpecDiff:
     """What approving `new` changes against the `active` spec (None: no spec, against
-    which every operation is added), operation by operation on their canonical forms, and
-    in the card texts."""
+    which every operation is added), operation by operation on their canonical forms, in
+    the card texts, and catalogue by catalogue."""
     before = canonical(active) if active is not None else _NO_SPEC
     after = canonical(new)
     old_ops = {o["id"]: o for o in before["operations"]}
@@ -1062,4 +1192,11 @@ def spec_diff(active: Spec | None, new: Spec) -> SpecDiff:
     def ids(change: str) -> tuple[str, ...]:
         return tuple(c.id for c in changes if c.change == change)
 
-    return SpecDiff(ids("added"), ids("changed"), ids("removed"), tuple(changes), header)
+    return SpecDiff(
+        ids("added"),
+        ids("changed"),
+        ids("removed"),
+        tuple(changes),
+        header,
+        _catalogue_changes(before.get(CATALOGUES, ()), after.get(CATALOGUES, ())),
+    )

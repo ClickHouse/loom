@@ -644,28 +644,32 @@ without changing any symbol. Loom follows live `includes` edges back to importer
 each changed module. This can revisit an importer after a body-only edit. It cannot
 find an import that never resolved to a file.
 
-`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up
-to 1,000 targets at a time. A file that calls a target thousands of times takes
-one place on the page. When the closure pass fills its site limit, the same walk
-checks the remaining declined sites for the names it considered. The commit
-spends up to eight reverse reads on 5,000 paths, with one path of lookahead per
-read. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
-input and memory, and 16 MiB for the result. A read that exceeds a limit fails
-the step and leaves the work owed.
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
+targets at a time. A file that calls a target thousands of times takes one place on the
+page. When the closure pass fills its site limit, the same walk checks the remaining
+declined sites for the names it considered. The commit makes up to eight lookups on 5,000
+paths, with one path of lookahead per lookup. Each read has limits of 10 seconds, 2 million
+rows, 256 MiB each for input and memory, and 16 MiB for the result. A read past its row,
+input or memory limit reads each half of its targets instead, down to reads of one target: a
+batch whose rows pass the limit k times over takes at most about 20k reads, two for each
+refused read in at most ten halvings. A target whose read alone passes the limit stays a
+saved lookup in `dependents_scans`, which the drain reads again in turn, so graph answers
+stay lower bounds until its read fits. A read past its time limit fails the step and leaves
+the work owed.
 
-`server/code/app/index/dependents.py` re-extracts the affected files' edges at the
-same commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` and drains through reconciliation, or on every `code_ingest`
-pass while reconciliation is off. The `dependents_pending` queue keeps up to
-`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans`
-holds the lookup keys and the last path covered. A drain with an empty queue
-stores one page of paths before advancing its cursor, staging one path at a
-time with the queue limit at zero. A restart can repeat a page. The drain
-puts failed paths behind outstanding lookups so a broken file cannot block
-other callers. Files the deadline left unstarted stay at the front of the
-path queue. Before the first index publishes `git_head`, each slice can
-drain two pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget
-with a minimum of one path.
+`server/code/app/index/dependents.py` re-extracts the affected files' edges at the same
+commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
+`code_index_state` and drains through reconciliation, or on every `code_ingest` pass while
+reconciliation is off. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans` holds the
+lookup keys and the last path covered. A drain with an empty queue stores one page of paths
+before advancing its cursor, staging one path at a time with the queue limit at zero. A
+restart can repeat a page. The drain reads the page outside the queue's claim and stores it
+only if the queue is still empty and the same lookup is still first. The drain puts failed
+paths behind outstanding lookups so a broken file cannot block other callers. Files the
+deadline left unstarted stay at the front of the path queue. Before the first index
+publishes `git_head`, each slice can drain two pages under a shared
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget with a minimum of one path.
 
 The cursor record has a 2 MiB limit including room for paths and retries.
 When only part of a commit fits, Loom saves the batches that fit and keeps
