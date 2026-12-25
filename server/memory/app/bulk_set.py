@@ -563,7 +563,9 @@ async def _bulk_verdicts(
     # so a merge or a pinned rejection never lands a row; duplicate / conflicted are stamped
     # on the rows.
     # A batch whose every verdict reads no peer waits for no search.
-    if pg.enabled() and any(not _reads_no_peer(state.memory_rows[i]) for i, *_ in state.pending):
+    if pg.enabled() and any(
+        not memory_stage.reads_no_peer(state.memory_rows[i]) for i, *_ in state.pending
+    ):
         # Read now, not at capture: commits during the ClickHouse lookups since then
         # widen the gap.
         current = await pg_memory.generation(input.org, input.namespace)
@@ -685,9 +687,9 @@ def _version_of(row: Mapping[str, Any]) -> tuple[str, int]:
 
 
 def _disputing_vectors(state: _BulkWriteState) -> list[dict[str, Any]]:
-    """The batch's vector rows whose memory row disputes something (not undecided, past its
-    end or a distilled event: `memory_stage.disputes_nothing`). A vector row holds neither the pin,
-    the attestation nor the trace that decides, so its memory row decides."""
+    """The batch's vector rows whose memory row disputes something
+    (`memory_stage.disputes_nothing` is false). A vector row holds neither the pin, the
+    attestation nor the trace that decides, so its memory row decides."""
     exempt = {_version_of(r) for r in state.memory_rows if memory_stage.disputes_nothing(r)}
     return [r for r in state.embedding_rows if _version_of(r) not in exempt]
 
@@ -1073,21 +1075,15 @@ async def _commit_batch(
     return committed
 
 
-def _reads_no_peer(row: Mapping[str, Any]) -> bool:
-    """Whether the verdict on a row is clear without a check: it is judged alone (a
-    definition, requirement, hypothesis or experiment), or past its end (`past_end`)."""
-    return judged_alone(row) or past_end(row.get("expires_at"), row.get("valid_to"))
-
-
 async def _reach_of(state: _BulkWriteState) -> list[pg_admission.BatchEntry]:
     """Each embedded entry's (type, key, vector, how far its conflict check reaches,
     scope key), the reach the verdict phase read for its type, else read here; none for
-    a row whose verdict reads no peer (`_reads_no_peer`)."""
+    a row whose verdict reads no peer (`memory_stage.reads_no_peer`)."""
     from server.memory.app.conflicts import resolve_conflict_floor
 
     out = []
     for r in state.embedding_rows:
-        if _reads_no_peer(r):
+        if memory_stage.reads_no_peer(r):
             continue
         mt = str(r["memory_type"])
         if mt not in state.floors:
@@ -2218,10 +2214,10 @@ async def _bulk_conflict_verdicts(
     ns_row: Mapping[str, Any] | None,
 ) -> dict[int, ConflictResult]:
     """check_on_commit for every searchable entry but one that reads no peer
-    (`_reads_no_peer`), which is clear without a check, concurrency-bounded. Keys are indexes
-    into memory_rows; values are ConflictResults. A bulk past the cap (`cap`, else
-    bulk_conflict_check_max_entries) checks the first N of those entries and writes the rest
-    unchecked (the caller counts them); a check that errors counts as clear — the write
+    (`memory_stage.reads_no_peer`), which is clear without a check, concurrency-bounded.
+    Keys are indexes into memory_rows; values are ConflictResults. A bulk past the cap (`cap`,
+    else bulk_conflict_check_max_entries) checks the first N of those entries and writes the
+    rest unchecked (the caller counts them); a check that errors counts as clear — the write
     must not fail because the check could not run — except one the model-call switch
     holds (`customer.HOLDS`), which the write answers as its own embeds would."""
     import asyncio
@@ -2242,7 +2238,7 @@ async def _bulk_conflict_verdicts(
     pairs = []
     for item, vec in zip(pending, value_vectors, strict=False):
         idx = item[0]
-        if _reads_no_peer(memory_rows[idx]):
+        if memory_stage.reads_no_peer(memory_rows[idx]):
             out[idx] = ConflictResult(verdict="clear", peers=[])
         else:
             pairs.append((item, vec))

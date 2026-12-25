@@ -383,6 +383,38 @@ async def test_a_batchs_check_skips_the_entries_past_their_end(monkeypatch) -> N
     assert [e.memory_key for e in await bulk_set._reach_of(state)] == ["live"]
 
 
+@pytest.mark.parametrize("end", ["expires_at", "valid_to"])
+async def test_a_postgres_set_past_its_end_watches_no_peer(monkeypatch, end: str) -> None:
+    """It captures the policy's generations alone, so it waits for no search and no commit to
+    the namespace sends it back, and it reads no peer."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import pg_admission, set_commit, write
+
+    async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
+        return {(org, namespace): 7}
+
+    async def unread(*_: Any, **__: Any) -> None:
+        raise AssertionError("a row past its end reads no peer")
+
+    monkeypatch.setattr(pg_admission, "capture", capture)
+    monkeypatch.setattr(cf, "peer_distance", unread)
+    monkeypatch.setattr(cf, "peer_rows", unread)
+    w = set_commit._SetWrite(
+        input=MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v"),
+        version=1,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
+        policy={("o", "*"): 3},
+        memory_row={"memory_type": "semantic", end: datetime(2020, 1, 1)},
+    )
+    assert await write._verdict_generations(w) == w.policy
+    await set_commit._pg_peer_rows(w, NS(policy="auto_reinforce"))
+    assert (w.peer_rows, w.max_distance) == ([], 0.0)
+    w.memory_row[end] = datetime(2100, 1, 1)
+    assert await write._verdict_generations(w) == {("o", "n"): 7, **w.policy}
+
+
 def test_a_row_that_disputes_nothing_retires_no_value_update_neighbour() -> None:
     from server.memory.app import bulk_set
 

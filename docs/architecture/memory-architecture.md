@@ -84,7 +84,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    restatement: the new version carries `reinforcement_count + 1`. A changed value meets
    the lock (423), then the pin (409 `PINNED_CONFLICT` unless the write pins too): its own
    row's, or that of the pinned row the key's scope holds elsewhere, whose own text passes
-   and which refuses nothing past its `valid_to` or `expires_at`.
+   and which refuses nothing past its `valid_to` or `expires_at`, nor a value whose own
+   `valid_to` has passed.
    A restatement that keeps its row's scope reads the pinned row of that scope instead. One
    that brings back the writer's own pinned row, expired or ended, reads who else holds the
    key there.
@@ -333,12 +334,13 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     under `newest_wins` (`memory/app/key_supersession.py`, which never retires a
     definition's namespace-wide row or a row past its end, nor any row behind one; under
     `auto_reinforce` and `manual_review` the conflict resolver judges same-key rows, see
-    below, and under `append_only` nothing is marked) and the hash-only audit row are awaited in one round trip. The entity-graph
-    projection is scheduled beside the response (`memory/app/after_write.py`) and repaired
-    by `entity_extractor` if lost. The stated relations run after the supersession and a
-    revision's entity projection, whose dropped facts they close. A long value is also split
-    into `memory_chunks`, fail-open, while those steps run, since neither reads what the
-    other writes; a failure of those steps is raised once the chunk write has ended.
+    below, and under `append_only` nothing is marked) and the hash-only audit row are
+    awaited in one round trip. The entity-graph projection is scheduled beside the response
+    (`memory/app/after_write.py`) and repaired by `entity_extractor` if lost. The stated
+    relations run after the supersession and a revision's entity projection, whose dropped
+    facts they close. A long value is also split into `memory_chunks`, fail-open, while
+    those steps run, since neither reads what the other writes; a failure of those steps is
+    raised once the chunk write has ended.
     The restate probe's reads run beside them, since they read rows of other keys only;
     the flags it finds are written after the response.
 
@@ -837,16 +839,13 @@ import reads the links of its keys before the write and adds only pairs never st
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
 row of keys and category names. It sends its entries to the bulk write oldest first, then
-in request order (`said_at` in `memory/domain/memory_import.py`), because under
-`newest_wins` the later of two statements of one attribute in a batch retires the earlier,
-unless either has ended.
-An entry counts by its `valid_at`; one with no `valid_at` whose `valid_to` has passed
-counts a second before that end, the date the conflict check gives it (`conflict_date`),
-so the fact that replaced it is later and stays active; any other as said now. An entry's
-`valid_to` reaches the bulk entry as it is, so the memory row and its embedding row carry
-it and the conflict check dates the entry by it, as for a `memory.set` with that
-`valid_to`. `valid_to_written` in the answer is the proof `applied_fields` names for
-`entries[].valid_to`: a build that drops the nested field sends none.
+in request order, because under `newest_wins` the later of two statements of one attribute
+in a batch retires the earlier. An entry counts by its `valid_at`, any other as said now;
+one that has ended retires no entry and is retired by none. An entry's `valid_to` reaches
+the bulk entry as it is, so the memory row and its embedding row carry it and the conflict
+check reads it, as for a `memory.set` with that `valid_to`. `valid_to_written` in the
+answer is the proof `applied_fields` names for `entries[].valid_to`: a build that drops
+the nested field sends none.
 
 `memory.set_from_messages` runs a step pipeline over a `WorkflowState`
 (`memory/app/pipeline.py`, `DEFAULT_PIPELINE`) and writes through the bulk path:
@@ -897,8 +896,9 @@ and `manual_review`, a point write (`conflicts.same_key_mark`) and a bulk write 
 row whose key a live row of the same `user_id` from another session holds, unless either
 is past its end (`key_supersession.keys_held_elsewhere`). The anonymous user (`-`, or a
 `user_id` sent empty) is never marked so: its sessions are separate tasks, where a verdict
-could only clear a flag. Under `append_only` nothing is marked, and the resolver never judges a
-definition: its key is its identity ([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
+could only clear a flag. Under `append_only` nothing is marked, and the resolver never
+judges a definition: its key is its identity
+([conflicts and refusal](../features/memory/conflicts-and-refusal.md)).
 The writer's own identity is never a peer: its stored row is the one the write revises.
 
 ### Standing of a retiring row

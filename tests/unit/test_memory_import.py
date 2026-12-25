@@ -36,6 +36,7 @@ from server.memory.app import bulk_set as _bulk_set_mod
 from server.memory.app import labels
 from server.memory.app import memory_import as _import_mod
 from server.memory.app.memory_import import handle_memory_import
+from server.memory.domain import temporal_sql
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
@@ -913,40 +914,40 @@ _CAPITALS = [
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("valid_at", "survivor", "valid_to"),
+    ("valid_at", "active", "valid_to"),
     [
-        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], 0, None),  # newest first; naive is UTC
-        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], 1, None),
-        ([None, None], 1, None),  # undated: the later in the request
-        (["2021-01-01T00:00:00Z", None], 1, None),  # an undated item counts as said now
-        ([None, "2021-01-01T00:00:00Z"], 0, None),
-        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], 1, None),
-        # An undated item that has ended counts as said a second before its end, so the
-        # fact that replaced it stays the newest.
-        (["2024-06-01T00:00:00Z", None], 0, [None, "2021-01-01T00:00:00Z"]),
-        ([None, "2024-06-01T00:00:00Z"], 1, ["2021-01-01T00:00:00Z", None]),
+        (["2024-06-01T00:00:00Z", "2021-01-01T00:00:00"], {0}, None),  # newest first; naive is UTC
+        (["2021-01-01T00:00:00", "2024-06-01T00:00:00Z"], {1}, None),
+        ([None, None], {1}, None),  # undated: the later in the request
+        (["2021-01-01T00:00:00Z", None], {1}, None),  # an undated item counts as said now
+        ([None, "2021-01-01T00:00:00Z"], {0}, None),
+        (["2024-06-01T00:00:00Z", None, "2021-01-01T00:00:00Z"], {1}, None),
+        # An item that has ended neither retires another nor is retired.
+        (["2024-06-01T00:00:00Z", None], {0, 1}, [None, "2021-01-01T00:00:00Z"]),
+        ([None, "2024-06-01T00:00:00Z"], {0, 1}, ["2021-01-01T00:00:00Z", None]),
         # One whose end is still ahead counts as said now, as an undated one does: the
         # later in the request.
-        ([None, None], 1, ["2025-01-01T00:00:00Z", None]),
+        ([None, None], {1}, ["2025-01-01T00:00:00Z", None]),
     ],
 )
 async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     harness,
     monkeypatch,
     valid_at: list[str | None],
-    survivor: int,
+    active: set[int],
     valid_to: list[str | None] | None,
 ) -> None:
     """Under newest_wins, entries stating one attribute differently: whatever order the
-    source exported them in, only the newest stays active, and each result keeps its own
-    entry's key."""
+    source exported them in, only the newest stays active beside those that have ended, and
+    each result keeps its own entry's key."""
 
     async def _row(*_: Any, **__: Any) -> dict[str, Any]:
         return {"default_conflict_policy": "newest_wins"}
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
-    # The import's clock: an end at or before it has passed.
-    monkeypatch.setattr(_import_mod, "naive_utc_now", lambda: datetime(2024, 9, 1))
+    # An undated item is said at this time, and an end at or before it has passed.
+    for clock in (_import_mod, temporal_sql):
+        monkeypatch.setattr(clock, "naive_utc_now", lambda: datetime(2024, 9, 1))
     ch = _StoreCH()
     harness(ch)
     ends = valid_to or [None] * len(valid_at)
@@ -959,7 +960,7 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     assert {r.outcome for r in out.results} == {"written"}
     status = {json.loads(r["value"]): r["status"] for r in ch.rows_for("loom.memory")}
     assert [status[e["value"]] for e in entries] == [
-        "active" if i == survivor else "superseded" for i in range(len(entries))
+        "active" if i in active else "superseded" for i in range(len(entries))
     ]
 
 

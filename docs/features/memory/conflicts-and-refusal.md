@@ -42,9 +42,10 @@ so an override for one session is never merged into, a duplicate of or retired b
 the standing rule it sets aside, nor the other way round. A row past its
 `valid_to` or `expires_at`, which no search serves, is compared with no write, pinned or not
 (a pinned one still [guards its key](#pinned-facts) from its own writer), and a write that
-is itself past its end answers `clear`. Neither retires another row nor is retired by one:
-not by key under `newest_wins`, by the value-update pass or by a templated pair inside one
-batch. Each write is judged:
+is itself past its end answers `clear`, unless it would replace the text of a row its own
+writer pinned. Neither retires another row nor is retired by one: not by key under
+`newest_wins`, by the value-update pass or by a templated pair inside one batch. Each
+write is judged:
 
 - A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
   "C#" match) is a **merge**: nothing is written.
@@ -283,10 +284,10 @@ pinned. A pin is a write-time rule, not a ranking hint:
   the same 409. The row can be the writer's own, the same user's under another agent or
   session, or a shared one. Another user's own pinned row refuses nothing and is never
   named. A pinned row of another agent or session that the caller may not read refuses,
-  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Past its
-  `valid_to` or `expires_at`, a pinned row refuses no other agent's or session's write, which
-  is stored beside it; a `memory.set` by its own agent, user and session, which would replace
-  its text, is still refused.
+  with `pinned_blocker_id` and `peer_ids` empty, the pinned text itself too. Another
+  agent's or session's write is stored beside the pinned row once that row is past its
+  `valid_to` or `expires_at`, or when the write's own `valid_to` has passed; a `memory.set`
+  by the row's own agent, user and session, which would replace its text, is still refused.
 - A byte-identical restatement passes: of the writer's own pinned row, which keeps its
   pin, and of the pinned text by another writer, whose row stands beside it. An update
   that changes only tags or other fields of a row beside the pin passes as well, unless

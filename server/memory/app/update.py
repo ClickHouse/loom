@@ -150,9 +150,9 @@ async def _revision_supersession(
     policy: str | None,
     follows: list[Follow],
     *,
+    expires_at: datetime | None,
+    valid_to: datetime | None,
     person_attested: bool = False,
-    expires_at: datetime | None = None,
-    valid_to: datetime | None = None,
 ) -> None:
     """Same-key supersession for a revision; `policy` None reads it. `tags`: the
     revision's, which with the row's type, its pin and `person_attested` (the row's

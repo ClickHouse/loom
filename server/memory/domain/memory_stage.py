@@ -23,6 +23,7 @@ from server.core.hashing import hash_text
 from server.memory.domain import trust
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.memory_types import judged_alone
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.temporal_sql import past_end
 from server.memory.domain.transcript_rows import EVENT_SOURCE_TRACE, FROM_OBSERVATION_TAG
@@ -150,6 +151,13 @@ def disputes_nothing(row: Any) -> bool:
         or row_stage(row) == "undecided"
         or past_end(_field(row, "expires_at"), _field(row, "valid_to"))
     )
+
+
+def reads_no_peer(row: Any) -> bool:
+    """Whether the conflict check of a row about to be written is clear without reading a
+    peer: the row is judged alone (a definition, requirement, hypothesis or experiment), or
+    past its end (`past_end`)."""
+    return judged_alone(row) or past_end(_field(row, "expires_at"), _field(row, "valid_to"))
 
 
 # The hedge after an undecided option, to the end of the value: a separator (a spaced dash

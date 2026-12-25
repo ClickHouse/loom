@@ -101,7 +101,7 @@ def test_undecided_set_batch_retires_nothing() -> None:
 
     def batch(**kw: object) -> list[dict]:
         write = MemorySetInput(org="o", namespace="n", agent="a", memory_key="k", value="v", **kw)
-        return _same_key_batch(write, "n1")
+        return _same_key_batch(write, "n1", expires_at=None)
 
     live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
     assert same_key_victims(batch(**_IDEA), live) == []
@@ -161,8 +161,10 @@ async def test_undecided_revision_batch_retires_nothing(monkeypatch: pytest.Monk
     live = [_live("o1", "k", "s1"), _live("n1", "k", "s2")]
     # The revision's own tags decide, not the row's: an idea revised still reads undecided,
     # and one whose revision a user said reads decided.
-    await _revision_supersession("o", existing, '"v"', _IDEA["tags"], None, "newest_wins", [])
-    await _revision_supersession("o", existing, '"v"', _RULE["tags"], None, "newest_wins", [])
+    for tags in (_IDEA["tags"], _RULE["tags"]):
+        await _revision_supersession(
+            "o", existing, '"v"', tags, None, "newest_wins", [], expires_at=None, valid_to=None
+        )
     assert same_key_victims(batches[0], live) == []
     assert [v["memory_id"] for v in same_key_victims(batches[1], live)] == ["o1"]
 

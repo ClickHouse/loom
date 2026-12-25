@@ -1,8 +1,8 @@
 """A memory past its `valid_to` or its expiry is served by no search, so it stands for no new
 save: the same words, and nearly the same, are stored and found, by memory.set and by
 memory.bulk_set, and a pinned one refuses only its own writer's new text for its key. A save
-that is itself past its end, or a revision of a row that is, disputes no live memory: it is
-stored beside it, and the live one stays as it was."""
+that is itself past its end, or a revision of a row that is, disputes no live memory, pinned
+or not: it is stored beside it, and the live one stays as it was."""
 
 from __future__ import annotations
 
@@ -60,10 +60,10 @@ async def _served(agent: Any, key: str, value: str) -> bool:
 
 
 async def _store(agent: Any, how: str, *, pinned: bool = False) -> None:
-    """FACT under STORED, `live`, or past its end: `expired` by its ttl, or `ended` by a second
-    save of the same words, which keeps a pin."""
+    """FACT under STORED, `live`, or ended once a search has served it by a second save of the
+    same words, which keeps a pin: `expired` by a ttl, `ended` by a past `valid_to`."""
     write = agent.memory.pin if pinned else agent.memory.set
-    await write(STORED, FACT, ttl_seconds=2 if how == "expired" else None, **SEMANTIC)
+    await write(STORED, FACT, **SEMANTIC)
 
     async def served() -> bool:
         return await _served(agent, STORED, FACT)
@@ -71,8 +71,8 @@ async def _store(agent: Any, how: str, *, pinned: bool = False) -> None:
     await eventually(served, description="the stored memory is searchable")
     if how == "live":
         return
-    if how == "ended":
-        await agent.memory.set(STORED, FACT, valid_to=ENDED, **SEMANTIC)
+    end: dict[str, Any] = {"ttl_seconds": 1} if how == "expired" else {"valid_to": ENDED}
+    await agent.memory.set(STORED, FACT, **end, **SEMANTIC)
 
     async def gone() -> bool:
         return not await _served(agent, STORED, FACT)
@@ -146,6 +146,32 @@ async def test_a_pinned_memory_past_its_end_guards_its_key_from_its_own_writer_a
             await agent.memory.set(STORED, OTHER, session_id=session, **SEMANTIC)
         assert refused.value.code == "PINNED_CONFLICT"
     assert (await agent.memory.get(STORED))["value"] == FACT
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["set", "bulk_set"])
+async def test_a_text_past_its_end_stands_beside_the_live_pin_of_its_key(
+    agent: Any, batch: bool
+) -> None:
+    """Another session's row says what held until 2020, as under any other key, and so does its
+    revision; the pinned row stays as it was."""
+    await _store(agent, "live", pinned=True)
+    other = {"session_id": "another"}
+    if batch:
+        entry = {"memory_key": STORED, "value": OTHER, "valid_to": ENDED.isoformat(), **SEMANTIC}
+        out = await agent.memory.bulk_set([entry], **other)
+        assert out["skipped_pinned"] == []
+        assert [r["conflict_verdict"] for r in out["written"]] == ["clear"]
+    else:
+        out = await agent.memory.set(STORED, OTHER, valid_to=ENDED, **other, **SEMANTIC)
+        assert (out["conflict_verdict"], out["status"]) == ("clear", "active")
+    out = await agent.memory.update(STORED, REWORDED, **other)
+    assert (out["updated"], out["conflict_verdict"]) == (True, "clear")
+    # Its end taken away, a search would serve it beside the pin.
+    with pytest.raises(LoomError) as refused:
+        await agent.memory.set(STORED, REWORDED, **other, **SEMANTIC)
+    assert refused.value.code == "PINNED_CONFLICT"
+    pin = await agent.memory.get(STORED)
+    assert (pin["value"], pin["pinned"], pin["status"]) == (FACT, True, "active")
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["set", "bulk_set"])

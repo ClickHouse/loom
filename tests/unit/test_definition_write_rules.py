@@ -153,6 +153,7 @@ async def test_a_postgres_point_write_reads_no_peer_for_a_row_judged_alone(
     w = set_commit._SetWrite(
         input=input, version=1, retyped_from="", existing=None, expires_at=None
     )
+    w.memory_row = {"memory_type": judged}
     policy = await set_commit._pg_peer_rows(w, SimpleNamespace(policy="auto_reinforce"))
     assert (policy, w.peer_rows, w.max_distance) == ("auto_reinforce", [], 0.0)
 
@@ -187,7 +188,8 @@ async def test_a_postgres_verdict_on_a_row_judged_alone_captures_only_the_policy
 
     def w(memory_type: str) -> Any:
         return SimpleNamespace(
-            input=SimpleNamespace(org="o", namespace="n", memory_type=memory_type),
+            input=SimpleNamespace(org="o", namespace="n"),
+            memory_row={"memory_type": memory_type},
             policy=policy,
             stored_in="n",
         )

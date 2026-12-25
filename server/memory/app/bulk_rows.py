@@ -457,12 +457,14 @@ def _pin_blocker(
     holder: PinnedHolder | None,
     *,
     pins: bool,
+    valid_to: datetime | None,
 ) -> str | None:
-    """The id of the pinned row that refuses an entry of the text `sha` over what its key
-    holds, as memory.set's refusal names it. For one that does not pin: the key's own row
-    (`own_id`), else the `holder` of the key and scope; the text of the writer's own pinned
-    row passes whatever other row is pinned. For one that pins (`pins`): a `holder` its new
-    pin or new pinned text would outrank. None when neither refuses."""
+    """The id of the pinned row that refuses an entry of the text `sha`, which held until
+    `valid_to`, over what its key holds, as memory.set's refusal names it. For one that does
+    not pin: the key's own row (`own_id`), else the `holder` of the key and scope; the text of
+    the writer's own pinned row passes whatever other row is pinned. For one that pins
+    (`pins`): a `holder` its new pin or new pinned text would outrank. None when neither
+    refuses."""
     restated = held.sha == sha
     if pins:
         if (
@@ -474,7 +476,9 @@ def _pin_blocker(
         return pin_guard.blocker_id(holder)
     if held.pinned:
         return None if restated else own_id
-    if holder is None or not pin_guard.refuses(holder, sha, held.row if restated else None):
+    if holder is None or not pin_guard.refuses(
+        holder, sha, held.row if restated else None, valid_to=valid_to
+    ):
         return None
     return pin_guard.blocker_id(holder)
 
@@ -618,7 +622,9 @@ def _bulk_skip_gate(
     if latest is None:
         stored = _stored_held(state, entry.memory_key)
         pins = bool(getattr(entry, "pinned", False))
-        blocker = _pin_blocker(state, own_id, entry_sha, stored, holder, pins=pins)
+        blocker = _pin_blocker(
+            state, own_id, entry_sha, stored, holder, pins=pins, valid_to=entry.valid_to
+        )
         if blocker is not None:
             refuse = _refuse_protected if pins else _refuse_pinned
             refuse(state, entry.memory_key, blocker)
@@ -926,7 +932,13 @@ async def _settle_step(
     scope_id = fact_scope.scope_id(row.get("tags") or (), str(row.get("session_id") or ""))
     holder = state.pinned_holders.get((str(row["memory_key"]), scope_id))
     blocker = _pin_blocker(
-        state, str(row["memory_id"]), sha, held, holder, pins=bool(row["pinned"])
+        state,
+        str(row["memory_id"]),
+        sha,
+        held,
+        holder,
+        pins=bool(row["pinned"]),
+        valid_to=row.get("valid_to"),
     )
     if blocker is not None:
         step.result.pinned_blocker_id = blocker
