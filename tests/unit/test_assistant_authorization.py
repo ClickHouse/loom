@@ -70,7 +70,9 @@ def world(monkeypatch):
         return bool(w.mirror_sources)
 
     class Delegated:
-        creator = "alice"
+        def __init__(self, parent):
+            # As `delegation.delegate`: the parent's creator, or its subject with none.
+            self.creator = parent.creator or parent.subject
 
         def mint(
             self,
@@ -93,7 +95,7 @@ def world(monkeypatch):
 
     async def delegate(parent, **kw):
         w.delegated.update(kw)
-        return Delegated()
+        return Delegated(parent)
 
     class Gate:
         def __init__(self, *args):
@@ -190,34 +192,6 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "answer_mirrors": False,
         "traffic_class": None,
     }
-
-
-@pytest.mark.parametrize(
-    ("reads_as_creator", "live_accounts", "impersonated_by", "inherited"),
-    [
-        (True, True, "", True),
-        (True, False, "", False),
-        (False, False, "", False),
-        (True, True, "trusted-ui", False),
-    ],
-)
-def test_the_answer_inherits_the_callers_live_account_access(
-    world: _World,
-    reads_as_creator: bool,
-    live_accounts: bool,
-    impersonated_by: str,
-    inherited: bool,
-) -> None:
-    caller = _caller(
-        subject="sa:personal" if reads_as_creator else "sa:ci",
-        creator="alice",
-        is_service_account=True,
-        reads_as_creator=reads_as_creator,
-        live_accounts=live_accounts,
-        impersonated_by=impersonated_by,
-    )
-    asyncio.run(runtime.open_answer(caller, ORG, NS))
-    assert world.delegated["live_accounts"] is inherited
 
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:

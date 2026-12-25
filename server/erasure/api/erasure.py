@@ -566,6 +566,9 @@ class ErasureStatusOutput(BaseModel):
     # Who erases those rows: the same words on every person receipt that answers
     # `outside_left`.
     outside_line: str | None = None
+    # A `speaker` erasure's words for what a user erasure erases, which no person erasure
+    # does: the same bytes on every person receipt and export, and on `erasure.list`.
+    user_erasure_sentence: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_hold_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -582,7 +585,8 @@ class ErasureExportInput(PerItemInput, AudienceInput):
     # `user_id` exports one user's rows across the org (org admin only); `namespace` exports
     # one namespace (admin on it); `namespace_list` exports several (org admin only);
     # `speaker` exports what a person erasure's preview found of one person (who may
-    # preview those namespaces may export it). There is no session export.
+    # preview those namespaces may export it; MCP refuses it, as a person exports it from
+    # the preview they read). There is no session export.
     scope_type: ExportScopeType
     # The user id, the namespace, (for `namespace_list`) a JSON array of 1–500 names or
     # {"namespaces": [...]}, never a mirror's, code store's or derived shadow's name (`acl-`
@@ -816,3 +820,7 @@ class ErasureListOutput(BaseModel):
     next_cursor: str | None = None
     # True when more sagas follow this page (`next_cursor` is set).
     truncated: bool = False
+    # What a user erasure (`scope_type` `user_id`) erases, which no person erasure does:
+    # the words a person reads before asking for one, the same bytes as a person receipt's.
+    # Set on every answer of this build; None from a build that serves none.
+    user_erasure_sentence: str | None = None
