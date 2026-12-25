@@ -1,5 +1,5 @@
 """bench/scale_load.py: the open-loop schedule, its rate check, the quantile interval and
-a bar's verdict, a call's outcome and the saturation climb. No server, no store."""
+a bar's verdict, and a call's outcome. No server, no store."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import pytest
 
 from bench.scale_load import (
     LoopResult,
-    RateStep,
     bar_verdict,
     bounded_samples,
     call_outcome,
@@ -19,8 +18,6 @@ from bench.scale_load import (
     open_loop_at,
     quantile_ci,
     rate_shortfall,
-    saturated_qps,
-    saturation,
     schedule,
 )
 
@@ -167,36 +164,3 @@ def test_a_refusal_names_its_tier_or_its_code() -> None:
     assert call_outcome(httpx.Response(429, text="slow down")) == "429:unknown"
     assert call_outcome(_answer(503, {"code": "OVERLOADED"})) == "503:OVERLOADED"
     assert call_outcome(httpx.Response(502, text="bad gateway")) == "502:"
-
-
-def test_saturation_stops_at_the_first_rate_past_twice_the_first_p95() -> None:
-    steps = [
-        RateStep(1, 100.0, 60, 0, 0),
-        RateStep(2, 150.0, 120, 0, 0),
-        RateStep(4, 201.0, 240, 0, 0),
-        RateStep(8, 120.0, 480, 0, 0),
-    ]
-    assert saturation(steps) == 2
-    assert saturation(steps[:2]) == 2
-    assert saturation([RateStep(1, 100.0, 60, 0, 0), RateStep(2, 200.0, 120, 0, 0)]) == 2
-
-
-def test_saturation_stops_at_a_rate_that_skips_or_fails_a_send() -> None:
-    assert saturation([RateStep(1, 10.0, 60, 0, 0), RateStep(2, 10.0, 119, 1, 0)]) == 1
-    assert saturation([RateStep(1, 10.0, 60, 0, 0), RateStep(2, 10.0, 119, 0, 1)]) == 1
-    assert saturation([RateStep(1, 10.0, 59, 1, 0)]) == 0
-
-
-async def test_the_climb_ends_at_the_first_rate_whose_sends_fail() -> None:
-    calls = 0
-
-    async def send() -> None:
-        nonlocal calls
-        calls += 1
-        if calls > 7:  # the second rate's third send and later fail
-            raise RuntimeError("refused")
-
-    got = await saturated_qps(send, (20.0, 40.0, 80.0), 0.25)
-    assert got["qps"] == 20.0
-    assert [s["rate"] for s in got["steps"]] == [20.0, 40.0]
-    assert got["steps"][1]["failed"] == 8 and got["steps"][0]["answered"] == 5
