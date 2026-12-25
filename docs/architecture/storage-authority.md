@@ -2611,10 +2611,11 @@ after ClickHouse's checkpoint lands, so the recovery pass, which reads ClickHous
 sequential consistency, finds none to copy back, and a completion replaces one.
 `loom erasure-re-verify --resume` writes that checkpoint before the first step of an
 abandoned saga it runs again. Before that checkpoint the run writes the erasure's record and
-takes off the checkpoint each Postgres step `erasure_ledger.pg_steps` does not record, with the
-three that mark nothing (`idempotency.delete`, `namespaces.forget_optout_adder`,
-`label_reached.erase`), so each of those runs in that run; a record that cannot be written or a
-ledger row that cannot be read ends the run before any other write.
+takes off the checkpoint each Postgres step `erasure_ledger.pg_steps` does not record, with
+those that mark nothing (`idempotency.delete`, a user erasure's
+`namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`), so each of
+those runs in that run; a record that cannot be written or a ledger row that cannot be read
+ends the run before any other write.
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read

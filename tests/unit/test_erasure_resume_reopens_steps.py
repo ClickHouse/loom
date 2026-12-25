@@ -349,9 +349,8 @@ def _steps_over_a_ledger_row(
     return ran, skipped, checkpoints
 
 
-# The steps with a Postgres side that mark nothing in the ledger row: a user saga holds the
-# first two, a namespace saga the first and the last.
-MARKS_NOTHING = frozenset(
+# The steps of `saga.PG_STEPS` that mark nothing in the ledger row.
+_UNMARKED = frozenset(
     {"idempotency.delete", "namespaces.forget_optout_adder", "label_reached.erase"}
 )
 
@@ -376,7 +375,7 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     first = checkpoints[0]
     assert first["status"] == "in_progress"
     assert set(first["steps_completed"]) & h.PG_STEPS == recorded
-    marks_nothing = MARKS_NOTHING & done
+    marks_nothing = _UNMARKED & done
     assert marks_nothing <= set(ran)
     assert ("namespaces.forget_optout_adder" in marks_nothing) is (scope_type == "user_id")
     assert ("label_reached.erase" in marks_nothing) is (scope_type == "namespace")
@@ -413,13 +412,14 @@ async def test_a_second_run_again_of_an_abandoned_saga_runs_only_the_postgres_st
     run again of the saga, abandoned again with the same checkpoint, reads those marks: of
     the steps with a Postgres side that the checkpoint names it runs those that mark
     nothing and no other."""
+    assert h.PG_STEPS - h.PG_ONLY_STEPS - h.speaker_saga.SPEAKER_PG_STEPS == _UNMARKED
     ran, _skipped, _checkpoints = _steps_over_a_ledger_row(monkeypatch, set())
     done = _every_step_but_the_census(scope_type)
     assert await h._run_steps(_abandoned_run(scope_type, scope_value, done), {}) is None
     assert set(ran) & h.PG_STEPS == done & h.PG_STEPS
     ran.clear()
     assert await h._run_steps(_abandoned_run(scope_type, scope_value, done), {}) is None
-    marks_nothing = MARKS_NOTHING & done
+    marks_nothing = _UNMARKED & done
     assert marks_nothing
     assert set(ran) & h.PG_STEPS == marks_nothing
 
@@ -427,8 +427,8 @@ async def test_a_second_run_again_of_an_abandoned_saga_runs_only_the_postgres_st
 async def test_a_run_again_of_an_abandoned_speaker_saga_runs_each_postgres_step_its_row_does_not_record(
     monkeypatch,
 ) -> None:
-    """A speaker saga's three steps with a Postgres side mark the ledger row too: its run
-    again is handed, of those its checkpoint names, the ones the row records."""
+    """A speaker saga's steps with a Postgres side mark the ledger row too: its run again
+    is handed, of those its checkpoint names, the ones the row records."""
     from server.erasure.app import speaker_saga
 
     handed: list[set[str]] = []
