@@ -1082,7 +1082,8 @@ the same class loads nothing. The report is written as each row is judged, to
 The `cold` leg restarts ClickHouse replicas through an operator's hook
 ([contract](./results.md#class-run)): `--restart-command` with `{replica}` in it, and
 `--replicas` naming the bench deployment's replicas, comma-separated; a command without
-`{replica}`, or either flag without the other, refuses the setup (exit 2).
+`{replica}`, one a shell cannot split, or either flag without the other, refuses the
+setup (exit 2).
 `--host-memory-gb` gives each ClickHouse host's memory for the page-cache share, and
 `--cold-wait-s` how long a phase waits for the graphs to warm. The `backfill` leg writes
 `--steady-docs-per-hour` after its hour of back-fill, then erases its namespace. The legs

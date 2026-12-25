@@ -6,12 +6,14 @@ settings op an `httpx.MockTransport`."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import calendar
 import json
 import re
 import subprocess
 import threading
 import time
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -19,11 +21,12 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from bench import documents_scale as ds
 from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
-from bench.scale_load import bounded_samples
+from bench.scale_load import LoopResult, bounded_samples
 from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.settings import Settings, settings
@@ -217,7 +220,12 @@ def test_a_row_that_does_not_count_leaves_the_exit_status_alone(
     assert verdict == "pass"
     assert dsc.exit_status(verdict) == 0
     assert dsc.exit_status(dsc.run_legs(_run(), ["ivf"], admitted=True)) == 3
-    assert dsc.exit_status(dsc.run_legs(_run(cls="10m"), ["ivf-vs-scan"], admitted=True)) == 3
+
+
+def test_a_run_in_which_no_row_counts_is_withheld() -> None:
+    verdict = dsc.run_legs(_run(cls="10m"), ["ivf-vs-scan"], admitted=True)
+    assert verdict == "withheld"
+    assert dsc.exit_status(verdict) == 3
 
 
 def test_every_leg_has_a_runner() -> None:
@@ -681,6 +689,24 @@ def test_scores_that_differ_in_their_last_bits_tie_across_a_rounding_boundary() 
     assert not dsc.same_top(pruned, _hits(("a", 3.0), ("b", 1.2), ("c", 1.1)))
 
 
+def test_a_tie_at_the_cut_that_runs_to_the_end_of_a_full_page_is_not_judged() -> None:
+    tied = _hits(("a", 3.0), *((f"t{i}", 1.0) for i in range(4)))
+    assert dsc.cut_past_page(tied, k=3, page=5)
+    assert not dsc.cut_past_page(tied, k=3, page=6)  # a short page shows the group whole
+    ends = _hits(("a", 3.0), ("t0", 1.0), ("t1", 1.0), ("t2", 1.0), ("z", 0.5))
+    assert not dsc.cut_past_page(ends, k=3, page=5)
+    page = 2 * dsc.LEXICAL_TOP_K
+    full = dsc.Page(_hits(*((f"t{i}", 1.0) for i in range(page))), "exhaustive", "searched")
+    # Hits of the tie the exhaustive page did not reach: they would differ if judged.
+    pruned = dsc.Page(
+        _hits(*((f"u{i}", 1.0) for i in range(dsc.LEXICAL_TOP_K))), "pruned", "searched"
+    )
+    got = dsc.lexical_equality(["q", "r"], [pruned, _page()], {0: full, 1: _page("exhaustive")}, [])
+    assert got["verdict"] == "pass"
+    assert got["tie_past_page"] == ["q"]
+    assert got["judged"] == 1
+
+
 def test_a_requests_cpu_sums_its_statements_whatever_follows_its_id() -> None:
     rows = [
         ("knowledge.search class-ab-0", 2.0),
@@ -696,8 +722,29 @@ def test_a_requests_cpu_sums_its_statements_whatever_follows_its_id() -> None:
     assert sent.comment("knowledge.search") == "knowledge.search class-ab-"
 
 
+STOPS = ("der", "und", "die")
+
+
+def test_the_stop_word_queries_are_the_scopes_most_posted_terms() -> None:
+    class Ch(_Ch):
+        def query(self, sql: str, **kw: Any) -> _Result:
+            self.queries.append(sql)
+            return _Result([("der", 9_000), ("und", 8_000), ("die", 7_000)])
+
+    ch = Ch()
+    assert dsc.stop_postings(ch, "ns") == {"der": 9_000, "und": 8_000, "die": 7_000}
+    assert "term != ''" in ch.queries[0]
+    assert f"ORDER BY n DESC, term LIMIT {dsc.STOP_WORDS}" in ch.queries[0]
+    assert dsc.stop_queries(STOPS, 4) == [
+        "der und die",
+        "und die der",
+        "die der und",
+        "der und die",
+    ]
+
+
 def test_a_capped_query_is_excluded_and_listed() -> None:
-    texts = ["common words", "rare words", *dsc.stop_queries(1)]
+    texts = ["common words", "rare words", *dsc.stop_queries(STOPS, 1)]
     stop = dsc.Page(_hits(("s", 1.0)), "capped", "partial")
     pruned = [_page("capped"), _page(), stop]
     got = dsc.lexical_equality(texts, pruned, {1: _page("exhaustive")}, [2])
@@ -707,12 +754,12 @@ def test_a_capped_query_is_excluded_and_listed() -> None:
 
 
 def test_an_uncapped_stop_word_query_fails() -> None:
-    texts = ["rare words", *dsc.stop_queries(1)]
+    texts = ["rare words", *dsc.stop_queries(STOPS, 1)]
     pruned = [_page(), _page("pruned")]
     got = dsc.lexical_equality(texts, pruned, {0: _page("exhaustive")}, [1])
     assert got["verdict"] == "fail"
     assert "1 stop-word queries not capped and partial" in got["reason"]
-    assert got["stop_words_uncapped"] == [dsc.stop_queries(1)[0]]
+    assert got["stop_words_uncapped"] == [dsc.stop_queries(STOPS, 1)[0]]
 
 
 def test_a_judged_query_whose_top_differs_fails() -> None:
@@ -724,12 +771,15 @@ def test_a_judged_query_whose_top_differs_fails() -> None:
 
 
 def test_the_keyword_leg_withholds_below_the_threshold_or_short_of_a_cap() -> None:
-    capped = {w: 2_000 for w in dsc.STOP_WORDS}
+    capped = {f"w{i}": 2_000 for i in range(dsc.STOP_WORDS)}
     assert dsc.lexical_withheld(10, 100, capped, 1_000).startswith(
         "namespace below the pruning threshold"
     )
-    assert dsc.lexical_withheld(100, 100, {**capped, "the": 1_000}, 1_000).startswith(
-        "stop-word query not capped at this size: the"
+    assert dsc.lexical_withheld(100, 100, {**capped, "w0": 1_000}, 1_000).startswith(
+        "stop-word query not capped at this size: w0"
+    )
+    assert dsc.lexical_withheld(100, 100, {"w0": 2_000}, 1_000) == (
+        f"the scope's postings hold 1 terms, {dsc.STOP_WORDS} needed"
     )
     assert dsc.lexical_withheld(100, 100, capped, 1_000) == ""
 
@@ -909,6 +959,9 @@ def test_a_hook_without_its_replica_or_without_the_other_flag_refuses_the_setup(
     assert dsc.hook_refusal("restart {replica}", ()) == together
     assert dsc.hook_refusal("", ("r1",)) == together
     assert "{replica}" in dsc.hook_refusal("restart-all", ("r1", "r2"))
+    assert dsc.hook_refusal('restart "{replica}', ("r1",)).startswith(
+        "--restart-command does not split as a shell splits it"
+    )
     argv = ["--capacity-class", "10m", "--corpus", "random", "--dim", "8"]
     argv += ["--spend-cap-usd", "1", "--tokens", "tokens.json", "--replicas", "r1,r2"]
     assert dsc.main([*argv, "--restart-command", "restart-all"]) == 2
@@ -1057,12 +1110,68 @@ def test_the_page_cache_share_scales_the_vectors_by_the_hot_rows() -> None:
 
 
 def test_a_back_fill_below_95_percent_of_its_rate_is_withheld() -> None:
-    loop = dsc.LoopResult(100, 90, 10, 100.0, 100.0, 0.0)
-    got = dsc.writes_row(loop, {"ok": 90}, 50, 12)
+    loop = LoopResult(100, 90, 10, 100.0, 100.0, 0.0)
+    got = dsc.writes_row(dsc.Wrote(loop, Counter(ok=90), 12), 50)
     assert got["verdict"] == "withheld"
     assert got["reason"].startswith("achieved 0.90/s")
-    full = dsc.LoopResult(100, 100, 0, 100.0, 100.0, 0.0)
-    assert dsc.writes_row(full, {"ok": 100}, 50, 12)["docs_per_hour"] == 180_000
+    full = LoopResult(100, 100, 0, 100.0, 100.0, 0.0)
+    assert dsc.writes_row(dsc.Wrote(full, Counter(ok=100), 12), 50)["docs_per_hour"] == 180_000
+
+
+def test_a_failed_parts_sample_is_missed_and_the_writes_go_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    reads = iter([DatabaseError("Code: 241. memory limit exceeded")])
+    read_again = threading.Event()
+
+    def most_parts(_ch: Any) -> int:
+        if (failed := next(reads, None)) is not None:
+            raise failed
+        read_again.set()
+        return 7
+
+    async def writer(*_a: Any, answered: Any, **_kw: Any) -> LoopResult:
+        assert await asyncio.to_thread(read_again.wait, 5.0)
+        answered("ok", 5.0)
+        return LoopResult(1, 1, 0, 1.0, 1.0, 0.0)
+
+    monkeypatch.setattr(run, "pool", lambda: _Ch())
+    monkeypatch.setattr(ds, "most_parts", most_parts)
+    monkeypatch.setattr(ds, "backfill_writer", writer)
+    monkeypatch.setattr(dsc, "BACKFILL_SAMPLE_S", 0.01)
+    wrote = asyncio.run(dsc.write_backfill(run, "ns", 3600.0, 1.0, sample=True))
+    assert (wrote.parts_peak, wrote.samples_missed, wrote.outcomes) == (7, 1, Counter(ok=1))
+    assert dsc.writes_row(wrote, 1)["parts_samples_missed"] == 1
+
+
+def test_the_back_fill_namespace_is_set_to_hnsw_with_the_minimum_lowered_for_the_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    run.settings = {
+        dsc.MIN_CHUNKS_SETTING: {"value": 200_000, "source": "default"},
+        "runtime_overrides_refresh_seconds": {"value": 0, "source": "default"},
+    }
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"refusal": ""})
+
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(run, "http", lambda: httpx.Client(base_url="http://b", transport=transport))
+    dsc.set_empty_hnsw(run, "class-backfill-1")
+    scope = {"org": ds.ORG, "namespace": "class-backfill-1", "method": "hnsw"}
+    assert sent == [
+        (
+            "/v1/admin/settings.set",
+            {"name": dsc.MIN_CHUNKS_SETTING, "value": 0, "expected": 200_000},
+        ),
+        ("/v1/knowledge.vector_search_set", {**scope, "dry_run": True}),
+        ("/v1/knowledge.vector_search_set", scope),
+        ("/v1/admin/settings.set", {"name": dsc.MIN_CHUNKS_SETTING, "expected": 0, "clear": True}),
+    ]
 
 
 def test_a_graph_index_rebuilt_in_place_fails_other_graphs_intact() -> None:
@@ -1093,11 +1202,10 @@ def test_a_part_gone_outside_a_merge_and_a_window_with_no_graph_read_are_misses(
 
 
 def test_two_staging_replaces_fail_built_once() -> None:
-    got = dsc.build_row(2, 0, 600.0)
+    got = dsc.build_row(2, 600.0)
     assert got["verdict"] == "fail"
     assert got["reason"] == "built once: 2 staging replaces, one expected"
-    assert dsc.build_row(1, 0, 600.0)["verdict"] == "pass"
-    assert "graph rows before the build" in dsc.build_row(1, 5, 600.0)["reason"]
+    assert dsc.build_row(1, 600.0)["verdict"] == "pass"
 
 
 def test_only_whole_windows_of_the_search_stream_are_judged() -> None:

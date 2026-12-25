@@ -2735,8 +2735,9 @@ whose op or setting the build lacks is withheld as "not built":
 - `ivf-vs-scan`: at `100m` only, the probe-list method against the codes scan on recall,
   p95, reads and the search rate each sustains.
 - `stored-bytes`: the documents harness's leg of that name, when the checkout has it.
-- `lexical`: 200 probe queries and 10 queries of three stop words each, against the
-  largest documents scope with a page of 50, at 2 a second beside the load mix. The
+- `lexical`: 200 probe queries and 10 stop-word queries against the largest documents
+  scope with a page of 50, at 2 a second beside the load mix. The stop words are the
+  scope's 10 most posted terms, whatever the corpus's language, three to a query. The
   scope must be at least `knowledge_bm25_prune_min_chunks` chunks and each stop word
   must hold more postings than `knowledge_bm25_capped_blocks_max` blocks of 128,
   otherwise the leg is withheld. The searches are held to 500 ms at p95 and 1 s of CPU a
@@ -2745,8 +2746,10 @@ whose op or setting the build lacks is withheld as "not built":
   `knowledge_bm25_prune_min_chunks` raised past any namespace's chunks so every posting
   is scored, and the pruned top 50 must be its top 50 by source and chunk. Hits whose
   scores agree to within a millionth are compared as a set. That pass asks for 100 hits,
-  so a tie group that crosses the cut at 50 shows whole, and the pruned page's hits of
-  that group must be among them. A capped probe query is not judged and is listed. Every
+  so a tie group that crosses the cut at 50 and ends by the 100th hit shows whole, and
+  the pruned page's hits of that group must be among them. A query whose group at the
+  cut runs to the 100th hit may have more of it past the page, so it is not judged and
+  is listed, as a capped probe query is. Every
   stop-word query must come back capped and partial. The setting is put back when the
   pass ends, whatever stops it.
 - `literal`: needs `knowledge_text_index_merges`, a restart setting, and is withheld as
@@ -2788,18 +2791,20 @@ whose op or setting the build lacks is withheld as "not built":
 - `backfill`: an hour of `knowledge.bulk_add` at 100,000 documents an hour into a new
   documents namespace, with the run's admin token, beside the load mix with its own
   back-fill stream off, while the largest documents scope on `hnsw` is searched once a
-  second. The new namespace is set to `hnsw` before the writes, or after them when the
-  dry run refuses a namespace below `knowledge_vector_index_min_chunks`. Rows:
-  - `writes`: the documents an hour and the most parts a chunks partition reached. The
-    row is withheld when the writes started more than 5% below their schedule.
+  second. The new namespace is set to `hnsw` before its first write, so its build and
+  catch-up run during the writes. The dry run refuses the method below
+  `knowledge_vector_index_min_chunks`, so that setting is 0 for the set alone. Rows:
+  - `writes`: the documents an hour, the most parts a chunks partition reached, and
+    the samples of the parts that failed to read, which are counted and never fail the
+    row. The row is withheld when the writes started more than 5% below their schedule.
   - `search`: the other scope's p95, held to 1,500 ms.
   - `intact`: the other scope's graph stays `ready` with the same `built_at`. No
     `MATERIALIZE INDEX` runs on a graph table, no part of its graph goes except into a
     merge, and its searches read the graph (`USearchSearchCount`) in every whole 5
     minutes of their stream.
   - `build`: exactly one staging `REPLACE PARTITION` into a graph table for the new
-    namespace, no graph row of it before that, and the build time from the first
-    staging part to `built_at`.
+    namespace since its method was set, and the build time from the first staging part
+    to `built_at`.
   - `merge`: the graph's merge CPU on every replica over 30 minutes of writes at
     `--steady-docs-per-hour` (10,000) after the build, which replace documents of the
     back-fill.
@@ -2833,9 +2838,10 @@ its host's page cache, and exit 0 once ClickHouse answers again. A restart alone
 the vectors' pages in the page cache, and the leg would read warm. The names come from
 `--replicas` alone, never from the cluster, so only the bench deployment's replicas
 restart. Without both flags the cold rows are withheld as "no restart hook"; a command
-without `{replica}`, or either flag without the other, refuses the setup. A graph
-scope's warm-up time counts toward the time a deployment takes to recover from a
-restart: searches of that scope read its scan until the graph is warm on every replica.
+without `{replica}`, one a shell cannot split, or either flag without the other, refuses
+the setup. A graph scope's warm-up time counts toward the time a deployment takes to
+recover from a restart: searches of that scope read its scan until the graph is warm on
+every replica.
 
 **Settings.** The measured values form a plan. Without `--apply-settings` the run prints
 it and changes nothing. With it, a live setting is written through
@@ -2846,9 +2852,10 @@ YAML settings file `LOOM_SETTINGS_FILE` names, keeping the settings it holds. A 
 table's definition holds is reported for a rebuild, never applied. A leg that moves a setting to measure it restores the value in
 force when it ends, whatever stops it.
 
-Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
-token or the store refuses the setup, 3 for a refused admission or a withheld run. How to
-run it: [running](./running.md#documents-class-run).
+Exit 0 when every row that counts passes, 1 on a failed or unresolved row, 2 when the
+server, a token or the store refuses the setup, 3 for a refused admission, a withheld run
+or a run in which no row counts. How to run it:
+[running](./running.md#documents-class-run).
 
 ### Graph read cost
 
