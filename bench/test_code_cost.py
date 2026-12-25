@@ -377,13 +377,45 @@ def test_bare_tools_and_a_mixed_comparison_fail_the_audit():
     assert cost.treatment([(a, dict(e, arm="F", plugins=["clickhouse-loom"]))])["verified"]
 
 
-@pytest.mark.parametrize("prefix", [["mcp__second__"], " ", None])
-def test_an_invalid_comparator_prefix_cannot_lose_a_charge(prefix):
+@pytest.mark.parametrize(
+    ("prefix", "tool"),
+    [
+        (["mcp__second__"], "mcp__second__read"),
+        (" ", "mcp__second__read"),
+        (None, "mcp__second__read"),
+        ("Read", "Read"),
+        ("Re", "Read"),
+        ("mcp__", "mcp__second__read"),
+        ("mcp__second", "mcp__second_other__read"),
+        ("mcp__second__", "mcp__second__"),
+    ],
+)
+def test_an_invalid_comparator_prefix_cannot_lose_a_charge(prefix, tool):
     a = dict(session("A", calls=False), listed=["Read"])
-    tool = "mcp__second__read"
     e = dict(session("E", paid=2), listed=[tool], tool_calls={tool: 1}, tool_prefix=prefix)
     result = cost.report([a, e], "A", "E")
     assert result["treatment"]["exceptions"] == {"comparison tools missing": 1}
     group = result["groups"]["all"]["candidate"]
     assert group["dollars"]["sum"] == 2
     assert group["external_tool_sessions"] == 0
+
+
+def test_comparator_use_is_separate_from_its_listing_and_local_reads():
+    prefix = "mcp__second__"
+    tool = prefix + "read"
+    baseline = dict(session("A", calls=False), listed=["Read"])
+    comparator = dict(session("E", paid=2, calls=False), listed=["Read", tool], tool_prefix=prefix)
+    rows = []
+    for rep, calls in enumerate(({}, {"Read": 1}, {tool: 2}), start=1):
+        rows.extend(
+            [
+                dict(baseline, repetition=rep),
+                dict(comparator, repetition=rep, tool_calls=calls, resolved=rep == 3),
+            ]
+        )
+    result = cost.report(rows, "A", "E")
+    assert result["treatment"]["verified"]
+    group = result["groups"]["all"]["candidate"]
+    assert group["sessions"] == 3 and group["external_tool_sessions"] == 1
+    assert group["no_calls"] == 1 and group["failed"] == 2
+    assert group["client_dollars_per_solve"] == 6

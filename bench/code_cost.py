@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable
@@ -22,6 +23,7 @@ ARMS = {
     "E": "read-only comparator",
     "F": "candidate",
 }
+MCP_PREFIX = r"mcp__[A-Za-z0-9_.-]+__"
 FIXED = ("model", "client", "revision", "cache_policy", "instructions", "oracle")
 USAGE = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
 MEASURES = (
@@ -219,6 +221,13 @@ def _loom_code(tool: str) -> bool:
     )
 
 
+def _server_tool(prefix: object, names: Iterable[str]) -> bool:
+    """A saved receipt needs the same server prefix as the launcher and a tool after it."""
+    if not isinstance(prefix, str) or re.fullmatch(MCP_PREFIX, prefix) is None:
+        return False
+    return any(name.startswith(prefix) and name[len(prefix) :].strip() for name in names)
+
+
 def stats(rows: list[Row]) -> Row:
     out: Row = {"sessions": len(rows)}
     graded = [r for r in rows if r.get("resolved") is not None]
@@ -252,11 +261,9 @@ def stats(rows: list[Row]) -> Row:
     out["client_dollars_per_request"] = ratio(cost, requests) if cost is not None else None
     out["no_calls"] = sum(not r["tool_calls"] for r in rows if r.get("stream_complete"))
     out["external_tool_sessions"] = sum(
-        any(name.startswith(r["tool_prefix"]) for name in r["tool_calls"])
+        _server_tool(r.get("tool_prefix"), r["tool_calls"])
         for r in rows
         if r.get("stream_complete")
-        and isinstance(r.get("tool_prefix"), str)
-        and r["tool_prefix"].strip()
     )
     out["observed_streams"] = sum(bool(r.get("stream_complete")) for r in rows)
     out["pointer_only"] = sum(
@@ -346,14 +353,8 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 )
             ):
                 reasons["Loom in comparison arm"] += 1
-            if arm in ("E", "F"):
-                prefix = row.get("tool_prefix")
-                if (
-                    not isinstance(prefix, str)
-                    or not prefix.strip()
-                    or not any(t.startswith(prefix) for t in tools)
-                ):
-                    reasons["comparison tools missing"] += 1
+            if arm in ("E", "F") and not _server_tool(row.get("tool_prefix"), tools):
+                reasons["comparison tools missing"] += 1
             if arm != "A" and not row.get("version"):
                 reasons["version missing"] += 1
     return {"verified": bool(pairs) and not reasons, "exceptions": dict(reasons)}

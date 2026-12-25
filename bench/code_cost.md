@@ -41,7 +41,10 @@ Save the client's event stream privately. For each attempt, make one context
 file. Set `resolved` from the grader, or null when ungraded. Use stable identifiers
 for the controls, not prompt text or credentials. Use the measured hook list,
 including `pointer` when that hook ran, and its actual delivery count. Leave
-unknown numbers null. Use `tool_prefix` for E and F to identify their tools.
+unknown numbers null. For E and F, use the complete MCP server prefix such as
+`mcp__second__` in `tool_prefix`. A listed tool needs a name after that prefix.
+`external_tool_sessions` counts complete streams with a call to such a tool.
+A malformed prefix leaves the treatment unverified and the charges in the report.
 
 ```json
 {
