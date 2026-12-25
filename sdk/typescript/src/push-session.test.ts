@@ -123,7 +123,7 @@ function doc(id: string, revision = "r1"): PushDocument {
 const OPTS: PushSessionOptions = { namespace: "docs", source: "pages" };
 const FULL: PushSessionOptions = { ...OPTS, full: true };
 
-// What put() and keep() reject an argument with: the class and a word of the message.
+// What a refused call rejects with: the class and a word of the message.
 function refused(word: string) {
   return { category: "input", message: expect.stringContaining(word) };
 }
@@ -336,11 +336,12 @@ describe("PushSession", () => {
 
   it("ends the turn with an error when the session's code throws", async () => {
     const { fake, bot } = harness();
+    const boom = new Error("the owner's export failed");
     const run = PushSession.run(bot, OPTS, async (push) => {
       await push.put(doc("a"));
-      throw new Error("the owner's export failed");
+      throw boom;
     });
-    await expect(run).rejects.toThrow("the owner's export failed");
+    await expect(run).rejects.toBe(boom);
     expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
       expect.objectContaining({ done: true, error: "internal" }),
@@ -422,7 +423,7 @@ describe("PushSession", () => {
     vi.stubGlobal("crypto", {});
     try {
       const { fake, bot } = harness();
-      await expect(PushSession.open(bot, OPTS)).rejects.toThrow("Web Crypto");
+      await expect(PushSession.open(bot, OPTS)).rejects.toMatchObject(refused("Web Crypto"));
       expect(fake.sent).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
