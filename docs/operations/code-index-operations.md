@@ -3621,12 +3621,16 @@ moved any file (`is unknown` in the log, at info): the batch marks every file of
 with compiler rows that it does not list, with that window, which the batch of exactly it
 ends as above, or at the batch's commit where an end is abbreviated, after a late move
 back and for Go. A second batch of the commit the watermark already holds, as each further
-Go module's, marks none for it, and a batch of the commit the watermark's build ran from,
-which applies after it where the mirror cannot order the two, marks only the files that
-build wrote. A mark at the batch's commit, and one with a window no batch builds, stays
+Go module's, marks none for it, or, after a late move back, the files that commit's builds
+did not write. A batch of the commit the watermark's build ran from, which applies after it
+where the mirror cannot order the two, or orders them otherwise after a rewrite, marks the
+files that build wrote, and no other for an unknown window; the watermark records that
+commit (`base` in its detail) for a build that skipped no file and is not Go's. A mark at
+the batch's commit, and one with a window no batch builds, stays
 until a delta applies the file or the tier's next full run: the mirror catching up ends
 none. An apply writes the full id of a commit its upload abbreviated where the mirror here
-holds it, and the id as the upload spelled it elsewhere. Where a late
+holds it, and the id as the upload spelled it elsewhere; a window mark there ends only by a
+batch that spells the window the same way, or by a delta of the file. Where a late
 batch's move kept a later commit, a file that commit's build wrote is read against that
 commit's bytes. A batch writes, retires and marks only the files of the tier it applies
 for, the one its producer names, or the C++ tier for a producer that names none. On a

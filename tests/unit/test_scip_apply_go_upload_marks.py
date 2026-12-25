@@ -20,7 +20,12 @@ import pytest
 
 from server.code.app.index import entry_lock, scip_delta
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
-from server.code.domain.index.compiler_tiers import owns_path, watermark_key_for
+from server.code.domain.index.compiler_tiers import (
+    moved_by,
+    moved_detail,
+    owns_path,
+    watermark_key_for,
+)
 from server.code.store.index import base as store_base
 from server.code.workers import scip_apply
 from server.core.ch import LateSendError, sequential_reads_active
@@ -2090,3 +2095,18 @@ async def test_an_abbreviated_commit_is_spelled_out_or_waits_for_a_mirror_read_t
     whole = ScipDelta(commit="a" * 40, base="b" * 40)
     await scip_delta.spell_out("o", "n", whole)
     assert (whole.commit, whole.base) == ("a" * 40, "b" * 40)
+
+
+def test_a_move_is_its_batch_s_by_either_spelling_of_the_commit() -> None:
+    """An attempt named its batch under the tier's key by a 12-character id, and a later one,
+    whose mirror fetched the commit, moved the watermark to the full id: the move is that
+    batch's, so a key whose give-up failed reads no file stale. Other parts, another batch
+    and another commit are not its own."""
+    detail = moved_detail("batch", "parts")
+    for value, commit in (("a" * 40, "a" * 12), ("a" * 12, "a" * 40), ("a" * 40, "a" * 40)):
+        entry = {"value": value, "detail": detail}
+        assert moved_by(entry, commit, "batch", "parts")
+        assert not moved_by(entry, commit, "batch", "others")
+        assert not moved_by(entry, commit, "another", "parts")
+        assert not moved_by(entry, "b" * 12, "batch", "parts")
+    assert not moved_by({"value": "", "detail": detail}, "a" * 40, "batch", "parts")

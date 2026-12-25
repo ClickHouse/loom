@@ -20251,8 +20251,7 @@ in ClickHouse as before.
      the tier's build reads beside its sources (`build_input`), a Go one that is a link
      counting as changed where the file it leads to did, or for TypeScript adds or deletes
      any path or changes a link where the base holds a `package.json`, it marks each file
-     of its tier
-     it does not list that the
+     of its tier it does not list that the
      change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window
      two batches built, and a Go window, whose batches are one per module, leave their marks
@@ -20261,7 +20260,7 @@ in ClickHouse as before.
      on the host can read that window, it marks every file of its tier with compiler rows
      that it does not list; N-1 marks none and ends none. N writes the full id of a commit
      its upload abbreviated where the host's mirror holds it, and N-1 the id as uploaded,
-     which N reads as the same commit. Each N delta records each file it
+     which N orders and compares by the commit it names. Each N delta records each file it
      deletes, or compiles to a document with no symbol or edge, its rows retired or none
      (`scip_dropped:`), a late one only where no later build
      recorded the file, which an N late batch reads as that build's and leaves, where N-1

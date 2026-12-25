@@ -146,10 +146,17 @@ def pass_moved(detail: object) -> bool:
     return moved_detail_of(detail)[0].startswith(PASS_APPLY)
 
 
+def same_commit(one: str, other: str) -> bool:
+    """Whether two ids are spellings of one commit: equal, or either an abbreviation of the
+    other, as a build that applied where no mirror held its commit stored it."""
+    return bool(one and other) and (one.startswith(other) or other.startswith(one))
+
+
 def moved_by(entry: Mapping[str, Any] | None, commit: str, batch_id: str, digest: str) -> bool:
     """Whether the watermark row `entry` records the move of the attempt of `batch_id` that
-    read the parts of `digest`, at `commit` (`moved_detail`)."""
-    if not entry or entry.get("value") != commit:
+    read the parts of `digest`, at `commit` (`moved_detail`), by either's spelling of it: a
+    mirror that fetched the commit between two attempts spells it out for the second."""
+    if not entry or not same_commit(str(entry.get("value") or ""), commit):
         return False
     return moved_detail_of(entry.get("detail"))[:2] == (batch_id, digest)
 
