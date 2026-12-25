@@ -55,7 +55,8 @@ NOT_COPIED: Mapping[str, str] = {
     "analysis_secrets": "the target's own analyst user key, which `loom ch-setup` and the "
     "target's first boot write for that ClickHouse's user and row policies",
     "analysis_canary": "the probe row signed with the target's own analyst key",
-    "move_partitions": "this move's own record of what it copied",
+    "move_partitions": "the moves' and absorbs' own records of what they copied, and an "
+    "absorb's claim of its orgs",
     "deployment_moves": "each store's own record of the moves it took part in",
 }
 # The partitions a move copied and verified, on the target.

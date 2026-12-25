@@ -149,8 +149,8 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.deployment_moves": ("deployment", "the deployment moves this store took part in."),
     "loom.move_partitions": (
         "deployment",
-        "the partitions a deployment move or an absorb copied here, and an absorb's claim "
-        "and record of its orgs.",
+        "the partitions or whole tables a deployment move or an absorb copied here, and an "
+        "absorb's claim and record of its orgs and its abandon mark.",
     ),
     "loom.worker_status": ("deployment", "each worker pass's outcome and counts."),
     "loom.namespace_write_keys": (
