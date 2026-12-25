@@ -521,6 +521,7 @@ def test_the_journal_files() -> None:
         "421_source_controls_backfill.sql",
         "422_memory_webhook_tag.sql",
         "423_owner_notice_gate.sql",
+        "424_knowledge_source_tier.sql",
     ]
 
 

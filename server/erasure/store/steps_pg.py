@@ -2313,27 +2313,29 @@ _MAPS = (
     "THEN jsonb_typeof(options_json::jsonb) = 'object' AND options_json::jsonb ? 'reads_as' "
     "END, false)"
 )
-# A registry row a retirement still changes: active, holding a credential or a mapping.
+# A registry row a retirement still changes: active, holding a credential, a mapping or a
+# tier override.
 _UNRETIRED = (
-    f"(active OR credential_enc <> '' OR secret_enc <> '' OR {_MAPS} OR ({_CRAWL} "
-    "AND (approval_enc <> '' OR registrant_subject <> '')))"
+    f"(active OR credential_enc <> '' OR secret_enc <> '' OR {_MAPS} OR tier_override <> '' "
+    f"OR ({_CRAWL} AND (approval_enc <> '' OR registrant_subject <> '')))"
 )
 
 
 async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """After `retire_sources_of` retired the namespaces' sources under their leases, each
-    registry row of theirs that is still active or holds a credential or a reads_as
-    mapping retired as a retirement leaves it (`domain.retired`), the retirement entries
-    filed under the namespaces and their exclusion lists deleted, as `code_index.purge`
-    deletes their ClickHouse rows, and the step marked in the same transaction. A Postgres
-    restore's replay runs this alone, on the rows the restore brought back. The rows
-    changed."""
+    registry row of theirs that is still active or holds a credential, a reads_as
+    mapping or a tier override retired as a retirement leaves it (`domain.retired`), the
+    retirement entries filed under the namespaces and their exclusion lists deleted, as
+    `code_index.purge` deletes their ClickHouse rows, and the step marked in the same
+    transaction. A Postgres restore's replay runs this alone, on the rows the restore
+    brought back. The rows changed."""
     names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
     async with pg.transaction() as conn:
         status = await conn.execute(
             f"UPDATE {_SOURCES} SET active = false, credential_enc = '', secret_enc = '', "
+            "tier_override = '', "
             f"approval_enc = CASE WHEN {_CRAWL} THEN '' ELSE approval_enc END, "
             f"registrant_subject = CASE WHEN {_CRAWL} THEN '' ELSE registrant_subject END, "
             f"options_json = CASE WHEN {_CRAWL} THEN '{{}}' "

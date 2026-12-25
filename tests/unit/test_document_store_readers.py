@@ -672,7 +672,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/vectors/index/domain.py": "count",
     "server/core/vectors/placeholders.py": "text",
     # The label reach step's prose names the table whose rows of a taken version go last;
-    # it holds no statement, and reads and deletes documents through `steps_labels`.
+    # it holds no statement, and reads and deletes documents through `steps_labels` and the
+    # document steps (`hold_waits.run_page` and `run_originals`,
+    # `speaker_documents.purge_revisions`).
     "server/erasure/app/label_reach.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents

@@ -326,9 +326,12 @@ one stands `restricted`, so a schedule is neither consented to nor run
 ([copy rules](copy-rules.md#the-owners-standing)). A copy that stays in the namespace stays
 behind its label and is made. With auth off nothing is refused.
 
-`authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
-read, does not take the label step. Neither does an erasure's own check: an org admin may
-erase the namespace.
+`authz.claims_reach` does not take the label step. The step asks it of the request's
+caller for each namespace a label names; `namespace_labels._gate_reads` asks it of a
+lapsed removal entry's namespace and then applies the label step itself; a copy rule asks
+it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An
+erasure's own check does not take the label step either: an org admin may erase the
+namespace.
 
 A namespace taken out of the label leaves the removal entries its rows carry in place.
 They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
@@ -364,8 +367,10 @@ holds there (`working.working_admits`, the first step of
   working namespaces, since their gates need a grant or a join the bot's role does not
   stand in for. On a collection the bot's own live grant there caps its role.
 - A person's own token, another bot, a trusted caller acting for a person by attribution,
-  and an authority Loom keeps (`claims_reach`) never take the rule: a person's own read of
-  a working namespace they hold no grant on answers as missing.
+  and a check by `authz.claims_reach` (a copy rule owner's kept claims, the label step's
+  read of each namespace a label names, a lapsed removal entry's namespace in
+  `namespace_labels._gate_reads`) never take the rule: a person's own read of a working
+  namespace they hold no grant on answers as missing.
 
 The same runs list the namespace among those they read (`context.resolve_my_namespaces`),
 a strict run whose token claims `*` included, through the same gate, so the audience step
@@ -405,8 +410,9 @@ label left the removed namespace, the namespace is no longer granted to the publ
 everyone in the org, the target became reachable by the public, or the namespace was
 erased since the entry was written. A caller holds a lapsed entry only when the gate
 admits it to the removed namespace now at the incarnation the entry names, decided as
-`authz.row_reach` decides it (`namespace_labels._gate_reads`) and with nothing noted as
-withheld, since the read does not leave that namespace out. For each target with lapsed entries the caller does not hold, the condition adds
+`authz.row_reach` decides it without the working rule (`namespace_labels._gate_reads`) and
+with nothing noted as withheld, since the read does not leave that namespace out. For each
+target with lapsed entries the caller does not hold, the condition adds
 `NOT hasAny(reach_removed, [...])`; with none, it is the plain filter (`namespace = ...`
 for one namespace, `namespace IN [...]` for several, every name but the reserved ones for
 an org-wide read), so a read in an org with no removal entry tests no label column, and a
@@ -1630,13 +1636,14 @@ Who may erase those rows is the requester's reach, read at request time since a 
 with no token: `begin_erasure` stores `labels.reach_plan` in the request row's `detail`.
 The plan admits every reached row with auth off or for an org-wide admin; otherwise, for
 each reached namespace whose target the requester administers, the label set ids of its
-rows the requester's label scope reads (0 for a target's own rows), at most
+rows the requester's label scope reads (0 for a target's own rows; of a shadow's sets, the
+first 50,000 the scope loads, `namespace_labels.SETS_READ_MAX`), at most
 `label_removals_max` of them. An admin check of a reached target that cannot be read
 refuses the erasure with a retryable 503 `grants_unread` before any saga starts, and so
 does a reached shadow whose label scope is `shadows_unread`: its label sets, or the grant
 of a namespace one names, could not be read, so the scope may lack a set the requester
-reads. Every run and replay of the saga erases by the plan, so a target the requester may
-administer, or a set it may read, is never left out as one it may not. Postgres's ledger
+reads. Every run and replay of the saga erases by the plan, so the plan never leaves out a
+target or a set because a read failed. Postgres's ledger
 row keeps the request row's `detail` as the saga registered it, so after a restore of
 either store `loom reconcile` runs the step again with the same plan, and the reached rows
 the restore brought back go again; the step marks nothing in the ledger row, since its

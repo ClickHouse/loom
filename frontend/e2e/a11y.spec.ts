@@ -4,6 +4,7 @@ import {
   ARCHIVE_SOURCE,
   boxOf,
   catalogPages,
+  CODE_REPO,
   codeReposFixture,
   COMPOSITE_FILE,
   DERIVED_LINKS,
@@ -14,6 +15,7 @@ import {
   liveSourceRow,
   MIN_TARGET_PX,
   NAMESPACE,
+  pickOption,
   queuePage,
   queueRow,
   repoGroupsFixture,
@@ -925,6 +927,37 @@ test.describe("open overlays", () => {
     await expect(page.getByRole("tab", { name: "Agent use" })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("table", { name: "By client" })).toBeVisible();
     await expect(page.getByText("Reads and searches checked", { exact: true }).first()).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test("the source form with the tier alert and the override reason field open", async ({ page }) => {
+    // The caller administers the trunk's docs namespace, so it records an override itself.
+    const repos = codeReposFixture().map((r) => ({
+      ...r,
+      my_status: "member" as const,
+      my_role: "admin" as const,
+      docs_namespace: "code-clickhouse",
+    }));
+    await installApi(page, { codeRepos: repos, knowledgeSources: knowledgeSourcesFixture() });
+    const refused = { reason: "tier_mismatch", tier: "staging", deployment_tier: "production" };
+    await page.route("**/v1/knowledge.source.add", (route) =>
+      route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+    );
+    await page.goto("/repositories");
+    const card = page.getByRole("region", { name: CODE_REPO, exact: true });
+    await card.getByRole("button", { name: CODE_REPO, exact: true }).click();
+    await card.getByRole("group", { name: "Sources" }).getByRole("button", { name: "Add a source" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
+    await dialog.getByLabel(/^Name/).fill("design-notes");
+    await dialog.getByLabel(/^Folders/).fill("1AbCdEfGhIjKlMnOp");
+    await dialog.getByLabel(/^Service account key/).fill('{"type": "service_account", "private_key": "k"}');
+    await pickOption(dialog, "Environment tier", "staging");
+    await dialog.getByRole("button", { name: "Check", exact: true }).click();
+    await expect(
+      dialog.getByText(/^This source's tier is staging and this deployment's tier is production\./),
+    ).toBeVisible();
+    await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
     expect(await violations(page)).toEqual([]);
   });
 
