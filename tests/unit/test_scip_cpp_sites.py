@@ -97,20 +97,24 @@ def test_cpp_utf8_replacement_character_is_valid_in_a_comment(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    "expr,called",
+    "declaration, called",
     [
-        ("&std::make_shared<Widget>", False),
-        ("std::make_shared<Widget>()", True),
-        ("[f=std::make_shared<Widget>]{}", False),
+        ("auto p=&std::make_shared<Widget>", False),
+        ("auto p=std::make_shared<Widget>()", True),
+        ("auto p=[f=std::make_shared<Widget>]{}", False),
+        ("std::shared_ptr<Widget> p(std::make_shared<Widget>())", True),
+        ("std::shared_ptr<Widget> p(std::make_shared<Widget>(a))", True),
+        ("std::any p(std::in_place_type<Widget>, a)", True),
     ],
 )
-def test_cpp_factory_use(tmp_path: Path, expr: str, called: bool) -> None:
+def test_cpp_factory_use(tmp_path: Path, declaration: str, called: bool) -> None:
     from tests.unit.test_code_ctor_call_edges import _MS, _W, NS, _convert, _ctor_edges, _docs, _occ
 
-    source = "void save(){ /*🦊*/ auto p=" + expr + "; }"
+    source = "void save(int a){ /*🦊*/ " + declaration + "; }"
+    factory = "make_shared" if "make_shared" in source else "in_place_type"
 
     def at(token):
-        col = source.encode().index(token.encode())
+        col = source.encode().rindex(token.encode())
         return [0, col, col + len(token)]
 
     header, _ = _docs()
@@ -119,7 +123,7 @@ def test_cpp_factory_use(tmp_path: Path, expr: str, called: bool) -> None:
         symbols=[],
         occurrences=[
             _occ(at("save"), "cxx . . $ DB/save(b126dc7c1de90089).", 1),
-            _occ(at("make_shared"), _MS),
+            _occ(at(factory), _MS.replace("make_shared", factory)),
             _occ(at("Widget"), _W),
         ],
     )

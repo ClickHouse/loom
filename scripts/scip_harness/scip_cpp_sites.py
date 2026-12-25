@@ -87,11 +87,20 @@ class CppSites:
             while node.parent and node.type not in {
                 "template_function",
                 "template_method",
+                "template_type",
                 "call_expression",
                 "function_definition",
             }:
                 node = node.parent
-            if node.type not in {"template_function", "template_method"}:
+            if node.type == "template_type":
+                # A direct initializer with identifier arguments can parse as a
+                # declaration. The compiler already identified the factory and type.
+                parent = node.parent
+                while parent and parent.type == "qualified_identifier":
+                    parent = parent.parent
+                if not parent or parent.type != "parameter_declaration":
+                    return None
+            elif node.type not in {"template_function", "template_method"}:
                 return None
             name = node.child_by_field_name("name")
             tag = name is not None and name.text == b"in_place_type"
