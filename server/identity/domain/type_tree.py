@@ -33,6 +33,7 @@ from server.identity.domain.vocabulary_fold import char_mask, key_text
 # and `source`.
 ONTOLOGY_TYPES_MIGRATION: Final = 409
 # The parent types that may stand above a type: four levels.
+# not a setting: the depth a register enforces and every reader expands to; replicas must agree
 MAX_ABOVE: Final = 3
 
 # Why a type's chain of parent types is cut: its parent type is no accepted type, the
