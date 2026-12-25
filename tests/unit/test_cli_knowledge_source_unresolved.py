@@ -138,19 +138,24 @@ def test_a_refusal_prints_one_line_and_a_bad_flag_exits_2(
 def test_server_strings_print_on_their_own_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a name, a group's words or a sample can break its line or move the
-    cursor."""
+    """Fails when a name, a group's words, a sample or a count can break its line or move
+    the cursor: a count that is not a non-negative int reads 0."""
     tracker = copy.deepcopy(TRACKER)
     tracker["name"] = "tracker\nb"
+    tracker["unresolved"]["unresolved"] = "\x1b]52;c;eA==\x07"
     group = tracker["unresolved"]["groups"][0]
     group["container"] = "issue://example/\x1bapp"
     group["samples"] = ["issue://example/app/99\nforged: 0 unresolved", "issue://\x1b[2Jx"]
+    group["unresolved"], group["unresolvable"] = None, -3
     _answers(monkeypatch, 200, {"sources": [tracker]})
     assert _run(UNRESOLVED) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("tracker b: 5 unresolved of 35 links")
+    out = capsys.readouterr().out
+    assert "\x1b" not in out
+    assert "\x07" not in out
+    lines = out.splitlines()
+    assert lines[0].startswith("tracker b: 0 unresolved of 35 links; 30 to schemes")
     assert lines[1:4] == [
-        "  fixed_by · issue · issue://example/ app: 5 unresolved",
+        "  fixed_by · issue · issue://example/ app: 0 unresolved",
         "    issue://example/app/99 forged: 0 unresolved",
         "    issue:// [2Jx",
     ]
@@ -184,6 +189,8 @@ def test_the_answers_notes_follow_the_words_once(
         ({"name": "chat"}, "chat: not reported"),
         (_source("wiki", links=0, checked_at="2026-12-17T10:04:00Z"), "wiki: no checked links"),
         (_source("wiki", links=0, complete=False), "wiki: no links checked yet"),
+        # A count that is not a non-negative int reads 0.
+        (_source("wiki", links=None, unresolved=None), "wiki: no checked links"),
         # Checked links with no lap of the rechecks ended yet: a result with no time.
         (_source("wiki"), "wiki: 0 unresolved of 1 link"),
         (
@@ -191,7 +198,7 @@ def test_the_answers_notes_follow_the_words_once(
             "wiki: 2 unresolved of 12 links; still checking, links not checked yet are in no count",
         ),
     ],
-    ids=["not-reported", "no-checked-links", "none-checked-yet", "no-lap", "walking"],
+    ids=["not-reported", "no-checked-links", "none-checked-yet", "null-count", "no-lap", "walking"],
 )
 def test_each_report_state_has_its_head_line(
     monkeypatch: pytest.MonkeyPatch,
