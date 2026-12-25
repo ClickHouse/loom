@@ -280,8 +280,8 @@ class SourceBase:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
         label condition; over an external source the namespace's scope digest. A grant,
-        classification, label or relation registry state that cannot be read makes the read
-        unavailable.
+        classification, label, field class or relation registry state that cannot be read
+        makes the read unavailable.
 
         Every read of a tracker namespace over Loom's store passes here; a binding's health
         builds its own scope over all its namespaces, behind the same kill switch

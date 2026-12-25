@@ -7,15 +7,17 @@ audience), their derived shadows the caller's label scope admits, no document ro
 label condition leaves out (`label_scope.namespaces_sql`), no document every read of the
 namespaces withholds now (`copy_freshness.withheld`), no link of an extractor version the
 links audit serves as a lead (`link_audits.downgrade_for`) and no row stored under the name
-of a derived rule a read namespace registers. A grant, directory, label or relation registry
-state that cannot be read refuses the read rather than narrowing it in silence. A withhold
-state that cannot be read does not refuse: the read leaves out what it could not judge, by
-`copy_freshness.withheld`'s rule (every copy in a namespace whose copy stamps were not read;
-where the withhold cards were not, each namespace's last whole answer serves for up to
-`WITHHOLD_CARDS_STALE_S`, and a namespace with none leaves out every document with a
-`source:` tag), and notes `copy_stamps_unread` or `source_withhold_unread` in its
-`degraded`. A links-audit state that cannot be read serves every extractor link as a lead
-and notes `extractor_links_lead`.
+of a derived rule a read namespace registers. A grant, directory, label, field class or
+relation registry state that cannot be read refuses the read rather than narrowing it in
+silence. A read namespace the caller views that declares a field class the request does not
+read refuses the read too, as the rows are masked nowhere; a scope asked for counts is built
+for such a request, as its statements select no value. A withhold state that cannot be read
+does not refuse: the read leaves out what it could not judge, by `copy_freshness.withheld`'s
+rule (every copy in a namespace whose copy stamps were not read; where the withhold cards
+were not, each namespace's last whole answer serves for up to `WITHHOLD_CARDS_STALE_S`, and
+a namespace with none leaves out every document with a `source:` tag), and notes
+`copy_stamps_unread` or `source_withhold_unread` in its `degraded`. A links-audit state that
+cannot be read serves every extractor link as a lead and notes `extractor_links_lead`.
 `ReadScope.digest` hashes all of it, so the rows cache never serves one caller's rows to
 another. Every namespace the scope reads counts as one the reply serves from
 (`request_work.note_served`), cache hits included.
@@ -33,8 +35,10 @@ from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.core import ch, label_scope, naming, request_work
+from server.core.errors import AuthInsufficientError
 from server.identity.app.namespace_ontology import load_relations
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, field_masking
+from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.domain import store_loom
@@ -56,10 +60,12 @@ async def ensure(cfg: TrackerNamespace) -> None:
         raise ContractFailed(f"{cfg.source}: store_spec does not parse")
 
 
-async def read_scope(cfg: TrackerNamespace) -> ReadScope:
+async def read_scope(cfg: TrackerNamespace, *, counts: bool = False) -> ReadScope:
     """What the current caller reads of `cfg`'s binding. Raises `TrackerUnavailable` with
-    no signed-in caller where auth is required (a worker never reads one), and when a read
-    namespace's grant could not be verified."""
+    no signed-in caller where auth is required (a worker never reads one), when a read
+    namespace's grant could not be verified, and when a field class is hidden from the
+    request in a read namespace it views. With `counts` the scope is for statements that
+    select counts and no value, and is built for such a request too."""
     from server.identity.app import namespace_classification
 
     if current_auth() is None and settings.auth_required:
@@ -76,6 +82,8 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         note_answered_unverified()
         raise TrackerUnavailable("the binding's read namespaces could not be verified")
     readable = sorted(ns for ns, ok in zip(spec.read_namespaces, verdicts, strict=True) if ok)
+    if readable and not counts:
+        await _refuse_hidden_class(cfg.org, readable)
     label_params: dict[str, Any] = {}
     shadows: list[str] = []
     label_sql = "0"
@@ -144,6 +152,24 @@ async def read_scope(cfg: TrackerNamespace) -> ReadScope:
         rules,
         decides=any(held.needs_tags(ns) for ns in held.namespaces),
     )
+
+
+async def _refuse_hidden_class(org: str, readable: list[str]) -> None:
+    """Refuse a read of rows where a field class is hidden from the request in a read
+    namespace it views: the statements project titles, text and facet values in SQL and
+    mask none. The error's text names the namespace and the class, and the note holds it
+    up to a note's bound. The refusal is raised outside the handler, so it carries no
+    cause: a reader that classifies a tracker error by its chain reads a tracker that
+    cannot serve, not a connection that failed. A 403 of `field_masking.refuse_hidden`
+    refuses the read whatever its text."""
+    try:
+        await field_masking.refuse_hidden(org, readable, "a tracker read")
+    except AuthInsufficientError as e:
+        text = e.message
+    else:
+        return
+    degradations.partial("tracker", "field_class_not_granted", text)
+    raise TrackerUnavailable(text)
 
 
 async def _strong_extractors(org: str, namespaces: list[str]) -> list[tuple[str, str]]:
