@@ -21213,7 +21213,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
 - each build answers `knowledge.get` of an `entity:` address no record answers as
   `found: false`: this build as an unreadable record, a base build without entity
-  addresses as a missing document (`entity_address_across`, rule 865);
+  addresses as a missing document (`entity_address_across`, rule 872);
 - this build answers a `knowledge.get` whose `items` name two documents with both, in
   the order named, and a base build without `items` refuses it with 422 because it
   needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
