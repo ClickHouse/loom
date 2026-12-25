@@ -39,12 +39,15 @@ _ERROR_BODY_S = 5.0  # not a setting: the call's timeout bounds each read, not a
 # The beta the anthropic route's provider-side clearing of old tool results needs.
 _CONTEXT_MANAGEMENT_BETA: Final = "context-management-2025-06-27"
 # The fields of an answer's request a model may refuse, by route: the reasoning effort's,
-# on each route of `EFFORT_PROVIDERS`, and the anthropic route's thinking.
-_OPTIONAL: Final = {"anthropic": ("output_config", "thinking"), "openai": ("reasoning",)}
-# A refusal of `thinking` names it at the start of its message ("thinking.type: ...",
-# "thinking: ..."); one that only mentions thinking, as a replayed block's invalid
-# signature does, refuses something else, and leaves thinking on.
-_THINKING_REFUSED_RE: Final = re.compile(r"\s*thinking[.:]")
+# on each route of `EFFORT_PROVIDERS`. The anthropic route's thinking is learned apart.
+_OPTIONAL: Final = {"anthropic": ("output_config",), "openai": ("reasoning",)}
+# A 400 whose subject is the thinking field: its message starts with it, in any case and
+# perhaps quoted ("thinking.type: ...", "`thinking` is not supported ...", "Adaptive
+# thinking ..."). One that names it later, as a replayed block's ("messages.1.content.0:
+# Invalid signature in thinking block"), refuses something else and leaves thinking on.
+_THINKING_REFUSED_RE: Final = re.compile(
+    r"\s*[`'\"]?(?:adaptive[`'\"]?\s+)?thinking\b", re.IGNORECASE
+)
 
 
 def _clearing() -> dict[str, Any]:
@@ -409,7 +412,8 @@ async def _note_refusal(
     (`traits.learn_refusal`), on a route of `_OPTIONAL`; a field learned is logged. The
     request is not sent again, so an effort the model takes none of is left out of later
     answers, and one out of its range fails only this one. `thinking` is learned only from
-    a refusal that names it first (`_THINKING_REFUSED_RE`)."""
+    a refusal whose subject it is (`_THINKING_REFUSED_RE`); any other refusal of a request
+    that asked for it says so in the log, as thinking may be its cause."""
     data: Any = None
     with contextlib.suppress(ValueError, UnicodeError):
         data = json.loads(await _body_prefix(response))
@@ -428,15 +432,20 @@ async def _note_refusal(
     )
     if response.status_code == 400 and provider in _OPTIONAL:
         message = error.get("message") if isinstance(error, dict) else None
-        optional = tuple(
-            name
-            for name in _OPTIONAL[provider]
-            if name != "thinking"
-            or (isinstance(message, str) and _THINKING_REFUSED_RE.match(message))
-        )
         refused = traits.traits(model).refused
         before = set(refused)
-        traits.learn_refusal(model, data, sent, optional, effort, resend=False)
+        # A refusal of thinking is learned as itself: no effort rule reads it first.
+        if "thinking" in sent and isinstance(message, str) and _THINKING_REFUSED_RE.match(message):
+            refused.add("thinking")
+        elif not traits.learn_refusal(model, data, sent, _OPTIONAL[provider], effort, resend=False):
+            if "thinking" in sent:
+                log.warning(
+                    "the %s model %s refused a request that asked for thinking, which it may "
+                    "not take: LOOM_ASSISTANT_THINKING is for the models the assistant "
+                    "guide lists",
+                    provider,
+                    model,
+                )
         for name in sorted(refused - before):
             log.warning(
                 "the %s model %s refuses %s: later answers leave it out", provider, model, name

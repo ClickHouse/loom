@@ -1831,22 +1831,22 @@ An answer asks for a reasoning effort when its request names one (`effort`: `low
 `medium` or `high`, in the chat route's `loom` object) or else when
 `assistant_reasoning_effort` is set. The setting is a default, not a limit: a request may
 ask for more or less. The `anthropic` route sends it as `output_config.effort`, and sends
-a `thinking` field only when `assistant_thinking` asks for one ([thinking](#thinking)), so
-a model that reasons by default goes on doing so. The `openai`
-route sends it as `reasoning.effort`, raised to the lowest effort Loom has learned the
-model takes. A model Loom has learned refuses the field is sent none. A 400 that refuses
-the effort ends its answer as `provider_refused`, with no request sent again, and Loom
-learns what it names. On `openai` the lowest effort a refusal names as supported raises
-that model's later answers to it; a refusal that lists none raises nothing, since it does
-not say which way the model's range lies. A refusal that names an effort level refuses
-that value alone, so a request's effort out of the model's range fails only the answer
-that asked for it, and an `assistant_reasoning_effort` out of it fails every answer that
-takes the default until it is lowered or unset. Only a refusal of the field itself leaves
-the effort out of that model's later answers, the deployment's default included. The
-other routes (`bedrock`, `vertex`, `local` and `fake`) send none: a request's effort is
-not sent there, and while `assistant_reasoning_effort` is set on one of them the
-assistant refuses answers with `effort_unsupported`, which readiness reports, rather than
-drop the effort from every answer. The setting is read at start.
+a `thinking` field only when `assistant_thinking` asks for one ([thinking](#thinking)),
+so a model that reasons by default goes on doing so. The `openai` route sends it as
+`reasoning.effort`, raised to the lowest effort Loom has learned the model takes. A model
+Loom has learned refuses the field is sent none. A 400 that refuses the effort ends its
+answer as `provider_refused`, with no request sent again, and Loom learns what it names.
+On `openai` the lowest effort a refusal names as supported raises that model's later
+answers to it; a refusal that lists none raises nothing, since it does not say which way
+the model's range lies. A refusal that names an effort level refuses that value alone, so
+a request's effort out of the model's range fails only the answer that asked for it, and
+an `assistant_reasoning_effort` out of it fails every answer that takes the default until
+it is lowered or unset. Only a refusal of the field itself leaves the effort out of that
+model's later answers, the deployment's default included. The other routes (`bedrock`,
+`vertex`, `local` and `fake`) send none: a request's effort is not sent there, and while
+`assistant_reasoning_effort` is set on one of them the assistant refuses answers with
+`effort_unsupported`, which readiness reports, rather than drop the effort from every
+answer. The setting is read at start.
 
 Reasoning spends output tokens. Each turn's output cap, `assistant_max_output_tokens`,
 bounds its reasoning and its text together, and the answer's token and cost ceilings and
@@ -1870,18 +1870,24 @@ route. Empty sends no `thinking` field. The other routes (`openai`, `vertex`, `l
 the setting once, so its turns all ask the same and a change applies from the next answer.
 No display is asked for, so the provider's default holds, and Loom shows no reasoning.
 
-Claude Opus 4.8, 4.7 and 4.6 and Claude Sonnet 4.6 run without thinking unless the
-request asks for it, and on Opus 4.8 and 4.7 `{"type": "adaptive"}` is the only way to
-ask. Models that think by default (Claude Opus 5 and 5.5, Claude Sonnet 5 and 5.5, Claude
-Haiku 5.5 and the Claude Fable models) take the field and think as they do without it.
-Claude 4.5 models (Opus, Sonnet, Haiku) and older take thinking only with a token budget,
-which Loom does not send, and do not take `adaptive`. On the `anthropic` route a 400 that refuses the
-field ends its answer as `provider_refused`, and Loom then leaves `thinking` out of that
-model's later answers until a restart, as it does a refused effort field. The `bedrock`
-route learns nothing from a refusal, so every answer to such a model fails until the
-setting is cleared. Thinking spends output tokens: `assistant_max_output_tokens` bounds a
-turn's thinking and its text together, as it bounds an effort's reasoning, and a turn
-whose thinking uses up the cap is cut, which fails the answer as `model_failed`.
+The setting is for the models listed here. Claude Opus 4.8, 4.7 and 4.6 and Claude
+Sonnet 4.6 run without thinking unless the request asks for it, and on Opus 4.8 and 4.7
+`{"type": "adaptive"}` is the only way to ask. Models that think by default (Claude Opus 5
+and 5.5, Claude Sonnet 5 and 5.5, Claude Haiku 5.5 and the Claude Fable models) take the
+field and think as they do without it. Claude 4.5 models (Opus, Sonnet, Haiku) and older
+take thinking only with a token budget, which Loom does not send, and do not take
+`adaptive`. On the `anthropic` route a 400 whose message has the thinking field as its
+subject (it starts with `thinking`, perhaps quoted or after `adaptive`, in any case) ends
+its answer as `provider_refused`, and Loom then leaves `thinking` out of that model's
+later answers until a restart, as it does a refused effort field. A 400 that only names
+thinking later, as one about a replayed block does (`messages.1.content.0: ...`), refuses
+something else and leaves thinking on. A refusal of thinking worded otherwise is not
+learned, so it fails every answer to that model until the setting is cleared, as every
+refusal does on the `bedrock` route, which learns nothing from one; the log line of each
+such `anthropic` refusal says the request asked for thinking, without its message.
+Thinking spends output tokens: `assistant_max_output_tokens` bounds a turn's thinking and
+its text together, as it bounds an effort's reasoning, and a turn whose thinking uses up
+the cap is cut, which fails the answer as `model_failed`.
 
 A turn that reasons before calling tools returns its thinking and redacted thinking
 blocks, with their signatures: content blocks on the `anthropic` route, reasoning content

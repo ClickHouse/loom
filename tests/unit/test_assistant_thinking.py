@@ -119,31 +119,71 @@ THINKING_REFUSED = (
 )
 
 
+# Refusals whose subject is the thinking field, in the forms a provider may word one: none
+# is a captured message, so each form a refusal may take is listed.
+REFUSALS_OF_THINKING = [
+    THINKING_REFUSED,
+    "thinking: Extra inputs are not permitted",
+    "`thinking` is not supported for this model",
+    "'thinking.type' is not supported for this model",
+    "Thinking is not supported on this model",
+    "adaptive thinking is not supported for this model",
+    "`adaptive` thinking is not supported for this model",
+    # It quotes an effort level and the effort key, which no effort rule reads first.
+    "thinking is not supported with `effort` 'medium' on this model",
+]
+
+
+@pytest.mark.parametrize("message", REFUSALS_OF_THINKING)
 def test_a_model_that_refuses_thinking_is_sent_none_in_later_answers(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, message: str
 ) -> None:
-    wire = Wire(_refusal(THINKING_REFUSED), ANTHROPIC_TEXT)
-    _, events = _stream(monkeypatch, wire, assistant_thinking="adaptive")
+    wire = Wire(_refusal(message), ANTHROPIC_TEXT)
+    _, events = _stream(
+        monkeypatch, wire, assistant_thinking="adaptive", assistant_reasoning_effort="medium"
+    )
     # Not sent again: the answer ends as the provider's refusal, and the field is logged.
     assert len(wire.requests) == 1 and events[-1]["error"]["reason"] == "provider_refused"
-    assert "thinking" in traits.traits(MODELS["anthropic"]).refused
+    assert traits.traits(MODELS["anthropic"]).refused == {"thinking"}
     assert f"the anthropic model {MODELS['anthropic']} refuses thinking" in caplog.text
-    answer, _, _ = _answer(monkeypatch, wire, assistant_thinking="adaptive")
+    answer, _, _ = _answer(
+        monkeypatch, wire, assistant_thinking="adaptive", assistant_reasoning_effort="medium"
+    )
     assert "thinking" not in wire.bodies[1] and "".join(answer.text) == ABSTAIN
+    # The effort was not what the model refused: it still goes.
+    assert wire.bodies[1]["output_config"] == {"effort": "medium"}
 
 
-def test_a_refusal_that_only_mentions_thinking_leaves_it_on(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "message",
+    [
+        # A replayed block's, by its path and without it: thinking is named, not refused.
+        "messages.1.content.0: Invalid signature in thinking block",
+        "Invalid `signature` in `thinking` block",
+        # Worded with another subject: a refusal Loom cannot tell is one of thinking.
+        "This model does not support adaptive thinking",
+    ],
+)
+def test_a_refusal_whose_subject_is_not_thinking_leaves_it_on_and_says_it_was_asked(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, message: str
 ) -> None:
-    """A 400 about something else that names a thinking block, as a replayed block's
-    invalid signature does, is no refusal of the field."""
-    refused = _refusal("messages.1.content.0: Invalid `signature` in `thinking` block")
-    wire = Wire(refused, ANTHROPIC_TEXT)
+    wire = Wire(_refusal(message), ANTHROPIC_TEXT)
     _, events = _stream(monkeypatch, wire, assistant_thinking="adaptive")
     assert events[-1]["error"]["reason"] == "provider_refused"
     assert "thinking" not in traits.traits(MODELS["anthropic"]).refused
+    # The log says the request asked for thinking, the likely cause, without the message.
+    asked = f"the anthropic model {MODELS['anthropic']} refused a request that asked for thinking"
+    assert asked in caplog.text and message not in caplog.text
     _answer(monkeypatch, wire, assistant_thinking="adaptive")
     assert wire.bodies[1]["thinking"] == ADAPTIVE
+
+
+def test_a_refusal_of_a_request_without_thinking_says_nothing_of_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    wire = Wire(_refusal("max_tokens: field required"))
+    _stream(monkeypatch, wire)
+    assert "thinking" not in caplog.text
 
 
 def test_a_refusal_of_thinking_teaches_only_the_model_that_refused(

@@ -112,20 +112,24 @@ reasoning turn leaves little room for the answer.
 
 `LOOM_ASSISTANT_THINKING` (empty by default, live) asks a Claude model on the `anthropic`
 or `bedrock` provider for thinking: `adaptive` sends `thinking: {"type": "adaptive"}` on
-every model turn of an answer ([thinking](../architecture/assistant.md#thinking)). Claude
-Opus 4.8 and 4.7 reason only with it, as do Claude Opus 4.6 and Claude Sonnet 4.6. Models
-that think by default (Claude Opus 5 and 5.5, Claude Sonnet 5 and 5.5, Claude Haiku 5.5
-and the Claude Fable models) need none, and think as they do without it. Leave it empty for
-Claude 4.5 models (Opus, Sonnet, Haiku) and older: they take thinking only with a token
-budget, which Loom does not send, and refuse `adaptive`. On `anthropic` the refused answer
-fails with `provider_refused` and later answers to that model go without thinking until a
-restart; on `bedrock` every answer fails until the setting is cleared. The other providers
-ignore it. In a rolling upgrade, set it once every replica runs a build that knows it.
-Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does, and a turn
-whose thinking uses up that cap fails as `model_failed`. The cap changes only at a
-restart, while `LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a
+every model turn of an answer ([thinking](../architecture/assistant.md#thinking)). It is
+for the models listed here. Claude Opus 4.8 and 4.7 reason only with it, as do Claude Opus
+4.6 and Claude Sonnet 4.6. Models that think by default (Claude Opus 5 and 5.5, Claude
+Sonnet 5 and 5.5, Claude Haiku 5.5 and the Claude Fable models) need none, and think as
+they do without it. Leave it empty for Claude 4.5 models (Opus, Sonnet, Haiku) and older:
+they take thinking only with a token budget, which Loom does not send, and refuse
+`adaptive`. On `anthropic`, a refusal whose message starts with the thinking field fails
+its answer with `provider_refused`, and later answers to that model go without thinking
+until a restart. A refusal worded otherwise is not learned: it fails every answer to that
+model until the setting is cleared, as every refusal does on `bedrock`, and the log line
+for each such `anthropic` refusal says the request asked for thinking. The other providers
+ignore the setting. In a rolling upgrade, set it once every replica runs a build that
+knows it. Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as reasoning does,
+and a turn whose thinking uses up that cap fails as `model_failed`. The cap changes only
+at a restart, while `LOOM_ASSISTANT_THINKING` is live, so raise the cap first (8,192 is a
 starting figure), restart, then turn thinking on. Each turn reserves its whole cap against
-`LOOM_ASSISTANT_ANSWER_CEILING_USD`, so a larger cap needs a ceiling that holds it.
+`LOOM_ASSISTANT_ANSWER_CEILING_USD` and `LOOM_ASSISTANT_MAX_TOKENS`, so a larger cap needs
+a ceiling that holds it, and a long answer wraps up or ends as `token_budget` sooner.
 
 A model turn's tool calls are sent together, at most `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS`
 at a time (4 by default, from 1 to 16, a live setting), under the answer's one cost
