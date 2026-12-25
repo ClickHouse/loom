@@ -847,8 +847,9 @@ restore leaves it as the backup held it.
 
 ### A worker subject's turn
 
-The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
-(experimental) answers the next due source assigned to the caller, and
+The worker subject syncs each of its sources one turn at a time, and may run turns of
+several sources at once. `knowledge.source.worker.claim` (experimental) answers the next
+due source assigned to the caller, and
 `knowledge.source.worker.commit` (experimental) records how far the turn got and how it
 ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
 `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and

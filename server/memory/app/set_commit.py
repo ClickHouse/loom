@@ -816,6 +816,14 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
         w.pending = w.pending or error
 
 
+def _timer_sources(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
+    """The source can be served under a different name from the target."""
+    heads = {identity_key(w.memory_row): w.head}
+    if w.existing is not None and w.existing is not w.head:
+        heads[identity_key(w.existing)] = w.existing
+    return heads
+
+
 async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
     import server.memory.store as memory_repo
     from server.observability.otel import traced
@@ -843,7 +851,11 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool) -> int:
         try:
             with traced("ch.insert.memory", table="loom.memory"):
                 await insert_memory_versions(
-                    [memory_row], ch=ch, on_send=mark_sent, on_inserted=mark_inserted
+                    [memory_row],
+                    ch=ch,
+                    timer_sources=_timer_sources(w),
+                    on_send=mark_sent,
+                    on_inserted=mark_inserted,
                 )
         finally:
             if w.inserted:
@@ -1385,7 +1397,9 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
-            await insert_memory_versions([memory_row], ch=ch, on_inserted=mark_inserted)
+            await insert_memory_versions(
+                [memory_row], ch=ch, timer_sources=_timer_sources(w), on_inserted=mark_inserted
+            )
 
     async def _insert_embedding() -> None:
         with traced(

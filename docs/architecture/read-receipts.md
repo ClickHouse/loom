@@ -1280,9 +1280,18 @@ was served nothing.
 - **One request in place of a run.** A call that names `request_id` and no `run_id`
   reads the receipts of that request in the namespace: the same statement with
   `request_id = {req:String}` for the label, no run row, no window and no other
-  namespace. The bloom filter `request_id_bloom_idx` prunes it. The index is added
-  without a mutation, so a part written before it is read without it until a merge
-  rewrites the part.
+  namespace. A request id is the caller's to choose, so the label also holds the
+  condition of a session's reads (`seen` in `server/core/session_sql.py`),
+  `namespace IN {admin} OR lowerUTF8(actor) IN {own_subjects}`: every reader's receipts
+  of the request where the caller administers the namespace, the caller's own elsewhere.
+  Both lists are those [the op that reads a session](#the-op-that-reads-a-session) binds
+  (`session_reach`, `session_principals`). Every read under the label holds the
+  condition: the one that finds a request whose items the named `keys` leave out, and
+  the read of a document's passages. A request whose receipts are all another reader's
+  answers a caller who does not administer the namespace `found: false`, with the
+  coverage of a request id that left no receipt there. The bloom filter
+  `request_id_bloom_idx` prunes the read. The index is added without a mutation, so a
+  part written before it is read without it until a merge rewrites the part.
 - **`keys` reaches any item.** A call that names up to 200 item keys adds
   `item_key IN {keys:Array(String)}` to the statement, so an item a cut answer left out
   is read by its name.
@@ -2413,6 +2422,12 @@ on an insert only, so the rows already stored stay, and a rollback keeps it.
   `run.reliance` is the one op that serves receipts by it: under the organization and
   the namespaces its caller named and may read, inside the run's window, for a value of
   the session-run form.
+- An op that serves receipts by a request id lists every reader's only to a caller who
+  administers the namespace: a request id is the caller's to choose, so it chooses
+  which receipts, never whose. `audit.reads` serves no other caller. `run.reliance`
+  lists any other caller its own receipts alone, as it lists an administrator in
+  another person's own place, and answers a request that left none of those as it
+  answers a request id that left no receipt in the namespace.
 - An op that serves a run's receipts of a namespace other than the run's checks the
   caller's read of that namespace before it reads anything, and bounds those receipts
   by the run's window: a run label chooses which receipts are listed, never whose.

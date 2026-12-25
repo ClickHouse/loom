@@ -1,5 +1,5 @@
 """Run the document worker as a service: claim the sources assigned to a service
-account, one turn at a time, until the process is told to stop.
+account, up to `turn_concurrency` turns at once, until the process is told to stop.
 
 The process listens to nothing and keeps no state: its settings, its profiles and its
 token are files an operator mounts, and a turn that stops anywhere is resumed by the
@@ -42,8 +42,8 @@ _CONFIG_BYTES = 64 * 1024
 # A wait is this fraction longer at most, so workers started together spread out.
 JITTER = 0.1
 _SERVE_HELP = (
-    f"Claim the sources assigned to a service account and sync them, one turn at a time, "
-    f"until told to stop. The settings file is the one {CONFIG_VARIABLE} names."
+    f"Claim the sources assigned to a service account and sync them, up to turn_concurrency "
+    f"turns at once, until told to stop. The settings file is the one {CONFIG_VARIABLE} names."
 )
 _CHECK_HELP = (
     "print each approved profile's digest and file name, with how many paths its field "
@@ -69,6 +69,8 @@ class _Settings(Strict):
     documents_per_turn: Annotated[int, Field(ge=1, le=10_000)] = 500
     # The uploads one batch carries at most, to a server that takes batches.
     batch_entries: Annotated[int, Field(ge=1, le=500)] = 500
+    # The turns this process runs at once, each claiming its own source.
+    turn_concurrency: Annotated[int, Field(ge=1, le=16)] = 1
 
 
 class _Stopped(Exception):
@@ -158,37 +160,46 @@ async def serve(
     limits: SyncLimits,
     poll_seconds: int,
     stop: asyncio.Event,
+    turn_concurrency: int = 1,
     jitter: Callable[[], float] = random.random,
     wait: Callable[[asyncio.Event, float], Awaitable[None]] | None = None,
 ) -> None:
-    """Run turns until `stop` is set, one at a time. After a turn that ended, the next
-    claim follows at once; when nothing is due, or the server paced the turn, the loop
-    waits what the answer asked, `poll_seconds` at most; after anything else it waits
-    `poll_seconds`. `jitter` answers a number from 0 to 1, and `wait` waits for `stop`
-    for some seconds."""
+    """Run `turn_concurrency` lanes of turns until `stop` is set, each lane one turn at
+    a time. Each claim is for a source of its own: the server's turn lease holds a
+    source to one claim. After a turn that ended, the lane's next claim follows at
+    once; when nothing is due, or the server paced the turn, the lane waits what the
+    answer asked, `poll_seconds` at most; after anything else it waits `poll_seconds`.
+    `jitter` answers a number from 0 to 1, drawn for each wait so that lanes spread
+    out, and `wait` waits for `stop` for some seconds."""
     wait = wait or _wait
     guarded = _UntilStopped(loom, stop)
-    while not stop.is_set():
-        pause = float(poll_seconds)
-        # A claim names at least one profile digest: without a profile nothing is sent.
-        if digests:
-            try:
-                report = await run_turn(
-                    guarded,
-                    backend,
-                    readers=readers,
-                    digests=digests,
-                    limits=limits,
-                    now=asyncio.get_running_loop().time,
-                    sleep=partial(_sit_out, stop),
-                )
-            except _Stopped:
-                return
-            if report.outcome == "done" and not report.retry_after_s:
-                continue
-            if report.outcome in ("none", "done") and report.retry_after_s > 0:
-                pause = min(pause, float(report.retry_after_s))
-        await wait(stop, pause * (1 + JITTER * jitter()))
+
+    async def lane() -> None:
+        while not stop.is_set():
+            pause = float(poll_seconds)
+            # A claim names at least one profile digest: without a profile nothing is sent.
+            if digests:
+                try:
+                    report = await run_turn(
+                        guarded,
+                        backend,
+                        readers=readers,
+                        digests=digests,
+                        limits=limits,
+                        now=asyncio.get_running_loop().time,
+                        sleep=partial(_sit_out, stop),
+                    )
+                except _Stopped:
+                    return
+                if report.outcome == "done" and not report.retry_after_s:
+                    continue
+                if report.outcome in ("none", "done") and report.retry_after_s > 0:
+                    pause = min(pause, float(report.retry_after_s))
+            await wait(stop, pause * (1 + JITTER * jitter()))
+
+    async with asyncio.TaskGroup() as lanes:
+        for _ in range(turn_concurrency):
+            lanes.create_task(lane())
 
 
 async def _wait(stop: asyncio.Event, seconds: float) -> None:
@@ -255,6 +266,7 @@ async def _run(
             ),
             poll_seconds=settings.poll_seconds,
             stop=stop,
+            turn_concurrency=settings.turn_concurrency,
         )
     finally:
         await loom.aclose()
