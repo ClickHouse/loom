@@ -7947,8 +7947,9 @@ in ClickHouse as before.
      `knowledge.reports.update` with 422 `UNKNOWN_ARGUMENT` and writes nothing, so the
      same call succeeds once it reaches an N replica. It ignores `report_id` on
      `erasure.request` and names it in `ignored_args`: the erasure runs, the request
-     stays as it was, and an admin records the erasure on it with **Done by a speaker
-     erasure…** or `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
+     stays as it was, and an admin records the erasure on it with **Done by an erasure
+     of their words and items in NAMESPACE…** or
+     `loom reports resolve --removal speaker_erasure --removal-ref <id>`.
      N-1 serves no `remove_what`, `resolution_action`, `requester_email` or
      `cited_document`, and the Ask to remove… control is N's. After a rollback N-1 answers
      500 on a list or a read that holds a removal request, and its next write of one
@@ -19795,6 +19796,24 @@ in ClickHouse as before.
       expire with the table's 30-day TTL. A rollback needs no step.
       `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
       does not check this rule.
+
+822. **A removal request reaches a page, and its document action records what its item
+     is, with no gate** (no migration; a key of the stored `resolution_action`). N's
+     `knowledge.reports.request_removal` files a request about a page whose turn map names
+     who wrote its blocks, which N-1 refuses 422 `not_discussion`: the same call succeeds
+     once it reaches an N replica, and N-1 lists, resolves and settles the stored request
+     as any other about a document. N's `knowledge.reports.update` stores `discussion`
+     (`meeting`, `chat` or `page`, from the item's newest stored row) beside `address` in
+     the JSON of an `excluded`, `deleted_for_good` or `rule_added` action, and N's
+     `knowledge.reports.list` and `knowledge.reports.get` name a purged item's
+     `target_discussion` from it. N-1 reads a stored action by its own keys and ignores
+     this one; its writes of the request keep the action's text whole or clear it, as
+     they do any action. An action N-1 recorded holds no `discussion`, so N names its item
+     from the document's newest stored row alone, `''` once that is purged. A rollback
+     needs no step: a request filed about a page stays readable and resolvable.
+     `tests/unit/test_knowledge_reports.py`, `tests/unit/test_removal_requests.py` and
+     `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
