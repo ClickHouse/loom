@@ -249,6 +249,11 @@ retention window has removed that life. Every revision of a key an expiry anonym
 listed as its redaction marker, with no text or hash. A revision whose text matches a
 deletion is listed with `withheld: "refused"` and no text.
 
+The first page of a decision key also lists the decision's versions by said time, each
+with its sources, in `decision_versions`, under the same checks
+([a decision's history](../tasks-and-decisions.md#a-decisions-history)). The Python
+client returns them as `page.decision_versions`.
+
 To read one key as it was at an earlier time, send `known_as_of` or `as_of` on
 `memory.get`, `memory.get_by_id` or `memory.bulk_get` ([past-time reads](./past-time-reads.md)).
 To search what was recorded at another time, send the same fields on `memory.search`,

@@ -1,0 +1,139 @@
+{
+  "op": "memory.history",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "agent": "parity",
+    "memory_key": "decision:4f1c2a9e8b7d6c5e4f3a2b1c0d9e8f7a"
+  },
+  "answer": {
+    "rows": [
+      {
+        "memory_id": "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10",
+        "version": 1797721688512093184,
+        "version_text": "1797721688512093184",
+        "value": "Which queue backs the export jobs. Decided use the stream.",
+        "confidence": 1.0,
+        "source_trace": "",
+        "pinned": false,
+        "created_at": "2026-12-18T09:00:00Z",
+        "expires_at": null,
+        "tombstoned_at": null,
+        "redacted_at": null,
+        "redaction_reason": "",
+        "content_sha256": "72cb9f9c25aaa64ae46b47953f1a9f0bb6c5afdf6a9666844294965d2e1753dd",
+        "actor": "user:ana@example.com",
+        "source_class": "asserted",
+        "agent": "parity",
+        "written_at": "2026-12-19T09:00:00Z",
+        "status": "active",
+        "rejection_reason": null,
+        "conflict_with": [],
+        "tags": ["decision"],
+        "verified_at": null,
+        "verified_by": "",
+        "verified_sha256": "",
+        "lock_mode": "",
+        "lock_reason": "",
+        "lock_until": null,
+        "withheld": null,
+        "valid_from": null,
+        "valid_basis": null,
+        "valid_to": null,
+        "retired_at": null,
+        "amend": false,
+        "held_for": {
+          "start": "2026-12-19T09:00:00Z",
+          "end": null
+        }
+      },
+      {
+        "memory_id": "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10",
+        "version": 1797635288039041547,
+        "version_text": "1797635288039041547",
+        "value": "Which queue backs the export jobs. Decided use the cron table.",
+        "confidence": 1.0,
+        "source_trace": "",
+        "pinned": false,
+        "created_at": "2026-12-18T09:00:00Z",
+        "expires_at": null,
+        "tombstoned_at": null,
+        "redacted_at": null,
+        "redaction_reason": "",
+        "content_sha256": "40b3f2f595aaa0d3e14d41740053dc4395068fbab3fad48b3cf25f5fb3214e05",
+        "actor": "user:ana@example.com",
+        "source_class": "asserted",
+        "agent": "parity",
+        "written_at": "2026-12-18T09:00:00Z",
+        "status": "superseded",
+        "rejection_reason": null,
+        "conflict_with": [],
+        "tags": ["decision"],
+        "verified_at": null,
+        "verified_by": "",
+        "verified_sha256": "",
+        "lock_mode": "",
+        "lock_reason": "",
+        "lock_until": null,
+        "withheld": null,
+        "valid_from": null,
+        "valid_basis": null,
+        "valid_to": null,
+        "retired_at": null,
+        "amend": false,
+        "held_for": {
+          "start": "2026-12-18T09:00:00Z",
+          "end": "2026-12-19T09:00:00Z"
+        }
+      }
+    ],
+    "next_cursor": null,
+    "decision_versions": [
+      {
+        "version_id": "0b6e3f0c-2d5a-4c1e-9f7b-3a8d2e1c4b5a",
+        "said_at": "2026-12-18T09:00:00Z",
+        "current": false,
+        "superseded": true,
+        "statement": "Which queue backs the export jobs. Decided use the cron table.",
+        "changed_by": "user:ana@example.com",
+        "lineage": [
+          {
+            "origin": "meeting",
+            "source_title": "Storage review",
+            "speaker": "Ana Lima",
+            "said_at": "2026-12-18T09:00:00Z",
+            "link": "https://files.example.com/storage-review",
+            "offset_ms": 65000,
+            "address": "knowledge:team/storage-review.md",
+            "stance": "states"
+          }
+        ],
+        "memory_versions": ["1797635288039041547"],
+        "source_gone": false
+      },
+      {
+        "version_id": "7c2d9a14-5e8b-4f3a-b6c1-0d2e4f6a8b9c",
+        "said_at": "2026-12-19T09:00:00Z",
+        "current": true,
+        "superseded": false,
+        "statement": "Which queue backs the export jobs. Decided use the stream.",
+        "changed_by": "user:ana@example.com",
+        "lineage": [
+          {
+            "origin": "chat",
+            "source_title": "Export channel",
+            "speaker": "Ana Lima",
+            "said_at": "2026-12-19T09:00:00Z",
+            "link": "https://chat.example.com/archives/C0123/p1797721688",
+            "offset_ms": null,
+            "address": "knowledge:team/export-channel.md",
+            "stance": "changes"
+          }
+        ],
+        "memory_versions": ["1797721688512093184"],
+        "source_gone": false
+      }
+    ]
+  },
+  "volatile": []
+}

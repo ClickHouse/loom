@@ -1553,6 +1553,9 @@ type DecisionStage = wire.DecisionStage
 // DecisionTotals is a model used by Loom operations.
 type DecisionTotals = wire.DecisionTotals
 
+// DecisionVersionOut is a model used by Loom operations.
+type DecisionVersionOut = wire.DecisionVersionOut
+
 // DecisionView is a model used by Loom operations.
 type DecisionView = wire.DecisionView
 
@@ -3073,6 +3076,9 @@ type LineageAuditEvent = wire.LineageAuditEvent
 
 // LineageCandidate is a model used by Loom operations.
 type LineageCandidate = wire.LineageCandidate
+
+// LineageOut is a model used by Loom operations.
+type LineageOut = wire.LineageOut
 
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter

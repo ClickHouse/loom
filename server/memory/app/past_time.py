@@ -52,6 +52,7 @@ from itertools import islice
 from typing import Any, Literal
 
 from server.core import label_scope, pg
+from server.core.background import gather_or_cancel
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -1925,24 +1926,36 @@ async def history_guard(
                 continue
             retained = last_delete is not None and r.version <= last_delete
             groups.setdefault((r.user_id, retained), []).append(r)
-    ch = get_client()
     refused: set[tuple[str, int]] = set()
-
-    async def matches(user_id: str, erasure_only: bool, members: list[HistoryVersion]) -> bool:
-        return await refusal_store.refused_values(
-            ch,
-            (org, namespace, user_id),
-            [read_memory_value(r.value) for r in members],
-            erasure_only=erasure_only,
-        )
-
     for (user_id, erasure_only), members in groups.items():
-        if not await matches(user_id, erasure_only, members):
-            continue
-        for r in members:
-            if len(members) == 1 or await matches(user_id, erasure_only, [r]):
-                refused.add((r.memory_id, r.version))
+        values = [read_memory_value(r.value) for r in members]
+        for i in await refused_texts(org, namespace, user_id, values, erasure_only=erasure_only):
+            refused.add((members[i].memory_id, members[i].version))
     return replace(guard, refused_rows=frozenset(refused))
+
+
+async def refused_texts(
+    org: str, namespace: str, user_id: str, values: Sequence[Any], *, erasure_only: bool
+) -> set[int]:
+    """The positions of `values` that the refusal policy of the user's scope matches: one
+    probe of them all, then the two halves of each span that matches, at once, down to
+    single values, so a few refused values among many cost a few probes of each depth.
+    `erasure_only` matches only what an erasure refused."""
+    ch = get_client()
+
+    async def refused(span: range) -> set[int]:
+        probed = [values[at] for at in span]
+        if not await refusal_store.refused_values(
+            ch, (org, namespace, user_id), probed, erasure_only=erasure_only
+        ):
+            return set()
+        if len(span) == 1:
+            return set(span)
+        half = len(span) // 2
+        low, high = await gather_or_cancel(refused(span[:half]), refused(span[half:]))
+        return low | high
+
+    return await refused(range(len(values))) if values else set()
 
 
 # -- shared copies ------------------------------------------------------------------

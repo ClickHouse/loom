@@ -16034,10 +16034,34 @@ export interface HeldFor {
   end?: string | null;
 }
 
+export interface DecisionVersionOut {
+  version_id: string;
+  said_at?: string | null;
+  current?: boolean;
+  superseded?: boolean;
+  statement?: string;
+  changed_by?: string;
+  lineage?: LineageOut[];
+  memory_versions?: string[];
+  source_gone?: boolean;
+}
+
+export interface LineageOut {
+  origin: string;
+  source_title?: string;
+  speaker?: string;
+  said_at?: string | null;
+  link?: string;
+  offset_ms?: number | null;
+  address?: string;
+  stance?: string;
+}
+
 export interface MemoryHistoryOutput {
   audience?: string | null;
   rows: MemoryHistoryRow[];
   next_cursor?: string | null;
+  decision_versions?: DecisionVersionOut[];
 }
 
 export interface MemoryImportEntry {

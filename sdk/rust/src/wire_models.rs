@@ -77777,12 +77777,56 @@ pub struct MemoryHistoryRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LineageOut {
+    pub origin: String,
+    #[serde(default = "default_lineage_out_source_title")]
+    pub source_title: String,
+    #[serde(default = "default_lineage_out_speaker")]
+    pub speaker: String,
+    #[serde(default = "default_lineage_out_said_at")]
+    pub said_at: Option<String>,
+    #[serde(default = "default_lineage_out_link")]
+    pub link: String,
+    #[serde(default = "default_lineage_out_offset_ms")]
+    pub offset_ms: Option<Integer>,
+    #[serde(default = "default_lineage_out_address")]
+    pub address: String,
+    #[serde(default = "default_lineage_out_stance")]
+    pub stance: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionVersionOut {
+    pub version_id: String,
+    #[serde(default = "default_decision_version_out_said_at")]
+    pub said_at: Option<String>,
+    #[serde(default = "default_decision_version_out_current")]
+    pub current: bool,
+    #[serde(default = "default_decision_version_out_superseded")]
+    pub superseded: bool,
+    #[serde(default = "default_decision_version_out_statement")]
+    pub statement: String,
+    #[serde(default = "default_decision_version_out_changed_by")]
+    pub changed_by: String,
+    #[serde(default = "default_decision_version_out_lineage")]
+    pub lineage: Vec<LineageOut>,
+    #[serde(default = "default_decision_version_out_memory_versions")]
+    pub memory_versions: Vec<String>,
+    #[serde(default = "default_decision_version_out_source_gone")]
+    pub source_gone: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MemoryHistoryOutput {
     #[serde(default = "default_memory_history_output_audience")]
     pub audience: Option<String>,
     pub rows: Vec<MemoryHistoryRow>,
     #[serde(default = "default_memory_history_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_memory_history_output_decision_versions")]
+    pub decision_versions: Vec<DecisionVersionOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -133860,6 +133904,54 @@ fn default_memory_history_row_held_for() -> Option<HeldFor> {
 }
 fn default_memory_history_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_version_out_said_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_version_out_current() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_version_out_superseded() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_version_out_statement() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_version_out_changed_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_lineage_out_source_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_lineage_out_speaker() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_lineage_out_said_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_lineage_out_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_lineage_out_offset_ms() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_lineage_out_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_lineage_out_stance() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_version_out_lineage() -> Vec<LineageOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_version_out_memory_versions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_version_out_source_gone() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_history_output_decision_versions() -> Vec<DecisionVersionOut> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_import_totals_written() -> Integer {
     serde_json::from_str("0").expect("schema default")

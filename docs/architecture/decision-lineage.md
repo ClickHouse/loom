@@ -10,7 +10,7 @@ section, the quotes the model cited and what happened to the row since. This pag
 explains the edges, who writes them, how the extractor and the lineage worker read them,
 when a decision stands behind a person rather than its document, how a decision whose
 document is gone reads, how an erasure reaches the quotes, and how a decision's version
-and digests are read.
+and digests are read, and how its history is served.
 
 | Term               | Meaning                                                                                                                                                                              |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -1001,6 +1001,37 @@ tagged `source-changed`; with no version left the row is deleted. With no other 
 the decision goes as it always did: deleted, replaced by its heir, or tagged
 `source-changed` when it is frozen. A document that is one of several sources and now
 states the decision otherwise never revises it in place (`not_ours`).
+
+## A decision's history
+
+`memory.history` of a decision key answers the decision's versions beside the page's rows
+(`server/memory/app/decision_history.py`), on its first page only. The versions come from
+`decision_versions_read.versions_with_writer`, oldest said first, with the identity of the
+writer whose records they are, and are served only when the page lists a decision row of
+that writer: the head check, the erasure fence, the retention window and the caller's
+history scope already decided which rows the page lists, so a key whose rows they hide
+answers no version either. Each version's statement goes through the page's two other
+checks: the refusal probe the rows take (`past_time.refused_texts`: one probe of every
+statement, then the halves of a span that matches, at once), and the key's anonymized
+marker, under which a version whose memory versions are all at or below the anonymized
+one, or that holds none and was written before it, serves no statement.
+
+`changed_by` is the actor of the version's first memory version, which the version read
+takes with each memory version's content hash; a version that holds none is a closed
+record the mining worker wrote, so it names that worker. `memory_versions` names the
+memory versions as decimal strings, each a row's `version_text`. Each version's sources
+are its edges, a folded one left out, ordered by said time. The documents they cite go
+through one readability and facts read (`decision_trust.cited_documents`): a source in a
+namespace the caller does not read serves no title, address or link, and a failed read
+serves none for any source and names the history degraded. The speaker, said time and
+offset are the edge's own copy and follow the decision; a version a person erasure
+scrubbed serves no speaker.
+
+A decision row with a `high` version is audited as its rows are: every served statement
+adds a `memory.sensitive_read` subject (`decision_history.audit_subjects`), one for each
+memory version that holds it and that the page's rows did not already name, and one by
+record id (`version_id`) for a version that holds no memory version. A version whose
+statement is withheld adds none.
 
 ## Storage and rolling upgrades
 

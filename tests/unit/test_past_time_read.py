@@ -3470,3 +3470,27 @@ async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     assert row.value == "my text"
     assert asked == [[("o", "ns", *mine), ("o", "ns", *theirs)]]
     assert ch.calls == []
+
+
+async def test_refused_texts_probes_the_halves_of_a_matching_span(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One refused value among eight costs the probe of all eight and two probes at each of
+    three depths, not one probe per value; values that match nothing take the one probe."""
+    probed: list[list[Any]] = []
+
+    async def _values(_ch: Any, _key: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        probed.append(list(values))
+        return "refused" in values
+
+    monkeypatch.setattr(past_time, "get_client", lambda: None)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _values)
+    values = [f"text {i}" for i in range(8)]
+    values[5] = "refused"
+    assert await past_time.refused_texts("o", "ns", "u", values, erasure_only=False) == {5}
+    assert len(probed) == 1 + 2 * 3 and probed[0] == values
+    probed.clear()
+    assert await past_time.refused_texts("o", "ns", "u", values[:5], erasure_only=False) == set()
+    assert probed == [values[:5]]
+    assert await past_time.refused_texts("o", "ns", "u", [], erasure_only=False) == set()
+    assert len(probed) == 1

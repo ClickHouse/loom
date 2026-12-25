@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from loom.ops import (
     Citation,
+    DecisionVersionOut,
     EventFlag,
     KindState,
     MemoryAggregateOutput,
@@ -690,9 +691,11 @@ class MemorySearchHit:
 class HistoryRows(list[dict[str, Any]]):
     """One page of `MemoryClient.history`: the revisions, newest first (it IS a
     ``list`` of rows), plus ``next_cursor``, which reads the page of older revisions
-    and is None when none remain."""
+    and is None when none remain, and ``decision_versions``, a decision's versions
+    oldest said first, on the first page of a decision key ([] otherwise)."""
 
     next_cursor: str | None = None
+    decision_versions: list[DecisionVersionOut]
 
 
 class MemorySetResult(MemorySetOutput, total=False):
@@ -2281,7 +2284,10 @@ class MemoryClient:
         it was recorded, `end` when the next listed revision was). The return
         is the page's rows, a list whose `next_cursor` is set while older
         revisions remain: call again with the same key, identity, `since` and
-        `until` and `cursor=rows.next_cursor`. Raises `LoomError` when the
+        `until` and `cursor=rows.next_cursor`. On the first page of a decision
+        key, `rows.decision_versions` lists the decision's versions by said
+        time, each naming the rows that hold its text by `version_text`
+        (`memory_versions`). Raises `LoomError` when the
         server names `since`, `until` or `cursor` in `ignored_args`: it did not
         read the bound and answered the newest revisions.
 
@@ -2306,6 +2312,7 @@ class MemoryClient:
             )
         rows = HistoryRows(r.get("rows", []))
         rows.next_cursor = r.get("next_cursor")
+        rows.decision_versions = list(r.get("decision_versions", []))
         return rows
 
     async def changes(

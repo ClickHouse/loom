@@ -7016,6 +7016,19 @@ type DecisionTotals struct {
 	AllDocuments Optional[DocumentDecisions] `json:"all_documents,omitempty"`
 }
 
+// DecisionVersionOut is a model used by Loom operations.
+type DecisionVersionOut struct {
+	VersionID      string           `json:"version_id"`
+	SaidAt         Optional[string] `json:"said_at,omitempty"`
+	Current        *bool            `json:"current,omitempty"`
+	Superseded     *bool            `json:"superseded,omitempty"`
+	Statement      *string          `json:"statement,omitempty"`
+	ChangedBy      *string          `json:"changed_by,omitempty"`
+	Lineage        *[]LineageOut    `json:"lineage,omitempty"`
+	MemoryVersions *[]string        `json:"memory_versions,omitempty"`
+	SourceGone     *bool            `json:"source_gone,omitempty"`
+}
+
 // DecisionView is a model used by Loom operations.
 type DecisionView struct {
 	DecisionID   string           `json:"decision_id"`
@@ -13080,6 +13093,18 @@ type LineageCandidate struct {
 	SeededFromMsgID    *string `json:"seeded_from_msg_id,omitempty"`
 }
 
+// LineageOut is a model used by Loom operations.
+type LineageOut struct {
+	Origin      string           `json:"origin"`
+	SourceTitle *string          `json:"source_title,omitempty"`
+	Speaker     *string          `json:"speaker,omitempty"`
+	SaidAt      Optional[string] `json:"said_at,omitempty"`
+	Link        *string          `json:"link,omitempty"`
+	OffsetMs    Optional[int64]  `json:"offset_ms,omitempty"`
+	Address     *string          `json:"address,omitempty"`
+	Stance      *string          `json:"stance,omitempty"`
+}
+
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter struct {
 	Org       string `json:"org"`
@@ -15233,13 +15258,14 @@ type MemoryHistoryInput struct {
 
 // MemoryHistoryOutput is the response from memory.history.
 type MemoryHistoryOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Audience    Optional[string]   `json:"audience,omitempty"`
-	Rows        []MemoryHistoryRow `json:"rows"`
-	NextCursor  Optional[string]   `json:"next_cursor,omitempty"`
+	IgnoredArgs      *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored         *bool                 `json:"mirrored,omitempty"`
+	Degraded         *[]string             `json:"degraded,omitempty"`
+	Audience         Optional[string]      `json:"audience,omitempty"`
+	Rows             []MemoryHistoryRow    `json:"rows"`
+	NextCursor       Optional[string]      `json:"next_cursor,omitempty"`
+	DecisionVersions *[]DecisionVersionOut `json:"decision_versions,omitempty"`
 }
 
 // MemoryHistoryRow is a model used by Loom operations.

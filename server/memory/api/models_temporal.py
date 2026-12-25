@@ -263,6 +263,59 @@ class _MemoryHistoryRow(BaseModel):
         return self
 
 
+class LineageOut(BaseModel):
+    """One source of a decision version: the document that said it."""
+
+    # Where it was said: meeting, chat, email, issue or document.
+    origin: str
+    # The document's title; '' when you cannot read the document's namespace.
+    source_title: Annotated[str, CONTENT] = ""
+    # Who said it, as the document labels the speaker; '' when unknown or removed.
+    speaker: str = ""
+    # When the document last said it; null when unknown.
+    said_at: datetime | None = None
+    # Where it can be opened: the chat message, the meeting's recording or its transcript;
+    # '' when none is known or you cannot read the document.
+    link: str = ""
+    # Milliseconds from the start of the recording to the quoted turn; null when the
+    # quote has no turn in a recording.
+    offset_ms: int | None = None
+    # The document's address; '' when you cannot read the document's namespace.
+    address: str = ""
+    # states (it stated the decision's first version), changes (it changed the decision
+    # into this version) or restates (it said this version again); '' when an older
+    # build stored none.
+    stance: str = ""
+
+
+class DecisionVersionOut(BaseModel):
+    """One version of a decision, as its sources said it."""
+
+    # The version's record id.
+    version_id: str
+    # When the version was said; null when its record stores no said time.
+    said_at: datetime | None = None
+    # The version the decision serves now.
+    current: bool = False
+    # A later version replaced it.
+    superseded: bool = False
+    # The version as one statement: the outcome and its reason; '' where its text is not
+    # returned (an expiry anonymized it, or it matches a deletion).
+    statement: Annotated[str, CONTENT] = ""
+    # Who wrote the version: the writer of its first memory version, the mining worker for
+    # a version found after a later one.
+    changed_by: str = ""
+    # The documents that said this version, by said time; a source folded past the
+    # lineage limit is left out.
+    lineage: list[LineageOut] = Field(default_factory=list)
+    # The `rows` versions that hold its text, oldest first, each as a row's `version_text`
+    # (a decimal string, exact for a JavaScript caller); [] for a version found after a
+    # later one, which never was the decision's text.
+    memory_versions: list[str] = Field(default_factory=list)
+    # A person stood behind the version and its only source was removed.
+    source_gone: bool = False
+
+
 class MemoryHistoryOutput(AudienceEcho):
     # Every recorded version of the key, newest first, tombstoned and redacted
     # ones included; empty when the key was never written. A revision's text is
@@ -274,6 +327,12 @@ class MemoryHistoryOutput(AudienceEcho):
     # Present while older revisions remain: send it back as `cursor`, with the same
     # identity, key, `since` and `until`. A page may hold fewer rows than `limit`.
     next_cursor: str | None = None
+    # A decision's versions, oldest said first, on the first page (no `cursor`) when the
+    # page lists a row of the decision's writer; left out otherwise. Each names the `rows`
+    # versions that hold its text.
+    decision_versions: list[DecisionVersionOut] = Field(
+        default_factory=list, exclude_if=lambda versions: not versions
+    )
 
 
 # ============================================================
