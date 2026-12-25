@@ -187,9 +187,9 @@ def verdict_target(v: Any) -> str:
 def _without_rewritten_peers(v: Any, landing_ids: set[str]) -> Any:
     """A refines or conflict verdict without the peers a landing row of the batch
     rewrites. An earlier row replaced the bytes judged; a later one would have its new
-    value retired or flagged, since the marks run after the insert. A peer is never the
-    row's own id: the conflict check skips the writer's key. Returns `v` itself when no
-    peer was dropped."""
+    value retired or flagged, since the marks run after the insert. The resolver is owed
+    nothing for a disputed peer that is gone. A peer is never the row's own id: the
+    conflict check skips the writer's key. Returns `v` itself when no peer was dropped."""
     if getattr(v, "verdict", "") not in ("refines", "conflict"):
         return v
     old_peers = list(getattr(v, "peers", None) or [])
@@ -198,7 +198,11 @@ def _without_rewritten_peers(v: Any, landing_ids: set[str]) -> Any:
     refined = [p for p in old_refined if str(p.memory_id) not in landing_ids]
     if len(peers) == len(old_peers) and len(refined) == len(old_refined):
         return v
-    return dataclasses.replace(v, peers=peers, refined_peers=refined)
+    disputed = [p for p in v.disputed if str(p.memory_id) not in landing_ids]
+    review = bool(disputed) if v.disputed else v.review
+    return dataclasses.replace(
+        v, peers=peers, refined_peers=refined, disputed=disputed, review=review
+    )
 
 
 def _settling_rows(memory_rows: list[dict[str, Any]], landed: Collection[int]) -> set[int]:
@@ -265,6 +269,7 @@ def apply_bulk_verdicts(
     dup_idx: set[int] = set()
     stale = {i for i in verdicts if id(memory_rows[i]) in stale_rows}
     landing_ids = {str(r.get("memory_id") or "") for r in memory_rows if id(r) in landed_rows}
+    settling = _settling_rows(memory_rows, landed_rows)
     for i, v in list(verdicts.items()):
         trimmed = _without_rewritten_peers(v, landing_ids)
         if trimmed is v:
@@ -273,12 +278,11 @@ def apply_bulk_verdicts(
         left = trimmed.refined_peers if trimmed.verdict == "refines" else trimmed.peers
         if left:
             continue
-        if trimmed.verdict == "refines" and trimmed.review:
+        if trimmed.disputed and id(memory_rows[i]) in settling:
             # A peer it did not replace stays live, unflagged: the row keeps its mark.
             verdicts[i] = dataclasses.replace(trimmed, verdict="clear", peers=[], refined_peers=[])
-        else:  # every peer it judged was rewritten: nothing left to mark or retire
+        else:  # nothing left to mark or retire, or a later entry of its key replaced the row
             stale.add(i)
-    settling = _settling_rows(memory_rows, landed_rows)
     for idx, v in verdicts.items():
         verdict = getattr(v, "verdict", "clear")
         # A later entry of this key replaced the value judged: nothing to mark or retire.

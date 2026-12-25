@@ -204,8 +204,9 @@ def set_next_hint(
     is another than the caller's (`merged_into_user`): the key the call named holds no
     row, so a read of it misses. A write that replaced memories of other keys names the call
     that brings each back (`restore`): the writer may have meant both. That is a `refines`,
-    or a `conflict` with the peers of higher standing it left live. A first merge into a row
-    the caller may not read, a duplicate, a clear write: empty.
+    or a `conflict` with the peers of higher standing it left live, named or outside the
+    caller's read scope. A first merge into a row the caller may not read, a duplicate, a
+    clear write: empty.
     """
     undo = (
         "this write replaces what another key held. If both are true, bring it back: "
@@ -223,8 +224,8 @@ def set_next_hint(
         )
     if verdict == "rejected":
         return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
-    if verdict == "refines" and undo:
-        return f"verdict=refines: {undo}"
+    if verdict in ("refines", "conflict") and undo:
+        return f"verdict={verdict}: {undo}"
     if verdict != "merge":
         return ""
     hints = []

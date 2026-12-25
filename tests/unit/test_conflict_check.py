@@ -298,7 +298,7 @@ async def test_a_member_left_live_beside_a_replaced_row_is_owed_a_judgement(
         assert [p.memory_id for p in res.peers] == ([_P1, "p2"] if owed else [_P1])
     else:
         assert res.verdict == "refines" and [p.memory_id for p in res.refined_peers] == [_P1]
-    assert res.review is owed
+    assert res.review is owed and [p.memory_id for p in res.disputed] == (["p2"] if owed else [])
 
 
 def test_templated_substitution_shape() -> None:

@@ -592,13 +592,14 @@ async def _substitution_verdict(
     if policy != "newest_wins":
         return None
     result = substitution_result(subst, peers, new_valid_at=new_valid_at)
-    review = any(p not in subst for p in near)
+    disputed = [p for p in near if p not in subst]
+    result = dataclasses.replace(result, disputed=disputed, review=bool(disputed))
     if result.verdict != "conflict":
-        return dataclasses.replace(result, review=review)
+        return result
     # `near` holds no undecided peer; with no updated one in it, steps 3a and 3b decide.
     if not any(p in subst for p in near):
         return None
-    return dataclasses.replace(result, peers=near, review=review)
+    return dataclasses.replace(result, peers=near)
 
 
 async def _read_peers(

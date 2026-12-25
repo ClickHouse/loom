@@ -680,6 +680,11 @@ def test_next_hint_is_empty_on_the_common_cases() -> None:
     assert set_next_hint("refines", [peer]) == ""
     assert set_next_hint("merge", [peer]) == ""
     assert set_next_hint("conflict", []) == ""
+    # The peer left live is outside the read scope: the answer still names what it retired.
+    assert set_next_hint("conflict", [], restore=["memory.restore(memory_key='k')"]) == (
+        "verdict=conflict: this write replaces what another key held. If both are true, "
+        "bring it back: memory.restore(memory_key='k')."
+    )
     assert "memory.update(memory_key='k'" in set_next_hint("conflict", [peer])
     assert "memory.set(memory_key='k', value=..., pinned=true)" in set_next_hint(
         "merge", [peer], repeated_merge=True

@@ -134,6 +134,9 @@ class ConflictResult:
     # verdict=='refines': the peers the new row replaces; the caller inserts the row
     # active and supersedes these.
     refined_peers: list[ConflictPeer] = field(default_factory=list)
+    # Beside peers whose value the write updates (`updates_value`), the ones it disputes and
+    # does not update: `review` is owed for these pairs.
+    disputed: list[ConflictPeer] = field(default_factory=list)
     # The conflict resolver owes this write a judgement: a `conflict`, a `refines` that
     # leaves a peer it disputes live, or a `clear` with a peer between the resolver floor
     # and the conflict threshold.
