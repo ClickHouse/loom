@@ -376,9 +376,12 @@ async def test_a_lite_status_shows_moves_that_run_on_the_directory_it_serves(
         (["lite", "--forget-deleted-orgs"], "go with --move"),
         (
             ["lite", "--move", "--release-source", "--forget-deleted-orgs"],
-            "--release-source goes without",
+            "--forget-deleted-orgs, --abandon and --apply",
         ),
-        (["lite", "--move", "--abandon", "--forget-deleted-orgs"], "--abandon goes without"),
+        (
+            ["lite", "--move", "--abandon", "--forget-deleted-orgs"],
+            "--to-postgres and --forget-deleted-orgs",
+        ),
         (["lite", "--move", "--abandon", "--release-source"], "--release-source goes without"),
         (["lite", "--move", "--abandon", "--to-clickhouse", "https://h"], "--abandon goes without"),
         (["lite", "--apply"], "goes with --restore-cleanup or --move"),
@@ -405,10 +408,10 @@ def test_loom_lite_takes_each_mode_s_flags_only_with_that_mode(
 
 
 def test_loom_lite_passes_on_forgetting_its_deleted_orgs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lite takes `--forget-deleted-orgs` with any move and hands it to the move it runs
-    under Lite's settings, which passes it to the switch: `--to-postgres` or the
-    LOOM_MOVE_PG_DSN of Lite's environment names the Postgres, and the move refuses the
-    flag where no switch runs."""
+    """Lite takes `--forget-deleted-orgs` with any move to a target and hands it to the
+    move it runs under Lite's settings, which passes it to the switch: `--to-postgres` or
+    the LOOM_MOVE_PG_DSN of Lite's environment names the Postgres, and the move refuses
+    the flag where no switch runs."""
     from server.cli import lite
 
     ran: list[list[list[str]]] = []
