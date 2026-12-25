@@ -835,8 +835,8 @@ outside `memory.ask` still lists it, and an answer as of a past time keeps it in
 `results`. A chunk a leg added whose parent rows could not be read is held. An answer as
 of a past time holds out of synthesis an `external` hit whose version no attestation of
 that version covers; a shared copy at another time names `imported`, so it is never held
-there. The rows the legs inject by identifier, complete by facet or key prefix and follow
-by key name the class their row stores and whether an attestation binds their text, as a
+there. The rows the legs add by identifier, complete by facet or key prefix and follow by
+key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
 to. A stored answer whose window holds a key one of whose rows probation holds is not
 served again.
