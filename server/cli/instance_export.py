@@ -695,8 +695,8 @@ async def _memories(
     named: dict[str, dict[str, set[str]]] = {}  # org → named namespace → exported ones
     with w.section("memories") as sink:
         for org, names in selected.items():
-            for ns, name in ((n, stored) for n in names for stored in (n, shadow_of(n))):
-                async for r in memory_heads(ch, org, name):
+            for ns, stored in ((n, s) for n in names for s in (n, shadow_of(n))):
+                async for r in memory_heads(ch, org, stored):
                     sink.write({"org": org, "namespace": ns, **snap.snapshot_fields(r, keep)})
                     _count(counts, org, ns, "memories")
                     if not is_anonymous_user(user := str(r.get("user_id") or "")):

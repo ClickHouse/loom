@@ -143,6 +143,77 @@ async def test_the_titler_titles_from_plain_turns_and_stores_their_removals(
     assert asked == ["user: plain question"] and stored[0]["reach_removed"] == []
 
 
+class _TitlerCH:
+    """The titler pass's ClickHouse reads: the candidate threads, no stored thread row,
+    and each thread's opening turns by its id."""
+
+    def __init__(self, turns: dict[str, list[dict[str, Any]]]) -> None:
+        self.turns = turns
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        params = params or {}
+        if "GROUP BY c.org" in sql:
+            return [
+                {"org": "o", "namespace": "team", "thread_id": t, "agent": "a", "n": 5}
+                for t in self.turns
+            ]
+        return self.turns.get(str(params.get("tid")), [])
+
+
+async def test_a_titler_pass_derives_from_plain_turns_and_counts_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A titler pass with the scripted provider over two threads: one with a plain turn
+    that carries removals beside a labelled turn and a turn of the shadow is titled from
+    the plain turn alone and stores its removals; one whose turns are all labelled makes
+    no model call and stores no title. Each turn left out is counted under the titler."""
+    import server.core.ch as chmod
+    import server.llm.client as llm_client
+    from server.knowledge.workers import conversation_titler as titler
+    from server.observability import metrics
+    from tests.unit.llm_fake import ScriptedLLM
+
+    labelled = {**PLAIN, "label_set_id": 4}
+    ch = _TitlerCH(
+        {
+            "mixed": [
+                {**REMOVED, "role": "user", "content": "plain question"},
+                {**labelled, "role": "user", "content": "labelled question"},
+                {**SHADOW, "role": "assistant", "content": "shadow answer"},
+            ],
+            "labelled": [
+                {**labelled, "role": "user", "content": "labelled question"},
+                {**SHADOW, "role": "assistant", "content": "shadow answer"},
+            ],
+        }
+    )
+    # A model name that is not the titler's own skip of a fake client.
+    llm = ScriptedLLM(["A plain title"], model="scripted-title")
+    stored: list[dict[str, Any]] = []
+    skipped: list[tuple[str, int]] = []
+
+    async def gated() -> bool:
+        return True
+
+    async def insert(row: dict[str, Any], **_: Any) -> None:
+        stored.append(row)
+
+    monkeypatch.setattr(chmod, "get_client", lambda: ch)
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: llm)
+    monkeypatch.setattr(derivations, "derivation_gated", gated)
+    monkeypatch.setattr(titler.conversation_repo, "insert_thread", insert)
+    monkeypatch.setattr(
+        metrics, "count_labels_derivation_skipped", lambda w, n: skipped.append((w, n))
+    )
+    result = await titler.run_pass()
+    assert result.titled == 1
+    assert [c.user for c in llm.calls] == ["user: plain question"]
+    assert [(r["thread_id"], r["title"], r["reach_removed"]) for r in stored] == [
+        ("mixed", "A plain title", ["ops#5:public"])
+    ]
+    assert skipped == [(titler.WORKER, 2), (titler.WORKER, 2)]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_extractor_takes_no_shadow_row_and_no_row_with_removals() -> None:
     """On the real table: of a plain row, a shadow row and a row that carries removals, the

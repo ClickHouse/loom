@@ -67,7 +67,7 @@ COLUMNS: Final = (
 
 def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> dict[str, Any]:
     """One version of the value `v` of `item`, at its revision, with `writer`'s identity
-    tuple, `actor` and `source_class`."""
+    tuple, `actor` and `source_class`, and the item head's label columns."""
     return {
         "org": item.org,
         "namespace": item.namespace,
@@ -90,6 +90,7 @@ def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> 
         "actor": writer.actor,
         "source_class": writer.source_class,
         "version": version,
+        **item.label_columns(),
     }
 
 

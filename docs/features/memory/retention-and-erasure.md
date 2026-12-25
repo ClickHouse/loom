@@ -1106,8 +1106,9 @@ written by a build that keeps no census. The receipt's fields:
 - `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other
   namespaces labelled with an erased name, or carrying a removal of one, that the erasure
   left in place, read by no one: those in a namespace the requester does not administer or
-  under a label it cannot read, each stored version counted. An org admin's later erasure
-  of the name erases them ([labels](../../architecture/labels.md#erasure)).
+  under a label it cannot read, each version its table keeps once merged counted. An org
+  admin's later erasure of the name erases them
+  ([labels](../../architecture/labels.md#erasure)).
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.

@@ -30,7 +30,7 @@ from typing import Any, NamedTuple
 from server.core import jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
-from server.core.set_ids import pg_int64
+from server.core.set_ids import pg_int64, u64
 from server.knowledge.domain.conversations import (
     HEAD_NEXT_S,
     HEAD_NOW_S,
@@ -109,7 +109,10 @@ class Head(NamedTuple):
 
 def _head(row: Any) -> Head:
     fields = {field: row[field] for field in Head._fields}
-    return Head(**{**fields, "reach_removed": tuple(fields["reach_removed"] or ())})
+    # The set id as the unsigned id ClickHouse and a label scope hold (`pg_int64` stored it).
+    fields["label_set_id"] = u64(int(fields["label_set_id"]))
+    fields["reach_removed"] = tuple(fields["reach_removed"] or ())
+    return Head(**fields)
 
 
 # A head's widest index entry is its publication's dedup key in `loom.jobs`: the org, the
@@ -443,9 +446,10 @@ async def titles(org: str, pairs: Collection[tuple[str, str]]) -> dict[tuple[str
     stored = sorted({p for p in pairs if not pg.unstorable(p)})
     if not stored or pg.unstorable(org):
         return {}
-    # As dicts: `label_scope.admits` reads a mapping's columns, and a driver record is none.
+    # As dicts: `label_scope.admits` reads a mapping's columns, and a driver record is none;
+    # the set id as the unsigned id the scope holds.
     rows = [
-        dict(r)
+        {**r, "label_set_id": u64(int(r["label_set_id"]))}
         for r in await pg.fetch(
             "SELECT t.namespace, t.thread_id, t.title, t.label_set_id, t.reach_removed "
             "FROM loom.conversation_threads t "

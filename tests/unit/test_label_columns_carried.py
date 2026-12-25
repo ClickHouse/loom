@@ -818,7 +818,22 @@ def test_the_link_ends_view_carries_the_label_columns_to_each_end() -> None:
         assert f"    {column}" in select, column
 
 
-def test_the_facet_row_holds_the_label_columns() -> None:
+def test_a_facet_row_copies_its_owner_heads_label() -> None:
+    from server.knowledge.domain.facets import FacetValue
+    from server.knowledge.domain.item_links import ItemRef, Writer
     from server.knowledge.store import document_facets
 
     assert set(label_scope.DEPENDENT_COLUMNS) <= set(document_facets.COLUMNS)
+    removed = tuple(DEPENDENT["reach_removed"])
+    owner = ItemRef(
+        "o", "n", "kb://docs/a.md", 3, label_set_id=DEPENDENT["label_set_id"], reach_removed=removed
+    )
+    writer = Writer(actor="process:sync", source_class="derived")
+    value = FacetValue(field="team", value="billing", type="keyword", rule_id="r1")
+    row = document_facets.facet_row(owner, writer, value, version=1)
+    assert tuple(row) == document_facets.COLUMNS
+    assert {c: row[c] for c in DEPENDENT} == DEPENDENT
+    plain = document_facets.facet_row(
+        ItemRef("o", "n", "kb://docs/a.md", 3), writer, value, version=1
+    )
+    assert {c: plain[c] for c in DEPENDENT} == UNLABELLED

@@ -6070,14 +6070,15 @@ async def delete_pg_reached(org: str, namespace: str, reach: LabelReach) -> int:
 
 
 # A page of a namespace's thread heads a label reach reaches ($4 on), each title blanked
-# with the removals it carried, as the titler's blanking writes it (`pg_threads.untitle`).
-# A blanked head passes the reach no more, so the next page reads on.
+# with both label columns, the set id no head holds today and the removals the title came
+# with. A blanked head passes the reach no more, so the next page reads on.
 _UNTITLE_REACHED_PAGE = """
 WITH picked AS (
     SELECT thread_id FROM loom.conversation_threads
     WHERE org = $1 AND namespace = $2 AND {pred} ORDER BY thread_id LIMIT $3 FOR UPDATE
 )
-UPDATE loom.conversation_threads t SET title = '', reach_removed = '{{}}', updated_at = {next_s}
+UPDATE loom.conversation_threads t SET title = '', label_set_id = 0, reach_removed = '{{}}',
+    updated_at = {next_s}
 FROM picked p WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = p.thread_id
 RETURNING t.thread_id, t.user_id, t.projected
 """

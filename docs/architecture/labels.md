@@ -1033,8 +1033,9 @@ A new op, worker or insert fails the census until it is classified.
 
 ## Derived rows
 
-A worker or a sync step that builds rows from other rows never reads a labelled row, and
-a derived row carries the removals of the rows it was built from:
+A worker that builds rows from other rows never reads a labelled row, a derived row carries
+the removals of the rows it was built from, and the rows a sync step derives from an item
+carry its head's label:
 
 - A pass picks namespaces from settings that no derived shadow holds, since no op names a
   shadow, and its input rows go through `labels.derive_from` before any model call or
@@ -1054,8 +1055,16 @@ a derived row carries the removals of the rows it was built from:
   titler titles a thread from its plain turns and stores their removals on the thread. An
   item's links, facets and derivation record (`item_links`, `document_facets`,
   `item_derivations`) copy the owner document head's label columns, its set id included,
-  so a shadow owner's rows carry its set id; `item_link_ends` takes them through its view.
-  These seven tables are the `carries_removals` tables.
+  tombstones too, so a shadow owner's rows carry its set id; `item_link_ends` takes them
+  through its view, and a source removal's facet tombstone takes them from the item's
+  record, since the item-keyed facet copy holds none. An owner whose head took other label
+  columns since its record was written writes its links and facet values again. These
+  seven tables are the `carries_removals` tables.
+- Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
+  is a shadow row or carries a label set or removals derives no link, facet or record: the
+  rows its source wrote are tombstoned and its record reads `pending`, so the sync's
+  catch-up derives it once the release is everywhere. Each such owner counts in
+  `loom.labels.derivation_skipped{worker="item_links"}`.
 - A `resolves_source` table (`session_summaries`, `derived_facts`, the entity graph
   tables, `decision_sources`, the code and document link tables, `address_aliases`,
   `link_audit_labels`) holds no label column: a read serves its rows only to a reader of
@@ -1668,11 +1677,13 @@ next audit; the document index's rebuild is asked for once the documents are gon
 when the step stopped part way, since a rerun no longer finds them.
 
 The reached rows a scoped plan does not admit stay, and are counted into `detail` as
-`label_outside`, each stored version counted, less the versions a held document's wait row
-names, which its release takes. `erasure.status` answers the count as
-`derived_outside_scope`. An org admin's later erasure of the name erases those rows. A
-rerun recomputes the same rows, and the residue census counts the scope alone, since those
-rows live outside it.
+`label_outside`: each version its table keeps once merged (a key's versions in one
+partition count as their newest, a document's versions of other months each), each link
+once, in `item_links`, less the versions a held document's wait row names, which its
+release takes. `erasure.status` answers the count as `derived_outside_scope`. An org
+admin's later erasure of the name erases those rows. A rerun recomputes the same rows
+whatever merged since, and the residue census counts the scope alone, since those rows live
+outside it.
 
 `namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
 erasure deletes the label sets that hold a person entry of the user, plain or in a bot's

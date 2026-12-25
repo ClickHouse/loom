@@ -393,13 +393,14 @@ async def test_a_reached_thread_keeps_its_row_and_loses_its_title(
 ) -> None:
     """A thread's row carries removals for its title alone, while its metadata is the
     thread's own: a thread whose newest version is reached gets a newer one with no title
-    and no removals before the reached versions go, so it is never left without a row.
-    Under the Postgres authority the heads' blanking publishes that version."""
+    and no label before the reached versions go, so it is never left without a row and the
+    delete passes it over. Under the Postgres authority the heads' blanking publishes that
+    version."""
     from datetime import datetime
 
     from server.erasure.store import steps_pg
 
-    # The newest version as the step reads it: every column but its title and removals.
+    # The newest version as the step reads it: every column but its title and label.
     newest = {
         "thread_id": "t1",
         "metadata": '{"team": "web"}',
@@ -410,11 +411,13 @@ async def test_a_reached_thread_keeps_its_row_and_loses_its_title(
     ((read, _params),) = [
         (sql, p) for sql, p in erased["keys"].sent if f"FROM {steps_labels.THREADS}" in sql
     ]
-    assert not {"title", "reach_removed"} & set(steps_labels._KEPT_THREAD_COLUMNS.split(", "))
+    kept = set(steps_labels._KEPT_THREAD_COLUMNS.split(", "))
+    assert not {"title", "label_set_id", "reach_removed"} & kept
     assert read.startswith(f"SELECT {steps_labels._KEPT_THREAD_COLUMNS} FROM")
     blanked = {
         **newest,
         "title": "",
+        "label_set_id": 0,
         "reach_removed": [],
         "updated_at": datetime(2030, 1, 1, 0, 0, 1),
     }
@@ -1324,7 +1327,7 @@ async def test_on_the_real_tables_originals_and_the_outside_count_follow_what_is
         f"{set_id}, '{blob}', '{artifact}')"
         for i, (uri, v, set_id, blob, artifact) in enumerate(versions, 1)
     )
-    ch = clickhouse_local.LocalCH(
+    ch = clickhouse_local.SentCH(
         clickhouse_local.ddl("documents"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
         f"ingested_at, label_set_id, blob_path, artifact_sha256) VALUES {rows}",
@@ -1338,3 +1341,44 @@ async def test_on_the_real_tables_originals_and_the_outside_count_follow_what_is
     # held's version 1: reached by set 8, which the plan leaves.
     assert await steps_labels.count_outside(*outside, ch=ch) == 1
     assert await steps_labels.count_outside(*outside, waiting={"held": (1, 2)}, ch=ch) == 0
+
+
+def test_the_outside_count_counts_each_link_once() -> None:
+    """The link ends are the links again, by end, written by their view."""
+    assert "loom.item_links" in steps_labels._OUTSIDE_TABLES
+    assert "loom.item_link_ends" not in steps_labels._OUTSIDE_TABLES
+
+
+def _document_version(uri: str, version: int, month: int, set_id: int) -> str:
+    """One version of a document of `c~derived`, ingested in `month`, its own part."""
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at, "
+        f"label_set_id) VALUES ('o', 'c~derived', '{uri}', 'x', {version}, "
+        f"toDateTime('2026-0{month}-05 00:00:00'), {set_id})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_on_the_real_tables_the_outside_count_reads_each_table_as_merged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The outside count reads each table as its merges leave it, so a rerun counts the
+    same rows before and after a merge: a key's versions in one partition count as their
+    newest, a version stored in another partition counts on its own, and a table that
+    replaces no row counts each one."""
+    ch = clickhouse_local.SentCH(
+        clickhouse_local.ddl("documents"),
+        clickhouse_local.ddl("skills"),
+        # Each version its own unmerged part: sets 7 and 8 reached, 7 admitted, 9 not.
+        _document_version("relabelled", 1, 1, 8),  # replaced by version 2 of its month
+        _document_version("relabelled", 2, 1, 9),
+        _document_version("rewritten", 1, 1, 8),  # replaced by version 2, outside too
+        _document_version("rewritten", 2, 1, 8),
+        _document_version("older", 1, 1, 8),  # stays stored beside version 2's month
+        _document_version("older", 2, 2, 7),
+        "INSERT INTO loom.skills (org, namespace, name, seq, label_set_id) "
+        "VALUES ('o', 'c~derived', 'deploy', 1, 8), ('o', 'c~derived', 'deploy', 2, 8)",
+    )
+    monkeypatch.setattr(steps_labels, "_OUTSIDE_TABLES", ("loom.documents", "loom.skills"))
+    # rewritten's version 2, older's version 1 and both acts of the skill.
+    assert await steps_labels.count_outside("o", "c~derived", [7, 8], [], [7], ch=ch) == 4

@@ -38,6 +38,7 @@ from server.core.label_scope import (
     LABELLED_TABLES,
     WRITE_LABELS_MIGRATION,
 )
+from server.knowledge.domain.item_links import ENDS_TABLE
 from server.memory.domain.trust import subject_of
 from server.settings import settings
 
@@ -151,6 +152,9 @@ SELECT count() AS n FROM loom.namespace_label_settings FINAL WHERE notEmpty(defa
 # The rows of one derived table whose newest version carries removals: row metadata alone.
 _DERIVED_STATE = """
 SELECT countIf(notEmpty(reach_removed)) AS reach_removed_rows FROM {table} FINAL"""
+# The derived tables the line counts: the link ends are the links again, by end, written by
+# their view, so each link is counted once, in `item_links`.
+_DERIVED_COUNTED = tuple(sorted(CARRYING_DERIVED - {ENDS_TABLE}))
 
 # The live working-memory blocks stored in a derived shadow, by identity alone, never their
 # content: each key's newest row under that name, unless a tombstone. `total` counts every
@@ -391,7 +395,7 @@ def _labelled_blocks_line(query: Query) -> Line:
 def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
     rows = held = 0
     try:
-        for table in sorted(CARRYING_DERIVED):
+        for table in _DERIVED_COUNTED:
             row = query(_DERIVED_STATE.replace("{table}", table), {})[0]
             rows += int(row["reach_removed_rows"])
         held = heads() if heads is not None else 0

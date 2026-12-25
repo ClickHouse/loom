@@ -218,6 +218,11 @@ class ItemRef:
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
 
+    def label_columns(self) -> dict[str, Any]:
+        """The head's label columns as a link, facet value or derivation record of the item
+        stores them."""
+        return {"label_set_id": self.label_set_id, "reach_removed": list(self.reach_removed)}
+
 
 @dataclass(frozen=True, slots=True)
 class Writer:
@@ -473,6 +478,9 @@ class LiveRow(NamedTuple):
     actor: str
     source_class: str
     version: int
+    # the owner head's label columns the version was written with
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @property
     def key(self) -> OwnedKey:

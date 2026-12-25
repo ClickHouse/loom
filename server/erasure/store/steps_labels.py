@@ -43,6 +43,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import DOC_FILTER_KINDS, delete_scoped
 from server.erasure.store.predicates import NS_EQ
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, TERM_ROWS
+from server.knowledge.domain.item_links import ENDS_TABLE
 from server.knowledge.domain.vector_copy import CopyRows
 
 LABEL_SETS: Final = "loom.label_sets"
@@ -105,9 +106,10 @@ REACH_TABLES: Final = tuple(
 )
 DOCUMENTS: Final = "loom.documents"
 THREADS: Final = "loom.conversation_threads"
-# The head and derived tables `count_outside` counts.
+# The head and derived tables `count_outside` counts: the link ends are the links again,
+# by end, written by their view, so each link is counted once, in `item_links`.
 _OUTSIDE_TABLES: Final = tuple(
-    sorted({*label_scope.LABELLED_TABLES, *label_scope.CARRYING_DERIVED})
+    sorted({*label_scope.LABELLED_TABLES, *label_scope.CARRYING_DERIVED} - {ENDS_TABLE})
 )
 _REACHED: Final = (
     "(label_set_id IN {reach_sets:Array(UInt64)}"
@@ -244,10 +246,10 @@ async def erase_reached(
 
 
 # The columns of a thread's newest version its blank version keeps: all but the title
-# and the removals, which it empties.
+# and the label columns, which it empties.
 _KEPT_THREAD_COLUMNS: Final = (
     "org, namespace, agent, thread_id, metadata, run_id, user_id, created_at, updated_at, "
-    "tombstoned_at, label_set_id"
+    "tombstoned_at"
 )
 THREADS_PAGE: Final = 1_000  # not a setting: threads one read answers and one insert writes
 
@@ -256,11 +258,12 @@ async def _untitle_threads(ch: _CHClient, org: str, where: str, params: dict[str
     """The reached versions of the namespace's threads (`where`) deleted, each thread's row
     kept: its title is the one text it derives from its turns, while its metadata and run
     are the thread's own. So a thread whose newest version is reached first gets a newer
-    one with no title and no removals, `THREADS_PAGE` threads at a time by thread id, and
-    the titler titles it again if it has a turn in the titler's window and enough turns
-    left; under the Postgres authority the heads' blanking publishes that version
-    (`steps_pg.delete_pg_reached`). The newest versions are read sequentially consistent,
-    as the delete reaches every replica's. The versions deleted."""
+    one with no title, set id or removals, which the delete passes over, `THREADS_PAGE`
+    threads at a time by thread id, and the titler titles it again if it has a turn in the
+    titler's window and enough turns left; under the Postgres authority the heads'
+    blanking publishes that version (`steps_pg.delete_pg_reached`). The newest versions
+    are read sequentially consistent, as the delete reaches every replica's. The versions
+    deleted."""
     if not pg.enabled():
         page = (
             f"SELECT {_KEPT_THREAD_COLUMNS} FROM {THREADS} FINAL "
@@ -279,6 +282,7 @@ async def _untitle_threads(ch: _CHClient, org: str, where: str, params: dict[str
                     {
                         **r,
                         "title": "",
+                        "label_set_id": 0,
                         "reach_removed": [],
                         "updated_at": max(now, r["updated_at"] + timedelta(seconds=1)),
                     }
@@ -567,11 +571,12 @@ async def count_outside(
     ch: _CHClient | None = None,
 ) -> int:
     """The namespace's reached rows of the head and derived tables the step leaves under a
-    scoped plan, each stored version counted, as the census counts: each one whose
-    `label_set_id` is not in `admitted`, less the versions a held document's wait row names
-    (`waiting`: address -> versions), which the release takes. Read after the erase, so a
-    key or document it took whole leaves none. Nothing under an `org` plan (`admitted`
-    None), which takes every reached row but a held document's, named by its wait row."""
+    scoped plan, each version the table's merges keep counted (`_AS_MERGED`), so a rerun
+    counts the same rows whatever merged since: each one whose `label_set_id` is not in
+    `admitted`, less the versions a held document's wait row names (`waiting`: address ->
+    versions), which the release takes. Read after the erase, so a key or document it took
+    whole leaves none. Nothing under an `org` plan (`admitted` None), which takes every
+    reached row but a held document's, named by its wait row."""
     if admitted is None:
         return 0
     client = ch or _default_client()
@@ -590,6 +595,13 @@ async def count_outside(
     return n
 
 
+# A table as its merges leave it: FINAL on each table that replaces versions (`final`
+# passes over one that replaces none), and within each partition alone, as a merge never
+# joins two. A key's versions in one partition count as their newest, while a document's
+# versions ingested in other months each count, since each stays stored.
+_AS_MERGED: Final = {"final": 1, "do_not_merge_across_partitions_select_final": 1}
+
+
 async def _count(ch: _CHClient, sql: str, params: dict[str, Any]) -> int:
-    rows = await ch.query_all(sql, params)
+    rows = await ch.query_all(sql, params, settings=_AS_MERGED)
     return int(rows[0]["n"]) if rows else 0

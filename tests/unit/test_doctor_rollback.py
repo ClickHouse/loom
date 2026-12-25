@@ -111,7 +111,8 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_rows_alone() -> 
     lines = _lines(LABELLED_BLOCKS_MIGRATION, ch)
     assert list(lines) == ["rollback_target", "rollback_derived_state"]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
-    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED)
+    # The link ends are written from the links by their view: each link counted once.
+    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - {"loom.item_link_ends"})
 
 
 def test_a_target_that_writes_labels_checks_the_blocks_and_the_derived_rows() -> None:
