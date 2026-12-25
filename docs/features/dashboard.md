@@ -4748,6 +4748,11 @@ Where a person reaches each operation of this page that is not served the same w
 everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
 operation.
 
+- `assistant.feedback.list` ([reference](../reference/operations/assistant.md#assistantfeedbacklist)):
+  the dashboard's client can list a namespace's answer labels, and no page shows them yet;
+  `loom call assistant.feedback.list namespace=<ns> include_notes=true`. Not served over
+  MCP: an admin reads answer labels outside the chat
+  ([answer feedback](../architecture/assistant.md#answer-feedback)).
 - `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
   the dashboard's Ask AI client can send a label, and no control under an answer calls it
   yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an

@@ -5083,6 +5083,25 @@ impl crate::Client {
         self.call("assistant.feedback.submit", &request, options)
             .await
     }
+    /// Call `assistant.feedback.list`.
+    pub async fn assistant_feedback_list(
+        &self,
+        request: crate::AssistantFeedbackListInput,
+    ) -> Result<crate::AssistantFeedbackListOutput, crate::Error> {
+        self.assistant_feedback_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `assistant.feedback.list` with per-request options and metadata.
+    pub async fn assistant_feedback_list_with_options(
+        &self,
+        request: crate::AssistantFeedbackListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::AssistantFeedbackListOutput>, crate::CallFailure> {
+        self.call("assistant.feedback.list", &request, options)
+            .await
+    }
     /// Call `decision.record`.
     pub async fn decision_record(
         &self,

@@ -364,6 +364,10 @@
               "body",
               "options"
             ],
+            "feedback_list": [
+              "body",
+              "options"
+            ],
             "feedback_submit": [
               "body",
               "options"

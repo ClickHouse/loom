@@ -1,5 +1,6 @@
 """`assistant.feedback.submit`: a person, or a token with no person behind it, labels an
-assistant answer's run (docs/architecture/assistant.md, "Answer feedback").
+assistant answer's run; `assistant.feedback.list`: an admin pages the labelled answers of
+a namespace (docs/architecture/assistant.md, "Answer feedback").
 
 Who labels comes from the credential alone, never the body: the person it stands for,
 folded onto one spelling, else the token's own principal as automation. A caller may label
@@ -8,24 +9,51 @@ other run, a run of another org and a missing run all answer as missing. The cal
 under the answer's home namespace, and judged by its history rules, only when the caller
 reads that namespace now. A labeler's newer label replaces their earlier one, and the label
 keeps the answer's hash, the namespaces it read and the online judge's fingerprint in force.
+
+The list names no namespace its caller does not read: the namespaces an answer read are a
+count, a cited item shows only in a namespace the caller reads, and a note only to a caller
+who reads every namespace the answer read.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, cast, get_args
 
-from server.assistant.api.models import AssistantFeedbackSubmitInput, AssistantFeedbackSubmitOutput
+from server.assistant.api.models import (
+    AnswerCitedItem,
+    AnswerFeedbackItem,
+    AnswerLabelItem,
+    AssistantFeedbackListInput,
+    AssistantFeedbackListOutput,
+    AssistantFeedbackSubmitInput,
+    AssistantFeedbackSubmitOutput,
+    EffectiveLabel,
+)
 from server.assistant.app import answer_judge, runtime
-from server.assistant.domain.feedback import AnswerRecord, LabelerKind, audience_admits
+from server.assistant.domain.feedback import (
+    EPOCH,
+    LIST_WINDOW_DAYS,
+    AnswerRecord,
+    CitedItem,
+    EffectiveKind,
+    LabelerKind,
+    LabelRow,
+    audience_admits,
+    effective_label,
+    note_visible,
+)
 from server.assistant.store import feedback as feedback_store
 from server.auth import authz, fail_closed, machines, sharing
 from server.auth.context import current_auth, process_caller
 from server.auth.jwt import AuthInfo
 from server.auth.own_namespace import person_behind
-from server.core import ch
-from server.core.datetimes import naive_utc_now
+from server.core import ch, request_work
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -34,14 +62,18 @@ from server.core.errors import (
 )
 from server.core.principals import USER, principal_id
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.request_scope import request_narrowed
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import actor_for
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.operations.base import Role
 from server.settings import settings
 
 log = logging.getLogger(__name__)
+
+# The classes a label counts in; a row of any other is no run's label.
+_RANKED: frozenset[str] = frozenset(get_args(EffectiveKind))
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,4 +257,180 @@ async def handle_assistant_feedback_submit(
         label=input.label,
         labeler_kind=labeler.kind,
         recorded_at=naive_utc_now(),
+    )
+
+
+async def handle_assistant_feedback_list(
+    input: AssistantFeedbackListInput,
+) -> AssistantFeedbackListOutput:
+    """One page of the namespace's labelled answers, newest first. The gate required admin
+    on the namespace, the home of every row listed; each note and cited item is then
+    decided by what the caller reads now."""
+    until = to_naive_utc(input.until) if input.until else naive_utc_now()
+    retention = settings.answer_feedback_retention_days
+    # One run is a key read, so it looks over the whole retention: a link to an answer
+    # older than the default window still finds it.
+    window = timedelta(days=retention if input.run_id else LIST_WINDOW_DAYS)
+    since = to_naive_utc(input.since) if input.since else until - window
+    if since >= until:
+        raise ValidationError("since must be before until", reason="window_empty")
+    scope = ("assistant.feedback.list", input.org, input.namespace)
+    after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
+    read = await feedback_store.page_runs(
+        input.org,
+        input.namespace,
+        since=since,
+        until=until,
+        labels=input.labels,
+        labeler_kind=input.labeler_kind or "",
+        run_id=input.run_id,
+        after=after,
+        limit=input.limit + 1,
+        retention=retention,
+    )
+    page = read[: input.limit]
+    if not page:
+        return AssistantFeedbackListOutput()
+    rows = await feedback_store.rows_of_runs(
+        input.org,
+        input.namespace,
+        [str(p["run_id"]) for p in page],
+        oldest=page[-1]["answered_at"],
+        newest=page[0]["answered_at"],
+        include_notes=input.include_notes,
+        retention=retention,
+    )
+    by_run: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        by_run.setdefault(str(row["run_id"]), []).append(row)
+    names = {c.namespace for row in rows for c in map(_cited, row["citations"])}
+    if input.include_notes:
+        names.update(str(n) for row in rows for n in row["namespaces_read"])
+    reach = await _reach_of(input.org, names)
+    narrowed = request_narrowed()
+    items: list[AnswerFeedbackItem] = []
+    for p in page:
+        run_id = str(p["run_id"])
+        item = _item(
+            run_id,
+            p["answered_at"],
+            by_run.get(run_id, []),
+            reach,
+            include_notes=input.include_notes,
+            narrowed=narrowed,
+        )
+        if item is not None:
+            items.append(item)
+    if None in reach.values():
+        degradations.partial("grant_gate", "reach_withheld", "reach_unverified")
+    next_cursor = ""
+    if len(read) > input.limit:
+        next_cursor = encode_bound_cursor(scope, page[-1]["answered_at"], str(page[-1]["run_id"]))
+    return AssistantFeedbackListOutput(items=items, next_cursor=next_cursor)
+
+
+async def _reach_of(org: str, names: Iterable[str]) -> dict[str, bool | None]:
+    """Whether the caller reads each of `names` as a viewer now, by the request's gate,
+    which applies its bound audience: None where the check could not be verified. One
+    cached check per distinct name."""
+    return {n: await authz.row_reach(org, n, Role.VIEWER) for n in set(names)}
+
+
+def _label(row: Mapping[str, Any]) -> LabelRow | None:
+    """A label or judge row as a `LabelRow`; None for the answer row and for a row of no
+    class a label counts in."""
+    if row["kind"] not in ("label", "judge"):
+        return None
+    labeler_kind = "judge" if row["kind"] == "judge" else str(row["labeler_kind"])
+    if labeler_kind not in _RANKED:
+        return None
+    return LabelRow(
+        kind=row["kind"],
+        labeler=str(row["labeler"]),
+        labeler_kind=cast(EffectiveKind, labeler_kind),
+        label=str(row["label"]),
+        note=str(row.get("note") or ""),
+        closed=row["closed_at"] > EPOCH,
+        version=int(row["version"]),
+        recorded_at=row["ts"],
+        fingerprint=str(row["fingerprint"]),
+    )
+
+
+def _cited(value: Any) -> CitedItem:
+    """One stored citation tuple, by position, as a `CitedItem`."""
+    kind, namespace, key, version, chunk, verified, doc_id = (
+        value.values() if isinstance(value, dict) else value
+    )
+    return CitedItem(
+        kind, str(namespace), str(key), int(version), int(chunk), bool(verified), str(doc_id)
+    )
+
+
+def _cited_items(
+    citations: Sequence[CitedItem], reach: Mapping[str, bool | None], *, narrowed: bool
+) -> tuple[list[AnswerCitedItem], int]:
+    """The answer's cited items the caller may see, one per item version in citation
+    order, and how many others it cited: an item shows only in a namespace the caller
+    reads (`reach` True), and only to a token that reads the whole namespace."""
+    shown: list[AnswerCitedItem] = []
+    hidden = 0
+    for kind, namespace, key, version in dict.fromkeys(
+        (c.kind, c.namespace, c.item_key, c.version) for c in citations
+    ):
+        if narrowed or reach.get(namespace) is not True:
+            hidden += 1
+        else:
+            shown.append(AnswerCitedItem(kind=kind, namespace=namespace, key=key, version=version))
+    return shown, hidden
+
+
+def _item(
+    run_id: str,
+    answered_at: datetime,
+    rows: Sequence[Mapping[str, Any]],
+    reach: Mapping[str, bool | None],
+    *,
+    include_notes: bool,
+    narrowed: bool,
+) -> AnswerFeedbackItem | None:
+    """One run of the page from its rows; None when no label of it counts any more (a
+    retraction landed between the two reads). The answer row gives the namespaces read and
+    the citations; with it gone (its asker erased), the newest label gives the namespaces
+    read and no item is cited."""
+    labelled = sorted(
+        ((row, label) for row in rows if (label := _label(row)) is not None),
+        key=lambda pair: (pair[1].recorded_at, pair[1].version),
+        reverse=True,
+    )
+    effective = effective_label([label for _, label in labelled])
+    if effective is None:
+        return None
+    answer = next((r for r in rows if r["kind"] == "answer"), None)
+    read = [str(n) for n in (answer or labelled[0][0])["namespaces_read"]]
+    cited, hidden = _cited_items(
+        [_cited(c) for c in answer["citations"]] if answer else [], reach, narrowed=narrowed
+    )
+    shows = include_notes and note_visible(admin_of_home=True, reach=reach, namespaces_read=read)
+    return AnswerFeedbackItem(
+        run_id=run_id,
+        answered_at=answered_at,
+        effective=EffectiveLabel(label=effective.label, labeler_kind=effective.labeler_kind),
+        labels=[
+            AnswerLabelItem(
+                label=label.label,
+                labeler=label.labeler,
+                labeler_kind=label.labeler_kind,
+                recorded_at=label.recorded_at,
+                fingerprint=label.fingerprint,
+                note=label.note if shows else "",
+                # Only a list that asked for notes says one is withheld.
+                note_withheld=include_notes and not shows and bool(row["has_note"]),
+                closed=label.closed,
+            )
+            for row, label in labelled
+        ],
+        cited_items=cited,
+        cited_hidden=hidden,
+        namespaces_read_count=len(read),
     )

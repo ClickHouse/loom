@@ -1901,6 +1901,35 @@ answer whose audience is that user. A namespace erasure deletes every answer ask
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
 item keys. MCP does not serve the operation: an agent's label would read as a person's.
 
+### Listing answer labels
+
+An admin of a namespace pages its labelled answers with `assistant.feedback.list`, newest
+first, 50 a page by default and at most 200, with a cursor bound to the namespace. The
+window is the 30 days before `until` (default now) unless `since` is given; a list asked
+for one `run_id` opens on the whole retention, so a link to an older answer still finds
+it. Each answer gives:
+
+- the label it counts: among the labels not `retracted`, a person's outranks
+  automation's, which outranks the online judge's, and within each the latest counts.
+  `labels` and `labeler_kind` filter on that label, so an answer a person marked
+  `correct` is not listed under `wrong` because automation said so;
+- every labeler's latest label, newest first, with the labeler, its kind, when it was
+  stored, the judge fingerprint in force then and whether it is closed;
+- the memories and documents it cited, each version once in citation order, but only in
+  namespaces the caller reads now and only to a token that reads the whole namespace; the
+  others are counted in `cited_hidden` and never named;
+- how many namespaces it read, never their names, since an admin of the namespace may not
+  read them.
+
+Notes come only with `include_notes`, and a note shows only to a caller who reads every
+namespace the answer read, each checked as a viewer through the request's gate, so an
+audience the request is bound to narrows it too. Any other caller gets the label with an
+empty note and `note_withheld: true`; a label with no note is never marked withheld. A
+check that cannot be verified withholds the note or hides the item and adds
+`grant_gate: reach_withheld (reach_unverified)` to `degraded`. A list without
+`include_notes` reads no note from the store. MCP does not serve the operation: an admin
+reads answer labels outside the chat.
+
 ## Quality trail
 
 Every answer whose checks ran, a mirrored one aside, puts five figures on its
