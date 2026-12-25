@@ -1,0 +1,106 @@
+"""The app's metrics over the OpenTelemetry API, every name under `loom.chat_app.`.
+
+`install` exports them over OTLP/HTTP when `telemetry.otlp_endpoint` names a collector;
+without it the API records nothing. Prometheus's OTLP receiver stores the series under
+the job `loom/<telemetry.service_name>`, one instance per process.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+from collections.abc import Sequence
+
+from opentelemetry import metrics
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+from opentelemetry.metrics import Counter, Histogram, _Gauge
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.resources import Resource
+
+from loom_chat_app.config import TelemetryConfig
+
+_PREFIX = "loom.chat_app."
+_meter = metrics.get_meter("loom_chat_app")
+
+
+def install(telemetry: TelemetryConfig) -> MeterProvider | None:
+    """Export every instrument to `telemetry.otlp_endpoint` each `export_interval_s`;
+    None, exporting nothing, when no endpoint is set. The caller shuts the provider down
+    at exit, which exports once more."""
+    if not telemetry.otlp_endpoint:
+        return None
+    exporter = OTLPMetricExporter(endpoint=telemetry.otlp_endpoint + "/v1/metrics")
+    reader = PeriodicExportingMetricReader(
+        exporter, export_interval_millis=telemetry.export_interval_s * 1000
+    )
+    resource = Resource.create(
+        {
+            "service.namespace": "loom",
+            "service.name": telemetry.service_name,
+            "service.instance.id": f"{socket.gethostname()}:{os.getpid()}",
+        }
+    )
+    provider = MeterProvider(resource=resource, metric_readers=[reader])
+    metrics.set_meter_provider(provider)
+    return provider
+
+
+def _checked(name: str) -> str:
+    if not name.startswith(_PREFIX):
+        raise ValueError(f"a chat app metric is named under {_PREFIX}")
+    return name
+
+
+def _by(labels: Sequence[str]) -> str:
+    return f"by {', '.join(labels)}" if labels else ""
+
+
+def counter(name: str, labels: Sequence[str] = ()) -> Counter:
+    return _meter.create_counter(_checked(name), description=_by(labels))
+
+
+def gauge(name: str, labels: Sequence[str] = (), *, unit: str = "1") -> _Gauge:
+    return _meter.create_gauge(_checked(name), unit=unit, description=_by(labels))
+
+
+def histogram(name: str, labels: Sequence[str], buckets: Sequence[float]) -> Histogram:
+    return _meter.create_histogram(
+        _checked(name), description=_by(labels), explicit_bucket_boundaries_advisory=buckets
+    )
+
+
+# Turns by event: stored, duplicate, posted, failed, requeued, lease_lost.
+TURNS = counter("loom.chat_app.turns", ("event",))
+# Settled turns by outcome and reason.
+ANSWERS = counter("loom.chat_app.answers", ("outcome", "reason"))
+# Questions Loom refused because an answer with the same turn key ran or completed.
+LOOM_DUPLICATES = counter("loom.chat_app.loom_duplicates", ("reason",))
+# Turns that ended on a note telling the asker the team has been told: this counter is
+# how the team is told.
+MISCONFIGURED_TURNS = counter("loom.chat_app.misconfigured_turns", ("reason",))
+# Turns refused for their conversation, their person or a limit, by the app before it
+# asked Loom or by Loom for the person, by reason. A question outside a direct
+# conversation counts only in `answers`.
+REFUSALS = counter("loom.chat_app.refusals", ("reason",))
+# Turns Loom had no room for that went back to wait, by Loom's reason.
+REQUEUED = counter("loom.chat_app.requeued", ("reason",))
+OPEN_TURNS = gauge("loom.chat_app.open_turns", ("state",))
+# Turns in `dead`: each needs `chat-app replay` or a look at why it failed. Exported as
+# loom_chat_app_dead_turns, which LoomChatAppDeadLetters reads.
+DEAD_TURNS = gauge("loom.chat_app.dead_turns", unit="{turn}")
+# The answer slots this replica holds.
+IN_FLIGHT = gauge("loom.chat_app.in_flight")
+# Open turns whose next pass is due: waiting for a slot, or for a replica to pick them.
+QUEUED = gauge("loom.chat_app.queued")
+# The oldest due open turn's wait since its next attempt was due.
+STORE_LAG = gauge("loom.chat_app.store_lag", unit="s")
+# 1 while every readiness check passes, else 0: questions get the unavailable note.
+READY = gauge("loom.chat_app.ready", unit="{state}")
+# 1 for each readiness check failing at the last pass, 0 for each passing one, so a
+# cleared check reads 0; LoomChatAppNotReady reads it.
+NOT_READY = gauge("loom.chat_app.not_ready", ("check",), unit="{check}")
+# Readiness failures by check, one per failing check and pass.
+READINESS_FAILURES = counter("loom.chat_app.readiness_failures", ("check",))
+# Days until the app's token ends, at the last readiness pass.
+TOKEN_DAYS_LEFT = gauge("loom.chat_app.token_days_left", unit="d")

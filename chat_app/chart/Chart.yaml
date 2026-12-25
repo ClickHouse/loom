@@ -1,0 +1,6 @@
+apiVersion: v2
+name: loom-chat-app
+description: Loom's chat app, which answers chat questions with Loom's assistant
+type: application
+version: 0.1.0
+kubeVersion: ">=1.30.0-0"
