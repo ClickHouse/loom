@@ -7506,7 +7506,7 @@
           "default": 64,
           "minimum": 0,
           "type": "integer",
-          "description": "New keys a process judges at once after their answer under ClickHouse alone; a write past it waits for its verdict, so a writer faster than the steps is slowed. 0: every write waits."
+          "description": "How many writes of new keys a process may have answered, or be storing, before their verdict under ClickHouse alone: each counts from before its insert until its check ends. A write past it waits for its verdict, so a writer faster than the checks is slowed. 0: every write waits."
         },
         "memory_shared_definitions_max": {
           "default": 500,

@@ -841,9 +841,101 @@ async def test_a_new_key_waits_for_its_verdict_while_the_steps_cap_is_reached(
     monkeypatch.setattr(set_after_answer, "_set_embed", hangs)
     monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
     await write_mod.handle_memory_set(_new())
-    assert after_write.running(set_after_answer.VERDICT_STEP) == 1
+    assert after_write.pending() == 1
     assert not set_after_answer.answers_before_verdict(_write())
     assert await after_write.drain(timeout_s=0.05) == 1
+    assert set_after_answer.answers_before_verdict(_write())
+
+
+@pytest.mark.asyncio
+async def test_writes_sent_at_once_answer_before_their_verdict_up_to_the_cap(monkeypatch) -> None:
+    """Every write decides while the first inserts are still in flight. Fails when a write is
+    counted only once its row is stored: all of them then answer early and start a step."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 2)
+    decided = 0
+    all_decided = asyncio.Event()
+    decide, land = set_after_answer.answers_before_verdict, set_after_answer._land_plain_clickhouse
+
+    def decides(w: Any) -> bool:
+        nonlocal decided
+        decided += 1
+        if decided == 5:
+            all_decided.set()
+        return decide(w)
+
+    async def lands(*args: Any, **kw: Any) -> int:
+        await all_decided.wait()
+        return await land(*args, **kw)
+
+    monkeypatch.setattr(set_after_answer, "answers_before_verdict", decides)
+    monkeypatch.setattr(set_after_answer, "_land_plain_clickhouse", lands)
+    writes = [write_mod.handle_memory_set(_new(memory_key=f"release_day_{n}")) for n in range(5)]
+    outs = await asyncio.gather(*writes)
+    assert [out.conflict_verdict for out in outs] == ["pending"] * 2 + ["clear"] * 3
+    await _steps_ran()
+    assert decide(_write()), "their steps ended"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fails", ["_store_label_state", "_land_plain_clickhouse", "supersede_same_key"]
+)
+async def test_a_write_that_fails_gives_its_place_back(monkeypatch, fails: str) -> None:
+    """Before, during or after its insert; after it, once the stored row's step ends."""
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
+
+    async def raises(*_: Any, **__: Any) -> None:
+        assert not set_after_answer.answers_before_verdict(_write()), "it holds the place"
+        raise RuntimeError(f"{fails} failed")
+
+    monkeypatch.setattr(set_after_answer, fails, raises)
+    with pytest.raises(RuntimeError, match=f"{fails} failed"):
+        await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    assert set_after_answer.answers_before_verdict(_write())
+
+
+@pytest.mark.asyncio
+async def test_a_write_cancelled_during_its_insert_gives_its_place_back(monkeypatch) -> None:
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
+    inserting = asyncio.Event()
+
+    async def hangs(*_: Any, **__: Any) -> None:
+        inserting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(set_after_answer, "_land_plain_clickhouse", hangs)
+    write = asyncio.create_task(write_mod.handle_memory_set(_new()))
+    await inserting.wait()
+    assert not set_after_answer.answers_before_verdict(_write())
+    write.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await write
+    assert set_after_answer.answers_before_verdict(_write())
+
+
+@pytest.mark.asyncio
+async def test_a_step_cancelled_before_it_starts_gives_its_place_back(monkeypatch) -> None:
+    ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    _heads(monkeypatch, ch)
+    monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
+    schedule = after_write.schedule
+
+    def cancelled(*args: Any, **kw: Any) -> Any:
+        step = schedule(*args, **kw)
+        assert step is not None and step.cancel()
+        return step
+
+    monkeypatch.setattr(after_write, "schedule", cancelled)
+    out = await write_mod.handle_memory_set(_new())
+    assert out.conflict_verdict == "pending"
+    await _steps_ran()
     assert set_after_answer.answers_before_verdict(_write())
 
 

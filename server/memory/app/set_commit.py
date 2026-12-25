@@ -42,7 +42,15 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import after_write, graph_holders, pg_admission, restates, webhooks
+from server.memory.app import (
+    after_write,
+    graph_holders,
+    labels,
+    pg_admission,
+    restates,
+    webhooks,
+)
+from server.memory.app import provenance as app_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
 from server.memory.app.drops import record_drop
 from server.memory.app.edge_links import drop_undeclared_edges_beside, owes_undeclared_drop
@@ -459,6 +467,17 @@ async def settled[T](w: _SetWrite, step: Awaitable[T]) -> T:
     return out
 
 
+async def _store_label_state(w: _SetWrite) -> None:
+    """Store the label set and removal entries of the label the write's row stores
+    (`_SetWrite.label`, `labels.record_write`), right before the row, so a write refused
+    before then leaves none. A dry run stores none."""
+    input = w.input
+    if w.label is not None and not input.dry_run:
+        await labels.record_write(
+            input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
+        )
+
+
 async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
     """`settled`, then the committed write's deferred error when one is pending."""
     out = await settled(w, step)
@@ -739,7 +758,6 @@ async def _audit_set_receipt(
     write's label fields, and the references it cited, when its wire handler computed
     one, and the label of `memory_row`, the version row it stored, when that row is
     labelled (`audit_label.subject_field`)."""
-    from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
     # Native commits already own a durable revision receipt and its delivery debt.
@@ -1020,8 +1038,6 @@ async def _set_conflict_verdict(
     # the verdict without a second read.
     peers_out = set_peers(conflict_result)
     if conflict_result.verdict == "rejected" and input.dry_run:
-        from server.memory.app.labels import refused_detail
-
         # A dry run answers the question it was asked — "what would happen?" — as a verdict,
         # not as the 409 the real write would raise, which it keeps for an in-process
         # caller. Nothing is written or counted.
@@ -1042,7 +1058,7 @@ async def _set_conflict_verdict(
             noop=True,
             dry_run=True,
         )
-        out._refusal = refused_detail(pinned_peer_refusal(conflict_result))
+        out._refusal = labels.refused_detail(pinned_peer_refusal(conflict_result))
         return _cfg, conflict_result, peers_out, out
     if conflict_result.verdict == "rejected":
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.

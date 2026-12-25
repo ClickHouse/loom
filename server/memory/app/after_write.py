@@ -125,11 +125,6 @@ def _note_failure(task: asyncio.Task[Any]) -> None:
         log.warning("after-write task %s failed: %s", task.get_name(), task.exception())
 
 
-def running(name: str) -> int:
-    """How many of this process's tasks named `name` still run."""
-    return sum(1 for t in _TASKS if t.get_name() == name and not t.done())
-
-
 def pending() -> int:
     return sum(1 for t in _TASKS if not t.done())
 
@@ -175,7 +170,6 @@ __all__ = [
     "drain",
     "index_late_rows",
     "pending",
-    "running",
     "schedule",
     "settle",
 ]

@@ -55,6 +55,7 @@ from server.memory.app.set_commit import (
     _relations_and_follow,
     _set_embed,
     _SetWrite,
+    _store_label_state,
     _stored_status,
     conflict_check,
     count_write,
@@ -76,13 +77,18 @@ log = logging.getLogger(__name__)
 # The step that embeds a new key and reaches its verdict after the answer.
 VERDICT_STEP = "loom-set-verdict"
 
+# The writes of this process admitted to answer before their verdict, each until its step
+# ends, or until the write ends when it started none.
+_admitted = 0
+
 
 def answers_before_verdict(w: _SetWrite) -> bool:
     """Whether an embedded write answers once its row is in: under ClickHouse alone, a new
     key (no live row under it), stored in the namespace it names (not a labelled write's
     shadow), no `relations`, not pinned, not a proposal, no precondition, a value its
     excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a dry run),
-    and fewer than `memory_set_verdict_steps_max` steps running on this process."""
+    and fewer than `memory_set_verdict_steps_max` writes admitted on this process
+    (`_admitted`)."""
     input = w.input
     return not (
         pg.enabled()
@@ -95,18 +101,23 @@ def answers_before_verdict(w: _SetWrite) -> bool:
         or input.if_match_sha256
         or input.wait_for_verdict
         or set_chunks.cuts_into_chunks(input.value, input.memory_type, input.memory_key)
-        or after_write.running(VERDICT_STEP) >= settings.memory_set_verdict_steps_max
+        or _admitted >= settings.memory_set_verdict_steps_max
     )
 
 
 async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any) -> MemorySetOutput:
-    """The row, its receipt, its same-key supersession and its entity projection's start,
-    then the answer; the vectors and the verdict follow it (`judge_after_answer`)."""
+    """The label state, the row, its receipt, its same-key supersession and its entity
+    projection's start, then the answer; the vectors and the verdict follow it
+    (`judge_after_answer`)."""
+    global _admitted
+    _admitted += 1  # with no await since `answers_before_verdict` read it
     input = w.input
-    cfg = await cfg_task
-    await _lift_before_insert(w, ch)
+    step = None
     failed = False
     try:
+        await _store_label_state(w)
+        cfg = await cfg_task
+        await _lift_before_insert(w, ch)
         try:
             await _land_plain_clickhouse(w, ch, high=False, verdict="pending")
         finally:
@@ -117,7 +128,7 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
         raise
     finally:
         if w.inserted:  # the row is stored, whatever failed after its insert
-            after_write.schedule(
+            step = after_write.schedule(
                 judge_after_answer(
                     w,
                     ch,
@@ -131,6 +142,10 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
                 scope=(input.org, input.namespace),
                 cancel_at_drain=True,
             )
+        if step is None:
+            _release()
+        else:  # a step cancelled before it starts runs no code of its own
+            step.add_done_callback(_release)
     return MemorySetOutput(
         retyped_from=w.retyped_from,
         version=w.version,
@@ -143,6 +158,12 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
         conflict_verdict="pending",
         status=_stored_status(w),
     )
+
+
+def _release(_step: asyncio.Task[Any] | None = None) -> None:
+    """Give back an admitted write's place."""
+    global _admitted
+    _admitted -= 1
 
 
 async def _first_write_tail(w: _SetWrite, ch: Any, cfg: Any) -> None:

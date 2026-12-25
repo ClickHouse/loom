@@ -272,9 +272,10 @@ Who waits:
   verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
   the verdict, such as `memory.move`, `loom okf import` and the promotion of a reviewed
   learning, ask for it.
-- A write that arrives while its process already runs `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
-  (64) of these checks waits too, which slows a writer faster than the checks. At 0 every
-  write waits.
+- A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
+  (64) writes that answer this way waits too, which slows a writer faster than the checks.
+  Each counts from before its insert until its check ends, so writes sent at once cannot
+  pass the limit. At 0 every write waits.
 
 After the answer the write embeds the row and stores its search document, then judges it and
 lands the verdict on the row while the row still holds the value judged; the search document
