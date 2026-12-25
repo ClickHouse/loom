@@ -541,12 +541,15 @@ does not convert existing tables.
 
 Set `LOOM_CH_HOST` of every Loom process (each server, the workers and the command
 line) to the same ClickHouse replica, through an address that does not spread
-connections over replicas, and move every process together when that replica fails. On
-self-managed `ReplicatedMergeTree` tables a read with sequential consistency waits only
-for inserts written with `insert_quorum` and `insert_quorum_parallel = 0`, which most
-of Loom's inserts do not use, so a read on one replica can miss a row that another
-replica acknowledged a moment before. Two servers on different replicas then disagree
-for that moment: a skill archived through one can still be served by the other.
+connections over replicas, and move every process together when that replica fails. The
+address must also not send a request again by itself: a proxy that sends an insert again
+to another replica hides the first send from Loom, which then cannot tell a refused
+write from one that may have landed. On self-managed `ReplicatedMergeTree` tables a read
+with sequential consistency waits only for inserts written with `insert_quorum` and
+`insert_quorum_parallel = 0`, which most of Loom's inserts do not use, so a read on one
+replica can miss a row that another replica acknowledged a moment before. Two servers on
+different replicas then disagree for that moment: a skill archived through one can still
+be served by the other.
 [Read-your-writes](../architecture/clickhouse.md#read-your-writes) lists the guarantees
 that need one replica, and the `replica_consistency` line of `loom doctor` warns while a
 table they rest on has more than one replica.

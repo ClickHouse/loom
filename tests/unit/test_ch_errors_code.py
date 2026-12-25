@@ -54,7 +54,19 @@ _DENIED = (
     "(ACCESS_DENIED) (version 26.12.4.14)"
 )
 _OWN_GRANT = _DENIED.format("INSERT ON loom.memory")
-_SIGN_IN = "Authentication failed. (AUTHENTICATION_FAILED)"
+# What a server answers before the statement, after its code: to a user that is read-only
+# for the statement, to a request whose settings a read-only user may not send, and to a
+# sign-in it does not accept.
+_VERSION = " (version 26.12.4.14 (official build))"
+_READ_ONLY = "writer: Cannot execute query in readonly mode. (READONLY)" + _VERSION
+_READ_ONLY_SETTING = (
+    "Cannot modify 'cast_string_to_dynamic_use_inference' setting in readonly mode. (READONLY)"
+    + _VERSION
+)
+_SIGN_IN = (
+    "writer: Authentication failed: password is incorrect, or there is no user with such name. "
+    "(AUTHENTICATION_FAILED)" + _VERSION
+)
 
 
 def _missing_grant(grant: str, **shape: Any) -> DatabaseError:
@@ -67,9 +79,10 @@ def _before_it_ran(e: BaseException) -> bool:
 
 
 def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_ran() -> None:
-    """Fails when a code that ClickHouse raises once a statement runs reads as a refusal
-    before it: a write answered with it may have landed."""
-    refusals = ((164, "Cannot execute query in readonly mode. (READONLY)"), (516, _SIGN_IN))
+    """Fails when a refusal in the sentence a server gives before the statement does not
+    read as one, or when a code that ClickHouse raises once a statement runs does: a write
+    answered with it may have landed."""
+    refusals = ((164, _READ_ONLY), (164, _READ_ONLY_SETTING), (516, _SIGN_IN))
     for code, message in refusals:
         assert _before_it_ran(server_error(message, code))
         assert _before_it_ran(server_error(message, code, detail="scrub"))
@@ -106,7 +119,7 @@ def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_r
             id="another code of the driver's",
         ),
         pytest.param(
-            lambda: server_error("Cannot execute query in readonly mode.", 164, with_header=False),
+            lambda: server_error(_READ_ONLY, 164, with_header=False),
             id="a status with no exception code",
         ),
         pytest.param(lambda: server_error(_SIGN_IN, 516, body_code=241), id="two codes"),
@@ -147,6 +160,46 @@ def test_an_error_that_only_resembles_a_refusal_before_the_statement_is_not_one(
     assert not _before_it_ran(error())
 
 
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        pytest.param(164, "Replica is not active right now. (READONLY)", id="a replica not active"),
+        pytest.param(
+            164,
+            "writer: Cannot execute query in readonly mode: while pushing to view "
+            "loom.memory_versions_mv (5c2d6a1e-4b7f-4c0a-9d3e-8f1a2b3c4d5e). (READONLY)",
+            id="read-only at a view's write",
+        ),
+        pytest.param(
+            164,
+            "Could not reserve 1.00 MiB on the disks of the storage policy because all disk "
+            "volumes are readonly. (READONLY)",
+            id="read-only disk volumes",
+        ),
+        pytest.param(
+            516,
+            "The credentials of the object storage were refused. (AUTHENTICATION_FAILED)",
+            id="a storage credential",
+        ),
+        pytest.param(
+            516,
+            "The connection to the remote table failed with writer: Authentication failed: "
+            "password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED)",
+            id="the sign-in later in the text",
+        ),
+    ],
+)
+def test_a_read_only_or_sign_in_code_raised_while_a_statement_runs_is_not_a_refusal_before_it(
+    code: int, message: str
+) -> None:
+    """Fails when a 164 or a 516 reads as a refusal before the statement on its code alone.
+    A server raises both while a statement runs too, in another sentence or with words
+    between the sentence and the code's name, and such an answer can follow rows the
+    statement wrote."""
+    assert not _before_it_ran(server_error(message + _VERSION, code))
+    assert not _before_it_ran(server_error(message, code, detail="scrub"))
+
+
 def test_a_missing_grant_precedes_an_insert_only_as_insert_on_its_own_table() -> None:
     """Fails when a 497 that can follow a write reads as a refusal before the statement
     ran: a view's read of the inserted block is checked once the row is in the table."""
@@ -163,6 +216,7 @@ def test_a_missing_grant_precedes_an_insert_only_as_insert_on_its_own_table() ->
     kept = (
         # The read a view makes of the block the insert wrote.
         "SELECT(org, namespace, key) ON loom.memory",
+        "SELECT(org) ON loom.memory: while pushing to view loom.memory_versions_mv",
         # The read of the column types the driver makes for an insert handed none.
         "SHOW COLUMNS ON loom.memory",
         # Another table: a view's target, or one whose name the insert's begins.

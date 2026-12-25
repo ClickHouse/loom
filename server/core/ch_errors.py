@@ -210,23 +210,15 @@ def refused_a_row(e: BaseException) -> bool:
     return isinstance(e, DatabaseError) and error_code(e) in _ROW_REFUSAL_CODES
 
 
-# What a server was measured to answer before the statement ran: 164 READONLY and 516
-# AUTHENTICATION_FAILED always, 497 ACCESS_DENIED only for the `INSERT` grant on an
-# insert's own target, which it checks before it builds the statement's pipeline. A view
-# of that table reads the inserted block under the caller's grants once the row is in the
-# table, and answers 497 too.
-_BEFORE_THE_STATEMENT_CODES = frozenset({164, 516})
-_ACCESS_DENIED_CODE = 497
-
-
 def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
     """ClickHouse refused an insert into `insert_into` (the table as the statement names
-    it), or a read made for it, before the statement ran, so it wrote nothing and none of
-    it runs on: a read-only user, a sign-in it does not accept, or the missing `INSERT`
-    grant on that table. Any other 497 is not one: it names another grant or another
-    table, as the read a view makes once the row is in the table does, or it is in a
-    wording `_MISSING_INSERT_GRANT` does not know. Only the driver's relay of the
-    connected server's own answer is read (`_OWN_ANSWER_START`): an error that quotes
+    it) before the statement ran, so it wrote nothing and none of it runs on: a read-only
+    user, a sign-in it does not accept, or the missing `INSERT` grant on that table. Each
+    is read on the sentence a server gives before the statement (`_BEFORE_THE_STATEMENT`),
+    never on its code alone: a server raises 164 and 516 while a statement runs too, and a
+    497 for another grant or another table, as the read a view makes once the row is in
+    the table does. An answer in any other wording is not one. Only the driver's relay of
+    the connected server's own answer is read (`_OWN_ANSWER_START`): an error that quotes
     such an answer, a status with no exception code, and an answer the server relays
     from another server are not refusals. It is the answer to one attempt, and says
     nothing of an attempt sent before it."""
@@ -238,10 +230,12 @@ def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
     start = _OWN_ANSWER_START.match(text)
     if start is None or e.code != (code := int(start.group(1))):
         return False
-    if code != _ACCESS_DENIED_CODE:
-        return code in _BEFORE_THE_STATEMENT_CODES
-    named = _MISSING_INSERT_GRANT.match(text, start.end())
-    return named is not None and named.group(1).replace("`", "") == insert_into.replace("`", "")
+    sentence = _BEFORE_THE_STATEMENT.get(code)
+    said = sentence.match(text, start.end()) if sentence is not None else None
+    if said is None:
+        return False
+    # The one sentence that names a table names the insert's own.
+    return code != 497 or said.group(1).replace("`", "") == insert_into.replace("`", "")
 
 
 _SERVER_CODE = re.compile(r"Code: (\d+)\.")
@@ -262,6 +256,29 @@ _MISSING_INSERT_GRANT = re.compile(
     r"[^\s:]+: Not enough privileges\. To execute this query, it's necessary to have the "
     r"grant INSERT(?:\([^)]*\))? ON (\S+?)\.(?:\s|$)"
 )
+# What follows it in the 164 of a user that is read-only for the statement, or of a request
+# whose settings a read-only user may not send. The code's name follows the sentence at
+# once: a 164 raised while the statement runs carries words between them.
+_READ_ONLY_USER = re.compile(
+    r"(?:[^\s:]+: Cannot execute query in readonly mode"
+    r"|Cannot modify '[^']+' setting in readonly mode)\. \(READONLY\)"
+)
+# What follows it in the 516 of a sign-in the server does not accept. Its end is open: a
+# server adds a hint to the sentence for some users.
+_SIGN_IN_REFUSED = re.compile(
+    r"[^\s:]+: Authentication failed: password is incorrect, or there is no user with such "
+    r"name\."
+)
+# The sentence a server was measured to give, by code, when it refuses an insert before
+# the statement runs: it checks the `INSERT` grant on the insert's own target before it
+# builds the statement's pipeline. The same codes in another sentence can follow rows the
+# statement wrote: a view of that table reads the inserted block under the caller's
+# grants once the row is in the table, and answers 497 too.
+_BEFORE_THE_STATEMENT = {
+    164: _READ_ONLY_USER,  # READONLY
+    497: _MISSING_INSERT_GRANT,  # ACCESS_DENIED
+    516: _SIGN_IN_REFUSED,  # AUTHENTICATION_FAILED
+}
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
