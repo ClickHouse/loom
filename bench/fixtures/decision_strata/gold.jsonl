@@ -1,0 +1,11 @@
+{"ref": "m1-beta", "item": "meeting-1", "support": [{"turn": 3, "start": 8, "end": 37}], "maker": {"turn": 3}, "same_as": [{"item": "chat-1", "span": {"turn": 1, "start": 26, "end": 52}}, {"item": "issue-1", "span": {"turn": 1, "start": 14, "end": 40}}], "provenance": "person_verified", "by": "reviewer-a"}
+{"ref": "m1-checklist", "item": "meeting-1", "support": [{"turn": 4, "start": 0, "end": 67}], "owner": {"turn": 4, "start": 0, "end": 5}, "due": "2026-03-10", "provenance": "unverified"}
+{"ref": "m2-sync", "item": "meeting-2", "support": [{"turn": 2, "start": 18, "end": 66}], "maker": {"turn": 2}, "provenance": "unverified"}
+{"ref": "c1-beta", "item": "chat-1", "support": [{"turn": 1, "start": 26, "end": 52}], "same_as": [{"item": "meeting-1", "span": {"turn": 3, "start": 8, "end": 37}}], "provenance": "unverified"}
+{"ref": "c2-export", "item": "chat-2", "support": [{"turn": 2, "start": 5, "end": 59}], "maker": {"turn": 2}, "owner": {"turn": 2, "start": 61, "end": 64}, "provenance": "unverified"}
+{"ref": "e1-rota", "item": "email-1", "support": [{"turn": 1, "start": 25, "end": 77}], "owner": {"turn": 1, "start": 79, "end": 84}, "due": "2026-03-12", "provenance": "unverified"}
+{"ref": "e2-offsite", "item": "email-2", "support": [{"turn": 1, "start": 12, "end": 56}], "provenance": "unverified"}
+{"ref": "i1-beta", "item": "issue-1", "support": [{"turn": 1, "start": 14, "end": 40}], "same_as": [{"item": "meeting-1", "span": {"turn": 3, "start": 8, "end": 37}}], "provenance": "unverified"}
+{"ref": "i2-quarantine", "item": "issue-2", "support": [{"turn": 2, "start": 10, "end": 63}], "maker": {"turn": 2}, "owner": {"turn": 2, "start": 65, "end": 68}, "due": "2026-03-20", "provenance": "unverified"}
+{"ref": "d1-backups", "item": "document-1", "support": [{"start": 0, "end": 32}], "owner": {"start": 33, "end": 50}, "due": "2026-04-01", "provenance": "person_verified", "by": "reviewer-a"}
+{"ref": "d2-import", "item": "document-2", "support": [{"start": 0, "end": 69}], "maker": {"start": 70, "end": 74}, "provenance": "unverified"}

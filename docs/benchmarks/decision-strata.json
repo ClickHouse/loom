@@ -1,0 +1,42 @@
+{
+  "gold_version": "",
+  "miner_model": "",
+  "origins": {
+    "meeting": {
+      "state": "not_run",
+      "gold": 0,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "chat": {
+      "state": "not_run",
+      "gold": 0,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "email": {
+      "state": "not_run",
+      "gold": 0,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "issue": {
+      "state": "not_run",
+      "gold": 0,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "document": {
+      "state": "not_run",
+      "gold": 0,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    }
+  },
+  "passing": []
+}
