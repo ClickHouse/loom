@@ -1,8 +1,8 @@
 /**
  * A push session runs one turn of a push source on the worker turn protocol. A scripted
  * server behind the injected fetch answers the claim, keeps the source's copies, answers
- * `stored` from them, stores what `put_batch` sends unless a test scripts its answer, and
- * retires what a commit's `absent` observations name.
+ * `stored` from them, stores what `put_batch` sends unless a test scripts its answer or
+ * refuses the call whole, and retires what a commit's `absent` observations name.
  */
 import { describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
@@ -35,6 +35,8 @@ class FakeTurn {
   source: Json = {};
   absentHeld = 0;
   putBatch: (ids: string[]) => Json[] | undefined = () => undefined;
+  // The answer to a put_batch call refused whole, for the ids it sends; undefined stores.
+  refuseCall: (ids: string[]) => Response | undefined = () => undefined;
   private askedFull = false;
 
   ops(op: string): Json[] {
@@ -52,7 +54,10 @@ class FakeTurn {
     }
     if (op === "knowledge.source.worker.claim") return json(this.claim());
     if (op === "knowledge.source.worker.stored") return json(this.stored(body));
-    if (op === "knowledge.source.worker.put_batch") return json(this.put(body));
+    if (op === "knowledge.source.worker.put_batch") {
+      const ids = (body.entries as { document_id: string }[]).map((e) => e.document_id);
+      return this.refuseCall(ids) ?? json(this.put(body));
+    }
     if (op === "knowledge.source.worker.commit") return json(this.commit(body));
     return json({});
   };
@@ -183,6 +188,55 @@ describe("PushSession", () => {
     expect(result.refused).toEqual({ validation_failed: 1 });
   });
 
+  // Fails when a batch the server splits at its last entry, as it does once the texts before
+  // that entry fill the call's bound, ends the session instead of sending that entry again.
+  it("sends the last entry of a batch split there again alone", async () => {
+    const { fake, bot } = harness();
+    let first = true;
+    fake.putBatch = () => {
+      if (!first) return undefined;
+      first = false;
+      return [{ status: "stored" }, { status: "failed", error_code: "BATCH_SPLIT" }];
+    };
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+      await push.put(doc("b"));
+      return push.finish();
+    });
+    const sent = fake
+      .ops("knowledge.source.worker.put_batch")
+      .map((b) => (b.entries as { document_id: string }[]).map((e) => e.document_id));
+    expect(sent).toEqual([["a", "b"], ["b"]]);
+    expect([result.written, result.refused, [...fake.copies.keys()].sort()]).toEqual([2, {}, ["a", "b"]]);
+  });
+
+  // Fails when a put_batch call the server refuses whole, for a field of one entry that put()
+  // does not check or for the request's size, ends the session instead of counting that
+  // entry and storing the rest.
+  it("halves a call refused whole until the entry at fault goes alone, and counts it", async () => {
+    const { fake, bot } = harness();
+    fake.refuseCall = (ids) => {
+      if (ids.includes("e05")) {
+        const detail = { code: "VALIDATION_FAILED", message: "source_author: too long" };
+        return new Response(JSON.stringify({ detail }), { status: 422 });
+      }
+      if (ids.includes("e09")) return new Response("request entity too large", { status: 413 });
+      return undefined;
+    };
+    const ids = Array.from({ length: 12 }, (_, i) => `e${String(i).padStart(2, "0")}`);
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (const id of ids) await push.put(doc(id));
+      return push.finish();
+    });
+    const calls = fake.ops("knowledge.source.worker.put_batch").map((b) => (b.entries as unknown[]).length);
+    // 12, its halves of 6, 3 and 1 down to e05 alone; then e09's half of 6, down to it.
+    expect(calls).toEqual([12, 6, 3, 3, 1, 2, 1, 1, 6, 3, 3, 1, 2]);
+    expect([...fake.copies.keys()].sort()).toEqual(ids.filter((id) => id !== "e05" && id !== "e09"));
+    expect(result).toMatchObject({ status: "ok", written: 10, refused: { validation_failed: 1, too_large: 1 } });
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ failed: 1, too_large: 1 });
+  });
+
   it("refuses one entry a derived source needs labels for and sends the rest again under the next key", async () => {
     const { fake, bot } = harness();
     let first = true;
@@ -280,6 +334,20 @@ describe("PushSession", () => {
     });
     await expect(run).rejects.toThrow("the owner's export failed");
     expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
+    expect(fake.ops("knowledge.source.worker.commit")).toEqual([
+      expect.objectContaining({ done: true, error: "internal" }),
+    ]);
+  });
+
+  // Fails when closing a session without finish() sends what is buffered, that send fails,
+  // and the turn is left to run out instead of ending with an error.
+  it("ends the turn with an error when the last send of a session left unfinished fails", async () => {
+    const { fake, bot } = harness();
+    fake.putBatch = () => [{ status: "failed", error_code: "PROVIDER_UNAVAILABLE", retry_after_s: 30 }];
+    const err = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(doc("a"));
+    }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "PROVIDER_UNAVAILABLE" });
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
       expect.objectContaining({ done: true, error: "internal" }),
     ]);

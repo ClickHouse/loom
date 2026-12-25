@@ -291,13 +291,14 @@ class PushSession:
     ) -> None:
         if self._result is not None or not self._claim:
             return
-        if exc is None:
-            await self.finish(complete=False)
+        if exc is not None:
+            await self._end_with_error()
             return
-        self._result = PushResult(status="partial")
-        # The turn ends with the error; one that already ended answers CLAIM_LOST.
-        with contextlib.suppress(LoomError):
-            await self._commit(done=True, error="internal")
+        try:
+            await self.finish(complete=False)
+        except BaseException:
+            await self._end_with_error()
+            raise
 
     def _open(self, answer: dict[str, Any]) -> None:
         self._claim = str(answer["claim"])
@@ -314,13 +315,22 @@ class PushSession:
         await self._commit(done=True, listing=listing)
         self._result = PushResult(status="partial")
 
+    async def _end_with_error(self) -> None:
+        """End the turn failed; one that already ended answers CLAIM_LOST."""
+        self._result = PushResult(status="partial")
+        with contextlib.suppress(LoomError):
+            await self._commit(done=True, error="internal")
+
     # ---- documents --------------------------------------------------------------
 
     async def put(self, doc: PushDocument) -> None:
         """Send `doc` with this session; the session sends documents in batches. Raises
-        ValueError for a document the wire refuses whole. One with a valid id is named
-        first and counted `refused["validation_failed"]`, so a full session keeps its copy,
-        as it keeps that of a document the server refuses."""
+        ValueError for a document without an id, title, text or revision, with an unknown
+        media type or with tags past their bounds. One with a valid id is named first and
+        counted `refused["validation_failed"]`, so a full session keeps its copy, as it
+        keeps that of a document the server refuses. A field the server refuses that put()
+        does not check, such as an author past its length, counts the same once the server
+        answers, and the session goes on."""
         self._require_open()
         document_id = _document_id(doc)
         if document_id in self._stale_kept:
@@ -559,8 +569,10 @@ class PushSession:
             self._refuse(status)
 
     async def _flush(self) -> None:
-        """Send the buffered entries and commit. Each put_batch call answers at least one
-        entry, halves what it sends again, or raises, so the flush ends."""
+        """Send the buffered entries and commit. A call refused whole, for its size or a
+        field of one entry, goes again in halves until the entry at fault goes alone and
+        is counted. Each put_batch call answers at least one entry, sends smaller parts
+        again, or raises, so the flush ends."""
         entries, self._buffer, self._buffer_chars = self._buffer, [], 0
         if not entries:
             return
@@ -568,18 +580,27 @@ class PushSession:
         while queue:
             chunk = queue.popleft()
             self._batches += 1
-            answer = await self._call(
-                "knowledge.source.worker.put_batch",
-                self._turn_body(entries=chunk),
-                key=f"{self._key_prefix}:{self._batches}",
-            )
+            try:
+                answer = await self._call(
+                    "knowledge.source.worker.put_batch",
+                    self._turn_body(entries=chunk),
+                    key=f"{self._key_prefix}:{self._batches}",
+                )
+            except LoomError as e:
+                if not (why := _batch_refusal(e)):
+                    raise
+                if len(chunk) > 1:
+                    _halve(chunk, queue)
+                else:
+                    self._refuse(why)
+                continue
             results = answer.get("results") or []
             if len(results) != len(chunk):
                 raise PushError("the put_batch answer is unreadable", code="UNREADABLE")
             for i, result in enumerate(results):
                 status = str(result.get("status") or "")
                 if status == "failed":
-                    self._failed(result, chunk[i:], queue)
+                    self._failed(result, chunk, i, queue)
                     break
                 if status == "not_attempted":
                     if i == 0:
@@ -590,15 +611,21 @@ class PushSession:
         await self._commit()
 
     def _failed(
-        self, result: dict[str, Any], left: list[dict[str, Any]], queue: deque[list[dict[str, Any]]]
+        self,
+        result: dict[str, Any],
+        chunk: list[dict[str, Any]],
+        i: int,
+        queue: deque[list[dict[str, Any]]],
     ) -> None:
-        """The entry that stopped a batch, first of `left`: the rest goes back on `queue`."""
+        """Entry `i` of `chunk` stopped the batch: what is left goes back on `queue`."""
         code = str(result.get("error_code") or "")
+        left = chunk[i:]
         if code == "BATCH_SPLIT":
-            if len(left) < 2:  # a one-entry write never answers it
+            if len(chunk) < 2:  # a one-entry write never answers it
                 raise PushError("the put_batch answer is unreadable", code="UNREADABLE")
-            half = len(left) // 2
-            queue.extendleft([left[half:], left[:half]])
+            # The entries before it are answered; it and the rest go again in halves, or
+            # alone when it is the last.
+            _halve(left, queue)
         elif code in _ONE_ENTRY:
             # A validation refusal says which rule in `reason`, such as derivation_required.
             reason = str(result.get("reason") or "") if code == "VALIDATION_FAILED" else ""
@@ -615,6 +642,21 @@ class PushSession:
                 retry_after_s=wait,
                 documents=self._answered(),
             )
+
+
+def _halve(entries: list[dict[str, Any]], queue: deque[list[dict[str, Any]]]) -> None:
+    """Put `entries` first on `queue` in two halves, sent in turn; one entry goes alone."""
+    half = max(len(entries) // 2, 1)
+    queue.extendleft(part for part in (entries[half:], entries[:half]) if part)
+
+
+def _batch_refusal(e: LoomError) -> str:
+    """What the entry at fault counts once it goes alone, when `e` refused a put_batch
+    call whole: the request is over a size cap, or the op's input refuses a field of an
+    entry, such as an author past its length. '' for an error no entry causes."""
+    if e.status == 413:
+        return "too_large"
+    return "validation_failed" if e.code == "VALIDATION_FAILED" else ""
 
 
 def _epoch(text: str) -> float | None:
@@ -639,8 +681,8 @@ def _document_id(doc: PushDocument) -> str:
 
 def _entry(doc: PushDocument) -> dict[str, Any]:
     """The put_batch entry of `doc`, whose id is valid. Raises ValueError for a document
-    the wire refuses whole: one without a title, text or revision, with an unknown media
-    type or more than 32 tags of 64 characters."""
+    without a title, text or revision, with an unknown media type or more than 32 tags of
+    64 characters."""
     missing = [f for f in ("title", "text", "revision") if not isinstance(doc.get(f), str)]
     if missing:
         raise ValueError(f"a push document names title, text and revision as text: {missing}")

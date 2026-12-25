@@ -258,7 +258,8 @@ export class PushSession {
 
   /**
    * Open a session, run `body` with it and close it: a `body` that throws ends the turn
-   * with an error, and one that returns without `finish()` ends it partial.
+   * with an error, and one that returns without `finish()` ends it partial, or with an
+   * error when sending what is left throws.
    */
   static async run<T>(agent: Agent, opts: PushSessionOptions, body: (push: PushSession) => Promise<T>): Promise<T> {
     const session = await PushSession.open(agent, opts);
@@ -275,19 +276,20 @@ export class PushSession {
 
   /**
    * End the turn when `finish()` did not: with `error`, the turn ends failed (a turn that
-   * already ended is left as it is); without one, as `finish({ complete: false })`.
+   * already ended is left as it is); without one, as `finish({ complete: false })`, and
+   * failed when that throws.
    */
   async close(error?: unknown): Promise<void> {
     if (this.result !== null || !this.claim) return;
-    if (error === undefined) {
-      await this.finish({ complete: false });
+    if (error !== undefined) {
+      await this.endWithError();
       return;
     }
-    this.result = partial();
     try {
-      await this.commit({ done: true, error: "internal" });
+      await this.finish({ complete: false });
     } catch (e) {
-      if (!(e instanceof LoomError)) throw e;
+      await this.endWithError();
+      throw e;
     }
   }
 
@@ -367,13 +369,26 @@ export class PushSession {
     this.result = partial();
   }
 
+  /** End the turn failed; one that already ended answers CLAIM_LOST. */
+  private async endWithError(): Promise<void> {
+    this.result = partial();
+    try {
+      await this.commit({ done: true, error: "internal" });
+    } catch (e) {
+      if (!(e instanceof LoomError)) throw e;
+    }
+  }
+
   // ---- documents ---------------------------------------------------------------
 
   /**
    * Send `doc` with this session; the session sends documents in batches. Throws for a
-   * document the wire refuses whole. One with a valid id is named first and counted
+   * document without an id, title, text or revision, with an unknown media type or with
+   * tags past their bounds. One with a valid id is named first and counted
    * `refused.validation_failed`, so a full session keeps its copy, as it keeps that of a
-   * document the server refuses.
+   * document the server refuses. A field the server refuses that put() does not check,
+   * such as an author past its length, counts the same once the server answers, and the
+   * session goes on.
    */
   async put(doc: PushDocument): Promise<void> {
     this.requireOpen();
@@ -615,8 +630,10 @@ export class PushSession {
     }
   }
 
-  /** Send the buffered entries and commit. Each put_batch call answers at least one entry,
-   *  halves what it sends again, or throws, so the flush ends. */
+  /** Send the buffered entries and commit. A call refused whole, for its size or a field of
+   *  one entry, goes again in halves until the entry at fault goes alone and is counted.
+   *  Each put_batch call answers at least one entry, sends smaller parts again, or throws,
+   *  so the flush ends. */
   private async flush(): Promise<void> {
     const entries = this.buffer;
     this.buffer = [];
@@ -627,17 +644,26 @@ export class PushSession {
     while (queue.length) {
       const chunk = queue.shift() as Entry[];
       this.batches += 1;
-      const answer = await this.turnCall(
-        "knowledge.source.worker.put_batch",
-        { entries: chunk },
-        { key: `${this.keyPrefix}:${this.batches}` },
-      );
+      let answer: Json;
+      try {
+        answer = await this.turnCall(
+          "knowledge.source.worker.put_batch",
+          { entries: chunk },
+          { key: `${this.keyPrefix}:${this.batches}` },
+        );
+      } catch (e) {
+        const why = batchRefusal(e);
+        if (!why) throw e;
+        if (chunk.length > 1) halve(chunk, queue);
+        else this.refuse(why);
+        continue;
+      }
       const results = (answer.results as Json[] | undefined) ?? [];
       if (results.length !== chunk.length) throw unreadable();
       for (const [i, result] of results.entries()) {
         const status = String(result.status ?? "");
         if (status === "failed") {
-          this.failed(result, chunk.slice(i), queue);
+          this.failed(result, chunk, i, queue);
           break;
         }
         if (status === "not_attempted") {
@@ -651,13 +677,15 @@ export class PushSession {
     await this.commit({});
   }
 
-  /** The entry that stopped a batch, first of `left`: the rest goes back on `queue`. */
-  private failed(result: Json, left: Entry[], queue: Entry[][]): void {
+  /** Entry `i` of `chunk` stopped the batch: what is left goes back on `queue`. */
+  private failed(result: Json, chunk: Entry[], i: number, queue: Entry[][]): void {
     const code = String(result.error_code ?? "");
+    const left = chunk.slice(i);
     if (code === "BATCH_SPLIT") {
-      if (left.length < 2) throw unreadable(); // a one-entry write never answers it
-      const half = Math.floor(left.length / 2);
-      queue.unshift(left.slice(0, half), left.slice(half));
+      if (chunk.length < 2) throw unreadable(); // a one-entry write never answers it
+      // The entries before it are answered; it and the rest go again in halves, or alone
+      // when it is the last.
+      halve(left, queue);
     } else if (ONE_ENTRY.has(code)) {
       // A validation refusal says which rule in `reason`, such as derivation_required.
       const reason = code === "VALIDATION_FAILED" ? String(result.reason ?? "") : "";
@@ -679,6 +707,23 @@ function partial(): PushResult {
   return { status: "partial", written: 0, unchanged: 0, retired: 0, absentHeld: 0, refused: {} };
 }
 
+/** Put `entries` first on `queue` in two halves, sent in turn; one entry goes alone. */
+function halve(entries: Entry[], queue: Entry[][]): void {
+  const half = Math.max(Math.floor(entries.length / 2), 1);
+  queue.unshift(...[entries.slice(0, half), entries.slice(half)].filter((part) => part.length));
+}
+
+/**
+ * What the entry at fault counts once it goes alone, when `e` refused a put_batch call
+ * whole: the request is over a size cap, or the op's input refuses a field of an entry,
+ * such as an author past its length. "" for an error no entry causes.
+ */
+function batchRefusal(e: unknown): string {
+  if (!(e instanceof LoomError)) return "";
+  if (e.status === 413) return "too_large";
+  return e.code === "VALIDATION_FAILED" ? "validation_failed" : "";
+}
+
 function unreadable(): PushError {
   return new PushError("the put_batch answer is unreadable", { code: "UNREADABLE" });
 }
@@ -696,8 +741,8 @@ function documentId(doc: PushDocument): string {
 }
 
 /**
- * Throws for a document with a valid id that the wire refuses whole: one without a title,
- * text or revision, with an unknown media type or more than 32 tags of 64 characters.
+ * Throws for a document with a valid id but no title, text or revision, with an unknown
+ * media type or more than 32 tags of 64 characters.
  */
 function checkDocument(doc: PushDocument): void {
   const missing = (["title", "text", "revision"] as const).filter((f) => typeof doc[f] !== "string");

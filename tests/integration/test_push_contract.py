@@ -32,6 +32,7 @@ from server.memory.domain.webhook_events import ERASURE_NOTICE
 from tests.integration._eventually import until_searchable
 from tests.integration._resources import auth_on_sync, unique_org
 from tests.integration.fixtures.access import READER, Principal, access, session
+from tests.integration.test_memory_webhooks import STARTED_WITH_ALLOWLIST
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     HOST,
@@ -311,7 +312,8 @@ def test_an_owner_webhook_is_the_namespaces_and_shown_to_its_admins_alone(
                 "events": [ERASURE_NOTICE],
             },
         )
-        if made.status_code == 422 and "url refused" in made.text:
+        # A run with the allowlist, as CI's, fails on a refusal: it can only be a regression.
+        if made.status_code == 422 and "url refused" in made.text and not STARTED_WITH_ALLOWLIST:
             pytest.skip("the server refuses http to 127.0.0.1 (LOOM_MEMORY_WEBHOOK_ALLOW_HTTP)")
         assert made.status_code == 200, made.text[:300]
         return str(made.json()["webhook"]["webhook_id"])

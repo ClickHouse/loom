@@ -1231,16 +1231,20 @@ and searchable at its revision is not sent again and counts `unchanged`. A text 
 
 A document the server refuses alone is counted in `result.refused` by its reason
 (`access_missing`, `too_large`, `over_cap`, `derivation_required`, …) and the session
-goes on. `put()` raises `ValueError` for a document the wire would refuse whole, such as
-one with more than 32 tags; one with a valid id is still named and counts
-`validation_failed`, so a full session keeps its stored copy. A dependency the server
-reports down ends the turn: the session raises `PushError` with the server's code and
-`retry_after_s`, and never waits inside a turn.
+goes on. `put()` raises `ValueError` for a document without an id, title, text or
+revision, with an unknown media type or with more than 32 tags; one with a valid id is
+still named and counts `validation_failed`, so a full session keeps its stored copy. A
+field `put()` does not check, such as an author past its length, makes the server refuse
+the whole batch: the session sends the batch again in halves until that document goes
+alone, counts it `validation_failed`, or `too_large` for a request over the size cap, and
+goes on. A dependency the server reports down ends the turn: the session raises
+`PushError` with the server's code and `retry_after_s`, and never waits inside a turn.
 Run the session again after the wait; the documents it already sent are found stored.
 An exception in the service's own code ends the turn as failed, and leaving the session
-without `finish()` ends it partial. A server that does not serve the push contract
-(`push_contract` in a claim's `server_features`), as during a rolling upgrade, gets its
-claimed turn ended and the session raises `NotAppliedError`.
+without `finish()` ends it partial, or failed when sending what is left fails. A server
+that does not serve the push contract (`push_contract` in a claim's `server_features`),
+as during a rolling upgrade, gets its claimed turn ended and the session raises
+`NotAppliedError`.
 
 ### Complete and incremental sessions
 
@@ -1288,9 +1292,13 @@ with incremental sessions, then run one full session that names the stored, unch
 documents with `keep()` instead of sending them:
 
 ```python
-for chunk in chunks(pages, 20_000):
+def document(page):
+    return {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+
+
+for start in range(0, len(pages), 20_000):  # the first load, a turn each
     async with PushSession(agent, namespace="handbook", source="pages") as push:
-        for page in chunk:
+        for page in pages[start : start + 20_000]:
             await push.put(document(page))
         await push.finish()
 

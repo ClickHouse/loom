@@ -2,7 +2,7 @@
 
 A scripted server behind the Agent's transport answers the claim, keeps the source's
 copies, answers `stored` from them, stores what `put_batch` sends unless a test scripts its
-answer, and retires what a commit's `absent` observations name. The TypeScript SDK's
+answer or refuses the call whole, and retires what a commit's `absent` observations name. The TypeScript SDK's
 `push-session.test.ts` holds the same cases.
 """
 
@@ -35,6 +35,8 @@ class FakeTurn:
         self.source: dict[str, Any] = {}
         self.absent_held = 0
         self.put_batch: Callable[[list[str]], list[dict[str, Any]] | None] = lambda ids: None
+        # The answer to a put_batch call refused whole, for the ids it sends; None stores.
+        self.refuse_call: Callable[[list[str]], httpx.Response | None] = lambda ids: None
         self._asked_full = False
 
     def ops(self, op: str) -> list[dict[str, Any]]:
@@ -52,6 +54,8 @@ class FakeTurn:
         elif op == "knowledge.source.worker.stored":
             answer = self._stored(body)
         elif op == "knowledge.source.worker.put_batch":
+            if refusal := self.refuse_call([e["document_id"] for e in body["entries"]]):
+                return refusal
             answer = self._put(body)
         elif op == "knowledge.source.worker.commit":
             answer = self._commit(body)
@@ -197,6 +201,56 @@ async def test_a_split_batch_is_halved_until_the_failing_entry_goes_alone() -> N
     assert result.refused == {"validation_failed": 1}
 
 
+async def test_a_split_at_the_last_entry_sends_that_entry_again_alone() -> None:
+    """Fails when a batch the server splits at its last entry, as it does once the texts
+    before that entry fill the call's bound, ends the session instead of sending that
+    entry again alone."""
+    fake = FakeTurn()
+    answers = [[{"status": "stored"}, {"status": "failed", "error_code": "BATCH_SPLIT"}]]
+    fake.put_batch = lambda ids: answers.pop(0) if answers else None
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        await push.put(_doc("a"))
+        await push.put(_doc("b"))
+        result = await push.finish()
+    sent = [
+        [e["document_id"] for e in b["entries"]]
+        for b in fake.ops("knowledge.source.worker.put_batch")
+    ]
+    assert sent == [["a", "b"], ["b"]]
+    assert (result.written, result.refused, sorted(fake.copies)) == (2, {}, ["a", "b"])
+
+
+async def test_a_call_refused_whole_is_halved_until_the_entry_at_fault_goes_alone() -> None:
+    """Fails when a put_batch call the server refuses whole, for a field of one entry
+    that put() does not check or for the request's size, ends the session instead of
+    counting that entry and storing the rest."""
+    fake = FakeTurn()
+
+    def refuse(ids: list[str]) -> httpx.Response | None:
+        if "e05" in ids:
+            detail = {"code": "VALIDATION_FAILED", "message": "source_author: too long"}
+            return httpx.Response(422, json={"detail": detail})
+        if "e09" in ids:
+            return httpx.Response(413, text="request entity too large")
+        return None
+
+    fake.refuse_call = refuse
+    agent = await _agent(fake)
+    async with PushSession(agent, namespace="docs", source="pages") as push:
+        for i in range(12):
+            await push.put(_doc(f"e{i:02d}"))
+        result = await push.finish()
+    calls = [len(b["entries"]) for b in fake.ops("knowledge.source.worker.put_batch")]
+    # 12, its halves of 6, 3 and 1 down to e05 alone; then e09's half of 6, down to it.
+    assert calls == [12, 6, 3, 3, 1, 2, 1, 1, 6, 3, 3, 1, 2]
+    assert sorted(fake.copies) == [f"e{i:02d}" for i in range(12) if i not in (5, 9)]
+    assert (result.status, result.written) == ("ok", 10)
+    assert result.refused == {"validation_failed": 1, "too_large": 1}
+    done = fake.ops("knowledge.source.worker.commit")[-1]
+    assert (done["counts"]["failed"], done["counts"]["too_large"]) == (1, 1)
+
+
 async def test_a_refused_entry_is_counted_and_the_rest_sent_again_under_the_next_key() -> None:
     fake = FakeTurn()
     failure = {
@@ -297,6 +351,22 @@ async def test_an_exception_ends_the_turn_with_an_error() -> None:
             await push.put(_doc("a"))
             raise RuntimeError("the owner's export failed")
     assert not fake.ops("knowledge.source.worker.put_batch")
+    [commit] = fake.ops("knowledge.source.worker.commit")
+    assert commit["done"] and commit["error"] == "internal"
+
+
+async def test_an_unfinished_session_whose_last_send_fails_ends_the_turn_with_an_error() -> None:
+    """Fails when leaving the session without finish() sends what is buffered, that send
+    fails, and the turn is left to run out instead of ending with an error."""
+    fake = FakeTurn()
+    fake.put_batch = lambda ids: [
+        {"status": "failed", "error_code": "PROVIDER_UNAVAILABLE", "retry_after_s": 30}
+    ]
+    agent = await _agent(fake)
+    with pytest.raises(PushError) as caught:
+        async with PushSession(agent, namespace="docs", source="pages") as push:
+            await push.put(_doc("a"))
+    assert caught.value.code == "PROVIDER_UNAVAILABLE"
     [commit] = fake.ops("knowledge.source.worker.commit")
     assert commit["done"] and commit["error"] == "internal"
 

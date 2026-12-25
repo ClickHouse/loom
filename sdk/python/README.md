@@ -231,9 +231,9 @@ again with `put()`, with their current `access`.
 ```python
 from loom import PushSession
 
-for chunk in chunks(pages, 20_000):  # the first load, a turn each
+for start in range(0, len(pages), 20_000):  # the first load, a turn each
     async with PushSession(agent, namespace="handbook", source="pages") as push:
-        for page in chunk:
+        for page in pages[start : start + 20_000]:
             await push.put(
                 {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
             )
