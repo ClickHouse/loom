@@ -15,10 +15,10 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from typing import Final, Literal, NamedTuple
 
+from server.core.capacity_class import percent
 from server.core.vectors.index import domain as vi
 from server.settings import (
     VECTOR_BUILDS_SETTING,
@@ -148,11 +148,6 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
     "other": "No method this release serves would bring this scope below its threshold.",
 }
-
-
-def percent(share: float) -> int:
-    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
-    return math.floor(share * 100 + 0.5)
 
 
 def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:

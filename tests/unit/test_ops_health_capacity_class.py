@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from server.core import capacity_class as cc
-from server.core.vectors.index.classes import SIZED_TABLES
+from server.core.vectors.index.classes import sized_tables
 from server.insights.api.models_ops import OpsHealthInput
 from server.insights.app import ops as ops_mod
 from server.settings import settings
@@ -63,7 +63,7 @@ def test_10m_at_85_percent_warns_and_carries_the_summary(monkeypatch: pytest.Mon
     # One read, of part metadata and the namespaces table, bound to the corpus vector tables.
     [(sql, params)] = ch.reads
     assert "FROM system.parts" in sql and "loom.namespaces" in sql
-    assert params["vector_tables"] == list(SIZED_TABLES) and params["loom_db"]
+    assert params["vector_tables"] == list(sized_tables()) and params["loom_db"]
 
 
 def test_a_failed_read_fails_the_check_and_the_other_checks_still_run(

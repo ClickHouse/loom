@@ -29,7 +29,6 @@ from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.insights.app import capacity_class as capacity_class_app
 from server.knowledge.api.models_vector_search import VectorSearchReportEntry
-from server.knowledge.domain.vector_search_option import percent
 from server.memory.app import capacity
 from server.settings import settings
 
@@ -217,7 +216,10 @@ async def _vector_report(
 
 def _scopes(entries: list[VectorSearchReportEntry]) -> str:
     """Up to five scopes as `namespace/class/scope share`."""
-    named = [f"{e.namespace}/{e.vector_class}/{e.scope} {percent(e.share)}%" for e in entries]
+    named = [
+        f"{e.namespace}/{e.vector_class}/{e.scope} {capacity_class.percent(e.share)}%"
+        for e in entries
+    ]
     more = f" and {len(named) - 5} more" if len(named) > 5 else ""
     return ", ".join(named[:5]) + more
 

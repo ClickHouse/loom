@@ -232,11 +232,15 @@ itself: the class run prints the value to set, and the declaration is the operat
 
 Loom compares the deployment's size with the class's bounds: the rows of each table that
 holds corpus vectors and of `documents` from the active parts' metadata, and the active
-namespaces. A graph, staging or copy table, a cut of another table, a rollup of queries
-and the event stream are not counted, so each vector counts once (`SIZED_TABLES` in
-`server/core/vectors/index/classes.py`). Part rows count unmerged versions and rows a
-lightweight delete masks, so the reading can only overstate, and the warning only come
-early. The largest of the three shares is the one used. The `capacity_class` check of [`ops.health`](#opshealth) reads:
+namespaces. The tables counted are `SIZED_TABLES` in
+`server/core/vectors/index/classes.py` and the table of each code label
+`LOOM_CODE_VECTOR_TABLES` routes to its own table. A graph, staging or copy table, a
+prefix label's twin table, a cut of another table, a rollup of queries and the event
+stream are not counted, so no vector counts twice. Part rows count unmerged versions and
+rows a lightweight delete masks, which overstates the size; a memory version counts once
+though a memory with a key also holds its key's vector, which understates it. The largest
+of the three shares is the one used. The `capacity_class` check of
+[`ops.health`](#opshealth) reads:
 
 | State           | When                                   | Status |
 | --------------- | -------------------------------------- | ------ |
@@ -250,13 +254,15 @@ Its `data` lists every published SLO of each built class with its target and its
 `not_admitted` otherwise. With no class admitted, every SLO reads `not_admitted`. A
 `warn` check's `repair` names the class run the next class needs. Deployment settings in
 the dashboard shows the class, its state and the marks; Health shows a warning row while
-the check warns.
+the `capacity_class` readiness check fails, which lags by up to the five minutes that
+check caches its answer for (below).
 
 Past 80% of the bound, the non-required readiness check `capacity_class` fails, and
 [`ops.incidents`](#opsincidents) lists it as a `readiness` incident of severity `warn`
 that names the class and the class run the next class needs, without a count: the
-readiness probe is unauthenticated. The readiness check caches its answer for five
-minutes; `ops.health` and the gauge read the class at once. The gauge
+readiness probe is unauthenticated. It also fails, with `capacity class not read`, when
+the size could not be read. The readiness check caches its answer for five minutes;
+`ops.health` and the gauge read the class at once. The gauge
 `loom.capacity.class_share` reports the largest share, and nothing with no class
 admitted; [`LoomCapacityClassNearBound`](alerts.md#loomcapacityclassnearbound) fires when
 it stays past 0.8 for 30 minutes. `loom doctor --capacity` prints the same

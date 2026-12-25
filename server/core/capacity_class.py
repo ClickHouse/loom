@@ -16,7 +16,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Final, Literal, NamedTuple, cast
+from typing import Any, Final, Literal, NamedTuple, TypedDict, cast
 
 from server.core.vectors.index.classes import VectorClass
 
@@ -93,6 +93,22 @@ class Slo:
     at_most: bool
 
 
+# One published SLO of one built class with its mark (`marks`); the functional form,
+# because `class` is a keyword.
+SloMark = TypedDict(
+    "SloMark",
+    {
+        "class": ClassName,
+        "key": str,
+        "label": str,
+        "target": float,
+        "unit": Unit,
+        "at_most": bool,
+        "mark": Mark,
+    },
+)
+
+
 # Every built class publishes these targets; an unbuilt class publishes none.
 SLOS: Final[tuple[Slo, ...]] = (
     Slo("knowledge_p95_ms", "Knowledge leg p95", 1500, "ms", True),
@@ -127,11 +143,12 @@ SLOS: Final[tuple[Slo, ...]] = (
 )
 
 # A deployment's size, from part metadata and the active namespaces: no tenant row's
-# content is read. The vectors are the rows of the tables whose rows are corpus vectors,
-# bound as `{vector_tables:Array(String)}` (`classes.SIZED_TABLES`): a graph, staging or
+# content is read. The vectors are the rows of the tables whose rows are corpus items,
+# bound as `{vector_tables:Array(String)}` (`classes.sized_tables`): a graph, staging or
 # copy table, a rollup or an event stream would count a vector again, or count what is
-# none. Part rows count unmerged versions and rows a lightweight delete masks, so the
-# reading can only overstate, and the warning only come early.
+# none. Part rows count unmerged versions and rows a lightweight delete masks, which
+# overstates the size; a memory version counts once though it may hold its key's vector
+# too, which understates it.
 READING_SQL: Final = """
             (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
              WHERE database = {loom_db:String} AND active
@@ -198,7 +215,7 @@ def warns(j: Judgement) -> bool:
     return j.state in ("near_bound", "above_class")
 
 
-def marks(j: Judgement) -> list[dict[str, object]]:
+def marks(j: Judgement) -> list[SloMark]:
     """Every published SLO of every built class with its mark: `admitted` only for the
     admitted class while the deployment is within its bound."""
     holds = j.state in ("within", "near_bound")
@@ -233,7 +250,7 @@ def next_run(j: Judgement) -> str:
 
 
 def percent(share: float) -> int:
-    """A share as a whole percent, halves rounded up."""
+    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
     return math.floor(share * 100 + 0.5)
 
 

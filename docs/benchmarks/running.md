@@ -1092,7 +1092,8 @@ leg's verdict ([overview](./overview.md)). Only when it reads `admissible: true`
 run print `admit: set capacity_class to <class> through settings.set`; a platform admin
 of a deployment of that release and shape then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
-admissible names the targets not met or not measured, and leaves the setting as it is.
+admissible names the targets not met or not measured and the legs that did not pass, and
+leaves the setting as it is.
 
 ### Web CPU a call
 

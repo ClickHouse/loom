@@ -3,6 +3,7 @@ class declared for it, the SLO marks, and the texts that name the next class run
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import get_args
@@ -12,8 +13,14 @@ import yaml
 from pydantic import ValidationError
 
 from server.core import capacity_class as cc
-from server.core.vectors.index.classes import SIZED_TABLES, UNSIZED, VECTOR_COLUMNS, Excluded
-from server.settings import Settings
+from server.core.vectors.index.classes import (
+    SIZED_TABLES,
+    UNSIZED,
+    VECTOR_COLUMNS,
+    Excluded,
+    sized_tables,
+)
+from server.settings import Settings, settings
 
 ROOT = Path(__file__).resolve().parents[2]
 NEXT_100M = (
@@ -182,6 +189,22 @@ def test_the_reading_counts_each_corpus_vector_once() -> None:
     # The namespaces counted are the active ones, each once.
     assert "FROM loom.namespaces FINAL WHERE active" in cc.READING_SQL
     assert cc.observed({"class_vectors": 3, "class_documents": None}) == cc.Observed(3, 0, 0)
+
+
+def test_a_code_labels_own_table_counts_and_its_prefix_twin_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert sized_tables() == SIZED_TABLES
+    routes = {
+        "small-model": {"table": "loom.code_small", "dim": 256},
+        # A twin of the served label's rows, a table outside Loom's database, and the
+        # default table, which is counted already.
+        "prefix:256:served-model": {"table": "loom.code_twin", "dim": 256},
+        "elsewhere": {"table": "archive.code_far", "dim": 256},
+        "served-model": "loom.code_chunks",
+    }
+    monkeypatch.setattr(settings, "code_vector_tables", json.dumps(routes))
+    assert sized_tables() == (*SIZED_TABLES, "code_small")
 
 
 def test_the_class_alert_fires_at_the_near_share() -> None:

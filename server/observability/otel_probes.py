@@ -21,7 +21,7 @@ from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import warm
-from server.core.vectors.index.classes import CLASS_TABLES, SIZED_TABLES
+from server.core.vectors.index.classes import CLASS_TABLES, sized_tables
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -104,7 +104,7 @@ def _probe_state() -> dict[str, Any]:
             -- The deployment's size against its capacity class (loom.capacity.class_share).
         """
         + capacity_class.READING_SQL,
-        parameters={"vector_tables": list(SIZED_TABLES)},
+        parameters={"vector_tables": list(sized_tables())},
     ).result_rows
     if not row:
         return {}

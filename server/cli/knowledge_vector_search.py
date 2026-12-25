@@ -22,13 +22,9 @@ from server.cli._client import (
     refused_for_agent,
 )
 from server.cli.knowledge_source import _call, _common, _phrase, _principal
+from server.core.capacity_class import percent
 from server.core.vectors.index.classes import VECTOR_CLASSES
-from server.knowledge.domain.vector_search_option import (
-    binding_text,
-    no_recommendation,
-    percent,
-    size,
-)
+from server.knowledge.domain.vector_search_option import binding_text, no_recommendation, size
 
 REPORT_OP = "knowledge.vector_search_report"
 

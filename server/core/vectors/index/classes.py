@@ -34,6 +34,7 @@ from typing import Any, Final, Literal, get_args
 
 from server.core.vectors import code_tables
 from server.core.vectors.index.domain import IndexSpec
+from server.core.vectors.prefix import parse_prefix_label
 from server.settings import settings
 
 VectorClass = Literal[
@@ -148,10 +149,12 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
 )
 
 # The tables of the classes' columns whose rows count toward a deployment's size against
-# its capacity class (`server/core/capacity_class.py`): each row is one vector of the
-# corpus a search ranks, and no other counted table holds it again. Every other such table
-# is in `UNSIZED` with the reason it does not count; tests/unit/test_capacity_class.py
-# fails on a table in neither, so a new table states whether it counts.
+# its capacity class (`server/core/capacity_class.py`): each row is one item of the corpus
+# a search ranks, and no other counted table holds it again. A `memory_embeddings` row
+# counts once, though a memory with a key holds its key's vector in it too. Every other
+# such table is in `UNSIZED` with the reason it does not count;
+# tests/unit/test_capacity_class.py fails on a table in neither, so a new table states
+# whether it counts. `sized_tables` adds the code labels' own tables.
 SIZED_TABLES: Final[tuple[str, ...]] = (
     "chunks",
     "memory_embeddings",
@@ -173,6 +176,20 @@ UNSIZED: Final[Mapping[str, str]] = MappingProxyType(
         "events": "the budget-violation event stream, whose rows hold no vector",
     }
 )
+
+
+def sized_tables() -> tuple[str, ...]:
+    """The tables a deployment's size counts, without their database: `SIZED_TABLES`, and
+    each code label's own table in Loom's database (`LOOM_CODE_VECTOR_TABLES`), whose
+    chunks no other counted table holds. A `prefix:` label's table is a twin of its served
+    label's rows, so it does not count."""
+    own = (
+        table.removeprefix("loom.")
+        for label, (table, _dim) in code_tables.mapping().items()
+        if table.startswith("loom.") and parse_prefix_label(label) is None
+    )
+    return tuple(dict.fromkeys((*SIZED_TABLES, *own)))
+
 
 VersionUnit = Literal["", "ms", "s"]
 # How `item_key` writes a key column of each type, in ClickHouse: in an order-preserving
