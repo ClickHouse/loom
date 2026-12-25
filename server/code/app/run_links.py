@@ -14,11 +14,10 @@ carries no person, so a user erasure reaches it only through the run's `user_id`
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
@@ -75,10 +74,6 @@ from server.tasks.app.run import run_sessions
 from server.workers import pass_context
 
 logger = logging.getLogger("loom.workers.code_pr_history")
-
-# What the resolver enters around its writes: the worker's hold on the entry's PR history
-# (`pr_history_source.held`).
-type Hold = Callable[[], contextlib.AbstractAsyncContextManager[None]]
 
 # The query tag of the worker's link statements.
 LINKS_TAG = "worker.code_pr_history.run_links"
@@ -849,15 +844,16 @@ class Resolved:
     ambiguous: int = 0
 
 
-async def resolve_pending(cfg: Any, repo: Any, result: Any, *, hold: Hold) -> None:
+async def resolve_pending(cfg: Any, repo: Any, result: Any) -> None:
     """Resolve the repository's pending commits to pull requests, once a pass, on its
     trunk entry, a page of `PENDING_BATCH` from the cursor. Adds to the pass's
     `links_resolved`, `links_pending` and `trailers_ambiguous`; a failure is the pass's
-    error and leaves the links pending. `hold` is entered for the writes alone: reading
-    the evidence can take longer than another writer of the history waits."""
+    error and leaves the links pending. The entry's history is held
+    (`pr_history_source.held`) for the writes alone: reading the evidence can take longer
+    than another writer of it waits."""
     try:
         with query_tag(LINKS_TAG):
-            done = await _resolve(cfg, repo, hold)
+            done = await _resolve(cfg, repo)
     except Exception as e:  # noqa: BLE001 — link resolution never fails the PR history pass
         result.errors.append(f"{cfg.label} run links: {caller_text(e)}")
         logger.warning("code_pr_history: run links of %s left pending: %s", cfg.label, e)
@@ -867,7 +863,9 @@ async def resolve_pending(cfg: Any, repo: Any, result: Any, *, hold: Hold) -> No
     result.trailers_ambiguous += done.ambiguous
 
 
-async def _resolve(cfg: Any, repo: Any, hold: Hold) -> Resolved:
+async def _resolve(cfg: Any, repo: Any) -> Resolved:
+    from server.code.app import pr_history_source  # it imports this module
+
     org, ns = cfg.org, cfg.namespace
     if ns != trunk_namespace_of(org, ns):
         return Resolved()
@@ -908,7 +906,7 @@ async def _resolve(cfg: Any, repo: Any, hold: Hold) -> Resolved:
         else ""
     )
     if out or nxt != raw:
-        async with hold():
+        async with pr_history_source.held(cfg, repo):
             pass_context.check_stop()
             await store.insert_links(ch, out)
             if nxt != raw:

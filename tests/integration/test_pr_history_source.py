@@ -544,32 +544,31 @@ def _merge_time(citation: str) -> datetime:
     return own.get(int(number), NOW - timedelta(days=3))
 
 
-async def _mined(cfg: RepoConfig, key: str, citation: str, namespace: str = "") -> None:
+async def _mined(
+    cfg: RepoConfig, key: str, citation: str, namespace: str = "", **over: Any
+) -> None:
     """A live decision read back from the PR `citation` names, as its lineage edge holds it,
-    naming no author."""
-    await decision_sources.write_edges(
-        [
-            LineageEdge(
-                org=cfg.org,
-                key=(namespace or cfg.namespace, EXTRACTOR_AGENT, "-", "-", key),
-                doc_namespace=cfg.namespace,
-                source_uri=citation,
-                memory_id=str(uuid.uuid4()),
-                section="",
-                doc_revision=0,
-                origin="document",
-                item_type="pr_description",
-                item_time=_merge_time(citation),
-                quotes=(),
-                outcome_quote_sha256="",
-                check_flags=(),
-                state="live",
-                cause="",
-                kept_by="",
-                pass_id="",
-            )
-        ]
+    naming no author; `over` replaces columns of the edge."""
+    edge = LineageEdge(
+        org=cfg.org,
+        key=(namespace or cfg.namespace, EXTRACTOR_AGENT, "-", "-", key),
+        doc_namespace=cfg.namespace,
+        source_uri=citation,
+        memory_id=str(uuid.uuid4()),
+        section="",
+        doc_revision=0,
+        origin="document",
+        item_type="pr_description",
+        item_time=_merge_time(citation),
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
     )
+    await decision_sources.write_edges([replace(edge, **over)])
 
 
 async def _decisions(cfg: RepoConfig) -> dict[str, list[str]]:
@@ -657,6 +656,27 @@ async def test_each_author_of_a_number_two_repositories_share_is_erased_alone(
     assert await _titles(cfg) == FORKS_OWN
     await _erase(cfg, who)
     assert sorted(await _decisions(cfg)) == left
+
+
+@pytest.mark.parametrize("stepped", [False, True])
+async def test_a_document_stored_at_a_prs_address_stays(
+    entry: Callable[..., RepoConfig],
+    asked: list[tuple[str, str]],
+    fleet: dict[str, int],
+    stepped: bool,
+) -> None:
+    """The author's erasure takes the decision read back from org/app's 4 and leaves the one
+    mined from a document whose address has a PR's shape, before the step and after it."""
+    cfg = entry()
+    await _older_build_read(cfg)
+    await _mined(cfg, "org4", "pr:github.com/org/app#4")
+    document = {"item_type": "other_document", "doc_revision": 2}
+    await _mined(cfg, "document", "pr:github.com/Org/App#4", **document)
+    if stepped:
+        assert (await w.run_pass()).errors == []
+        assert await _decisions(cfg) == {"org4": ["uid:github:org"], "document": []}
+    await _erase(cfg, "org")
+    assert await _decisions(cfg) == {"document": []}
 
 
 async def test_an_erasure_before_the_step_finds_the_decision_too(
@@ -1451,7 +1471,9 @@ async def test_the_step_takes_back_the_links_the_other_repositorys_prs_gave(
     commit = CommitRef(sha, "fix", "s", NOW - timedelta(days=4))
     assert await run_links.record(ref("pushed", "fix"), [commit], None) == 1
     result = w.CodePrHistoryResult()
-    await run_links.resolve_pending(cfg, CodeRepo(), result, hold=contextlib.nullcontext)
+    with monkeypatch.context() as mp:  # an older build held nothing
+        mp.setattr(source_step, "held", lambda *_a: contextlib.nullcontext())
+        await run_links.resolve_pending(cfg, CodeRepo(), result)
     assert (result.errors, result.links_resolved) == ([], 1)
     await run_links.record_trailers(
         cfg, [four, replace(MERGED["fork/app"][0], body="Loom-Run: own")]

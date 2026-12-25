@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app import run_links
+from server.code.app import pr_history_source, run_links
 from server.code.store import run_links as store
 from server.tasks.store.runs import RunSession
 from server.workers.pass_context import PassStopped
@@ -25,6 +25,7 @@ CFG = SimpleNamespace(
     org="o",
     namespace="code-acme",
     repo="acme/widgets",
+    pr_source="forgejo",
     git_remote="https://github.com/acme/widgets",
     git_branch="main",
     label="acme/widgets",
@@ -208,7 +209,7 @@ async def test_a_branch_match_links_the_commit_then_moves_its_pending_row(
         merges=[_merged(8, "feat/x", merged, M)],
     )
     result = _result()
-    await run_links.resolve_pending(CFG, repo, result, hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, result)
     rows = ch.inserted("code_run_links")
     assert _keys(rows) == [(8, A, "linked", "branch"), (0, A, "moved", "")]
     linked, moved = rows
@@ -231,7 +232,7 @@ async def test_an_explicit_marker_of_the_run_wins(monkeypatch: pytest.MonkeyPatc
     ]
     ch = _ch(monkeypatch, [[_pending(A)]], markers)
     repo = FakeRepo(by_branch=[{"pr_number": 8, "branch_key": "feat/x", "merged_at": T0}])
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
     assert _keys(ch.inserted("code_run_links"))[0] == (5, A, "linked", "explicit")
 
 
@@ -260,7 +261,7 @@ async def test_an_explicit_marker_on_a_pr_merged_before_the_commit_takes_none_of
         ],
         merges=[_merged(5, "feat/x", before), _merged(8, "feat/x", after)],
     )
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
     assert _keys(ch.inserted("code_run_links"))[0] == (8, A, "linked", "branch")
 
 
@@ -279,7 +280,7 @@ async def test_the_mirror_gives_pull_heads_trailers_and_direct_pushes(
         log=_landed(40, "r9"),
     )
     repo = FakeRepo(merges=[_merged(40, "feat/x", T0 + timedelta(hours=2), M)])
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
     rows = ch.inserted("code_run_links")
     assert sorted(_keys(rows)) == sorted(
         [
@@ -306,7 +307,7 @@ async def test_a_mirror_without_the_trunk_branch_still_resolves_by_branch_and_he
     merged = T0 + timedelta(hours=3)
     repo = FakeRepo(by_branch=[{"pr_number": 8, "branch_key": "feat/x", "merged_at": merged}])
     result = _result()
-    await run_links.resolve_pending(CFG, repo, result, hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, result)
     assert sorted(k for k in _keys(ch.inserted("code_run_links")) if k[2] != "moved") == [
         (8, A, "linked", "branch"),
         (31, B, "linked", "sha"),
@@ -343,7 +344,7 @@ async def test_a_runs_merged_pr_never_takes_its_later_commits(
         merges=[_merged(10, "feat/a", T0, M), _merged(11, "feat/b", merged)],
     )
     result = _result()
-    await run_links.resolve_pending(CFG, repo, result, hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, result)
     assert sorted(k for k in _keys(ch.inserted("code_run_links")) if k[2] != "moved") == [
         (0, B, "direct", "direct"),
         (10, d, "linked", "trailer"),
@@ -372,9 +373,7 @@ async def test_a_trunk_trailer_counts_only_for_one_namespaces_run_on_a_known_pr(
     ch = _ch(monkeypatch, [[_pending(A)]], spaces=spaces)
     _on_disk(monkeypatch, log=_landed(40, "r1"))
     result = _result()
-    await run_links.resolve_pending(
-        CFG, FakeRepo(merges=merges), result, hold=contextlib.nullcontext
-    )
+    await run_links.resolve_pending(CFG, FakeRepo(merges=merges), result)
     assert ch.inserted("code_run_links") == []
     assert (result.links_pending, result.trailers_ambiguous) == (1, ambiguous)
 
@@ -387,10 +386,10 @@ async def test_the_cursor_moves_after_a_full_page_and_resets_after_a_short_one(
     first = [_pending(A), _pending(B)]
     ch = _ch(monkeypatch, [first, [_pending(C)]])
     repo = FakeRepo()
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
     at, ns, run_id, sha = json.loads(repo.state[run_links.CURSOR_KEY])
     assert (ns, run_id, sha) == ("ns", "r1", B) and at.startswith("2030-03-01T12:01:00")
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
     second = ch.statements("WHERE state = 'pending'")[1]
     assert (second.params["after_ns"], second.params["after_run"], second.params["after_sha"]) == (
         "ns",
@@ -408,7 +407,7 @@ async def test_an_unreadable_cursor_starts_the_scan_over(
 ) -> None:
     ch = _ch(monkeypatch, [[]])
     repo = FakeRepo(cursor=raw)
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
     (scan,) = ch.statements("WHERE state = 'pending'")
     assert scan.params["after_at"] == datetime(1970, 1, 1)
     assert repo.state[run_links.CURSOR_KEY] == ""
@@ -424,7 +423,7 @@ async def test_the_stop_is_checked_before_the_write(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(run_links.pass_context, "check_stop", stop)
     repo = FakeRepo(by_branch=[{"pr_number": 8, "branch_key": "feat/x", "merged_at": T0}])
     with pytest.raises(PassStopped):
-        await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+        await run_links.resolve_pending(CFG, repo, _result())
     assert ch.inserted("code_run_links") == []
 
 
@@ -438,7 +437,7 @@ async def test_the_history_is_held_for_the_writes_alone(monkeypatch: pytest.Monk
     before: list[int] = []
 
     @contextlib.asynccontextmanager
-    async def hold() -> AsyncIterator[None]:
+    async def held(*_a: Any) -> AsyncIterator[None]:
         before.append(len(ch.calls))
         assert (ch.inserted("code_run_links"), repo.sets) == ([], [])
         yield
@@ -446,15 +445,17 @@ async def test_the_history_is_held_for_the_writes_alone(monkeypatch: pytest.Monk
         before.append(len(ch.calls))
 
     @contextlib.asynccontextmanager
-    async def refused() -> AsyncIterator[None]:
+    async def refused(*_a: Any) -> AsyncIterator[None]:
         raise RuntimeError("moved")
         yield
 
     result = _result()
-    await run_links.resolve_pending(CFG, repo, result, hold=refused)
+    monkeypatch.setattr(pr_history_source, "held", refused)
+    await run_links.resolve_pending(CFG, repo, result)
     assert (ch.inserted("code_run_links"), repo.sets) == ([], [])
     assert result.errors == [f"{CFG.label} run links: RuntimeError"]
-    await run_links.resolve_pending(CFG, repo, _result(), hold=hold)
+    monkeypatch.setattr(pr_history_source, "held", held)
+    await run_links.resolve_pending(CFG, repo, _result())
     reads = [c for c in ch.calls[before[0] : before[1]] if "SELECT" in str(c)]
     assert reads == []
 
@@ -464,8 +465,8 @@ async def test_two_overlapping_passes_write_the_same_keys(monkeypatch: pytest.Mo
     page = [_pending(A), _pending(B, branch="main")]
     ch = _ch(monkeypatch, [page, page])
     repo = FakeRepo(by_branch=[{"pr_number": 8, "branch_key": "feat/x", "merged_at": T0}])
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
-    await run_links.resolve_pending(CFG, repo, _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, repo, _result())
+    await run_links.resolve_pending(CFG, repo, _result())
     rows = ch.inserted("code_run_links")
     half = len(rows) // 2
     strip = ("version", "resolved_at")
@@ -481,9 +482,7 @@ async def test_a_failure_leaves_the_links_pending_and_is_the_passs_error(
     ch = _ch(monkeypatch, [[_pending(A)]])
     result = _result()
     with caplog.at_level(logging.WARNING, logger=run_links.logger.name):
-        await run_links.resolve_pending(
-            CFG, FakeRepo(fail=RuntimeError("ledger down")), result, hold=contextlib.nullcontext
-        )
+        await run_links.resolve_pending(CFG, FakeRepo(fail=RuntimeError("ledger down")), result)
     assert ch.inserted("code_run_links") == []
     # The pass's error names the failure's class; its text, which may name a host or a
     # statement, goes to the log alone.
@@ -496,5 +495,5 @@ async def test_a_failure_leaves_the_links_pending_and_is_the_passs_error(
 async def test_only_the_trunk_entry_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _ch(monkeypatch, [[_pending(A)]])
     monkeypatch.setattr(run_links, "trunk_namespace_of", lambda org, ns: "code-acme-trunk")
-    await run_links.resolve_pending(CFG, FakeRepo(), _result(), hold=contextlib.nullcontext)
+    await run_links.resolve_pending(CFG, FakeRepo(), _result())
     assert ch.calls == []

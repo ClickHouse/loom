@@ -307,6 +307,7 @@ _TRUNK = type(
         "org": ORG,
         "namespace": "code-acme",
         "repo": "acme/widgets",
+        "pr_source": "forgejo",
         "git_remote": "",
         "git_branch": "main",
         "label": "acme/widgets",
