@@ -9,6 +9,7 @@ person runs."""
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -362,10 +363,10 @@ def test_an_opt_out_list_is_refused_over_mcp_and_names_the_commands(
 ) -> None:
     op = OPERATIONS_BY_NAME[op_name]
     plain = op.input_model(org="acme", dry_run=True, **fields)
-    assert mcp_call._person_field_refusal(1, op, plain, {}, "req-1") is None
+    assert asyncio.run(mcp_call._person_field_refusal(1, op, plain, {}, "req-1")) is None
     given = op.input_model(org="acme", attribution_opt_out_remove=["ana@example.com"], **fields)
 
-    refused = mcp_call._person_field_refusal(1, op, given, {}, "req-1")
+    refused = asyncio.run(mcp_call._person_field_refusal(1, op, given, {}, "req-1"))
 
     assert refused is not None
     shown = refused["result"]["structuredContent"]

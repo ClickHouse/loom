@@ -797,6 +797,7 @@ _NOTES_NOTHING = {
     "org_admin_of": "reads the token's own flat role, which a stored answer does not record",
     "own_reach": "reads the token's own flat role, which a stored answer does not record",
     "names_namespace": "reads the token's claim alone and admits nobody",
+    "check_preamble": "refuses and admits nobody; `check_authorized` runs it and notes the verdict",
     "wielding_admits": "words a refusal",
     "wielding_admits_read": "words a refusal",
     "scope_refusal": "words a refusal",
@@ -840,6 +841,7 @@ _DECIDES_UNNOTED = {
     "claim_cap",
     "live_claims",
     "names_namespace",
+    "check_preamble",
 }
 
 

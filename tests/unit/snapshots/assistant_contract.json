@@ -1026,6 +1026,7 @@
                   "acl_stale",
                   "audience",
                   "label",
+                  "labelled_namespace",
                   "changed_since_page",
                   "unplaceable",
                   "recheck_unavailable"

@@ -9681,7 +9681,6 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_knowledge_source_sync_now": "knowledge.source.sync_now",
     "loom_knowledge_source_update": "knowledge.source.update",
     "loom_knowledge_source_worker_accounts": "knowledge.source.worker_accounts",
-    "loom_knowledge_source_worker_approve": "knowledge.source.worker_approve",
     "loom_knowledge_source_worker_assign": "knowledge.source.worker_assign",
     "loom_knowledge_source_worker_assign_preview": "knowledge.source.worker_assign_preview",
     "loom_knowledge_source_worker_capabilities": "knowledge.source.worker_capabilities",
@@ -28494,6 +28493,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     reader_stats: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
     profile_changed: NotRequired[bool]
+    api_version_held: NotRequired[Optional["KnowledgeSourceApiVersionHeld"]]
     fields: NotRequired[Optional["KnowledgeSourceSyncFields"]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
@@ -28570,6 +28570,14 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
     identities: NotRequired[Optional["KnowledgeSourceIdentities"]]
+
+
+class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
+    "A source held because its upstream reports another API version than the one its"
+
+    approved: NotRequired[str]
+    reported: NotRequired[str]
+    at: NotRequired[str]
 
 
 class KnowledgeSourceSyncFields(TypedDict, total=False):
@@ -30037,6 +30045,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     disabled_action: NotRequired[str]
+    observed_api_version: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
@@ -30177,6 +30186,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     disabled_action: NotRequired[str]
+    observed_api_version: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
     absence_cut: NotRequired[bool]
     absence_checked: NotRequired[bool]
@@ -30696,6 +30706,25 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     access_stale: NotRequired[int]
     readers: NotRequired[int]
     preview_sha256: NotRequired[str]
+    spec: NotRequired[Optional["WorkerSpecSummary"]]
+
+
+class WorkerSpecSummary(TypedDict, total=False):
+    "What a worker profile's spec is proven to do, read from the newest qualification"
+
+    api_version: NotRequired[str]
+    transport: Required[Literal["http", "mcp"]]
+    ceiling: Required[str]
+    data_sets: Required[list["WorkerSpecDataSet"]]
+    qualified_at: NotRequired[Optional[str]]
+
+
+class WorkerSpecDataSet(TypedDict, total=False):
+    "One data set of a worker profile's spec, as its newest qualification report in the"
+
+    name: Required[str]
+    declared_words: Required[list[str]]
+    ceiling: Required[str]
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
@@ -30907,6 +30936,7 @@ class WorkerProfileChoice(TypedDict, total=False):
     approval_active: Required[bool]
     approval_generation: Required[str]
     fields: NotRequired[Optional["WorkerProfileFields"]]
+    spec: NotRequired[Optional["WorkerSpecSummary"]]
 
 
 class WorkerProfileFields(TypedDict, total=False):

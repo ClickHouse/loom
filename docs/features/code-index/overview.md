@@ -769,9 +769,12 @@ generated from the same schemas.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
   tier covers every seed file, no call site named like a seed was declined, no
-  override seed lacks its base, and no file in the namespace is marked stale because the
-  compiler tier skipped its document (it may hold a caller no edge shows). Otherwise
-  `lower_bound`, with `causes`:
+  override seed lacks its base, the index has finished repairing dependent files and
+  no file in the namespace is marked stale because the compiler tier skipped its document.
+  An unchanged file can gain or lose a call when a definition moves. Until the index
+  finishes checking those files, `code.callers`, `code.callees` and `code.impact` report
+  `lower_bound` with `repair_pending`. If the queue read fails they report
+  `repair_state_unread`. Other causes of a lower bound include
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
   `truncated`, `contract_match`, `cross_repo_not_searched:<group>`. The last two come
