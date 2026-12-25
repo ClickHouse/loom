@@ -17320,12 +17320,13 @@ in ClickHouse as before.
      (`loom erasure-re-verify --resume`; no migration, no stored form): under the
      Postgres authority N's run writes the erasure's record, reads the steps the
      Postgres ledger row records, and runs each step with a Postgres side that the row
-     does not record, with the two that mark nothing (`idempotency.delete`,
-     `namespaces.forget_optout_adder`). The marks, the checkpoint and the record are the
-     forms both builds write, so the run needs no state from N-1, and a rollback needs
-     no step. N's `loom reconcile --restored postgres` lists the erasures abandoned
-     since the point. Operator step: after a Postgres restore, run again each listed
-     erasure with N's `loom`, once the deployment runs.
+     does not record, with those that mark nothing (`idempotency.delete`, a user
+     erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+     `label_reached.erase`). The marks, the checkpoint and the record are the forms both
+     builds write, so the run needs no state from N-1, and a rollback needs no step. N's
+     `loom reconcile --restored postgres` lists the erasures abandoned since the point.
+     Operator step: after a Postgres restore, run again each listed erasure with N's
+     `loom`, once the deployment runs.
      `tests/unit/test_erasure_resume_reopens_steps.py`,
      `tests/unit/test_restore_reconcile.py` and
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
@@ -20942,6 +20943,25 @@ in ClickHouse as before.
      (a check pass) resets the tier and its override; once N is back a namespace admin
      sets that source's tier again. `scripts/gates/mixed_version.py` checks the gate
      (`live_tier_across`).
+
+865. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+     migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
+     gains `pending`). N answers the write of a new key that `set_after_answer` takes once
+     its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
+     and indexes the row after the answer; N-1 does all of that before it answers. N-1
+     ignores `wait_for_verdict`, names it in `ignored_args` and answers the verdict, as N
+     does when it is set, and as N does for every call over MCP that does not send it. While
+     both serve, a near duplicate or a close write against a pinned row is stored and
+     flagged when it reaches N over HTTP, and answered or refused when it reaches N-1. A
+     keyed call that sends no `wait_for_verdict`, over HTTP or MCP, has the same request
+     hash on both builds, so a resend to the other build gets the stored answer; one that
+     sends it true is another request to N-1 than to N, and its resend to the other build
+     answers `IDEMPOTENT_CONFLICT`. A row N answered whose step had not run when N stopped
+     is embedded by either build's embedding worker, with no verdict of its own, and a
+     rollback needs no step. `conflict_verdict` is a string in every SDK, so an older client
+     reads `pending` as it is. `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_mcp_defaults.py` check N's side; the mixed-version gate does not check
+     this rule.
 
 ## What checks them
 

@@ -1652,7 +1652,7 @@ async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[
                 )
 
 
-def _holds(head: Mapping[str, Any], digest: str) -> bool:
+def holds(head: Mapping[str, Any], digest: str) -> bool:
     """Whether `digest` is the hash of the value `head` holds: as a read serves it (a
     verification, a restore) or as its text holds it (every write), which differ where
     the JSON column does not render the object as written. Never the head's stored hash:
@@ -1697,7 +1697,7 @@ async def _embedding_sources(
         if (
             head is not None
             and head.get("tombstoned_at") is None
-            and _holds(head, digest)
+            and holds(head, digest)
             and row.get("status", "active") == head.get("status", "active")
         ):
             accepted.append(row)

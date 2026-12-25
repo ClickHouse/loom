@@ -310,6 +310,19 @@ def test_the_worker_rule_holds_every_pass_deadline_at_900_s(
     assert all(value > 0 for value in plan.settings.values() if value is not False)
 
 
+@pytest.mark.parametrize("profile", ["clickhouse", "lite"])
+def test_the_servers_run_the_orphan_scan_the_search_check_waits_for(
+    profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in schedule.gate_env(profile).items():
+        monkeypatch.setenv(name, value)
+    served = Settings(_env_file=None)
+    assert served.embedding_worker_enabled
+    assert served.embedding_worker_idle_interval_seconds == schedule.ORPHAN_SCAN_S
+    grace = served.orphan_vector_reconcile_grace_seconds
+    assert grace == schedule.ORPHAN_GRACE_S < served.embedding_worker_orphan_recent_seconds
+
+
 def test_setting_values_become_the_environment_a_server_reads() -> None:
     env = schedule.setting_env({"erasure_reclaim_enabled": False, "x_max_pass_s": 700})
     assert env == {"LOOM_ERASURE_RECLAIM_ENABLED": "false", "LOOM_X_MAX_PASS_S": "700"}

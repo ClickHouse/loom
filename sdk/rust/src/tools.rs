@@ -166,7 +166,11 @@ impl AgentTools {
             }
         }
         let op = match name {
-            "loom_remember" => "memory.set",
+            "loom_remember" => {
+                // A model acts on the receipt and reads no row again.
+                body.insert("wait_for_verdict".into(), json!(true));
+                "memory.set"
+            }
             "loom_recall" => {
                 body.insert("bodies".into(), json!("full"));
                 body.insert("explain".into(), json!(false));

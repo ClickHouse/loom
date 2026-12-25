@@ -43,9 +43,9 @@ retires it, for good.
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
 not exist: `none` by claim, CLAIM_LOST by the others. The others name their namespace,
-so the transport requires the writer role there first. A claim names none: across the
-org it starts a turn only where the caller holds that role, so it hands out no turn
-its caller cannot commit.
+so the transport requires the writer role there first. A claim skips the gate's
+namespace check: across the org it starts a turn only where the caller holds that
+role, so it hands out no turn its caller cannot commit.
 
 A put a required regression suite refuses is recorded in the source's sync state
 (`domain.source_worker_held`), so the source's status lists the address and the hash

@@ -33,7 +33,9 @@ from loom import Agent
 
 async def main() -> None:
     async with Agent(org="dev", namespace="local", agent="my-agent") as agent:
-        await agent.memory.set("deploy_window", "Deploy Tue/Thu, never Friday")
+        await agent.memory.set(  # waits until a search finds it
+            "deploy_window", "Deploy Tue/Thu, never Friday", wait_for_verdict=True
+        )
         got = await agent.memory.get("deploy_window")  # by key
         hits = await agent.memory.search("when do we deploy")  # by meaning
         print(got["value"] if got else "not found")

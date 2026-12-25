@@ -6034,6 +6034,12 @@ pub struct ContextPackInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub startup_pins_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_knowledge: Option<bool>,
     #[serde(
         default,
@@ -6175,6 +6181,7 @@ impl ContextPackInput {
             read_scope: None,
             namespace_scope: None,
             mode: None,
+            startup_pins_only: None,
             include_knowledge: None,
             include_conversations: None,
             history_cue: None,
@@ -6282,6 +6289,10 @@ impl ContextPackInput {
     }
     pub fn mode(mut self, mode: ContextPackInputMode) -> Self {
         self.mode = Some(mode);
+        self
+    }
+    pub fn startup_pins_only(mut self, startup_pins_only: bool) -> Self {
+        self.startup_pins_only = Some(startup_pins_only);
         self
     }
     pub fn include_knowledge(mut self, include_knowledge: bool) -> Self {
@@ -14797,6 +14808,12 @@ pub struct MemorySetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub wait_for_verdict: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub proposed: Option<bool>,
     #[serde(
         default,
@@ -14857,6 +14874,7 @@ impl MemorySetInput {
             char_limit: None,
             sensitivity: None,
             dry_run: None,
+            wait_for_verdict: None,
             proposed: None,
             citations: None,
             derived_from: None,
@@ -15033,6 +15051,10 @@ impl MemorySetInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn wait_for_verdict(mut self, wait_for_verdict: bool) -> Self {
+        self.wait_for_verdict = Some(wait_for_verdict);
         self
     }
     pub fn proposed(mut self, proposed: bool) -> Self {
@@ -109284,6 +109306,12 @@ pub struct MemoryPinInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub wait_for_verdict: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub proposed: Option<bool>,
     #[serde(
         default,
@@ -109344,6 +109372,7 @@ impl MemoryPinInput {
             char_limit: None,
             sensitivity: None,
             dry_run: None,
+            wait_for_verdict: None,
             proposed: None,
             citations: None,
             derived_from: None,
@@ -109520,6 +109549,10 @@ impl MemoryPinInput {
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn wait_for_verdict(mut self, wait_for_verdict: bool) -> Self {
+        self.wait_for_verdict = Some(wait_for_verdict);
         self
     }
     pub fn proposed(mut self, proposed: bool) -> Self {

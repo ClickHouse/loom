@@ -104,6 +104,7 @@ Retrieve task context by passing the task as `query`.
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | Same semantics as memory.search.read_scope; binds to this op's user_id / session_id. |
 | `namespace_scope` | `Literal['taken_up'] \| None` | `None` | 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller took up; at most 300 tokens on top of token_budget. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
+| `startup_pins_only` | `bool` | `False` | In a startup pack without a query, load only pins in memories and private notes. |
 | `include_knowledge` | `bool` | `False` | Add a `knowledge` section of matching document chunks; needs a `query`. |
 | `include_conversations` | `bool` | `False` | Add a `conversations` section of past-session turns that match the query's rare words (two in one turn, one with `history_cue`); needs a `query`. |
 | `history_cue` | `bool` | `False` | The query asks about past sessions ("why did we", "last time"): the `conversations` section drops the cue's own words and needs one rare word in a turn, not two. |

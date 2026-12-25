@@ -183,7 +183,7 @@ def parity(control_plane_url: str) -> Parity:
     writer = _token(org, "writer")
     scope = {"org": org, "namespace": NAMESPACE}
     seed: list[tuple[str, dict[str, Any]]] = [
-        ("memory.set", {**scope, "agent": AGENT, "memory_key": "parity-note", "value": {"text": NOTE}}),
+        ("memory.set", {**scope, "agent": AGENT, "memory_key": "parity-note", "value": {"text": NOTE}, "wait_for_verdict": True}),  # each leg searches it
         ("knowledge.add", {**scope, "source_uri": "parity/runbook.md", "title": "Release runbook", "content": RUNBOOK, "tags": ["parity"]}),
     ]  # fmt: skip
     for op, body in seed:

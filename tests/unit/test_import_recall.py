@@ -267,6 +267,7 @@ def test_map_memory_row_produces_correct_payload() -> None:
     assert payload["source_trace"] == "recall://memories/1"
     assert payload["source_resource_id"] == "recall:memories:1"
     assert payload["source_class"] == "imported"
+    assert payload["wait_for_verdict"] is True
     assert "source:recall" in payload["tags"]
     assert "recall_id:1" in payload["tags"]
     assert "ui" in payload["tags"]
