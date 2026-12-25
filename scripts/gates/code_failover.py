@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from scripts.gates._code_failover_evidence import timings, verify
+from scripts.gates._code_failover_evidence import check_refresh_deadline, timings, verify
 from scripts.gates.code_recovery import snapshot
 from scripts.gates.code_upgrade import CALLERS, NS, ORG, CodeServer
 from scripts.gates.mixed_version import CH_IMAGE, ROOT, clickhouse, mint, sql, wait_clickhouse
@@ -174,12 +174,13 @@ class Reads:
             assert row["status"] == 200, row
 
     def denied(self, node: CodeServer, identity: str, *, refreshing: bool = False) -> None:
-        deadline = time.monotonic() + 20
+        first = len(self.attempts)
         while True:
             row = self.request(node, "revocation", identity)
+            check_refresh_deadline(self.attempts[first], row)
             if row["status"] == 401:
                 return
-            assert refreshing and row["status"] == 200 and time.monotonic() < deadline, row
+            assert refreshing and row["status"] == 200, row
             time.sleep(0.5)
 
 

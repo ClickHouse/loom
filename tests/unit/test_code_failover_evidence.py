@@ -174,3 +174,33 @@ def test_verification_never_launches_or_contacts_nodes(report, tmp_path, monkeyp
     monkeypatch.setattr(sys, "argv", [*args, "--verify", str(report_path)])
     gate.main()
     assert "Separate host" in capsys.readouterr().out
+
+
+def test_terminal_denial_must_finish_within_the_refresh_deadline(report):
+    rows = report["attempts"]
+    first = next(
+        i
+        for i, row in enumerate(rows)
+        if row["identity"] == "during" and row["phase"] == "revocation"
+    )
+    denied = rows[first + 1]
+    assert rows[first]["status"] == 200 and denied["status"] == 401
+    delay = rows[first]["start_ms"] + 20000 - denied["start_ms"] - denied["elapsed_ms"]
+    for row in rows[first + 1 :]:
+        row["start_ms"] += delay
+    verify(json.dumps(report).encode())
+    denied["elapsed_ms"] += 0.001
+    with pytest.raises(ValueError, match="refresh deadline"):
+        verify(json.dumps(report).encode())
+
+
+def test_intervals_must_use_whole_microseconds_without_overlap(report):
+    first, second = report["attempts"][:2]
+    first["elapsed_ms"] = second["start_ms"] - first["start_ms"]
+    verify(json.dumps(report).encode())
+    first["elapsed_ms"] += 0.0002
+    with pytest.raises(ValueError, match="microseconds"):
+        verify(json.dumps(report).encode())
+    first["elapsed_ms"] = second["start_ms"] - first["start_ms"] + 0.001
+    with pytest.raises(ValueError, match="overlapping"):
+        verify(json.dumps(report).encode())

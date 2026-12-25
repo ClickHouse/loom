@@ -33,6 +33,25 @@ def _positive(value: Any) -> bool:
     return type(value) in (int, float) and value > 0 and math.isfinite(value)
 
 
+def _us(ms: float) -> int:
+    """The collector writes milliseconds at microsecond precision."""
+    _require(_positive(ms), "invalid latency or timestamp")
+    ticks = round(ms * 1000)
+    _require(ticks > 0 and ticks / 1000 == ms, "expected whole microseconds")
+    return ticks
+
+
+def _end_us(row: Row) -> int:
+    return _us(row["start_ms"]) + _us(row["elapsed_ms"])
+
+
+def check_refresh_deadline(first: Row, last: Row) -> None:
+    _require(
+        _end_us(last) - _us(first["start_ms"]) <= 20_000_000,
+        "revocation response exceeded the refresh deadline",
+    )
+
+
 def _id(value: Any) -> bool:
     return (
         isinstance(value, str)
@@ -100,16 +119,12 @@ def _sequence(rows: list[Row], samples: int) -> None:
         )
         index += 1
 
-    def wait_denied(node: str, identity: str) -> None:
+    def denied(node: str, identity: str, *, refreshing: bool = False) -> None:
         first = index
-        while index < len(rows) and rows[index]["status"] == 200:
-            row = rows[index]
-            _require(
-                row["start_ms"] + row["elapsed_ms"] <= rows[first]["start_ms"] + 20000,
-                "revocation remained ineffective past the refresh deadline",
-            )
+        while refreshing and index < len(rows) and rows[index]["status"] == 200:
             take("revocation", node, identity)
         take("revocation", node, identity, 401)
+        check_refresh_deadline(rows[first], rows[index - 1])
 
     take("published", "primary")
     take("lag", "standby")
@@ -117,21 +132,21 @@ def _sequence(rows: list[Row], samples: int) -> None:
         for identity in ("before", "during"):
             take("warm", node, identity)
     for node in ("primary", "standby"):
-        wait_denied(node, "before")
+        denied(node, "before", refreshing=True)
     for _ in range(samples):
         take("baseline", "primary")
     while index < len(rows) and rows[index]["status"] == 200:
         take("switch", "primary")
     take("switch", "primary", expected=None)
     take("failover", "standby")
-    take("revocation", "standby", "before", 401)
+    denied("standby", "before")
     for _ in range(samples):
         take("outage", "standby")
-    wait_denied("standby", "during")
+    denied("standby", "during", refreshing=True)
     take("replacement", "standby")
     for node in ("primary", "standby"):
         for identity in ("before", "during"):
-            take("revocation", node, identity, 401)
+            denied(node, identity)
     for _ in range(samples):
         take("rejoined", "primary")
     _require(index == len(rows), "extra observations")
@@ -147,13 +162,10 @@ def _placement(raw: bytes, report: Row, receipt: Row) -> None:
     for key in ("host", "volume"):
         a, b = receipt["primary"][key], receipt["standby"][key]
         _require(_id(a) and _id(b) and a != b, f"expected distinct physical {key} aliases")
-    stopped, restarted = receipt["stopped_ms"], receipt["restart_ms"]
-    _require(
-        _positive(stopped) and _positive(restarted) and stopped < restarted,
-        "invalid outage interval",
-    )
+    stopped, restarted = _us(receipt["stopped_ms"]), _us(receipt["restart_ms"])
+    _require(stopped < restarted, "invalid outage interval")
     for row in report["attempts"]:
-        start, end = row["start_ms"], row["start_ms"] + row["elapsed_ms"]
+        start, end = _us(row["start_ms"]), _end_us(row)
         if row["phase"] in ("outage", "replacement"):
             _require(stopped <= start and end <= restarted, "read outside confirmed outage")
         if row["node"] == "primary" and row["status"] is not None:
@@ -174,17 +186,13 @@ def verify(raw: bytes, receipt: Row | None = None) -> str:
         queued = report["replication_queue_at_lag"]
         _require(type(queued) is int and queued > 0, "missing replication lag")
         seen: set[str] = {report["run_id"]}
-        end = 0.0
+        end = 0
         for row in rows:
             attempt = row["attempt_id"]
             _require(_id(attempt) and attempt not in seen, "missing or repeated attempt id")
             seen.add(attempt)
-            start, elapsed = row["start_ms"], row["elapsed_ms"]
-            _require(
-                _positive(start) and _positive(elapsed) and start >= end,
-                "invalid or overlapping latency samples",
-            )
-            end = round(start + elapsed, 3)
+            _require(_us(row["start_ms"]) >= end, "overlapping latency samples")
+            end = _end_us(row)
             _observation(row)
         _sequence(rows, samples)
         _require(

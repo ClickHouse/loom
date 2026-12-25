@@ -148,3 +148,16 @@ def test_timings_keep_outage_samples_separate_from_the_failed_connection():
     attempts = [{"phase": "switch", "elapsed_ms": 5000, "status": None}]
     attempts.extend({"phase": "outage", "elapsed_ms": n, "status": 200} for n in range(20, 0, -1))
     assert gate.timings(attempts) == {"outage": {"n": 20, "p50_ms": 10, "p95_ms": 19}}
+
+
+def test_live_check_includes_the_terminal_denial_in_the_deadline(monkeypatch):
+    clock = iter([0, 1, 1.5, 20, 21.000001])
+    monkeypatch.setattr(
+        gate, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda _: None)
+    )
+    replies = iter([httpx.Response(200, json=ANSWER), httpx.Response(401)])
+    with httpx.Client(transport=httpx.MockTransport(lambda _: next(replies))) as client:
+        reads = gate.Reads(client, 1)
+        with pytest.raises(ValueError, match="refresh deadline"):
+            reads.denied(PRIMARY, "before", refreshing=True)
+    assert [r["status"] for r in reads.attempts] == [200, 401]
