@@ -260,7 +260,12 @@ def lesson_tokens(lesson: Mapping[str, Any]) -> int:
 def fit_symbol_lessons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep whole lesson rows within the configured aggregate budget, the changed code they
     name last (`fit_dependencies`)."""
-    budget = settings.code_result_lessons_tokens
+    return fit_lessons(rows, settings.code_result_lessons_tokens)
+
+
+def fit_lessons(rows: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
+    """The lesson rows that fit `budget` estimated tokens (0: no cap), in order, each whole,
+    the changed code they name last (`fit_dependencies`)."""
     if not budget:
         return rows
     kept: list[dict[str, Any]] = []

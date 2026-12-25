@@ -665,6 +665,74 @@ async def test_private_notes_never_cost_a_reply_a_row(name, monkeypatch):
     assert every.payload == both and every.kept == {}
 
 
+LESSONS = [
+    {"path": "a.py", "memory_key": f"m{i}", "namespace": "team", "excerpt": "z" * 300}
+    for i in range(3)
+]
+# Per op whose answer carries lessons: its own rows and a call to it.
+WITH_LESSONS = {
+    "code.search": ({"results": _hits(20)}, {"query": "plan"}),
+    "code.grep": ({"matches": _hits(20)}, {"pattern": "plan"}),
+    "code.read": ({"results": _hits(20)}, {"path": "a.py"}),
+    "code.callers": ({"edges": _hits(20)}, {"name": "f"}),
+    "code.callees": ({"edges": _hits(20)}, {"name": "f"}),
+    "code.impact": ({"impacted_symbols": _hits(20)}, {"name": "f"}),
+    "code.enclosing": ({"results": _hits(20)}, {"locations": ["a.py:1"]}),
+    "code.outline": ({"declarations": _hits(20)}, {"path": "a.py"}),
+}
+
+
+async def _with_lessons(name: str, payload: dict[str, Any], chars: int) -> Any:
+    op = OPERATIONS_BY_NAME[name]
+    _, more = WITH_LESSONS[name]
+    asked = op.input_model.model_validate({"org": "acme", "namespace": "code-x", **more})
+    with bind_budget(ReplyBudget(chars, "call")):
+        return await fit_answer(op, None, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE)
+
+
+@pytest.mark.parametrize("name", list(WITH_LESSONS))
+async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, monkeypatch):
+    """A code answer holds the rows it would hold with no lessons, over its budget and
+    within it, is never refused for them, and of the lessons holds the first that fit,
+    adding the others to `lessons_left_out`."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    own, _ = WITH_LESSONS[name]
+    lessons = {"lessons": LESSONS, "lessons_left_out": 2}
+    both = {**own, **lessons}
+    size = HTTP_MEASURE.whole(own)
+
+    for chars in (1_500, size - 1, size):
+        alone = await _with_lessons(name, own, chars)
+        fitted = await _with_lessons(name, both, chars)
+        assert without(fitted.payload, list(lessons)) == alone.payload, chars
+        assert fitted.kept == {**alone.kept, "lessons": (0, 0, 3)}
+        assert HTTP_MEASURE.whole(fitted.payload) <= chars
+
+    # Room for one lesson and the count of the others.
+    some = await _with_lessons(name, both, size + 700)
+    assert some.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 4}
+    assert some.kept == {"lessons": (0, 1, 3)} and some.cut is None
+
+    every = await _with_lessons(name, both, HTTP_MEASURE.whole(both))
+    assert every.payload == both and every.kept == {}
+
+
+def test_an_answer_with_lessons_is_cut_as_its_op_would_be_without():
+    """The ops that declare a shape only to carry their lessons are cut as a read op that
+    declares none (`DEFAULT_SHAPE`)."""
+    for name in WITH_LESSONS:
+        shape = OPERATIONS_BY_NAME[name].reply_shape
+        assert shape is not None and shape.spare == ("lessons", "lessons_left_out"), name
+        assert shape.spare_left_out == "lessons_left_out", name
+    defaults = {
+        name
+        for name in WITH_LESSONS
+        if dataclasses.replace(OPERATIONS_BY_NAME[name].reply_shape, spare=(), spare_left_out="")
+        == DEFAULT_SHAPE
+    }
+    assert defaults == set(WITH_LESSONS) - {"code.search", "code.read"}
+
+
 async def test_the_ledgers_cut_counts_no_private_note(monkeypatch):
     """An `all_mine` search ranks the caller's notes among the team's rows: the ledger row,
     filed in the team, counts the rows of the team its reply carried and left out."""

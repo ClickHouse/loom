@@ -593,7 +593,9 @@ reply budget's.
 The caller's own [private notes](../architecture/security.md#private-notes) in a
 `memory.search`, `memory.list` or `search.query` answer take only the room the rest of the
 reply leaves. A reply with no room for all of them is not cut for it: it holds those that fit,
-and `degraded` names `private_notes_unread` when it has room for that too.
+and `degraded` names `private_notes_unread` when it has room for that too. A code answer's
+`lessons` take the same room: a reply with no room for all of them holds the first that fit
+and adds the others to `lessons_left_out`.
 
 A reply that does not fit with one item kept, whole or clipped, or its text through its
 first non-blank character, and a `whole` reply over its budget, is refused

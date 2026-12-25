@@ -1553,6 +1553,11 @@ unlimited. With an explicit symbol request budget, source definitions take prece
 whole linked lessons fit in the remainder and `lessons_left_out` counts omissions.
 Under either budget the changed code a lesson names (`dependencies_changed`) takes the
 room that the lessons leave.
+A `code.search` page's `token_budget` caps its lessons the same way, after the read: the
+first that fit what the page leaves of it are kept whole. The reply budget comes last: the
+transport fits a code answer without its lessons, then puts back the first that the reply
+has room for (`ReplyShape.spare`) and adds the others to `lessons_left_out`, so a reply
+never fails for lessons.
 
 `bench/replay_code_lessons.py` compares recorded lesson order with query-aware order
 from an evaluation's native memory certificates and grep answers. It retains every

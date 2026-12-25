@@ -1478,7 +1478,7 @@ async def fit_answer(
         cut_by = resolved_shape(own, shape, measure)
         carried, filed = _team_counts(fitted, own, cut_by, getattr(input_obj, "namespace", ""))
     if spare:
-        fitted = _with_spare(fitted, spare, shape.spare[0], op.name, budget.chars, measure)
+        fitted = _with_spare(fitted, spare, shape, op.name, budget.chars, measure)
     # The items the reply carried any of, which the ledger row counts (`out_served_n`).
     request_work.narrow_reply_carried(op.name, carried)
     if cut is not None and budget.chars is not None:
@@ -1492,20 +1492,30 @@ async def fit_answer(
 
 
 def _with_spare(
-    fitted: Fitted, spare: dict[str, Any], path: str, op: str, chars: int | None, measure: Measure
+    fitted: Fitted,
+    spare: dict[str, Any],
+    shape: ReplyShape,
+    op: str,
+    chars: int | None,
+    measure: Measure,
 ) -> Fitted:
     """`fitted`, an answer fitted without its `spare` parts, with those parts put back: all
-    of them, or, where `chars` has no room, the first items of the list at `path` that fit
-    and the fields about it, `degraded` saying that some are missing. A budget with no room
-    for that note either gets `fitted` as it is: nothing of the answer's own gives way."""
+    of them, or, where `chars` has no room, the first items of the shape's `spare` list that
+    fit and the fields about it, saying that some are missing: in its `spare_left_out`
+    count, else in `degraded`. A budget with no room for that either gets `fitted` as it is:
+    nothing of the answer's own gives way."""
     whole = with_values(fitted.payload, spare)
     if chars is None or measure.whole(whole) <= chars:
         return dataclasses.replace(fitted, payload=whole)
+    path, left_out = shape.spare[0], shape.spare_left_out
     items = spare.get(path, [])
     about = {field: value for field, value in spare.items() if field != path}
 
     def holding(n: int) -> dict[str, Any]:
-        held = {**about, path: items[:n]} if n else about
+        held = {**about, path: items[:n]} if n else {**about}
+        if left_out:
+            held[left_out] = int(about.get(left_out) or 0) + len(items) - n
+            return with_values(fitted.payload, held)
         return degradations.noted(with_values(fitted.payload, held), op, "private_notes_unread")
 
     n, payload = 0, fitted.payload
