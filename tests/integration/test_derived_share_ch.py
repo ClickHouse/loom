@@ -13,8 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.ch import set_query_tag
-from server.knowledge.store import derived_share
-from server.knowledge.store.derived_share import DERIVED_TABLES
+from server.knowledge.store.derived_share import DERIVED_TABLES, table_share
 from server.knowledge.workers import derived_share as worker
 from server.observability import metrics_gauges
 from tests.integration._resources import unique_org
@@ -26,7 +25,7 @@ async def test_each_statement_reads_only_the_tombstone_column(ch_client: Any) ->
     tag = f"test.derived_share.{uuid.uuid4().hex[:12]}"
     set_query_tag(tag)
     for table in DERIVED_TABLES:
-        await derived_share.table_share(table)
+        await table_share(table)
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     rows = ch_client.query(
         "SELECT query, read_rows, read_bytes FROM system.query_log "
