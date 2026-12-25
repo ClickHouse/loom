@@ -3177,20 +3177,31 @@ async def test_the_postgres_reconcile_deletes_the_head_of_an_earlier_text_under_
 
 
 async def _owed_and_due(org: str, ns: str, *uris: str) -> None:
-    """A due delivery of the head of each address: the head's row owed to ClickHouse
-    under a lease that ran out."""
+    """A due delivery of the head of each address, under a lease that ran out. A delivery
+    of the head's version keeps its own row; a new one carries the head's row with the
+    text of that version's newest published copy, as a hold builds it
+    (`pg_documents._hold`), or the head's row alone, which holds no text, where no copy
+    of that version is left."""
     from server.core import pg
+    from server.knowledge.domain.document_heads import TEXT_KEYS
 
     await pg.execute(
         "INSERT INTO loom.knowledge_deliveries AS d (org, namespace, source_uri, version, "
         "user_id, row, targets, lease_until) "
-        "SELECT org, namespace, source_uri, version, user_id, row, 1, now() "
-        "FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3) "
-        "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET row = EXCLUDED.row, "
+        "SELECT h.org, h.namespace, h.source_uri, h.version, h.user_id, "
+        "COALESCE(c.row || (h.row - $4::text[]), h.row), 1, now() "
+        "FROM loom.knowledge_heads h "
+        "LEFT JOIN LATERAL (SELECT c.row FROM loom.knowledge_published c "
+        "WHERE (c.org, c.namespace, c.source_uri, c.version) "
+        "= (h.org, h.namespace, h.source_uri, h.version) AND c.published_at >= h.committed_at "
+        "ORDER BY c.published_at DESC LIMIT 1) c ON true "
+        "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = ANY($3) "
+        "ON CONFLICT (org, namespace, source_uri, version) DO UPDATE SET "
         "settled = false, attempts = 0, lease_until = now(), last_error = ''",
         org,
         ns,
         list(uris),
+        list(TEXT_KEYS),
     )
 
 
