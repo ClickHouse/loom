@@ -546,10 +546,18 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("[git.example]:443/acme/api", "/srv/m.git") == "[git.example]/acme/api"
     # so is a name with text after the brackets of an address
     assert repo_key("[2001:db8::0.0.0.1]x/acme/api", "/srv/m.git") == "[2001/acme/api"
+    assert repo_key("[2001:db8::0.0.0.1]:x/acme/api", "/srv/m.git") == "[2001/acme/api"
     # a name is the key as written where the key keeps its first part: one with a `..`
-    # segment after the address, or an `@` in its first part, is read as a dotted host
+    # segment after the address, or an `@`, `?` or `#` in its first part, each written
+    # or percent-encoded, is read as a dotted host
     assert repo_key("[2001:db8::0.0.0.1]/../acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1]/%2E%2E/acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1]/acme/../../team/api", "/srv/m.git") == "[2001/team/api"
     assert repo_key("[2001:db8::0.0.0.1%eth0@team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0?team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0#team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%eth0%40team]/team/api", "/srv/m.git") == "[2001/team/api"
+    assert repo_key("[2001:db8::0.0.0.1%25eth0%3Fteam]/team/api", "/srv/m.git") == "[2001/team/api"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
     assert repo_key("", "ssh://git@altssh.bitbucket.org:443/a/w") == "bitbucket.org/a/w"
@@ -576,9 +584,8 @@ def test_a_name_that_starts_with_an_address_in_brackets_is_keyed_by_the_whole_ad
     """Fails when `repo_key`, beside a remote that names no host, does not key a name
     whose first part is an IPv6 address in brackets written with a dotted quad as it
     keys one written without: the name as written, percent-decoded, lower-cased,
-    without `.git`, with the port that follows the brackets. That is the key of a URL
-    remote on that host, spelled the same way, and on that port, where it is none of 22,
-    80 and 443."""
+    without `.git`, with the port that follows the brackets. For these rows that is the
+    key of a URL remote on that host, spelled the same way, and on that port."""
     assert repo_key(name, remote) == key == repo_key("", f"https://{key}.git")
 
 
