@@ -1402,6 +1402,33 @@ reads no shadow: it leaves a labelled row behind without refusing, so run
 350 once a labelled row is stored: a build before it reads a shadow as an ordinary
 namespace.
 
+## Undeclared bot writes
+
+A bot's write that declares nothing after its runs read nothing is refused 422
+`VALIDATION_FAILED` with reason `derivation_required` on every op that labels what it
+stores, and stores nothing. `memory.set`, `memory.bulk_set`, `knowledge.bulk_add` and
+`working_memory.set` are at contract 2: a bulk entry is refused on its own result, and no
+answer carries `label_unchecked_reason`
+([stable contracts](../reference/operations.md#stable-contracts)). Before the upgrade,
+read `loom.write.derivation_missing` by op: each write it counts is refused after the
+upgrade. Make each such bot send `derived_from`, `derived_from_run` or `labels` (`[]` for
+content from outside Loom)
+([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from)).
+During the upgrade a replica of the previous release still stores such a write unlabelled,
+answers `label_checked: false` and counts it with no `outcome`; this release's replicas
+refuse it and count it with `outcome` `refused`. Read the counter's sum over both.
+
+Three changes to bot writes reach every bot, each applied by the release named:
+
+- A bot's undeclared write on a stable op is refused: this release.
+- A labelled row is stored in and served from its target's derived shadow: the release
+  that runs migration 373 ([labelled writes](#labelled-writes)).
+- Every credential that is not a person's own follows the bot writer rules, agents from
+  `loom init --agent` and plugin self-signup, service-account tokens, `loom token create`,
+  `admin/token.mint`, and minted and workload subjects included: the release whose tokens
+  name their credential kind
+  ([which writer rule a credential follows](../guides/headless-bots.md#which-writer-rule-a-credential-follows)).
+
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and

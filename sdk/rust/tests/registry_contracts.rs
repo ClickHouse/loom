@@ -53,11 +53,6 @@ fn memory_set() {
         "memory.set:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "memory.set:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set:input_namespaces"
@@ -190,11 +185,6 @@ fn memory_pin() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.pin:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "memory.pin:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -5241,11 +5231,6 @@ fn knowledge_upsert() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.upsert:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.upsert:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -16794,11 +16779,6 @@ fn working_memory_set() {
         "working_memory.set:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.set:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "working_memory.set:input_namespaces"
@@ -16824,11 +16804,6 @@ fn working_memory_append() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.append:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.append:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -16859,11 +16834,6 @@ fn working_memory_replace() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.replace:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.replace:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],

@@ -1373,11 +1373,15 @@ def _init_run_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Bots' writes stored without a label because they declared no derivation and their
-    # runs read nothing (`label_unchecked_reason`), by op.
+    # Writes refused 422 `derivation_required` because they declared no derivation and
+    # their runs read nothing, by op and outcome (`refused`). A replica a release behind
+    # counts the bot writes it stored without a label instead, with no outcome.
     _write_derivation_missing = meter.create_counter(
         name="loom.write.derivation_missing",
-        description="Bot writes stored without a label for want of a declared derivation, by op",
+        description=(
+            "Writes refused for want of a declared derivation after reading nothing, "
+            "by op and outcome"
+        ),
         unit="1",
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
@@ -4368,11 +4372,11 @@ def count_run_reads_label_fallback(kind: str) -> None:
 
 @public_only
 def count_write_derivation_missing(op: str) -> None:
-    """Count one bot write stored without a label for want of a declared derivation."""
+    """Count one write refused for want of a declared derivation after reading nothing."""
     if _write_derivation_missing is None:
         return
     try:
-        _write_derivation_missing.add(1, attributes={"op": op})
+        _write_derivation_missing.add(1, attributes={"op": op, "outcome": "refused"})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

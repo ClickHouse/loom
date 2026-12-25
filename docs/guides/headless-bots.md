@@ -819,14 +819,13 @@ bot's writes from them. For a bot:
 
 ### Declaring what a write came from
 
-A bot's write carries what its run read. When the run read nothing, or the content came
-from elsewhere, the write says so:
+A bot's write carries what its run read. A bot write whose run read nothing declares what
+it came from, and so does one whose content came from elsewhere. One that declares nothing
+after reading nothing is refused 422 `derivation_required` and stores nothing, on every op
+that labels what it stores, stable or not; a bulk entry is refused on its own result. A
+stored write answers `label_checked: true`.
 
-- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`,
-  or a `memory.import` entry, that declares nothing after reading nothing is refused 422
-  `derivation_required`; a `memory.set` or `working_memory.set`, or an entry of
-  `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's. A run of that bot is refused 422 `derivation_unknown` when

@@ -63,6 +63,7 @@ async def remember_and_recall(a: Agent) -> None:
         "Prefers an aisle seat on long flights.",
         tags=["travel"],
         user_id=USER,
+        labels=[],  # told by the user, not read through Loom
         wait_for_verdict=True,  # so the search below finds it
     )
     print("stored:", res["memory_key"], res["status"], res.get("conflict_verdict", ""))

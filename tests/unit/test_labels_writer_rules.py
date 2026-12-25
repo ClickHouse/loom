@@ -405,8 +405,9 @@ async def test_reads_for_two_people_are_refused_in_their_own_words(
 async def test_a_token_run_counts_only_under_the_audience_it_read_for(world: World) -> None:
     world.records["tok:jti-x::group:s"] = _reads("r1")
     assert (await _label(audience="group:s")).entries == ("r1#0",)
-    got = await _label(audience="group:e")
-    assert (got.entries, got.checked) == ((), False)
+    # Under another audience the token read nothing: an undeclared write is refused.
+    with pytest.raises(DerivationRequiredError):
+        await _label(audience="group:e")
 
 
 async def test_a_companion_writer_citing_a_person_audience_run_names_the_person_alone(

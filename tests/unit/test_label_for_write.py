@@ -25,6 +25,7 @@ from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFa
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
+from server.core import request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -375,21 +376,15 @@ async def test_the_label_state_is_read_once_for_declared_namespaces_and_items(
     assert world.state_reads == [["r1", "r2", "r9"], ["hr"]]
 
 
-async def test_a_stable_op_stores_an_undeclared_bot_write_unchecked(world: World) -> None:
-    got = await _label(op=STABLE)
-    assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
-    # Counted once the write is stored (`count_stored`), never when the label is computed.
-    assert world.counted == []
-    assert labels.reply_fields(got, stored=True) == {
-        "label_checked": False,
-        "label_unchecked_reason": "derivation_required",
-        "input_namespaces": [],
-    }
-
-
-async def test_an_experimental_op_refuses_an_undeclared_bot_write(world: World) -> None:
-    with pytest.raises(DerivationRequiredError) as e:
-        await _label(op=EXPERIMENTAL)
+@pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
+async def test_an_undeclared_bot_write_that_read_nothing_is_refused_on_every_op(
+    world: World, op: Any
+) -> None:
+    """Fails when a bot's write that declares nothing after reading nothing is stored, or
+    its refusal goes uncounted or leaves the writer off the call's ledger row."""
+    bag = request_work.RequestWork()
+    with request_work.bind(bag), pytest.raises(DerivationRequiredError) as e:
+        await _label(op=op)
     assert e.value.to_detail() == {
         "code": "VALIDATION_FAILED",
         "message": labels.DERIVATION_REQUIRED_TEXT.format(fields="derived_from, derived_from_run"),
@@ -397,7 +392,8 @@ async def test_an_experimental_op_refuses_an_undeclared_bot_write(world: World) 
         "namespaces": [],
     }
     assert e.value.mcp_message == labels.DERIVATION_REQUIRED_MCP_TEXT
-    assert world.counted == []
+    assert world.counted == [(op.name,)]
+    assert (bag.writer_rule, bag.writer_kind) == ("bot", "service_account")
 
 
 @pytest.mark.parametrize("op", [STABLE, EXPERIMENTAL], ids=["stable", "experimental"])
@@ -411,12 +407,14 @@ async def test_labels_empty_after_a_read_is_refused_on_every_op(world: World, op
 
 
 @pytest.mark.parametrize("gate", ["closed", "lost", "unknown"])
-async def test_an_undeclared_write_is_stored_unchecked_while_the_gate_is_not_open(
+async def test_an_undeclared_write_is_refused_whatever_the_run_reads_gate(
     world: World, gate: run_reads.Gate
 ) -> None:
+    """A replica that records no run's reads leaves nothing to prove a read either way, so
+    the write declares what it derives from."""
     world.gate = gate
-    got = await _label(op=EXPERIMENTAL)
-    assert (got.checked, got.unchecked_reason, got.entries) == (False, "derivation_required", ())
+    with pytest.raises(DerivationRequiredError):
+        await _label(op=EXPERIMENTAL)
 
 
 async def test_a_working_memory_refusal_names_only_the_fields_the_op_takes(
@@ -871,7 +869,8 @@ async def test_a_delegated_write_reads_the_token_run_of_its_delegator(world: Wor
     await _label(DELEGATED, audience="user:p2")
     assert world.read_keys == ["tok:jti-d:p1@example.com:user:p2"]
     world.read_keys.clear()
-    await _label(BOT)
+    with pytest.raises(DerivationRequiredError):
+        await _label(BOT)
     assert world.read_keys == ["tok:jti-x::"]
 
 
@@ -891,7 +890,6 @@ def test_audit_fields_carry_the_label_and_the_sent_references() -> None:
         "writer_rule": "bot",
         "writer_kind": "service_account",
         "label_checked": True,
-        "label_unchecked_reason": "",
         "declaration": "external",
         "derived_from_run": "",
         "derived_from": ["memory:r1/k"],
@@ -951,20 +949,14 @@ async def test_the_memory_set_receipt_carries_the_label(
         org=ORG, namespace="c", agent="a", memory_key="k", value="v", derived_from=sent or None
     )
     body._label = labels.LabelSet(
-        (),
-        (),
-        "bot",
-        "service_account",
-        checked=False,
-        unchecked_reason="derivation_required",
-        derived_from=tuple(sent),
+        (), (), "bot", "service_account", declaration="external", derived_from=tuple(sent)
     )
     row = await _receipt(monkeypatch, body)
     subject = row["subject"]
     assert row["event_type"] == "memory.set"
-    assert (subject["writer_rule"], subject["label_checked"]) == ("bot", False)
-    assert subject["label_unchecked_reason"] == "derivation_required"
-    assert subject.get("derived_from") == (sent or None)
+    assert (subject["writer_rule"], subject["label_checked"]) == ("bot", True)
+    assert (subject["declaration"], subject.get("derived_from")) == ("external", sent or None)
+    assert "label_unchecked_reason" not in subject
 
 
 @pytest.mark.parametrize("op", ["memory.bulk_set", "memory.import"])
@@ -981,41 +973,30 @@ async def test_a_bulk_entry_written_alone_is_audited_as_its_call(
 
 
 def test_a_bulk_write_audits_its_writer_and_each_entry_not_labelled_from_reads() -> None:
-    """Fails when the batch's audit row leaves out a stored entry's declaration, unchecked
-    label, cited run or cited items, which the same set alone records on its receipt, or
-    repeats for each entry what a label computed from the writer's reads alone says."""
+    """Fails when the batch's audit row leaves out a stored entry's declaration, cited run
+    or cited items, which the same set alone records on its receipt, or repeats for each
+    entry what a label computed from the writer's reads alone says."""
     reads = labels.LabelSet((), (), "bot", "service_account")
     external = labels.LabelSet((), (), "bot", "service_account", declaration="external")
-    unchecked = labels.LabelSet(
-        (), (), "bot", "service_account", checked=False, unchecked_reason="derivation_required"
-    )
+    complete = labels.LabelSet((), (), "bot", "service_account", declaration="complete")
     cited = labels.LabelSet((), (), "bot", "service_account", derived_from_run="run-1")
     items = labels.LabelSet((), (), "bot", "service_account", derived_from=("memory:r1/k",))
     got = labels.bulk_audit_fields(
         [
             ("read", reads),
             ("outside", external),
-            ("bare", unchecked),
+            ("whole", complete),
             ("cited", cited),
             ("items", items),
         ]
     )
-    plain = {
-        "label_checked": True,
-        "label_unchecked_reason": "",
-        "declaration": "",
-        "derived_from_run": "",
-    }
+    plain = {"label_checked": True, "declaration": "", "derived_from_run": ""}
     assert got == {
         "writer_rule": "bot",
         "writer_kind": "service_account",
         "labels": {
             "outside": {**plain, "declaration": "external"},
-            "bare": {
-                **plain,
-                "label_checked": False,
-                "label_unchecked_reason": "derivation_required",
-            },
+            "whole": {**plain, "declaration": "complete"},
             "cited": {**plain, "derived_from_run": "run-1"},
             "items": {**plain, "derived_from": ["memory:r1/k"]},
         },
@@ -1038,22 +1019,15 @@ def test_a_bulk_write_audits_once_what_every_entry_has_alike() -> None:
 
     alike = labels.bulk_audit_fields([("a", label(("r1",))), ("b", label(("r1",)))])
     assert alike == {**bot, "token_run_excluded": ["r1"]}
-    # An unchecked label carries no `act`; the call's bot is still named once.
-    unchecked = labels.LabelSet(
-        (), (), "bot", "public_client", checked=False, unchecked_reason="derivation_required"
-    )
-    apart = labels.bulk_audit_fields([("a", label(("r1",))), ("b", label(())), ("c", unchecked)])
-    plain = {
-        "label_checked": True,
-        "label_unchecked_reason": "",
-        "declaration": "",
-        "derived_from_run": "",
-    }
+    # A label that carries no `act` leaves the call's bot named once.
+    external = labels.LabelSet((), (), "bot", "public_client", declaration="external")
+    apart = labels.bulk_audit_fields([("a", label(("r1",))), ("b", label(())), ("c", external)])
+    plain = {"label_checked": True, "declaration": "", "derived_from_run": ""}
     assert apart == {
         **bot,
         "labels": {
             "a": {**plain, "token_run_excluded": ["r1"]},
-            "c": {**plain, "label_checked": False, "label_unchecked_reason": "derivation_required"},
+            "c": {**plain, "declaration": "external"},
         },
     }
 
@@ -1110,7 +1084,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     )
     world.reach["r1"] = False
     out = await writes.handle_knowledge_upsert_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     assert len(emitted) == rows
     # Counted only when stored.
     assert world.counted == [("knowledge.upsert", "external")] * rows
@@ -1122,7 +1096,6 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
             "writer_rule": "bot",
             "writer_kind": "service_account",
             "label_checked": True,
-            "label_unchecked_reason": "",
             "declaration": "external",
             "derived_from_run": "",
             "derived_from": ["knowledge:c/b.md", "knowledge:r1/d.md"],
@@ -1173,36 +1146,42 @@ async def test_the_registered_memory_handlers_carry_the_label_to_the_write(
     monkeypatch.setattr(
         labels.WriteContext, "current", classmethod(lambda cls, org, target, name: _ctx())
     )
-    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
+    body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v", labels=[])
     out = await OPERATIONS_BY_NAME[op].handler(body)
     assert isinstance(out, MemorySetOutput)
     label = stored[0]._label
-    assert (label.writer_rule, label.checked, label.unchecked_reason) == (
-        "bot",
-        False,
-        "derivation_required",
-    )
-    assert (out.label_checked, out.label_unchecked_reason) == (False, "derivation_required")
+    assert (label.writer_rule, label.checked, label.declaration) == ("bot", True, "external")
+    assert out.label_checked is True
     # A merge or a dry run stores nothing, so it counts nothing.
-    assert world.counted == ([] if noop else [(op,)])
+    assert world.counted == ([] if noop else [(op, "external")])
 
 
+@pytest.mark.parametrize(
+    ("name", "op"), [("memory.set", STABLE), ("memory.pin", EXPERIMENTAL)], ids=["set", "pin"]
+)
 async def test_a_refused_label_is_counted_as_the_writes_refusal(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, name: str, op: Any
 ) -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
+    stored: list[Any] = []
     outcomes: list[str] = []
+
+    async def write_once(input: Any, **_: Any) -> Any:
+        stored.append(input)
+        return MemorySetOutput(version=1)
+
+    monkeypatch.setattr(write, "_handle_memory_set", write_once)
     monkeypatch.setattr(write, "count_write", outcomes.append)
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, name: _ctx(op=EXPERIMENTAL)),
+        classmethod(lambda cls, org, target, _: _ctx(op=op)),
     )
     body = MemorySetInput(org=ORG, namespace="c", agent="a", memory_key="k", value="v")
     with pytest.raises(DerivationRequiredError):
-        await OPERATIONS_BY_NAME["memory.pin"].handler(body)
-    assert outcomes == ["rejected"] and world.counted == []
+        await OPERATIONS_BY_NAME[name].handler(body)
+    assert (outcomes, stored, world.counted) == (["rejected"], [], [(op.name,)])
 
 
 async def test_a_declared_namespace_the_writer_does_not_read_adds_only_itself(

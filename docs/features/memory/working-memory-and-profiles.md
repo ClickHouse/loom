@@ -108,9 +108,8 @@ labelled block carries its label into the run's later writes.
 A write whose label Loom cannot compute is refused 422 `derivation_required`, and nothing
 is stored:
 
-- A bot's `working_memory.append` or `working_memory.replace` whose run recorded no reads
-  and that sends neither `derived_from_run` nor `labels`. The bot's `working_memory.set` is
-  stored with `label_checked` false.
+- A bot's `working_memory.set`, `working_memory.append` or `working_memory.replace` whose
+  run recorded no reads and that sends neither `derived_from_run` nor `labels`.
 - A personal agent's write, on any of the three ops, into a namespace with
   `label_person_writes` on, when it sends no run, no `derived_from_run` and no `labels`.
 

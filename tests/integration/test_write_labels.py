@@ -222,7 +222,7 @@ async def test_a_persons_write_after_its_reads_is_stored_unlabelled(
         source_resource_id="ticket-7",
     )
     out = await write.handle_memory_set_op(body)
-    assert (out.label_checked, out.label_unchecked_reason) == (True, "")
+    assert out.label_checked is True
     identity = memory_repo.Identity(
         org=org, namespace="c", agent="a", user_id="u1", session_id="s1"
     )

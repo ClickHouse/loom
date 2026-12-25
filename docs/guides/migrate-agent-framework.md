@@ -356,12 +356,9 @@ and a read by a bot that can write with nothing the read found reaching the bot;
 refused `run.begin` or read is sent again after `Retry-After` too.
 
 A bot's write that declares nothing after reading nothing is refused 422
-`derivation_required` by `memory.pin`, `knowledge.upsert`, `working_memory.append` and
-`working_memory.replace`, and stored by `memory.set` and `working_memory.set`, which are
-stable. They store it without a label, so every reader of the target is served it, and
-answer `label_checked: false` with `label_unchecked_reason` `derivation_required`. A
-client treats that answer as the 422. `labels: []` after the run read another namespace is
-refused 422 `derivation_required` by all six.
+`derivation_required` by `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes, stable or not; nothing is stored. `labels: []` after the run read
+another namespace is refused the same way.
 
 A workflow of two stages, each its own process, labels what both write with what the
 first read:
@@ -395,7 +392,7 @@ async def stage_two(
 
 def _require_checked(reply: Mapping[str, Any]) -> None:
     if reply.get("label_checked") is not True:
-        raise RuntimeError(f"unlabelled write: {reply.get('label_unchecked_reason', 'unknown')}")
+        raise RuntimeError("unlabelled write: its label was not checked")
 ```
 
 The client is built with `require_write_labels`, so neither stage stores a write
@@ -455,9 +452,9 @@ An answer stored with only its run, or with `derived_from_run`, is not found.
 
 **Surface:** `run.begin` (`parent_run`), `knowledge.search`, `memory.set`, `memory.pin`
 and `knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`,
-`derived_from_complete`, `label_checked`, `label_unchecked_reason`, `input_namespaces`),
-the working-memory writes (the same fields but `derived_from`), `merged_into_key` in the
-`memory.set` answer, `memory.link`, and `require_write_labels` and `coalesce_sets`.
+`derived_from_complete`, `label_checked`, `input_namespaces`), the working-memory writes
+(the same fields but `derived_from`), `merged_into_key` in the `memory.set` answer,
+`memory.link`, and `require_write_labels` and `coalesce_sets`.
 
 ## What stays with the framework
 
@@ -598,7 +595,6 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `derived_from_run`               | field   | `memory.set`          | 8, 12       |
 | `derived_from_complete`          | field   | `memory.set`          | 12          |
 | `label_checked`                  | field   | `memory.set`          | 12          |
-| `label_unchecked_reason`         | field   | `memory.set`          | 12          |
 | `input_namespaces`               | field   | `memory.set`          | 12          |
 | `merged_into_key`                | field   | `memory.set`          | 12          |
 

@@ -14748,8 +14748,6 @@ pub struct MemorySetOutput {
     pub audience: Option<String>,
     #[serde(default = "default_memory_set_output_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_memory_set_output_label_unchecked_reason")]
-    pub label_unchecked_reason: String,
     #[serde(default = "default_memory_set_output_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub version: u64,
@@ -59155,8 +59153,6 @@ pub struct KnowledgeEntryRefusal {
 pub struct KnowledgeBulkEntryOutcome {
     #[serde(default = "default_knowledge_bulk_entry_outcome_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_knowledge_bulk_entry_outcome_label_unchecked_reason")]
-    pub label_unchecked_reason: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub source_uri: String,
@@ -90903,8 +90899,6 @@ pub struct KnowledgeUpsertOutput {
     pub last_decision: Option<LastDecisionOut>,
     #[serde(default = "default_knowledge_upsert_output_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_knowledge_upsert_output_label_unchecked_reason")]
-    pub label_unchecked_reason: String,
     #[serde(default = "default_knowledge_upsert_output_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub doc_id: String,
@@ -96315,8 +96309,6 @@ impl MemoryAmendInput {
 pub struct BulkSetResult {
     #[serde(default = "default_bulk_set_result_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_bulk_set_result_label_unchecked_reason")]
-    pub label_unchecked_reason: String,
     #[serde(default = "default_bulk_set_result_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub memory_key: String,
@@ -108096,8 +108088,6 @@ pub enum MemoryImportResultNote {
 pub struct MemoryImportResult {
     #[serde(default = "default_memory_import_result_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_memory_import_result_label_unchecked_reason")]
-    pub label_unchecked_reason: String,
     #[serde(default = "default_memory_import_result_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub index: Integer,
@@ -159338,8 +159328,6 @@ impl WebhookRemoveInput {
 pub struct WorkingMemoryMutationOutput {
     #[serde(default = "default_working_memory_mutation_output_label_checked")]
     pub label_checked: Option<bool>,
-    #[serde(default = "default_working_memory_mutation_output_label_unchecked_reason")]
-    pub label_unchecked_reason: String,
     #[serde(default = "default_working_memory_mutation_output_input_namespaces")]
     pub input_namespaces: Vec<String>,
     pub block_key: String,
@@ -162838,9 +162826,6 @@ fn default_memory_set_output_audience() -> Option<String> {
 }
 fn default_memory_set_output_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_set_output_label_unchecked_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_set_output_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -170234,9 +170219,6 @@ fn default_knowledge_bulk_add_output_skipped_checks_required() -> Vec<DocumentCh
 fn default_knowledge_bulk_entry_outcome_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_bulk_entry_outcome_label_unchecked_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
 fn default_knowledge_bulk_entry_outcome_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -176007,9 +175989,6 @@ fn default_knowledge_upsert_output_last_decision() -> Option<LastDecisionOut> {
 fn default_knowledge_upsert_output_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_upsert_output_label_unchecked_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
 fn default_knowledge_upsert_output_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -176720,9 +176699,6 @@ fn default_memory_bulk_set_output_audience() -> Option<String> {
 }
 fn default_bulk_set_result_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_bulk_set_result_label_unchecked_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_bulk_set_result_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -178723,9 +178699,6 @@ fn default_memory_import_totals_refused() -> Integer {
 }
 fn default_memory_import_result_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_memory_import_result_label_unchecked_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_import_result_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -184932,9 +184905,6 @@ fn default_webhook_list_output_webhooks() -> Vec<WebhookInfo> {
 }
 fn default_working_memory_mutation_output_label_checked() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_working_memory_mutation_output_label_unchecked_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_working_memory_mutation_output_input_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

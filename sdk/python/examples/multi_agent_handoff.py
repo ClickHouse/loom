@@ -67,7 +67,9 @@ async def handoff(planner: Agent, worker: Agent, inbox: str, key: str) -> None:
         result = f"{number} squared is {number * number}"
         # A result belongs to this task, even when another task calculates the same value.
         value = {"task_id": task_id, "result": result}
-        written = await worker.memory.set(key, value)
+        # The worker read no memory for it: `labels=[]` declares the value derived from
+        # nothing in Loom, which a bot's write that read nothing must say.
+        written = await worker.memory.set(key, value, labels=[])
         require(not written.get("noop"), "The result memory was not written")
         await worker.tasks.complete(task_id, fence=fence, outcome={"memory_key": key})
 

@@ -77,7 +77,8 @@ def test_a_contract_needs_stable() -> None:
 # The stable set: the ops and routes whose schemas are pinned, with their contracts. No
 # other op carries a contract. `knowledge.get` starts at 1, its `coverage` the extraction
 # report: the `changed` row at 2 announces the shared block, which a later rise makes it
-# once a release carries the row.
+# once a release carries the row. The stable ops that label what they store are at 2: a
+# bot's write that declares nothing after reading nothing is refused there.
 STABLE_SET = {
     "assistant.ask": 1,
     "assistant.feedback.submit": 1,
@@ -86,16 +87,16 @@ STABLE_SET = {
     "identity.members_in": 1,
     "insights.catalog": 1,
     "insights.query": 1,
-    "knowledge.bulk_add": 1,
+    "knowledge.bulk_add": 2,
     "knowledge.catalog": 1,
     "knowledge.get": 1,
     "knowledge.query": 1,
     "live.query": 1,
-    "memory.bulk_set": 1,
-    "memory.set": 1,
+    "memory.bulk_set": 2,
+    "memory.set": 2,
     "search.query": 1,
     "stewardship.get": 1,
-    "working_memory.set": 1,
+    "working_memory.set": 2,
 }
 STABLE_ROUTES = {"/oauth/token": 1, "/v1/assistant/chat/completions": 1, "/v1/whoami": 1}
 
@@ -323,6 +324,28 @@ class _OutTotalNullable(BaseModel):
     note: str = ""
     state: Literal["ok", "partial"] = "ok"
     items: list[_Part] = Field(default_factory=list)
+
+
+class _Bare(BaseModel):
+    pass
+
+
+class _Counted(BaseModel):
+    count: int = 0
+
+
+class _OutItemsBare(BaseModel):
+    total: int
+    note: str = ""
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Bare] = Field(default_factory=list)
+
+
+class _OutItemsRetyped(BaseModel):
+    total: int
+    note: str = ""
+    state: Literal["ok", "partial"] = "ok"
+    items: list[_Counted] = Field(default_factory=list)
 
 
 class _OutItemsRenamed(BaseModel):
@@ -589,9 +612,13 @@ def test_a_renamed_model_is_no_change() -> None:
 
 
 def _row(
-    field: str, status: str = "removed", contract: int = 2, side: str = "output"
+    field: str,
+    status: str = "removed",
+    contract: int = 2,
+    side: str = "output",
+    removes: tuple[str, ...] = (),
 ) -> Deprecation:
-    return Deprecation("x.read", field, side, status, contract, "Read `total` instead.")  # type: ignore[arg-type]
+    return Deprecation("x.read", field, side, status, contract, "Read `total` instead.", removes)  # type: ignore[arg-type]
 
 
 def test_bump_rules() -> None:
@@ -616,6 +643,21 @@ def test_bump_rules() -> None:
     assert check_bumps(old, same, [_row("note", "changed")]) == []
     assert check_bumps(old, same, []) == [
         "x.read: contract 2 names no breaking change and no `changed` row"
+    ]
+    # A row that names `removes` describes the whole change under its field.
+    narrowed = _snap(_In, _OutItemsBare, contract=2)
+    removes = _row("items", "changed", removes=("items[].label",))
+    assert check_bumps(old, narrowed, [removes]) == []
+    retyped = _snap(_In, _OutItemsRetyped, contract=2)
+    assert check_bumps(old, retyped, [removes]) == [
+        "x.read: contract 2 row on items names `removes`, but the change under it is "
+        "items[].count added, items[].label removed; `removes` names a change that only "
+        "removes those paths"
+    ]
+    assert check_bumps(old, retyped, [_row("items", "changed")]) == []
+    assert check_bumps(old, same, [_row("items", "changed", removes=("items[].label",))]) == [
+        "x.read: contract 2 row on items names `removes`, but the change under it is "
+        "nothing; `removes` names a change that only removes those paths"
     ]
     # An additive change needs no rise.
     assert check_bumps(old, _snap(_InOptionalAdded, _Out), []) == []

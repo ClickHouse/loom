@@ -22,6 +22,7 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
 a sync helper.
+`from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 """
 
 from __future__ import annotations
@@ -99,6 +100,31 @@ async def past_admission_contention(
             return r
         await asyncio.sleep(float(detail.get("retry_after_s") or 1))
     return await send()
+
+
+# The writes a bot that read nothing must declare (`labels`, or what the content derives
+# from), and the bulk writes whose entries each declare.
+_DECLARING_WRITES = frozenset({"memory.set", "working_memory.set", "knowledge.upsert"})
+_DECLARING_ENTRIES = frozenset({"memory.bulk_set", "knowledge.bulk_add"})
+_DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` of `op`, with `labels: []` on the write, or on each bulk entry, that
+    declares nothing: content from outside Loom, such as a test's seed. With auth on, a
+    bot's write that declares nothing after reading nothing is refused 422
+    `derivation_required`; one that declares `labels: []` after reading another namespace
+    is too, so a caller sends it only from a token that read nothing else."""
+
+    def declared(item: dict[str, Any]) -> dict[str, Any]:
+        return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
+
+    if op in _DECLARING_WRITES:
+        return declared(body)
+    entries = body.get("entries")
+    if op in _DECLARING_ENTRIES and isinstance(entries, list):
+        return {**body, "entries": [declared(e) if isinstance(e, dict) else e for e in entries]}
+    return body
 
 
 def unique_org(label: str) -> str:
