@@ -448,13 +448,9 @@ def _answered_message(m: EmailMessage, known: Mapping[str, EmailMessage]) -> Ema
     return None
 
 
-def message_label(sender: str, sent_at: datetime) -> str:
-    """`<sender> wrote at <time>:`, the line over a message's text."""
-    return f"{sender} wrote at {sent_at.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}:"
-
-
 def _block(m: EmailMessage, text: str) -> str:
-    lines = [message_label(m.sender.shown() or "Unknown sender", m.sent_at), text]
+    when = f"{m.sent_at.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+    lines = [f"{m.sender.shown() or 'Unknown sender'} wrote at {when}:", text]
     if m.attachments:
         named = (f"{' '.join(name.split()) or 'unnamed'} ({_size(n)})" for name, n in m.attachments)
         lines.append("Attachments: " + ", ".join(named))

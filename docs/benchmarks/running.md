@@ -2404,10 +2404,10 @@ command itself; neither is edited by hand.
 
 ### Decision strata
 
-`bench/decision_strata.py` scores decision mining per origin against gold decisions
-matched by quote position ([method](./methodology.md#decision-strata)). Its free commands
-need no server; `bench/fixtures/decision_strata/` is a small example set with two items
-per origin, and the default `--dataset`:
+`bench/decision_strata.py` scores decision mining per origin against gold decisions matched
+by quote position ([method](./methodology.md#decision-strata)). Its free commands need no
+server; `bench/fixtures/decision_strata/` is a small example set with two items per origin,
+and the default `--dataset`:
 
 ```bash
 make bench-decision-strata-check
@@ -2420,42 +2420,42 @@ PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
 its item, a `same_as` pointer that names another set or no gold decision, a row people
 verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
 than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
-carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at that
-file and line. `--minimum N` also
-requires per origin N gold decisions, 30 that name an owner and 30 same-decision item
-pairs. `run` without `--paid` prints the plan (items and gold per origin, how each origin
-is loaded, the budget and the wait) and calls nothing.
+carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
+that file and line. `--minimum N` also requires per origin N gold decisions, 30 that name
+an owner and 30 same-decision item pairs. `run` without `--paid` prints the plan (items and
+gold per origin, how each origin is loaded, the spend cap and the wait) and calls nothing.
 
-A paid run mines every item and spends real model money, so it runs only on request:
+A run uploads the meeting and document items, each meeting as a WebVTT transcript and
+each document as a Markdown file. It loads no chat, email or issue item: the server mines
+such a thread under its origin only when a source of that kind reads it from its
+upstream, and takes no pushed thread record. So `--origins` refuses those origins with
+exit 2, and they read `not_run`.
+
+A paid run mines every item it loads and spends real model money, so it runs only on
+request. The server converts a WebVTT transcript itself and sends every other format to a
+document extractor, so the document origin needs one that takes Markdown
+(`LOOM_DOCUMENT_EXTRACTOR_URL`, or a `markdown` route in `LOOM_DOCUMENT_EXTRACTORS_JSON`).
 
 ```bash
 export LOOM_TOKEN=<a token that administers the bench namespace>
-export LOOM_PUSH_TOKEN=<the push service account's token>
 PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend-usd 40 \
-  --push-subject <the push service account's subject> \
   --base-url http://localhost:7777 --out /tmp/decision_strata
 ```
 
 It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
-fails `check`, and when `--out` holds a run. A chat, email or issue origin also needs
-`--push-subject` (or `LOOM_PUSH_SUBJECT`), `LOOM_PUSH_TOKEN` and the SDK's push session.
-It registers a bench namespace, turns upload mining on, and adds one mining push source per
-chat, email and issue origin, whose daily budget is the spend cap split over the origins.
-It then reads `decision.review_queue` once, and refuses with exit 2, before it loads any
-item, when an answer names a field the run sent in `ignored_args` or a source serves no
-mining counts. It uploads each meeting as a WebVTT transcript and each document as a
-Markdown file, and pushes the chat, email and issue items as thread records through the
-SDK's push session. Every 30 seconds it reads each upload's ingest and each push source's
-mining state. A push source has settled when nothing is queued or waiting and two reads of
-the review queue agree; the server serves no mining state of uploads, so once they are
-ingested the queue must read the same for `--settle-s` (600), longer than the mining
-worker's period. Past `--timeout-s` (3600), with a source queued past its budget, the
-namespace's spend past the cap, a failed ingest, a request that failed after its retries,
-or a decision served under an origin the run did not load or other than that of the item it
-was mined from, the run is `broken`, scores nothing and exits 2. It writes `results.json` and
-`report.md` to `--out` and erases the namespace unless `--keep`, which registers it so the
-idle cleanup leaves it. `--origins meeting,chat` runs a subset; `--org` defaults to
-`LOOM_ORG`, else `bench`.
+fails `check`, and when `--out` holds a run. It registers a bench namespace, reads
+`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once, and
+refuses with exit 2, before it loads any item, when the deployment reads no file of a run
+origin's format or an answer names a field the run sent in `ignored_args`. It then uploads
+the items and reads each upload's ingest every 30 seconds. The server serves no mining
+state of uploads, so once they are ingested the review queue must read the same for
+`--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
+the namespace's spend past the cap, a failed ingest, a request that failed after its
+retries, or a decision served under an origin the run did not load or other than that of
+the item it was mined from, the run is `broken`, scores nothing and exits 2. It writes
+`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
+registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
+defaults to `LOOM_ORG`, else `bench`.
 
 To gate a run and commit its result:
 
@@ -2466,15 +2466,16 @@ PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py release-check
 PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py --check-doc
 ```
 
-`gate` prints each origin's state and every figure with its interval, and exits 1 when a
-released default origin no longer passes (`origin <o> is a released default origin and
-fails the gate: ...`), unless `--drop <o>` takes it off that list. `--write` copies the results to
-`docs/benchmarks/decision-strata.json`, writes the [results page](./decision-strata.md) and
-the passing origins into `server/core/decision_origins.py`. `release-check` exits 1 unless
-the committed result's gold version is the dataset's, its passing origins are the released
-default origins, and each of them reads `pass`. `--write-doc` writes the page again from
-the committed result and `--check-doc` fails when the two differ. Never commit a run's
-`--out` folder: the committed result holds no host, date or commit.
+`gate` prints each origin's state and every figure with its interval. It exits 1 when a
+released default origin no longer passes, naming the origin and its first failing figure,
+or `not_run` for an origin the run did not load, unless `--drop <o>` takes it off that
+list. `--write` copies the results to `docs/benchmarks/decision-strata.json`, writes the
+[results page](./decision-strata.md) and the passing origins into
+`server/core/decision_origins.py`. `release-check` exits 1 unless the committed result's
+gold version is the dataset's, its passing origins are the released default origins, and
+each of them reads `pass`. `--write-doc` writes the page again from the committed result
+and `--check-doc` fails when the two differ. Never commit a run's `--out` folder: the
+committed result holds no host, date or commit.
 
 ### Parity replay
 

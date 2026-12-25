@@ -2,8 +2,9 @@
 per origin, against gold decisions matched by quote position.
 
   check          the gold set's structural checks and provenance; free, no server
-  run            mines the stratum on a live server and scores it; dry (prints the plan and
-                 calls nothing) unless --paid with --max-spend-usd
+  run            mines the stratum's meeting and document items on a live server and scores
+                 them; dry (prints the plan and calls nothing) unless --paid with
+                 --max-spend-usd
   gate           each origin's state from a run's results.json; --write commits the result,
                  the page and the released default origins (server/core/decision_origins.py)
   release-check  the committed result against the dataset and the released default origins
@@ -12,12 +13,15 @@ per origin, against gold decisions matched by quote position.
 
 No model grades: a mined decision matches a gold decision when one of its quotes lies in one
 of the gold decision's support spans (server/knowledge/domain/decision_strata.py). The run
-places each served quote by its text in the bench's own copy of its item, laid out as the
-server lays out the text it was sent, never by the served turn id, since a server turn is a
-run of one speaker. A run cut by its timeout, its budget, or a failed ingest or request is
-broken and scores nothing, so a cut never reads as low recall. So is a run whose server
-serves a decision under an origin the run did not load or other than the origin of the item
-it was mined from: precision counts under the served origin.
+uploads each meeting and document item as a file and places each served quote by its text
+in the bench's own copy of its item, laid out as the server lays out that file, never by the
+served turn id, since a server turn is a run of one speaker. The server mines a chat, email
+or issue thread under its origin only when a source of that kind reads it from its
+upstream, and takes no pushed thread record, so a run loads none. A run cut by its timeout,
+its spend cap, or a failed ingest or request is broken and scores nothing, so a cut never
+reads as low recall. So is a run whose server serves a decision under an origin the run did
+not load or other than the origin of the item it was mined from: precision counts under the
+served origin.
 
 Run as `PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py <command>`.
 """
@@ -30,7 +34,6 @@ import asyncio
 import functools
 import hashlib
 import html
-import importlib.util
 import json
 import os
 import re
@@ -52,9 +55,6 @@ from bench._http import apost, apost_json
 from bench.bench_namespaces import erase_on_exit, register_bench_namespace, remember_bench_namespace
 from server.core.decision_origins import STRATUM_ORIGINS
 from server.knowledge.domain import decision_strata as ds
-from server.knowledge.domain.kinds.issues import comment_label
-from server.knowledge.domain.kinds.mail import message_label
-from server.knowledge.domain.slack import paragraph_prefix
 from server.knowledge.domain.transcripts import Entry, layout_transcript
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,11 +71,9 @@ ATTEMPTS = 3  # requests per call, the first and two after a 5xx
 # A basis the server sets when nobody stated the value: the writer named itself, or a person
 # asserted it with no evidence. Read as not stated.
 UNSTATED_BASES = frozenset({"self", "asserted"})
-AGENT = "bench-decision-strata"
 # The wait's clock and sleep, a seam a test replaces with a manual clock.
 _clock = time.monotonic
 _sleep = asyncio.sleep
-PUSHED = ("chat", "email", "issue")  # the origins whose items a push session loads
 _RELEASED_LINE = re.compile(
     r"^(RELEASED_DEFAULT_ORIGINS: Final\[tuple\[str, \.\.\.\]\] = )(.*)$", re.M
 )
@@ -105,8 +103,8 @@ class Paths:
     origins: Path = ROOT / "server" / "core" / "decision_origins.py"
 
 
-class DatasetError(ValueError):
-    pass
+class InputError(ValueError):
+    """A dataset or results file that is missing or malformed: exit 1."""
 
 
 class RunRefused(Exception):
@@ -120,8 +118,8 @@ class ReleasedLineError(Exception):
 
 
 class Broken(Exception):
-    """A run cut by its timeout, its budget, a failed ingest or a failed request, or one whose
-    server serves a decision under another origin than its item's: it scores nothing.
+    """A run cut by its timeout, its spend cap, a failed ingest or a failed request, or one
+    whose server serves a decision under another origin than its item's: it scores nothing.
     `detail` says what failed; it may name the host, so no result holds it."""
 
     def __init__(self, reason: str, detail: str = "") -> None:
@@ -183,6 +181,10 @@ class Dataset:
         return len(refs), sum(self.provenance.get(r) == "person_verified" for r in refs)
 
 
+def _utc(stamp: str) -> datetime:
+    return datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00")
+
+
 def _text(obj: Mapping[str, Any], key: str, *, empty: bool = False) -> str:
     value = obj.get(key, "" if empty else None)
     if not isinstance(value, str) or (not empty and not value):
@@ -193,7 +195,7 @@ def _text(obj: Mapping[str, Any], key: str, *, empty: bool = False) -> str:
 def _instant(obj: Mapping[str, Any], key: str) -> str:
     value = _text(obj, key)
     try:
-        valid = value.endswith("Z") and bool(datetime.fromisoformat(value[:-1] + "+00:00"))
+        valid = value.endswith("Z") and bool(_utc(value))
     except ValueError:
         valid = False
     if not valid:
@@ -280,14 +282,14 @@ def _lines(path: Path) -> list[tuple[int, Any]]:
     try:
         raw = path.read_text(encoding="utf-8").splitlines()
     except OSError as e:
-        raise DatasetError(f"{path.name}: {e.strerror}") from None
+        raise InputError(f"{path.name}: {e.strerror}") from None
     out = []
     for n, line in enumerate(raw, 1):
         if line.strip():
             try:
                 out.append((n, json.loads(line)))
             except json.JSONDecodeError as e:
-                raise DatasetError(f"{path.name}:{n}: not JSON ({e.msg})") from None
+                raise InputError(f"{path.name}:{n}: not JSON ({e.msg})") from None
     return out
 
 
@@ -318,7 +320,7 @@ def _gold_line(obj: Any) -> tuple[ds.GoldDecision, str, str]:
 
 
 def load_dataset(directory: Path) -> Dataset:
-    """items.jsonl and gold.jsonl; DatasetError("<file>:<line>: <field>: <problem>")."""
+    """items.jsonl and gold.jsonl; InputError("<file>:<line>: <field>: <problem>")."""
     items: dict[str, DatasetItem] = {}
     for n, obj in _lines(directory / "items.jsonl"):
         try:
@@ -326,9 +328,9 @@ def load_dataset(directory: Path) -> Dataset:
                 raise ValueError("item: needs an object")
             it = item_from_json(obj)
         except ValueError as e:
-            raise DatasetError(f"items.jsonl:{n}: {e}") from None
+            raise InputError(f"items.jsonl:{n}: {e}") from None
         if it.id in items:
-            raise DatasetError(f"items.jsonl:{n}: id: {it.id} is on an earlier line")
+            raise InputError(f"items.jsonl:{n}: id: {it.id} is on an earlier line")
         items[it.id] = it
     gold: list[ds.GoldDecision] = []
     provenance: dict[str, str] = {}
@@ -337,7 +339,7 @@ def load_dataset(directory: Path) -> Dataset:
         try:
             g, provenance_of, by_key = _gold_line(obj)
         except ValueError as e:
-            raise DatasetError(f"gold.jsonl:{n}: {e}") from None
+            raise InputError(f"gold.jsonl:{n}: {e}") from None
         gold.append(g)
         provenance[g.ref], by[g.ref] = provenance_of, by_key
     return Dataset(items, tuple(gold), provenance, by, gold_version(directory))
@@ -360,10 +362,6 @@ def check_lines(data: Dataset, minimum: int = 0) -> list[str]:
 # character in the turn's text, or -1 for text the server writes around the turns, such as a
 # speaker label or the space that joins one speaker's turns).
 Piece = tuple[int, str, int]
-
-
-def _utc(stamp: str) -> datetime:
-    return datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00")
 
 
 def _cues(item: DatasetItem) -> list[Entry]:
@@ -394,26 +392,13 @@ def _transcript_pieces(item: DatasetItem) -> list[Piece]:
     return pieces
 
 
-# The label the server's composer of each thread writes over every message: the chat
-# renderer's paragraph prefix, and the mail and issue composers' lines over a message.
-_MESSAGE_LABELS: Mapping[str, Callable[[Turn], str]] = {
-    "chat": lambda t: paragraph_prefix(t.speaker, _utc(t.at)),
-    "email": lambda t: message_label(t.speaker, _utc(t.at)) + "\n",
-    "issue": lambda t: comment_label(t.speaker, _utc(t.at)) + "\n",
-}
-
-
 def server_pieces(item: DatasetItem) -> list[Piece]:
-    """The item's text as the server lays out what the run sends it: a meeting's transcript,
-    a thread with each message under its own label, a document's text as it is."""
+    """The item's text as the server lays out the file the run uploads: a meeting's
+    transcript, a document's text as it is. A run uploads no other origin's items, so they
+    have none."""
     if item.origin == "meeting":
         return _transcript_pieces(item)
-    if item.origin == "document":
-        return [(0, item.text, 0)]
-    label = _MESSAGE_LABELS[item.origin]
-    return [
-        p for n, t in enumerate(item.turns, 1) for p in ((n, f"\n{label(t)}", -1), (n, t.text, 0))
-    ]
+    return [(0, item.text, 0)] if item.origin == "document" else []
 
 
 @functools.cache
@@ -458,8 +443,9 @@ def place_quote(item: DatasetItem, text: str) -> ds.Span | None:
 
 
 def item_for(source_uri: str, items: Mapping[str, DatasetItem]) -> DatasetItem | None:
-    """The dataset item a served address names: the item id itself (an upload's address) or
-    the address's last segment (a pushed item's address ends in its document id)."""
+    """The dataset item a served address names: the item id itself, the address the run
+    uploads it under, or the last segment of an address that ends in it, such as
+    `knowledge:<namespace>/<id>`."""
     return items.get(source_uri) or items.get(re.split(r"[/:#]", source_uri)[-1])
 
 
@@ -618,6 +604,19 @@ def broken_results(data: Dataset, origins: Sequence[str], reason: str) -> dict[s
         "origins": report,
         "passing": [],
     }
+
+
+def read_results(path: Path) -> dict[str, Any]:
+    """A results file, a run's or the committed one; InputError("<file>: <problem>")."""
+    try:
+        results = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise InputError(f"{path}: {e.strerror}") from None
+    except json.JSONDecodeError as e:
+        raise InputError(f"{path}: not JSON ({e.msg})") from None
+    if not isinstance(results, dict):
+        raise InputError(f"{path}: needs a results object")
+    return results
 
 
 def _one_line(m: re.Match[str]) -> str:
@@ -783,7 +782,7 @@ def gate_lines(results: Mapping[str, Any]) -> list[str]:
 
 
 def gate_command(results_path: Path, *, write: bool, drop: Sequence[str], paths: Paths) -> int:
-    results = json.loads(results_path.read_text(encoding="utf-8"))
+    results = read_results(results_path)
     print("\n".join(gate_lines(results)))
     if results.get("state") == "broken":
         print(f"the run is broken ({results.get('reason')}): it scores nothing", file=sys.stderr)
@@ -809,7 +808,7 @@ def gate_command(results_path: Path, *, write: bool, drop: Sequence[str], paths:
 def release_lines(dataset: Path, paths: Paths) -> list[str]:
     """Why the committed result cannot ship: its gold version, its passing origins against the
     released default origins, and a passing origin that does not read pass."""
-    committed = json.loads(paths.result.read_text(encoding="utf-8"))
+    committed = read_results(paths.result)
     version, lines = gold_version(dataset), []
     if committed.get("gold_version") != version:
         lines.append(
@@ -834,14 +833,8 @@ class RunContext:
     namespace: str
     origins: tuple[str, ...]
     max_spend_usd: float
-    push_subject: str
     started: date
     settle_s: float = SETTLE_S
-
-    @property
-    def budget_usd(self) -> float:
-        """Each source's daily mining budget: the spend cap split over the origins."""
-        return round(self.max_spend_usd / len(self.origins), 2)
 
 
 class Client(Protocol):
@@ -849,20 +842,14 @@ class Client(Protocol):
 
     async def upload(self, ctx: RunContext, filename: str, data: bytes) -> dict[str, Any]: ...
 
-    async def push(
-        self, ctx: RunContext, source: str, shape: str, docs: Sequence[dict[str, Any]]
-    ) -> None: ...
-
 
 class HttpClient:
-    """Ops over HTTP under the admin token; pushes through the SDK's push session under the
-    push token, whose subject the push sources are assigned to."""
+    """Ops and uploads over HTTP under the admin token."""
 
-    def __init__(self, http: httpx.AsyncClient, base_url: str, token: str, push_token: str) -> None:
+    def __init__(self, http: httpx.AsyncClient, base_url: str, token: str) -> None:
         self.http = http
         self.base = base_url.rstrip("/")
         self.token = token
-        self.push_token = push_token
 
     async def call(self, op: str, body: dict[str, Any]) -> Any:
         url = f"{self.base}/v1/{op}"
@@ -880,22 +867,6 @@ class HttpClient:
             attempts=ATTEMPTS,
         )
         return dict(r.json())
-
-    async def push(
-        self, ctx: RunContext, source: str, shape: str, docs: Sequence[dict[str, Any]]
-    ) -> None:
-        from loom import Agent
-        from loom.push_session import PushSession
-
-        async with Agent(
-            ctx.org, ctx.namespace, AGENT, base_url=self.base, api_key=self.push_token
-        ) as agent:
-            async with PushSession(
-                agent, namespace=ctx.namespace, source=source, full=True
-            ) as session:
-                for doc in docs:
-                    await session.put(doc, shape=shape)
-                await session.finish(complete=True)
 
 
 def _cue_time(seconds: float) -> str:
@@ -929,6 +900,7 @@ class UploadLoader:
 
     origin: str
     suffix: str
+    format: str  # the format knowledge.formats names for the file
     render: Callable[[DatasetItem], bytes]
     how: str
     jobs: dict[str, str] = field(default_factory=dict)  # ingestion id -> item id
@@ -940,8 +912,8 @@ class UploadLoader:
             body |= {"source_uri": it.id, "title": it.title, "source_modified_at": it.said_at}
             self.jobs[(await client.call("knowledge.ingest", body))["ingestion_id"]] = it.id
 
-    async def state(self, client: Client, ctx: RunContext) -> str:
-        """`busy` while an upload is still being ingested; a failed one breaks the run."""
+    async def ingested(self, client: Client, ctx: RunContext) -> bool:
+        """Whether every upload is ingested; a failed one breaks the run."""
         for job, item_id in list(self.jobs.items()):
             body = {"org": ctx.org, "namespace": ctx.namespace, "ingestion_id": job}
             status = await client.call("knowledge.ingest_status", body)
@@ -950,100 +922,21 @@ class UploadLoader:
                 why = f"the ingest of item {item_id} {state}: {status.get('error_code', '')}"
                 raise Broken("ingest", why)
             if state not in ("ready", "partial"):
-                return "busy"
+                return False
             del self.jobs[job]
-        return "idle"
-
-    def settle_s(self, ctx: RunContext) -> float:
-        """The server serves no mining state of uploads, so the review queue must read the
-        same for longer than the mining worker's period."""
-        return ctx.settle_s
+        return True
 
 
-def _thread(item: DatasetItem, who: str, when: str, words: str) -> list[dict[str, str]]:
-    return [{who: t.speaker, when: t.at, words: t.text} for t in item.turns]
-
-
-@dataclass
-class ThreadLoader:
-    """Pushes each item as a thread record of its shape to a mining push source."""
-
-    origin: str
-    shape: str
-    record: Callable[[DatasetItem], dict[str, Any]]
-    how: str
-
-    @property
-    def source(self) -> str:
-        return f"decision-strata-{self.origin}"
-
-    async def setup(self, client: Client, ctx: RunContext) -> None:
-        body = {
-            "org": ctx.org,
-            "namespace": ctx.namespace,
-            "name": self.source,
-            "reader": "push",
-            "worker_subject": ctx.push_subject,
-            "items": ["*"],
-            "mine_decisions": True,
-            "mining": {"daily_budget_usd": ctx.budget_usd, "quiet_period_s": 0},
-        }
-        await _served(client, "knowledge.source.worker_assign", body)
-        await self.state(client, ctx)  # refuses a server that serves no mining counts
-
-    async def load(self, client: Client, ctx: RunContext, items: Sequence[DatasetItem]) -> None:
-        docs = []
-        for it in items:
-            text = json.dumps(self.record(it), ensure_ascii=False)
-            doc = {"id": it.id, "title": it.title, "text": text}
-            doc |= {"revision": hashlib.sha256(text.encode()).hexdigest()[:16]}
-            docs.append(doc | {"created_at": it.turns[0].at, "modified_at": it.said_at})
-        await client.push(ctx, self.source, self.shape, docs)
-
-    async def state(self, client: Client, ctx: RunContext) -> str:
-        """`budget` when the source queued work past its daily budget, `busy` while it has
-        documents waiting to be mined."""
-        body = {"org": ctx.org, "namespace": ctx.namespace, "name": self.source}
-        mining = (await client.call("knowledge.source.inspect", body)).get("mining")
-        if not isinstance(mining, Mapping):
-            raise RunRefused("knowledge.source.inspect serves no mining counts")
-        if mining.get("queued"):
-            return "budget"
-        return "busy" if mining.get("pending") or mining.get("discovering") else "idle"
-
-    def settle_s(self, ctx: RunContext) -> float:
-        """The source's mining state is served: two reads of the review queue that agree."""
-        return POLL_S
-
-
-Loader = UploadLoader | ThreadLoader
-
-
-def loaders() -> dict[str, Callable[[], Loader]]:
-    return {
-        "meeting": lambda: UploadLoader("meeting", ".vtt", webvtt, "uploads a WebVTT transcript"),
-        "chat": lambda: ThreadLoader(
-            "chat",
-            "chat_thread",
-            lambda it: {"messages": _thread(it, "author", "sent_at", "text")},
-            "pushes a chat thread",
-        ),
-        "email": lambda: ThreadLoader(
-            "email",
-            "email_thread",
-            lambda it: {"subject": it.title, "messages": _thread(it, "from", "sent_at", "body")},
-            "pushes an email thread",
-        ),
-        "issue": lambda: ThreadLoader(
-            "issue",
-            "issue_thread",
-            lambda it: {"title": it.title, "comments": _thread(it, "author", "created_at", "body")},
-            "pushes an issue thread",
-        ),
-        "document": lambda: UploadLoader(
-            "document", ".md", lambda it: it.text.encode(), "uploads a Markdown file"
-        ),
-    }
+# The origins a run loads, each a fresh loader per run: no chat, email or issue thread, which
+# the server mines under its origin only from a source of that kind reading its upstream.
+LOADERS: Mapping[str, Callable[[], UploadLoader]] = {
+    "meeting": lambda: UploadLoader(
+        "meeting", ".vtt", "transcript", webvtt, "uploads a WebVTT transcript"
+    ),
+    "document": lambda: UploadLoader(
+        "document", ".md", "markdown", lambda it: it.text.encode(), "uploads a Markdown file"
+    ),
+}
 
 
 def _queue_body(ctx: RunContext, cursor: str = "", limit: int = 100) -> dict[str, Any]:
@@ -1078,26 +971,24 @@ async def _cost(client: Client, ctx: RunContext, **extra: Any) -> dict[str, Any]
 
 
 async def wait_mined(
-    client: Client, ctx: RunContext, run: Sequence[Loader], timeout_s: float
+    client: Client, ctx: RunContext, run: Sequence[UploadLoader], timeout_s: float
 ) -> list[dict[str, Any]]:
-    """Polls every 30 s until no loader is busy, then until the review queue has read the
-    same for the longest settle a loader needs. Broken past the timeout, when a source queued
-    work past its budget, or when the namespace spent more than the cap."""
-    settle = max(loader.settle_s(ctx) for loader in run)
+    """Polls every 30 s until every upload is ingested, then until the review queue has read
+    the same for the settle (`SETTLE_S`). Broken past the timeout, or when the namespace
+    spent more than the cap."""
     deadline = _clock() + timeout_s
     last: list[str] | None = None
     since = 0.0
     while _clock() <= deadline:
-        states = [await loader.state(client, ctx) for loader in run]
-        spent = (await _cost(client, ctx)).get("total_cost_usd", 0)
-        if "budget" in states or spent > ctx.max_spend_usd:
+        ingested = [await loader.ingested(client, ctx) for loader in run]
+        if (await _cost(client, ctx)).get("total_cost_usd", 0) > ctx.max_spend_usd:
             raise Broken("budget")
-        if all(s == "idle" for s in states):
+        if all(ingested):
             rows = await read_queue(client, ctx)
             key = _queue_key(rows)
             if key != last:
                 last, since = key, _clock()
-            elif _clock() - since >= settle:
+            elif _clock() - since >= ctx.settle_s:
                 return rows
         else:
             last = None
@@ -1113,16 +1004,20 @@ async def miner_model(client: Client, ctx: RunContext) -> str:
     return str(max(llm, key=lambda r: (r.get("cost_usd", 0), r["model"]))["model"]) if llm else ""
 
 
-async def _setup(client: Client, ctx: RunContext, run: Sequence[Loader]) -> None:
-    """Upload mining once for the upload loaders, each push loader's source, then one
-    review-queue read. A server that ignores a field the run sends, or serves no mining
-    counts, refuses the run here, before any item is loaded."""
-    if any(isinstance(loader, UploadLoader) for loader in run):
-        body = {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": True}
-        await _served(client, "collection.settings_set", body)
+async def _setup(client: Client, ctx: RunContext, run: Sequence[UploadLoader]) -> None:
+    """The formats the deployment reads, upload mining, then one review-queue read. A
+    deployment that reads no file of an origin's format, or a server that ignores a field
+    the run sends, refuses the run here, before any item is loaded."""
+    scope = {"org": ctx.org, "namespace": ctx.namespace}
+    formats = (await _served(client, "knowledge.formats", scope)).get("formats") or []
+    read = {f.get("format") for f in formats if f.get("available") is True}
     for loader in run:
-        if isinstance(loader, ThreadLoader):
-            await loader.setup(client, ctx)
+        if loader.format not in read:
+            raise RunRefused(
+                f"the deployment reads no {loader.format} file (knowledge.formats), so every"
+                f" {loader.origin} upload would fail: configure an extractor that takes it"
+            )
+    await _served(client, "collection.settings_set", scope | {"mine_uploads": True})
     await _served(client, "decision.review_queue", _queue_body(ctx, limit=1))
 
 
@@ -1138,8 +1033,7 @@ async def paid_run(
     async def post(path: str, body: dict[str, Any]) -> Any:
         return await client.call(path.removeprefix("/v1/"), body)
 
-    make = loaders()
-    run = [make[o]() for o in ctx.origins]
+    run = [LOADERS[o]() for o in ctx.origins]
     # Remembered inside the block: the erase on exit covers what the block minted.
     async with erase_on_exit(post, org=ctx.org, keep=keep, scope="namespace"):
         remember_bench_namespace(ctx.org, ctx.namespace)
@@ -1170,9 +1064,7 @@ async def paid_run(
 
 
 def plan_lines(data: Dataset, origins: Sequence[str], args: argparse.Namespace) -> list[str]:
-    make = loaders()
-    cap = args.max_spend_usd
-    budget = f"{cap / len(origins):.2f} USD" if cap else "the --max-spend-usd share"
+    cap = f"{args.max_spend_usd:g} USD" if args.max_spend_usd else "--max-spend-usd"
     lines = [
         f"dry run: nothing is called; --paid --max-spend-usd X runs against {args.base_url}",
         f"dataset {args.dataset}: gold version {data.version}",
@@ -1180,13 +1072,12 @@ def plan_lines(data: Dataset, origins: Sequence[str], args: argparse.Namespace) 
     for o in origins:
         gold, verified = data.gold_counts(o)
         counts = f"{len(data.of_origin(o))} items, {gold} gold ({verified} person-verified)"
-        lines.append(f"  {o}: {counts}; {make[o]().how}")
+        lines.append(f"  {o}: {counts}; {LOADERS[o]().how}")
     keep = "kept" if args.keep else "erased"
     return lines + [
-        f"mining: on, each push source's daily budget {budget}, no quiet period",
-        f"wait: every {POLL_S} s until each push source's mining is idle and two reads of the"
-        f" review queue agree, and until the queue reads the same for {args.settle_s} s after"
-        f" the uploads are ingested; cap {args.timeout_s} s",
+        f"mining: upload mining on in the bench namespace, its spend capped at {cap}",
+        f"wait: every {POLL_S} s until every upload is ingested, then until the review queue"
+        f" reads the same for {args.settle_s} s; cap {args.timeout_s} s",
         f"out: {args.out}/results.json and report.md; the bench namespace is {keep}",
     ]
 
@@ -1199,28 +1090,27 @@ def _origins(value: str) -> tuple[str, ...]:
     return tuple(o for o in STRATUM_ORIGINS if o in asked)
 
 
+def _run_origins(value: str) -> tuple[str, ...]:
+    origins = _origins(value)
+    if unloaded := [o for o in origins if o not in LOADERS]:
+        loaded = " and ".join(LOADERS)
+        raise argparse.ArgumentTypeError(
+            f"origins: a run loads only {loaded} items, none of {', '.join(unloaded)}"
+        )
+    return origins
+
+
 def _refusal(args: argparse.Namespace, data: Dataset) -> str:
     """Why a paid run cannot start, before anything is called; '' when it can."""
     if args.max_spend_usd is None or args.max_spend_usd <= 0:
         return "--paid needs --max-spend-usd above 0"
     if not os.environ.get("LOOM_TOKEN"):
         return "--paid needs LOOM_TOKEN, a token that administers the bench namespace"
-    if set(PUSHED) & set(args.origins) and not args.push_subject:
-        return "the chat, email and issue origins need --push-subject: LOOM_PUSH_TOKEN's subject"
     if (args.out / "results.json").exists():
         return f"{args.out} holds a run already"
     if check_lines(data):
         return "the gold set fails check: run `check` for its lines"
     return ""
-
-
-def _importable(module: str) -> bool:
-    """Whether `module` is there to import; `find_spec` imports its parent package first,
-    which may be missing."""
-    try:
-        return importlib.util.find_spec(module) is not None
-    except ImportError:
-        return False
 
 
 async def _run_paid(
@@ -1231,25 +1121,13 @@ async def _run_paid(
         namespace=f"bench-decision-strata-{secrets.token_hex(4)}",
         origins=args.origins,
         max_spend_usd=args.max_spend_usd,
-        push_subject=args.push_subject or "",
         started=datetime.now(UTC).date(),
         settle_s=args.settle_s,
     )
     if client is not None:
         return await paid_run(client, data, ctx, timeout_s=args.timeout_s, keep=args.keep)
-    push_token = os.environ.get("LOOM_PUSH_TOKEN", "")
-    if set(PUSHED) & set(ctx.origins):
-        if not push_token:
-            raise RunRefused(
-                "the chat, email and issue origins need LOOM_PUSH_TOKEN, --push-subject's token"
-            )
-        if not _importable("loom.push_session"):
-            raise RunRefused(
-                "the chat, email and issue origins push with the SDK's push session,"
-                " which does not import"
-            )
     async with httpx.AsyncClient() as http:
-        http_client = HttpClient(http, args.base_url, os.environ["LOOM_TOKEN"], push_token)
+        http_client = HttpClient(http, args.base_url, os.environ["LOOM_TOKEN"])
         return await paid_run(http_client, data, ctx, timeout_s=args.timeout_s, keep=args.keep)
 
 
@@ -1304,7 +1182,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--dataset", type=Path, default=DATASET)
     run.add_argument(
-        "--origins", type=_origins, default=STRATUM_ORIGINS, help="comma-separated, default all"
+        "--origins",
+        type=_run_origins,
+        default=tuple(LOADERS),
+        help="comma-separated, default meeting,document: a run loads no chat, email or issue"
+        " thread",
     )
     run.add_argument("--paid", action="store_true", help="run it: mining spends provider money")
     run.add_argument("--max-spend-usd", type=float, default=None)
@@ -1317,7 +1199,6 @@ def parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--keep", action="store_true", help="keep the bench namespace")
     run.add_argument("--org", default=os.environ.get("LOOM_ORG", "bench"))
-    run.add_argument("--push-subject", default=os.environ.get("LOOM_PUSH_SUBJECT", ""))
     gate = sub.add_parser("gate", help="each origin's state; --write commits the result")
     gate.add_argument("--results", type=Path, required=True)
     gate.add_argument("--write", action="store_true")
@@ -1336,7 +1217,7 @@ def main(
     paths = paths or Paths()
     try:
         if args.write_doc or args.check_doc:
-            page = render_page(json.loads(paths.result.read_text(encoding="utf-8")))
+            page = render_page(read_results(paths.result))
             if args.write_doc:
                 paths.page.write_text(page, encoding="utf-8")
                 return 0
@@ -1360,9 +1241,9 @@ def main(
             return run_command(args, client)
         if args.command == "gate":
             return gate_command(args.results, write=args.write, drop=args.drop, paths=paths)
-    except (DatasetError, ReleasedLineError) as e:
+    except (InputError, ReleasedLineError) as e:
         print(str(e), file=sys.stderr)
-        return 1 if isinstance(e, DatasetError) else 2
+        return 1 if isinstance(e, InputError) else 2
     parser().print_help()
     return 2
 

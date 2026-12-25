@@ -1337,9 +1337,11 @@ The decision strata measure decision mining per origin (`meeting`, `chat`, `emai
 and who carries them out, reads their due dates, and joins the items that state one
 decision. The public stratum is a committed set of synthetic items with gold decisions,
 scored by `bench/decision_strata.py` ([commands](./running.md#decision-strata)); its last
-gated result is the [results page](./decision-strata.md). `gate --write` writes the origins
-that passed into `server/core/decision_origins.py` as the released default origins, and a
-unit test keeps that list equal to the committed result.
+gated result is the [results page](./decision-strata.md). A run uploads the meeting and
+document items; the server mines a chat, email or issue thread under its origin only when a
+source of that kind reads it from its upstream, so those origins read `not_run`.
+`gate --write` writes the origins that passed into `server/core/decision_origins.py` as the
+released default origins, and a unit test keeps that list equal to the committed result.
 
 **Gold holds references only.** A gold decision names its item and up to eight support
 spans, where the item states or confirms the decision. A span counts in the item's own
@@ -1355,16 +1357,16 @@ item's words. Each row carries its provenance: `unverified`, `person_written` or
 quotes lies in one of the gold decision's support spans. The run places each served quote
 by its text in the bench's copy of its item, with whitespace collapsed on both sides, and
 never by the served turn number: the server joins consecutive turns of one speaker into
-one, so its turn numbers shift. The copy is laid out as the server lays out what the run
-sends it: a meeting's transcript labels each run of one speaker once and joins its turns
-with one space, and a thread writes each message under the label its composer writes. A
-quote lands in the turn that holds its first character, its end clipped to that turn. A
-quote found nowhere is dropped and counted as unplaced. Gold decisions joined by `same_as`
-within one scope are one decision there. A mined decision's best candidate is one holding
-person-verified gold before one holding only unverified gold, then the one its quotes
-overlap most, then the one with the lowest gold reference; best candidates are paired in
-that order, then by mined id, and a mined decision whose best candidate another one already
-holds is a split, which pairs with nothing else and counts as wrong.
+one, so its turn numbers shift. The copy is laid out as the server lays out the file the
+run uploads: a meeting's transcript labels each run of one speaker once and joins its turns
+with one space, and a document is its text as it is. A quote lands in the turn that holds
+its first character, its end clipped to that turn. A quote found nowhere is dropped and
+counted as unplaced. Gold decisions that `same_as` joins, which share a set, are one
+decision for matching. A mined decision's best candidate is one holding person-verified
+gold before one holding only unverified gold, then the one its quotes overlap most, then
+the one with the lowest gold reference; best candidates are paired in that order, then by
+mined id, and a mined decision whose best candidate another one already holds is a split,
+which pairs with nothing else and counts as wrong.
 
 **Only person-verified gold counts.** Gold that no person verified is evidence neither way:
 it counts in no recall figure, attribution reads only verified gold, a mined decision whose

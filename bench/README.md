@@ -827,9 +827,9 @@ nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmark
 document) against gold decisions matched by quote position, with no judge: decision
 precision and recall, decision-maker, owner and due attribution, and lineage across the
 items that state one decision, each with its Wilson interval. `check` runs free on
-`fixtures/decision_strata/` (`make bench-decision-strata-check`); `run` is dry unless
-`--paid --max-spend-usd`; `gate --write` commits the result and writes the origins that
-passed into `server/core/decision_origins.py`
+`fixtures/decision_strata/` (`make bench-decision-strata-check`); `run` uploads the meeting
+and document items, and is dry unless `--paid --max-spend-usd`; `gate --write` commits the
+result and writes the origins that passed into `server/core/decision_origins.py`
 ([method](../docs/benchmarks/methodology.md#decision-strata),
 [commands](../docs/benchmarks/running.md#decision-strata)).
 

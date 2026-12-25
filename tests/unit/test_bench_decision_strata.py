@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import importlib.util
 import json
 import shutil
 from collections.abc import Mapping, Sequence
@@ -25,14 +24,13 @@ from tests.unit.clock_fake import ManualClock
 
 FIXTURE = b.DATASET
 SERVED = json.loads((FIXTURE / "served.json").read_text())
-ALL = ",".join(STRATUM_ORIGINS)
+RUN = tuple(b.LOADERS)  # the origins a run loads
 
 
 @pytest.fixture(autouse=True)
 def _no_run_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The run's defaults read these, so a machine that sets them would change a case."""
-    for name in ("LOOM_ORG", "LOOM_PUSH_SUBJECT", "LOOM_PUSH_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
+    """The run's default org reads it, so a machine that sets it would change a case."""
+    monkeypatch.delenv("LOOM_ORG", raising=False)
 
 
 @pytest.fixture
@@ -221,26 +219,6 @@ def test_a_new_section_labels_the_speaker_again_as_the_server_does() -> None:
     assert b.place_quote(meeting, "Friday. Marco") is None  # a section heading parts them
 
 
-@pytest.mark.parametrize(
-    ("item_id", "quote", "span"),
-    [
-        ("chat-1", "Lena (16:10 UTC): Noted", Span(2, 0, 5)),
-        ("chat-1", "March 14. Lena (16:10 UTC): Noted", Span(1, 44, 53)),
-        ("chat-1", "Marco: Confirming", None),
-        (
-            "email-1",
-            "by March 12. Tomas wrote at 2026-03-05T08:30:40Z: Will do.",
-            Span(1, 109, 121),
-        ),
-        ("issue-1", "Lena commented at 2026-03-02T17:00:40Z: Linked", Span(2, 0, 6)),
-    ],
-)
-def test_a_thread_quote_reads_each_message_under_the_label_its_composer_writes(
-    data: b.Dataset, item_id: str, quote: str, span: Span | None
-) -> None:
-    assert b.place_quote(data.items[item_id], quote) == span
-
-
 def test_a_document_quote_counts_in_the_whole_text_and_matches_its_gold(data: b.Dataset) -> None:
     document = data.items["document-1"]
     span = b.place_quote(document, "  We keep backups\nfor thirty days. ")
@@ -253,12 +231,16 @@ def test_a_quote_found_nowhere_counts_as_unplaced_and_one_off_the_set_is_dropped
     data: b.Dataset,
 ) -> None:
     rows = [
-        r for r in SERVED["rows"] if r["memory_id"] in ("mem-ghost", "mem-elsewhere", "mem-rota")
+        r
+        for r in SERVED["rows"]
+        if r["memory_id"] in ("mem-beta", "mem-backups", "mem-ghost", "mem-elsewhere")
     ]
     mined, unplaced = b.mined_decisions(rows, data)
-    assert unplaced == {"issue": 1}
+    assert unplaced == {"document": 1}
     assert [m.quotes for m in mined] == [
-        (("email-1", Span(1, 8, 77)),),  # whitespace collapsed on both sides
+        # The second quote names its item by an address that ends in the item's id.
+        (("meeting-1", Span(3, 0, 37)), ("meeting-1", Span(2, 0, 63))),
+        (("document-1", Span(0, 0, 32)),),  # whitespace collapsed on both sides
         (),
         (),
     ]
@@ -269,7 +251,9 @@ def test_served_people_fields_read_as_stated_unless_the_basis_says_nobody_stated
 ) -> None:
     mined = {m.id: m for m in b.mined_decisions(SERVED["rows"], data)[0]}
     assert mined["mem-beta"].maker == "Priya"
-    assert mined["mem-quarantine"].maker == "" and mined["mem-quarantine"].owner == "Dev"
+    assert mined["mem-import"].maker == ""  # a self basis
+    assert mined["mem-backups"].owner == "The platform team"  # a field basis
+    assert mined["mem-checklist"].owner == "marco@acme.example"
     assert str(mined["mem-checklist"].due) == "2026-03-10"
 
 
@@ -277,9 +261,9 @@ def test_served_people_fields_read_as_stated_unless_the_basis_says_nobody_stated
 
 
 class FakeServer:
-    """The server's answers the run reads. Ingests finish at once, a push source has work
-    pending at its first inspect after its push, and the review queue serves the recorded
-    answer in pages, from `fill_at` on the clock and empty before."""
+    """The server's answers the run reads. Ingests end in `ingest` at once, and the review
+    queue serves the recorded answer in pages, from `fill_at` on the clock and empty
+    before."""
 
     def __init__(
         self,
@@ -287,21 +271,17 @@ class FakeServer:
         *,
         clock: ManualClock | None = None,
         fill_at: float = 0.0,
-        queued: bool = False,
-        pending: bool = False,
         ingest: str = "ready",
+        markdown: bool = True,
         ignored: Mapping[str, list[str]] | None = None,
-        mining: bool = True,
         failing: str = "",
         spent: float = 3.3,
     ) -> None:
         self.rows, self.clock, self.fill_at = list(rows), clock, fill_at
-        self.queued, self.pending, self.ingest, self.spent = queued, pending, ingest, spent
-        self.ignored, self.mining, self.failing = dict(ignored or {}), mining, failing
+        self.ingest, self.markdown, self.spent = ingest, markdown, spent
+        self.ignored, self.failing = dict(ignored or {}), failing
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.uploads: list[str] = []
-        self.pushes: dict[str, tuple[str, list[dict[str, Any]]]] = {}
-        self.inspected: set[str] = set()
 
     async def call(self, op: str, body: dict[str, Any]) -> Any:
         self.calls.append((op, body))
@@ -313,17 +293,13 @@ class FakeServer:
         return answer
 
     def _answer(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "knowledge.formats":
+            formats = [("markdown", self.markdown), ("pdf", False), ("transcript", True)]
+            return {"formats": [{"format": f, "available": a} for f, a in formats]}
         if op == "knowledge.ingest":
             return {"ingestion_id": f"job-{body['source_uri']}", "state": "pending"}
         if op == "knowledge.ingest_status":
             return {"state": self.ingest, "error_code": "parse_failed"}
-        if op == "knowledge.source.inspect":
-            name = body["name"]
-            first = name in self.pushes and name not in self.inspected
-            if name in self.pushes:
-                self.inspected.add(name)
-            counts = {"queued": int(self.queued), "pending": int(first or self.pending)}
-            return {"mining": counts} if self.mining else {}
         if op == "decision.review_queue":
             filled = self.clock is None or self.clock.t >= self.fill_at
             rows = self.rows if filled else []
@@ -340,11 +316,6 @@ class FakeServer:
         self.uploads.append(filename)
         return {"upload_id": f"up-{filename}"}
 
-    async def push(
-        self, ctx: b.RunContext, source: str, shape: str, docs: Sequence[dict[str, Any]]
-    ) -> None:
-        self.pushes[source] = (shape, list(docs))
-
 
 class Refusing:
     async def call(self, op: str, body: dict[str, Any]) -> Any:
@@ -352,9 +323,6 @@ class Refusing:
 
     async def upload(self, *args: Any) -> Any:
         raise AssertionError("a dry run uploaded")
-
-    async def push(self, *args: Any) -> Any:
-        raise AssertionError("a dry run pushed")
 
 
 def _run(out: Path, *extra: str) -> list[str]:
@@ -368,21 +336,30 @@ def test_a_run_without_paid_prints_the_plan_and_calls_nothing(
     plan = capsys.readouterr().out
     assert "dry run: nothing is called" in plan
     assert "meeting: 2 items, 3 gold (2 person-verified); uploads a WebVTT transcript" in plan
-    assert "issue: 2 items, 2 gold (2 person-verified); pushes an issue thread" in plan
-    assert "until the queue reads the same for 600 s after the uploads are ingested" in plan
+    assert "document: 2 items, 2 gold (2 person-verified); uploads a Markdown file" in plan
+    assert "chat" not in plan
+    assert "until every upload is ingested, then until the review queue reads the same for" in plan
     assert not (tmp_path / "out").exists()
 
 
-SUBJECT = ("--push-subject", "push-service")
+@pytest.mark.parametrize("paid", [(), ("--paid", "--max-spend-usd", "5")])
+def test_a_run_refuses_an_origin_whose_threads_it_cannot_load(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], paid: tuple[str, ...]
+) -> None:
+    with pytest.raises(SystemExit) as exited:
+        b.main(_run(tmp_path / "out", *paid, "--origins", "meeting,issue,chat"), client=Refusing())
+    assert exited.value.code == 2
+    assert "origins: a run loads only meeting and document items, none of chat, issue" in (
+        capsys.readouterr().err
+    )
 
 
 @pytest.mark.parametrize(
     ("extra", "token", "message"),
     [
-        (SUBJECT, "t", "--paid needs --max-spend-usd above 0"),
-        (("--max-spend-usd", "0", *SUBJECT), "t", "--paid needs --max-spend-usd above 0"),
-        (("--max-spend-usd", "5", *SUBJECT), "", "--paid needs LOOM_TOKEN"),
-        (("--max-spend-usd", "5"), "t", "the chat, email and issue origins need --push-subject"),
+        ((), "t", "--paid needs --max-spend-usd above 0"),
+        (("--max-spend-usd", "0"), "t", "--paid needs --max-spend-usd above 0"),
+        (("--max-spend-usd", "5"), "", "--paid needs LOOM_TOKEN"),
     ],
 )
 def test_a_paid_run_refuses_before_any_call(
@@ -398,27 +375,9 @@ def test_a_paid_run_refuses_before_any_call(
     assert message in capsys.readouterr().err
 
 
-def test_a_paid_run_of_the_upload_origins_needs_no_push_subject(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
-) -> None:
-    server = FakeServer([r for r in SERVED["rows"] if r["origin"] in ("meeting", "document")])
-    monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "5", "--origins", "document,meeting")
-    assert b.main(args, client=server) == 0
-    assert not any(op == "knowledge.source.worker_assign" for op, _ in server.calls)
-
-
 def _paid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: Any, *extra: str) -> int:
     monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    args = _run(
-        tmp_path / "out",
-        "--paid",
-        "--max-spend-usd",
-        "50",
-        "--push-subject",
-        "push-service",
-        *extra,
-    )
+    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "50", *extra)
     return b.main(args, client=server)
 
 
@@ -431,72 +390,62 @@ def test_a_paid_run_scores_the_served_decisions_into_results(
     assert results["miner_model"] == "miner-1"
     assert results["passing"] == []
     origins = results["origins"]
-    assert {o: e["state"] for o, e in origins.items()} == {o: "unverified" for o in STRATUM_ORIGINS}
+    assert {o: e["state"] for o, e in origins.items()} == {
+        o: "unverified" if o in RUN else "not_run" for o in STRATUM_ORIGINS
+    }
     assert [origins[o]["gold"] for o in STRATUM_ORIGINS] == [3, 2, 2, 2, 2]
     assert [origins[o]["verified"] for o in STRATUM_ORIGINS] == [2, 2, 1, 2, 2]
-    assert origins["issue"]["quotes_unplaced"] == 1
+    assert [origins[o]["quotes_unplaced"] for o in RUN] == [0, 1]
 
     def counts(origin: str, key: str) -> tuple[int, int, str]:
         f = origins[origin]["figures"][key]
         return f["hits"], f["n"], f["state"]
 
-    # The sync decision quotes only gold no person verified: it counts in neither precision
-    # nor recall. Two hits are too few for the lower bound to reach the gate.
-    assert counts("meeting", "decision_precision") == (2, 2, "fail")
+    # The second beta decision is a split; the sync decision quotes only gold no person
+    # verified, so it counts in neither precision nor recall.
+    assert counts("meeting", "decision_precision") == (2, 3, "fail")
     assert counts("meeting", "decision_recall") == (2, 2, "pass")
     assert counts("meeting", "maker_precision") == (1, 1, "pass")
-    # The second beta decision is a split.
-    assert counts("chat", "decision_precision") == (1, 2, "fail")
-    assert counts("chat", "owner_precision") == (0, 1, "fail")
     # An address's local part names the owner.
-    assert counts("email", "owner_precision") == (1, 1, "pass")
-    assert counts("email", "decision_recall") == (1, 1, "pass")
-    assert counts("email", "lineage_recall") == (0, 0, "fail")
-    # A self basis states nobody.
-    assert counts("issue", "maker_precision") == (0, 0, "not_measured")
-    assert counts("document", "decision_precision") == (2, 3, "fail")
-    for o in ("meeting", "chat", "issue"):
-        assert counts(o, "lineage_precision") == (2, 2, "pass")
-        assert counts(o, "lineage_recall") == (2, 2, "pass")
-    f = origins["meeting"]["figures"]["decision_precision"]
+    assert counts("meeting", "owner_precision") == (1, 1, "pass")
+    assert counts("meeting", "due_precision") == (1, 1, "pass")
+    # An unplaced quote and one off the set leave two decisions unmatched.
+    assert counts("document", "decision_precision") == (2, 4, "fail")
+    # A self basis states nobody; a field basis states the owner.
+    assert counts("document", "maker_precision") == (0, 0, "not_measured")
+    assert counts("document", "owner_recall") == (1, 1, "pass")
+    for o in RUN:  # no gold decision links a meeting with a document
+        assert counts(o, "lineage_precision") == (0, 0, "not_measured")
+        assert counts(o, "lineage_recall") == (0, 0, "fail")
+    assert all(origins[o]["figures"] == {} for o in STRATUM_ORIGINS if o not in RUN)
+    f = origins["meeting"]["figures"]["decision_recall"]
     assert f["value"] == 1.0 and f["ci"] == [0.3424, 1.0]
     assert (tmp_path / "out" / "report.md").read_text() == b.render_page(results)
     assert "host" not in json.dumps(results) and "date" not in json.dumps(results)
-    # Uploads for meeting and document, a push per thread origin, in said-time order.
+    # Each origin's items in said-time order.
     assert server.uploads == ["meeting-1.vtt", "meeting-2.vtt", "document-1.md", "document-2.md"]
-    assert {source: shape for source, (shape, _) in server.pushes.items()} == {
-        "decision-strata-chat": "chat_thread",
-        "decision-strata-email": "email_thread",
-        "decision-strata-issue": "issue_thread",
-    }
-    record = json.loads(server.pushes["decision-strata-email"][1][0]["text"])
-    assert record["messages"][0]["from"] == "Lena"
     (first, registered), (last, erased) = server.calls[0], server.calls[-1]
     assert (first, last) == ("namespace.register", "erasure.request")
     assert registered["kind"] == "bench"
     assert erased["scope_type"] == "namespace"
     assert erased["scope_value"] == registered["namespace"]
-    assigned = next(body for op, body in server.calls if op == "knowledge.source.worker_assign")
-    assert assigned["mining"] == {"daily_budget_usd": 10.0, "quiet_period_s": 0}
-    assert assigned["worker_subject"] == "push-service" and assigned["mine_decisions"] is True
-    # Every source and setting, and a first queue read, before any item is loaded.
+    # The formats, the setting and a first queue read, before any item is loaded.
     ops = [op for op, _ in server.calls]
+    setup = ["knowledge.formats", "collection.settings_set", "decision.review_queue"]
+    assert [op for op in ops if op in setup][:3] == setup
     assert ops.index("decision.review_queue") < ops.index("knowledge.ingest")
-    assert ops.count("collection.settings_set") == 1  # one setting for both upload origins
-    # Pending sources at 0 s, then a queue that reads the same from 30 s to 90 s.
-    assert clock.sleeps == [30] * 3
+    assert ops.count("collection.settings_set") == 1  # one setting for both origins
+    # Ingested at 0 s, then a queue that reads the same from 0 s to 60 s.
+    assert clock.sleeps == [30] * 2
 
 
 def test_the_uploads_count_as_mined_once_the_queue_reads_the_same_for_the_settle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    rows = [r for r in SERVED["rows"] if r["origin"] in ("meeting", "document")]
     # The mining worker fills the queue 90 s after the ingests end: two empty reads 30 s
     # apart agree before it does.
-    server = FakeServer(rows, clock=clock, fill_at=clock.t + 90)
-    monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "5", "--settle-s", "120")
-    assert b.main([*args, "--origins", "meeting,document"], client=server) == 0
+    server = FakeServer(SERVED["rows"], clock=clock, fill_at=clock.t + 90)
+    assert _paid(tmp_path, monkeypatch, server, "--settle-s", "120") == 0
     figures = json.loads((tmp_path / "out" / "results.json").read_text())["origins"]
     assert figures["meeting"]["figures"]["decision_recall"]["hits"] == 2
     assert figures["document"]["figures"]["decision_recall"]["hits"] == 2
@@ -509,27 +458,18 @@ def test_a_run_past_its_timeout_is_broken_and_scores_nothing(
     clock: ManualClock,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    server = FakeServer(SERVED["rows"], pending=True)
+    server = FakeServer(SERVED["rows"], ingest="running")
     assert _paid(tmp_path, monkeypatch, server, "--timeout-s", "90") == 2
     results = json.loads((tmp_path / "out" / "results.json").read_text())
     assert results["state"] == "broken" and results["reason"] == "timeout"
-    assert {e["state"] for e in results["origins"].values()} == {"broken"}
+    assert {o: e["state"] for o, e in results["origins"].items()} == {
+        o: "broken" if o in RUN else "not_run" for o in STRATUM_ORIGINS
+    }
     assert all(e["figures"] == {} for e in results["origins"].values())
     assert results["passing"] == []
     assert "broken (timeout)" in capsys.readouterr().err
     assert [op for op, _ in server.calls].count("decision.review_queue") == 1  # the setup read
     assert server.calls[-1][0] == "erasure.request"
-
-
-def test_a_source_queued_past_its_budget_breaks_the_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
-) -> None:
-    server = FakeServer(SERVED["rows"], queued=True)
-    assert _paid(tmp_path, monkeypatch, server, "--origins", "chat") == 2
-    results = json.loads((tmp_path / "out" / "results.json").read_text())
-    assert results["reason"] == "budget"
-    assert results["origins"]["chat"]["state"] == "broken"
-    assert results["origins"]["meeting"]["state"] == "not_run"
 
 
 def test_a_namespace_spending_past_the_cap_breaks_the_run(
@@ -546,12 +486,20 @@ def test_a_namespace_spending_past_the_cap_breaks_the_run(
 @pytest.mark.parametrize(
     ("served_as", "origins", "said"),
     [
-        ("document", ALL, "decision mem-rota is served as document, mined from email item email-1"),
-        ("recorded", ALL, "decision mem-rota is served as recorded, which the run did not load"),
         (
-            "email",
-            "meeting,chat",
-            "decision mem-rota is served as email, which the run did not load",
+            "document",
+            "meeting,document",
+            "decision mem-beta is served as document, mined from meeting item meeting-1",
+        ),
+        (
+            "recorded",
+            "meeting,document",
+            "decision mem-beta is served as recorded, which the run did not load",
+        ),
+        (
+            "meeting",
+            "document",
+            "decision mem-beta is served as meeting, which the run did not load",
         ),
     ],
 )
@@ -564,14 +512,10 @@ def test_a_decision_served_under_another_origin_than_its_item_breaks_the_run(
     origins: str,
     said: str,
 ) -> None:
-    # Precision counts under the served origin: email decisions served as another origin
-    # would leave email's precision unmeasured and add to the other's. The server serves the
-    # loaded origins' decisions and the email ones, under `served_as`.
-    rows = [
-        {**r, "origin": served_as} if r["origin"] == "email" else r
-        for r in SERVED["rows"]
-        if r["origin"] in (*origins.split(","), "email")
-    ]
+    # Precision counts under the served origin: meeting decisions served as another origin
+    # would leave meeting's precision unmeasured and add to the other's. The server serves
+    # the meeting decisions under `served_as`, and the document ones.
+    rows = [{**r, "origin": served_as} if r["origin"] == "meeting" else r for r in SERVED["rows"]]
     server = FakeServer(rows)
     assert _paid(tmp_path, monkeypatch, server, "--origins", origins) == 2
     results = json.loads((tmp_path / "out" / "results.json").read_text())
@@ -584,7 +528,7 @@ def test_a_decision_served_under_another_origin_than_its_item_breaks_the_run(
 def test_a_decision_whose_own_quote_does_not_place_keeps_the_origin_of_its_item(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    # Only mem-beta's chat and issue quotes place; it was still mined from meeting-1.
+    # Only mem-beta's second quote places, on no gold; it was still mined from meeting-1.
     rows = [
         {**r, "quote": {**r["quote"], "text": "We ship the beta ... on March 14."}}
         if r["memory_id"] == "mem-beta"
@@ -594,7 +538,9 @@ def test_a_decision_whose_own_quote_does_not_place_keeps_the_origin_of_its_item(
     assert _paid(tmp_path, monkeypatch, FakeServer(rows), "--settle-s", "60") == 0
     meeting = json.loads((tmp_path / "out" / "results.json").read_text())["origins"]["meeting"]
     assert meeting["quotes_unplaced"] == 1
+    # Unmatched now, so the second beta decision pairs in its place.
     assert meeting["figures"]["decision_precision"]["hits"] == 2
+    assert meeting["figures"]["decision_precision"]["n"] == 3
 
 
 def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_quoted_more(
@@ -638,11 +584,11 @@ def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_q
             "collection.settings_set does not serve mine_uploads",
         ),
         (
-            FakeServer([], ignored={"knowledge.source.worker_assign": ["mining"]}),
-            "chat",
-            "knowledge.source.worker_assign does not serve mining",
+            FakeServer([], markdown=False),
+            "document",
+            "the deployment reads no markdown file (knowledge.formats), so every document upload"
+            " would fail: configure an extractor that takes it",
         ),
-        (FakeServer([], mining=False), "email", "knowledge.source.inspect serves no mining counts"),
         (
             FakeServer([], ignored={"decision.review_queue": ["include_quotes"]}),
             "document",
@@ -650,7 +596,7 @@ def test_a_paid_run_pairs_a_decision_with_verified_gold_before_unverified_gold_q
         ),
     ],
 )
-def test_a_server_that_ignores_what_the_run_sends_refuses_it_before_any_item_loads(
+def test_a_server_that_cannot_run_what_the_run_sends_refuses_it_before_any_item_loads(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -661,9 +607,18 @@ def test_a_server_that_ignores_what_the_run_sends_refuses_it_before_any_item_loa
 ) -> None:
     assert _paid(tmp_path, monkeypatch, server, "--origins", origin) == 2
     assert message in capsys.readouterr().err
-    assert server.uploads == [] and server.pushes == {}
+    assert server.uploads == []
     assert server.calls[-1][0] == "erasure.request"
     assert not (tmp_path / "out" / "results.json").exists()
+
+
+def test_a_deployment_with_no_markdown_extractor_still_runs_meetings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
+) -> None:
+    rows = [r for r in SERVED["rows"] if r["origin"] == "meeting"]
+    server = FakeServer(rows, markdown=False)
+    assert _paid(tmp_path, monkeypatch, server, "--origins", "meeting", "--settle-s", "60") == 0
+    assert server.uploads == ["meeting-1.vtt", "meeting-2.vtt"]
 
 
 @pytest.mark.parametrize(
@@ -701,40 +656,11 @@ def test_a_failed_request_or_ingest_after_setup_breaks_the_run(
 def test_a_kept_run_registers_a_namespace_the_idle_gc_leaves_and_erases_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: ManualClock
 ) -> None:
-    server = FakeServer([r for r in SERVED["rows"] if r["origin"] == "chat"])
-    assert _paid(tmp_path, monkeypatch, server, "--origins", "chat", "--keep") == 0
+    server = FakeServer([r for r in SERVED["rows"] if r["origin"] == "document"])
+    assert _paid(tmp_path, monkeypatch, server, "--origins", "document", "--keep") == 0
     op, registered = server.calls[0]
     assert op == "namespace.register" and registered["kind"] == "memory"
     assert not any(op == "erasure.request" for op, _ in server.calls)
-
-
-@pytest.mark.parametrize(
-    ("push_token", "message"),
-    [
-        ("", "the chat, email and issue origins need LOOM_PUSH_TOKEN"),
-        ("push-token", "push with the SDK's push session, which does not import"),
-    ],
-)
-def test_a_paid_push_run_refuses_without_a_push_token_or_an_sdk_that_imports(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    push_token: str,
-    message: str,
-) -> None:
-    find_spec = importlib.util.find_spec
-
-    def missing_sdk(name: str, package: str | None = None) -> Any:
-        if name.partition(".")[0] == "loom":
-            raise ModuleNotFoundError(f"No module named {name.partition('.')[0]!r}")
-        return find_spec(name, package)
-
-    monkeypatch.setattr(importlib.util, "find_spec", missing_sdk)
-    monkeypatch.setenv("LOOM_TOKEN", "admin-token")
-    monkeypatch.setenv("LOOM_PUSH_TOKEN", push_token)
-    args = _run(tmp_path / "out", "--paid", "--max-spend-usd", "5", *SUBJECT, "--origins", "chat")
-    assert b.main(args) == 2
-    assert message in capsys.readouterr().err
 
 
 def test_the_http_client_retries_a_5xx_and_waits_out_a_rate_limited_upload(
@@ -757,11 +683,11 @@ def test_the_http_client_retries_a_5xx_and_waits_out_a_rate_limited_upload(
         waits.append(seconds)
 
     monkeypatch.setattr(_http.asyncio, "sleep", wait)
-    ctx = b.RunContext("acme", "bench-ns", ("meeting",), 5.0, "", date(2026, 3, 2))
+    ctx = b.RunContext("acme", "bench-ns", ("meeting",), 5.0, date(2026, 3, 2))
 
     async def run() -> tuple[dict[str, Any], Any]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
-            client = b.HttpClient(http, "http://loom.example", "admin-token", "")
+            client = b.HttpClient(http, "http://loom.example", "admin-token")
             upload = await client.upload(ctx, "meeting-1.vtt", b"WEBVTT\n")
             return upload, await client.call("knowledge.ingest", {"upload_id": "up-1"})
 
@@ -828,7 +754,7 @@ def _paths(tmp_path: Path, released: str = "()") -> b.Paths:
 
 def _results(tmp_path: Path, data: b.Dataset, **states: str) -> Path:
     mined, unplaced = b.mined_decisions(SERVED["rows"], data)
-    results = b.score(data, STRATUM_ORIGINS, mined, unplaced, "miner-1")
+    results = b.score(data, RUN, mined, unplaced, "miner-1")
     for origin, state in states.items():
         results["origins"][origin]["state"] = state
     results["passing"] = [o for o in STRATUM_ORIGINS if results["origins"][o]["state"] == "pass"]
@@ -840,22 +766,25 @@ def _results(tmp_path: Path, data: b.Dataset, **states: str) -> Path:
 def test_gate_fails_when_a_released_default_origin_fails_unless_it_is_dropped(
     tmp_path: Path, data: b.Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    paths = _paths(tmp_path, '("meeting", "chat")')
-    results = _results(tmp_path, data, meeting="pass", chat="fail")
+    paths = _paths(tmp_path, '("meeting", "chat", "document")')
+    results = _results(tmp_path, data, meeting="pass", document="fail")
     assert b.main(["gate", "--results", str(results)], paths=paths) == 1
     assert capsys.readouterr().err.splitlines() == [
-        "origin chat is a released default origin and fails the gate:"
-        " decision precision lower bound 0.095 below 0.85"
+        "origin chat is a released default origin and reads not_run",
+        "origin document is a released default origin and fails the gate:"
+        " decision precision lower bound 0.150 below 0.85",
     ]
-    assert b.main(["gate", "--results", str(results), "--drop", "chat"], paths=paths) == 0
-    assert b.released_origins(paths.origins) == ("meeting", "chat")  # without --write nothing moves
+    drop = ["--drop", "chat,document"]
+    assert b.main(["gate", "--results", str(results), *drop], paths=paths) == 0
+    # Without --write nothing moves.
+    assert b.released_origins(paths.origins) == ("meeting", "chat", "document")
 
 
 def test_gate_write_commits_the_result_the_page_and_the_released_origins(
     tmp_path: Path, data: b.Dataset
 ) -> None:
     paths = _paths(tmp_path, '("chat",)')
-    results = _results(tmp_path, data, meeting="pass", document="pass", chat="fail")
+    results = _results(tmp_path, data, meeting="pass", document="pass")
     assert (
         b.main(["gate", "--results", str(results), "--write", "--drop", "chat"], paths=paths) == 0
     )
@@ -866,7 +795,7 @@ def test_gate_write_commits_the_result_the_page_and_the_released_origins(
     )
     committed = json.loads(paths.result.read_text())
     assert committed["passing"] == ["meeting", "document"]
-    assert committed["origins"]["chat"]["state"] == "fail"
+    assert committed["origins"]["chat"]["state"] == "not_run"
     assert paths.page.read_text() == b.render_page(committed)
     assert b.main(["--check-doc"], paths=paths) == 0
     results = _results(tmp_path, data, meeting="pass")
@@ -889,6 +818,20 @@ def test_gate_refuses_a_broken_run_and_a_missing_tuple_line(
     assert b.main(["gate", "--results", str(broken), "--write"], paths=paths) == 1
     paths.origins.write_text('STRATUM_ORIGINS = ("meeting",)\n')
     assert b.main(["gate", "--results", str(_results(tmp_path, data))], paths=paths) == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [(None, "No such file or directory"), ("{", "not JSON ("), ("[]", "needs a results object")],
+)
+def test_gate_names_a_results_file_it_cannot_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str | None, problem: str
+) -> None:
+    results = tmp_path / "results.json"
+    if text is not None:
+        results.write_text(text)
+    assert b.main(["gate", "--results", str(results)], paths=_paths(tmp_path)) == 1
+    assert capsys.readouterr().err.startswith(f"{results}: {problem}")
 
 
 @pytest.mark.parametrize(
