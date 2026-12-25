@@ -236,6 +236,86 @@ serves it. An erasure of the namespace purges the markers with the table's other
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### Pass records and listing progress
+
+Every pass over a source leaves one row in `loom.knowledge_source_passes` per namespace
+that holds its copies (`server/knowledge/domain/source_passes.py`): a native turn once it
+wrote its state, a worker subject's turn at its last commit, and a worker turn that ran
+past its bound without one, which the source's next claim folds in under the sources
+lease and records as `failed`. A source whose copies live in its namespace's mirror,
+native or assigned, records its counts in a row under the mirror and only its codes and
+times in a row under its own namespace, so no count read off a mirror's copies leaves
+it. The rows are inserted after the turn's leases are released, and only once every live
+replica runs the migration that adds the table, since an older build's namespace erasure
+has no step for it; an insert that fails is logged and counted
+(`loom.source.pass_records`) and never fails the turn. The namespace erasure deletes the
+rows under the namespace and those under its mirrors (`knowledge_source_passes.delete`).
+
+The source's current listing lives in its sync state beside the full-listing time
+(`listing`): in the namespace row, or in the mirror row for a mirrored native source and
+a worker source whose owner's copy the sync keeps. Each turn that ends adds its pages and
+documents, so they only rise within a listing. Only a turn that lists the source from its
+start begins a listing where none runs (`source_passes.begins_listing`): a native turn
+that is full or begins a walk over many turns (`TurnResult.walk_began`), as a Slack
+channel's, a Notion workspace's generation, a GitHub source's first listing, a Linear
+team or workspace source's first issue streams and a registration's read of every
+resource it selects, and a worker turn whose claim handed out no checkpoint, or that is
+full. A full turn of a Linear team or workspace source lists ids alone, and one of a
+worker source whose owner's copy the sync keeps reads only the resources that are due,
+so neither begins one. A turn that starts a team's own issue stream once the source
+gained the team (`TurnResult.item_began`) goes on with the listing that ended, which
+then runs until that team is read whole. Any other turn lists only what changed since,
+from the source's stamp or the worker's checkpoint: it leaves its pass record and counts
+toward the write rate, and the listing keeps its own count, so a source past its
+backfill shows what its last complete listing read rather than what its last turn
+changed, and a source synced before the build that keeps listings shows none until a
+turn lists it from its start. A native turn that listed nothing and did not end `ok`
+leaves the listing as it was. A native turn adds only the documents it read where the
+last turn stopped (`source_passes.documents_carried`): every one of a source whose turns
+go on from there, a worker source whose owner's copy the sync keeps, a Linear team or
+workspace source, whose streams read on from the page each was reading, a GitHub
+source, each repository's listing from its stamp, and a recording source read by
+scope, whose walk goes on from the last user it wrote; a stream cut inside a page, or
+whose run failed and starts over, reads those issues again, and they count again. A
+Notion workspace adds the pages its traversal handled the first time in their
+generation (`TurnResult.documents_walked`). A Slack listing holds instead what its
+channels' walks counted, each channel's newest walk once (`walk_documents` in the
+channel's entry, counted afresh when its walk starts again,
+`source_passes.walked_documents`), and never less than it held: a full request, or a
+walk due again while another channel's walk keeps the listing open, reads a channel's
+history again without counting it twice. What each turn lists again, a Slack source's
+recent days and any other kind's documents from its own stamp, counts as the most one
+turn saw (`ListingProgress.relisted`, `source_passes.advance_native`). A native listing
+ends with a turn that reached its end and read every item of its kind whole
+(`source_passes.listing_ended`), and only such a turn's pass is recorded `complete` and
+`ok`: a Slack turn ends complete with channel walks still open, which later turns go on
+with, and its items are the channels its walks read (`slack.walks_read`), whose
+finished walks date its full listing (`full_listed_at`). A Linear team or workspace
+source's items are the teams it reads issues of, each read whole once its own issue
+stream ended and it joined the shared stream (`linear.TEAM_SETTLED`), and a Notion
+workspace's item is its workspace, read whole once its traversal's generation is done,
+so a turn the generation goes on after ends no listing. A worker turn whose
+claim handed out no checkpoint, after a new row version or a listing that keeps none,
+lists from the start, and so does a full one while no listing runs: its first commit
+begins the listing its counts go to, in place of the one the last turn left. A worker
+turn's own commits carry its running counts, which `progress` adds to a listing that
+runs until its last commit folds them in. The sync state names the turn its counts are
+(`counts_turn`): a turn bound to a revision of the spec writes none and keeps the last
+turn's, so neither its progress nor its lapse counts them again, and it records no
+pass; a claim that folds in a lapsed turn's counts drops the name, so it folds them
+once.
+
+Who sees what (`source_passes.counts_shown`): every reader of the namespace sees the
+listing, the write rate and the counts of the last good passes of a source with a shared
+connection or assigned to a worker subject whose copies every reader of the namespace
+reads. Any other source's counts describe copies only some readers may read: a platform
+admin whose request is not narrowed to an audience sees them, read from the mirror's rows
+and sync state, and anyone else, a platform admin's narrowed request included, gets
+`scope: admitted` with only the documents they may read, which the catalogue counts
+from its card. A source's last good passes go only to a caller shown its `sync` block,
+read from the passes of the last seven days
+([coverage](../features/knowledge.md#coverage-passes-and-backfill-progress)).
+
 ### A repository's own documents in a collection
 
 A repository's Markdown files are no source: the code ingest pass writes them from the
@@ -4473,10 +4553,13 @@ however the turn ends. Names come from `users.info` through a per-process cache 
 
 A Slack turn never sets `TurnResult.full`: no single listing covers the source, since each
 channel's walk is its own and resumes across turns. It writes `full_listed_at` as the
-oldest finished walk's start, and `complete` says whether it served the request: a plain
-request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable channel's
-walk started after it. A generic `complete` would never settle while one channel lacks
-the app.
+oldest finished walk's start of the channels its walks read (`slack.walks_read`: a
+channel item or one the follow item reads, whose last check read it `ok`), and the turn
+that moves it dates the source's last complete listing (`last_full_at`) at its own end,
+as a full turn that completes dates it for any other kind. `complete` says whether it
+served the request: a plain request once leg 1 ran, a full one (`sync_now(full=true)`)
+once every readable channel's walk started after it. A generic `complete` would never
+settle while one channel lacks the app.
 
 ### Governance on a Slack turn
 

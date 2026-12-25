@@ -54,6 +54,7 @@ TRANSIENT_TABLES = {
     "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "knowledge_source_stats": "catalogue counts and clocks per refresh generation, rebuilt",
+    "knowledge_source_passes": "per-pass counts, codes and times, no content, kept 90 days",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
@@ -523,6 +524,7 @@ def test_the_journal_files() -> None:
         "423_owner_notice_gate.sql",
         "424_knowledge_source_tier.sql",
         "425_worker_originals_gate.sql",
+        "426_knowledge_source_passes.sql",
     ]
 
 

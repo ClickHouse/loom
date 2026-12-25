@@ -196,6 +196,7 @@ from server.knowledge.app import (
     source_draw,
     source_freshness,
     source_gate,
+    source_passes,
     source_profile,
     source_tiers,
     suite_checks,
@@ -222,6 +223,7 @@ from server.knowledge.domain import (
     transcripts,
 )
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap, section_map
 from server.knowledge.domain.document_gate import SATISFIED, HeldDocument, held_record
 from server.knowledge.domain.item_links import LinkTally
@@ -497,6 +499,11 @@ class TurnResult:
 
     status: str = "ok"
     documents_seen: int = 0
+    # Of `documents_seen`, those a walk read past where its last turn stopped, which no
+    # other turn of the walk reads: a chat channel's history below where its walk stood,
+    # a page store workspace's pages handled first in their generation. The rest a later
+    # turn may list again (`source_passes.advance_native`).
+    documents_walked: int = 0
     changed: int = 0
     removed: int = 0
     # Retirements a legal hold keeps back: each a `deferred` removal record, run once
@@ -579,9 +586,16 @@ class TurnResult:
     # The newest revision the listing returned, capped at the listing's start.
     newest: str = ""
     full: bool = False
-    # The turn began a walk that lists the source in full over many turns (a Slack
-    # channel's): like a full turn, it starts a full listing (`changes_from`).
+    # The turn began a walk that lists the source in full over many turns: a Slack
+    # channel's, a page store workspace's generation, a code host source's first listing,
+    # a tracker source's first issue streams, a worker registration's read of every
+    # resource it selects. Like a full turn, it starts a full listing (`changes_from`)
+    # and begins a listing's progress (`source_passes.begins_listing`).
     walk_began: bool = False
+    # The turn began reading one item of the source from its start, as a tracker team's
+    # own issue stream once the team joined the source, and the rest on from where they
+    # stood: a listing that ended goes on with it (`source_passes.advance_native`).
+    item_began: bool = False
     # A kind that lists each item whole at its own times (github): this turn ended such a
     # listing, and every item has had one, so the copies' fields are read as after a full
     # listing (`catalog_probe.record_fields`).
@@ -656,6 +670,9 @@ class TurnResult:
     pending_transcription: int | None = None
     media_jobs: dict[str, dict[str, Any]] | None = None
     media_jobs_cut: str = ""
+    # The id of this turn's pass record (`source_passes.PassRecord.pass_id`), one a turn:
+    # not the sync loop's `Pass.pass_id`, which names a pass over every source.
+    pass_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -1555,6 +1572,7 @@ async def _sync_turn(
     lease_wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
 ) -> TurnResult | None:
     worker = REQUEST_WORKER if prompt else WORKER
+    recorded: list[passes.PassRecord] = []
     try:
         async with source_turn(src, worker):
             # A start that fails ends the turn here: no turn runs on the pass's older
@@ -1577,7 +1595,7 @@ async def _sync_turn(
                     await resolve_uncharged(src, turn)
                 turn.started_at, turn.prompt = started_at, prompt
                 _budget_ending(src, turn, draws)
-                await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
+                recorded = await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
                 if turn.disabled is not None:
                     log.warning(
                         "knowledge_source_sync: %s/%s/%s upstream disabled (%s); no turn "
@@ -1612,6 +1630,8 @@ async def _sync_turn(
     except NoPromptTurn:
         raise  # the request worker's to read: its marker waits, or is no longer pending
     except Exception as e:  # noqa: BLE001 — one source's failure must not stop the others
+        # A turn whose state write landed before a later step failed keeps its records.
+        await source_passes.record(recorded)
         result.turns.handled(src, kind="SYNC_FAILED" if _mirrored(src) else type(e).__name__)
         if _mirrored(src):
             _mirror_failure(src, result)
@@ -1620,6 +1640,13 @@ async def _sync_turn(
         result.failed += 1
         log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
         return None
+    # Past the turn's leases: a slow insert holds none.
+    await source_passes.record(recorded)
+    return _turn_ended(src, turn, result)
+
+
+def _turn_ended(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> TurnResult:
+    """`turn`, counted into the pass `result` once its leases are released."""
     if _mirrored(src):
         if turn.owner_revoked:
             # The owner's own act, in the source's sync state: no failure of the pass.
@@ -1850,16 +1877,18 @@ async def _end_turn(
     turn: TurnResult,
     *,
     wait_s: float,
-) -> None:
-    """What a turn records once it ran: what its gate learned and its sync state. Its read
-    of every copy is dropped then, since only the turn reads it and a pass keeps the
-    turn's result through the next turn."""
+) -> list[passes.PassRecord]:
+    """What a turn records once it ran: what its gate learned and its sync state, and the
+    records of its pass for the caller to insert. Its read of every copy is dropped then,
+    since only the turn reads it and a pass keeps the turn's result through the next
+    turn."""
     await _close_gate(gate, turn)
     # Every turn checked the tier, so a resolved mismatch clears at the next one.
     if TIER_MISMATCH not in turn.block_checked:
         turn.block_checked = (*turn.block_checked, TIER_MISMATCH)
-    await _write_state(src, state, turn, wait_s=wait_s)
+    recorded = await _write_state(src, state, turn, wait_s=wait_s)
     turn.copies = None
+    return recorded
 
 
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
@@ -1924,8 +1953,8 @@ def _tier_held(turn: TurnResult) -> bool:
 
 def _mirrored(src: KnowledgeSource) -> bool:
     """Whether the sync writes `src` into its namespace's mirror: a mirrored native source,
-    or a worker source whose owner's copy it keeps."""
-    return mirror_synced(src) or worker_copied(src)
+    or a worker source whose owner's copy it keeps (`source_passes.listing_in_mirror`)."""
+    return passes.listing_in_mirror(src)
 
 
 async def _registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -4302,9 +4331,11 @@ async def _write_state(
     turn: TurnResult,
     *,
     wait_s: float = source_ops.SOURCES_LEASE_WAIT_S,
-) -> None:
+) -> list[passes.PassRecord]:
     """Record the turn in the source's sync state, under the namespace's sources
-    lease like every other write of it. Nothing is written for a source removed or
+    lease like every other write of it, and answer the records of its pass
+    (`_pass_record`), its listing's progress advanced in the state. Nothing is written,
+    and no record answered, for a source removed or
     replaced during the turn; a sync request other than the one in `read`, the state
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status, times and upstream hold: the
@@ -4322,7 +4353,7 @@ async def _write_state(
         with sequential_reads():
             fresh = await _registered(src)
             if fresh is None:
-                return
+                return []
             states = await store.read_states(
                 src.org, src.namespace, {src.name: src.source_id}, maps=True
             )
@@ -4336,13 +4367,13 @@ async def _write_state(
         proposing = propose_item(fresh.items) is not None
         stale = stale_walk_keys(fresh, was=src)
         if _mirrored(src):
-            await _write_mirrored_state(
+            return await _write_mirrored_state(
                 src, read, turn, current, mirror_row, unfollowed=unfollowed, stale=stale
             )
-            return
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now, transcribing=media_sources.transcribes(src))
+        ended = _advance_listing(src, detail, turn, now)
         if (held := _upstream_kept(turn, asked)) is not None:
             detail["dependency_hold"] = held
         if unfollowed:
@@ -4378,6 +4409,79 @@ async def _write_state(
             state_value=stamp,
             detail=detail,
         )
+    return [_pass_record(src, read, turn, now, ended=ended)]
+
+
+def _advance_listing(
+    src: KnowledgeSource, detail: dict[str, Any], turn: TurnResult, now: str
+) -> bool:
+    """`src`'s current listing in the sync state `detail`, which holds what `turn` wrote,
+    once the turn ended at `now` (`source_passes.advance_native`), and whether the turn
+    is complete: it reached its end and read every item of its kind whole, which ends a
+    listing that runs. Only a turn that lists the source from its start
+    (`source_passes.begins_listing`) starts a listing where none runs, and one that began
+    reading an item the source gained (`TurnResult.item_began`) goes on with the one that
+    ended. A turn that listed nothing and did not end ok, as one whose credential or
+    upstream failed, leaves it as it was."""
+    if turn.status != "ok" and not turn.documents_seen:
+        return False
+    ended = passes.listing_ended(turn.complete, passes.kind_progress(src, detail))
+    listing = passes.advance_native(
+        passes.ListingProgress.of(detail),
+        started=turn.started_at or now,
+        now=now,
+        seen=turn.documents_seen,
+        carried=passes.documents_carried(
+            src, seen=turn.documents_seen, walked=turn.documents_walked
+        ),
+        complete=ended,
+        begins=passes.begins_listing(src, full=turn.full, walk_began=turn.walk_began),
+        reopens=turn.item_began,
+        walked=passes.walked_documents(src, detail),
+    )
+    if listing is not None:
+        detail[passes.LISTING] = listing.stored()
+    return ended
+
+
+def _pass_record(
+    src: KnowledgeSource, read: dict[str, str], turn: TurnResult, now: str, *, ended: bool
+) -> passes.PassRecord:
+    """The record of the pass `turn` made, ended at `now`, in the source's namespace
+    (`source_passes.copy_records` places a mirrored one's), complete when it `ended` at
+    its listing's end (`_advance_listing`): started by the request the state `read` held,
+    the full one when it asked for that, else by a change notice the turn read early, else
+    by the schedule."""
+    asked = json_object(read.get("detail", ""))
+    trigger: passes.Trigger = "schedule"
+    if asked.get("requested_at"):
+        trigger = "full" if asked.get("full") is True else "request"
+    elif HINTED_AT in turn.kind_state:
+        trigger = "hint"
+    return passes.PassRecord(
+        org=src.org,
+        namespace=src.namespace,
+        source_id=src.source_id,
+        home_namespace=src.namespace,
+        source_name=src.name,
+        pass_id=turn.pass_id,
+        actor=SYNC_WORKER_ACTOR,
+        engine=passes.engine_of(src),
+        trigger=trigger,
+        full=turn.full,
+        complete=ended,
+        status=passes.status_of_native(turn.status, ended),
+        started_at=datetime.fromisoformat(turn.started_at or now),
+        ended_at=datetime.fromisoformat(now),
+        **passes.native_counts(
+            seen=turn.documents_seen,
+            changed=turn.changed,
+            removed=turn.removed,
+            unconverted=turn.unconverted,
+            skipped=turn.skipped,
+            withheld=turn.held + turn.quota_held + turn.checks_held_total,
+        ),
+    )
 
 
 # The dependencies that answered again after a hold since the source's last clean turn,
@@ -4478,7 +4582,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str, *, transcri
         detail["prompt_synced_at"] = now
     else:
         detail.pop("prompt_synced_at", None)
-    _date_first_full(detail, turn, now)
+    _date_full_listings(detail, turn, now)
     if turn.dependency_hold is not None:
         detail["dependency_hold"] = turn.dependency_hold
     else:
@@ -4535,18 +4639,22 @@ def _add_count(detail: dict[str, Any], key: str, n: int) -> None:
         detail[key] = (prior if type(prior) is int else 0) + n
 
 
-def _date_first_full(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+def _date_full_listings(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """When the source's first full listing started (`changes_from`) and when the first
     one that completed ended (`first_full_at`), each set once in the sync state `detail`,
-    before the turn's kind state joins it. A kind that lists in full over many turns starts
-    the listing at the turn that begins its walk, which a Slack walk marks `walk_began` and
-    recording discovery makes a full turn, and records the listing's end in its own state:
-    a new `full_listed_at` there completes a full listing too."""
+    and when the last one that completed ended (`last_full_at`), before the turn's kind
+    state joins it. A kind that lists in full over many turns starts the listing at the
+    turn that begins its walk, which `walk_began` marks, as a Slack walk's does, and
+    recording discovery makes a full turn, and records the listing's end in its own
+    state: a new `full_listed_at` there completes a full listing too, which ends with the
+    turn that moved it (Slack dates that one by the start of its oldest finished channel
+    walk)."""
     if (turn.full or turn.walk_began) and turn.started_at:
         detail.setdefault("changes_from", turn.started_at)
     walked = turn.kind_state.get("full_listed_at")
     if (turn.full and turn.complete) or (walked and walked != detail.get("full_listed_at")):
         detail.setdefault(FIRST_FULL_KEY, now)
+        detail["last_full_at"] = now
 
 
 def _count_extractors(detail: dict[str, Any], turn: TurnResult) -> None:
@@ -4612,7 +4720,7 @@ async def _write_mirrored_state(
     *,
     unfollowed: bool = False,
     stale: tuple[str, ...] = (),
-) -> None:
+) -> list[passes.PassRecord]:
     """`_write_state` for a mirrored source: codes in the namespace row, the rest under
     the mirror. A turn that failed before it knew its mirror, or that raised (its
     result is then a fresh one), writes the codes only: the mirror row keeps what the
@@ -4628,10 +4736,21 @@ async def _write_mirrored_state(
     days, counts and times that name no user, and the turn's transcription codes, without
     their counts (`transcription_codes`). Neither row keeps the keys `_write_state` drops
     of a namespace source (`stale`, from `stale_walk_keys`). The mirror row keeps the
-    turn's stamp."""
+    turn's stamp. The namespace row keeps when a full listing last and first completed,
+    times the mirror row holds. So do the pass's records: its namespace's holds the codes
+    and times, its mirror's the counts too; a turn that wrote no mirror row ended no
+    listing."""
     now = _now_iso()
+    ended = False
     stored = json_object(current.get("detail", ""))
-    kept = (*REQUEST_KEYS, HINTED_AT, PENDING_OLDEST, *recording_scope.SHOWN_KEYS)
+    kept = (
+        *REQUEST_KEYS,
+        HINTED_AT,
+        PENDING_OLDEST,
+        *recording_scope.SHOWN_KEYS,
+        "last_full_at",
+        FIRST_FULL_KEY,
+    )
     shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     ok_at = _ok_at(stored, turn, now)
@@ -4673,10 +4792,14 @@ async def _write_mirrored_state(
     if turn.mirror:
         detail = json_object(mirror_row.get("detail", ""))
         _record_turn(detail, turn, now, transcribing=media_sources.transcribes(src))
+        ended = _advance_listing(src, detail, turn, now)
         if unfollowed:
             slack_follow.clear_follow_state(detail)
         if turn.complete and turn.full:
             detail["full_listed_at"] = now
+        for key in ("last_full_at", FIRST_FULL_KEY):
+            if isinstance(at := detail.get(key), str) and at:
+                shown[key] = at
         for key in stale:
             detail.pop(key, None)
         # The turn's stamp, moved as a namespace source's is: a turn that lists changes
@@ -4699,6 +4822,9 @@ async def _write_mirrored_state(
         source_id=src.source_id,
         state_value=current.get("state_value", ""),
         detail=shown,
+    )
+    return passes.copy_records(
+        _pass_record(src, read, turn, now, ended=ended), mirrored=True, mirror=turn.mirror
     )
 
 
