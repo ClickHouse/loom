@@ -776,27 +776,9 @@ def _denied() -> Exception:
     return e
 
 
-@pytest.mark.parametrize(
-    ("read", "exit"),
-    [
-        (TimeoutError(), code_ship.RETRY),
-        (pg.PostgresUnavailableError("Postgres is unavailable"), code_ship.RETRY),
-        (_denied(), code_ship.REFUSED),
-        (("partial", ""), code_ship.REFUSED),
-        (("enforced", "eu-1"), code_ship.REFUSED),
-    ],
-    ids=["timeout", "unavailable", "denied", "partial", "enforced"],
-)
-async def test_a_ship_whose_postgres_does_not_answer_at_its_start_exits_75(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    read: Any,
-    exit: int,
-) -> None:
-    """Under the Postgres authority with LOOM_CELL unset, the cell state read a ship makes
-    as it connects is retried when Postgres does not answer, as a Postgres failure later in
-    the run is; a missing grant or a state that refuses the command is refused. Fails while
-    every refusal of the read exits 2."""
+async def _ship_reading_cell_state(monkeypatch: pytest.MonkeyPatch, read: Any) -> int:
+    """A ship under the Postgres authority with LOOM_CELL unset whose cell state read, made
+    as it connects, answers `read`, or raises it."""
 
     async def state() -> tuple[str, str]:
         if isinstance(read, BaseException):
@@ -813,8 +795,38 @@ async def test_a_ship_whose_postgres_does_not_answer_at_its_start_exits_75(
     monkeypatch.setattr(code_ship, "_repo_cfg", lambda args: SimpleNamespace(label="o/repo"))
     monkeypatch.setattr(code_ship, "_local_entry", lambda entry: entry)
     monkeypatch.setattr(_ch, "connect_code_plane", connect)
-    args = SimpleNamespace(to="https://serving.example", paths_file="")
-    assert await code_ship._ship_command(args) == exit
+    return await code_ship._ship_command(
+        SimpleNamespace(to="https://serving.example", paths_file="")
+    )
+
+
+@pytest.mark.parametrize(
+    "read",
+    [TimeoutError(), pg.PostgresUnavailableError("Postgres is unavailable")],
+    ids=["timeout", "unavailable"],
+)
+async def test_a_ship_whose_postgres_does_not_answer_at_its_start_exits_75(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], read: Exception
+) -> None:
+    """The cell state read is retried when Postgres does not answer, as a Postgres failure
+    later in the run is, and the line says so without refusing. Fails while every failed
+    read exits 2."""
+    assert await _ship_reading_cell_state(monkeypatch, read) == code_ship.RETRY
+    err = capsys.readouterr().err
+    assert "loom code ship: this deployment's cell state could not be read" in err
+    assert "try again" in err and "refusing" not in err
+
+
+@pytest.mark.parametrize(
+    "read",
+    [_denied(), ("partial", ""), ("enforced", "eu-1")],
+    ids=["denied", "partial", "enforced"],
+)
+async def test_a_ship_whose_cell_state_refuses_it_exits_2(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], read: Any
+) -> None:
+    """A missing grant, or a cell state that refuses the command, is refused."""
+    assert await _ship_reading_cell_state(monkeypatch, read) == code_ship.REFUSED
     assert "loom code ship: refusing: this deployment" in capsys.readouterr().err
 
 

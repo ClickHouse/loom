@@ -734,7 +734,7 @@ async def _started(args: argparse.Namespace) -> int:
         await connect_code_plane(get_client(), args)
     except SystemExit as e:
         # An entry not shipped from here, or an org refused; an unread registry, or a
-        # Postgres that did not answer the cell state read, is retried.
+        # cell state Postgres did not answer, is retried.
         retry = isinstance(e, CellStateUnanswered) or e.code == REGISTRY_UNREAD_MESSAGE
         raise Stop(RETRY if retry else REFUSED, str(e.code)) from None
     git_dir = await mirrors.dir_on_disk(cfg)

@@ -470,7 +470,8 @@ async def _backfill(args: argparse.Namespace) -> int:
     except leases.LeaseLost as e:
         if rc is None:
             return _refresh_lease_lost(e)
-        # Lost while the workers retired: the run had written everything it was going to.
+        # Lost while the workers retired, all with exit 0 (`code_backfill_workers.opened`
+        # fails the run otherwise): their writes and the run's own have landed.
         print(
             f"the lease {e} was lost after the run's last write: its exit stands", file=sys.stderr
         )

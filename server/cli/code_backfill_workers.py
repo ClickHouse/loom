@@ -232,8 +232,10 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     """N workers running `args` at `head`, each ready (its run opened) when this yields.
     On a normal exit their pipes close and each one retires; a worker that exits
     non-zero then (its drain or retirement failed) fails the run, so the caller keeps
-    its own durable end inside the block. On an exception or a cancellation the pipes
-    close too, and each worker leaves its batch at once."""
+    its own durable end inside the block. A cancellation while they retire (the run's
+    lease lost) still waits for their exits, and a failed one fails the run there too.
+    On an exception or a cancellation in the block the pipes close too, and each worker
+    leaves its batch at once."""
     workers = [_start(i, n, args, head) for i in range(1, n + 1)]
     try:
         for worker in workers:
@@ -247,7 +249,13 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     except BaseException:  # stop every worker, then raise the run's own failure
         await _close(workers)
         raise
-    codes = await _close(workers)
+    try:
+        codes = await _close(workers)
+    except asyncio.CancelledError:
+        # Their writes drain as they retire: the run's end stands only if they all exit 0.
+        codes = await _close(workers)
+        if not any(codes):
+            raise
     failed = [(w.number, code) for w, code in zip(workers, codes, strict=True) if code]
     if failed:
         raise SystemExit(
