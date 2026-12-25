@@ -1820,8 +1820,9 @@ its parse, turn map, held values, anchors, datasets, extractor audit samples and
 copies. A version that shares its revision with one that stays holds that one's text,
 which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
 versions from them. A document a hold covers stays, with a `label_reached` wait row of the
-erasure whose `decision_keys` name the versions the step would take (`version:<n>`; such a
-row names no decision). A derived shadow holds no hold of its own: every target of its
+erasure that carries the erasure's reference and whose `decision_keys` name the versions
+the step would take (`version:<n>`; such a row names no decision). A derived shadow holds
+no hold of its own: every target of its
 target's holds keeps its documents, here as in the target's own erasure
 ([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
 its stored versions and takes the named ones (`label_reach.release_reached`): the whole

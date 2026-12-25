@@ -936,9 +936,9 @@ waits until that delivery lands or is deleted, and a parked delivery lands only 
 retry. `holds_partial` says the scope
 reaches namespaces whose holds the caller may not read, so both count only the others.
 `knowledge.legal_hold.get` answers `waiting_erasures` on the hold, which names each
-erasure by its id and the reference it was requested with, and `waiting_erasure` on each
-document, which is that reference, else the id; a release's `would_run.erasures` names
-the erasures it lets finish.
+erasure by its id and the reference its waiting rows carry, and `waiting_erasure` on each
+document, which is that reference, else the id; a release's `would_run.erasures` names the
+erasures it lets finish.
 
 **The release.** The release leg (`hold_release.run_pass`) walks every namespace with a
 waiting row too. `hold_waits.run_released` reads the waiting rows no active hold covers and
