@@ -174,7 +174,7 @@ def _store(
     the redacted versions, each as columns over the one's by default, `history` the
     versions of their key (`key_versions`), `applied` the history rows an apply wrote of
     versions its copy lacked, and `marks` the redacted versions with what ended their
-    calls (`_last_redactions`), none by default."""
+    calls (`_last_redactions`, `_marked`), the one's by default."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     # The receipts' read joins the starts of the runs they name: routed first.
@@ -265,7 +265,11 @@ def _store(
     # The history rows an apply wrote of versions its copy lacked, by default none.
     ch.on("AND startsWith(source_trace, {carried:String})", applied or [])
     # The versions a redaction marked, with what ended their calls.
-    ch.on("AS marked_at", marks or [])
+    # The default redacted version's mark, its call ended after it.
+    ended = {"ended": 1, "ended_at": "2000-01-01 00:00:03.000"}
+    default = [_marked("k", "2000-01-01 00:00:00", **ended)]
+    ch.on("AS marked_at", default if marks is None else marks)
+    ch.on("'shared_through') AS through", [])
     ch.on("redacted_at IS NOT NULL", [redacted | r for r in (redactions or [{}])])
     ch.on("AS next_shared_version", shared or [])
     ch.on("JSONExtractString(subject, 'shared_source') AS source", [])
@@ -4468,7 +4472,7 @@ def test_the_export_reads_the_shared_copies_an_apply_s_redaction_row_names() -> 
     store.on("JSONExtractString(subject, 'shared_source') AS source", [named])
     store.on("AS versions FROM (", [])  # the copy's shared tables hold none of s1
     got = asyncio.run(restore_carry._scrubbed_shared(store, "o"))
-    assert got == ({("n", "o/n/a/u1/-/k"): [["s1", 3, 5]]}, {})
+    assert got == ({("n", "o/n/a/u1/-/k"): [["s1", 3, 5]]}, {}, {})
 
 
 def test_a_carried_shared_copy_is_bounded_by_the_earliest_successor_the_copy_knows() -> None:
@@ -4508,7 +4512,8 @@ def test_a_carried_shared_copy_is_bounded_by_the_earliest_successor_the_copy_kno
     store.on("JSONExtractString(subject, 'shared_source') AS source", [])
     held = [{"namespace": "n", "memory_key": "s2", "versions": [9]}]
     store.on("AS versions FROM (", held + [{"namespace": "n", "memory_key": "s3", "versions": []}])
-    store.on("AS marked_at", [])  # no redaction marked a version of their key
+    store.on("AS marked_at", [_marked("k", "2000-01-01 00:00:00")])  # long after v3
+    store.on("'shared_through') AS through", [])
     got = asyncio.run(restore_carry._scrubbed_shared(store, "o"))
     assert got.scrubbed == {
         ("n", "o/n/a/u1/-/k"): [["s1", 3, 8], ["s2", 4, 9], ["s3", 2, 6]],
@@ -4516,12 +4521,28 @@ def test_a_carried_shared_copy_is_bounded_by_the_earliest_successor_the_copy_kno
     }
 
 
+def _marked(key: str, at: str, *history: tuple[str, str, bool], **cols: Any) -> dict[str, Any]:
+    """A version of `key` a redaction marked at `at`, as `_MARKED_VERSIONS` streams it, its
+    call ended by no row: times as ClickHouse writes them in JSON, and the key's versions
+    by their time and hash, with whether each is a tombstone, the marked one first."""
+
+    def stamp(when: str) -> str:
+        return str(int(datetime.fromisoformat(when).replace(tzinfo=UTC).timestamp()) * 10**9)
+
+    versions = [[stamp(t), sha, int(gone)] for t, sha, gone in history]
+    row = {"namespace": "n", **_KEY, "memory_key": key, "marked_at": at, "carried": 0}
+    row |= {"version": versions[0][0] if versions else "1", "sha": "c" * 64}
+    row |= {"ended": 0, "ended_at": "1970-01-01 00:00:00.000", "history": versions}
+    return row | cols
+
+
 def test_a_shared_copy_of_the_scrubbed_value_holds_it_as_written_only_past_each_redaction() -> None:
     """A shared version that holds the scrubbed value holds it as written once it was
-    promoted past the end of the last redaction of each key it was promoted from that one
-    marked, and the clocks' bound: no redaction of theirs reached it. Any other is a
-    scrub's, a promotion of that value before a redaction among them, which the store's
-    redaction scrubbed whatever its text, and one of keys no redaction marked."""
+    promoted past the end of the last redaction that scrubbed shared copies of each key it
+    was promoted from, and the clocks' bound: none of theirs reached it. Any other is a
+    scrub's, a promotion of that value before such a redaction among them, which the
+    store's redaction scrubbed whatever its text. A key none of whose redactions scrubbed
+    a shared copy bounds nothing."""
     written = restore_carry._marker_written
     ended = datetime(2000, 1, 1, 0, 10, tzinfo=UTC)
     past = restore_carry._second_end_ns(ended + restore_carry.clock_skew())
@@ -4531,7 +4552,7 @@ def test_a_shared_copy_of_the_scrubbed_value_holds_it_as_written_only_past_each_
     assert not written(int(ended.timestamp()) * 10**9 - 1, [ended])
     # Past one key's last redaction and not the other's.
     assert not written(past + 1, [ended, ended + timedelta(minutes=5)])
-    assert not written(past + 1, [None]) and not written(past + 1, [])
+    assert written(1, [None]) and written(1, [])
 
 
 def test_the_export_tells_a_scrubbed_shared_copy_from_a_promotion_of_the_scrubbed_value() -> None:
@@ -4561,9 +4582,9 @@ def test_the_export_tells_a_scrubbed_shared_copy_from_a_promotion_of_the_scrubbe
             for k, v in promoted.items()
         ],
     )
-    mark = {"namespace": "n", **_KEY, "marked_at": "2000-01-01 00:09:59"}
-    ended = {"ended": 1, "ended_at": "2000-01-01 00:10:00.000", "asked_through": ""}
-    store.on("AS marked_at", [mark | ended])
+    ended = {"ended": 1, "ended_at": "2000-01-01 00:10:00.000"}
+    store.on("AS marked_at", [_marked("k", "2000-01-01 00:09:59", **ended)])
+    store.on("'shared_through') AS through", [])
     store.on("AND startsWith(source_trace, {carried:String})", [])
     named = {"namespace": "n", "source": source, "shared": json.dumps([["s4", at(12.5), 0]])}
     store.on("JSONExtractString(subject, 'shared_source') AS source", [named])
@@ -4573,39 +4594,56 @@ def test_the_export_tells_a_scrubbed_shared_copy_from_a_promotion_of_the_scrubbe
         ("n", source): [["s1", at(5), 0], ["s3", at(9.5), 0], ["s4", at(12.5), 0]]
     }
     assert got.written == {("n", source): [["s2", at(12)]]}
+    assert got.ended == {source: datetime(2000, 1, 1, 0, 10, tzinfo=UTC)}
 
 
-def test_a_record_of_an_applied_copy_dates_a_redaction_by_the_store_s_time() -> None:
-    """The last redaction of each key, as the record dates it: of a version the store
-    redacted, the end of its call; of one an apply marked, at its own later time, the end
-    of the record's last redaction of the key that the apply's row names; of a mark no row
-    ended, the mark. An expiry's anonymized row is no redaction."""
+def test_the_redactions_that_scrubbed_shared_copies_are_dated_as_the_record_dates_them() -> None:
+    """When the redactions of each key that scrubbed its shared copies ended: of a version
+    the store redacted, the end of its call, else its mark. One marked under a head that
+    served its text, stamped before the clocks' bound, scrubbed none and bounds none; a
+    head within the bound, or a tombstone of that text, does not tell. Of a version an
+    apply's call marked, at its own later time, and of a head an apply kept, which marks
+    nothing, the time the apply's row names. An expiry's anonymized row is no redaction."""
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 
-    def mark(key: str, at: str, **end: Any) -> dict[str, Any]:
-        row = {"namespace": "n", **_KEY, "memory_key": key, "marked_at": at}
-        # As the stream reads them: times as ClickHouse writes them in JSON.
-        return row | {"ended": 0, "ended_at": "1970-01-01 00:00:00.000", "asked_through": ""} | end
-
     store = RecordingCH()
+    marked, other, same = "2000-01-01 00:01:00", "2000-01-01 00:05:00", "2000-01-01 00:15:00"
     rows = [
-        mark("k", "2000-01-01 00:10:00", ended=1, ended_at="2000-01-01 00:10:02.000"),
-        mark("k", "2000-01-01 00:05:00"),
-        mark(
-            "j",
-            "2000-01-01 01:00:00",
-            ended=1,
-            ended_at="2000-01-01 01:00:03.000",
-            asked_through="2000-01-01T00:10:02+00:00",
+        _marked("k", "2000-01-01 00:10:00", ended=1, ended_at="2000-01-01 00:10:02.000"),
+        _marked("k", "2000-01-01 00:05:00"),
+        _marked("j", "2000-01-01 01:00:00", carried=1),
+        _marked("i", "2000-01-01 00:07:00"),
+        # Under a head of its text, past the bound: none.
+        _marked(
+            "h",
+            "2000-01-01 00:20:00",
+            (marked, "c" * 64, False),
+            (other, "d" * 64, False),
+            (same, "c" * 64, False),
         ),
-        mark("i", "2000-01-01 00:07:00"),
+        # A head of its text within the bound, or a tombstone of it: the mark.
+        _marked(
+            "g",
+            "2000-01-01 00:20:00",
+            (marked, "c" * 64, False),
+            ("2000-01-01 00:19:30", "c" * 64, False),
+        ),
+        _marked("f", "2000-01-01 00:20:00", (marked, "c" * 64, False), (same, "c" * 64, True)),
     ]
     store.on("AS marked_at", rows)
+    carried = [
+        {"source": "o/n/a/u1/-/j", "through": "2000-01-01T00:10:02+00:00"},
+        {"source": "o/n/a/u1/-/e", "through": "2000-01-01T00:03:00+00:00"},
+    ]
+    store.on("'shared_through') AS through", carried)
     got = asyncio.run(restore_carry._last_redactions(store, "o"))
     assert got == {
         "o/n/a/u1/-/k": datetime(2000, 1, 1, 0, 10, 2, tzinfo=UTC),
         "o/n/a/u1/-/j": datetime(2000, 1, 1, 0, 10, 2, tzinfo=UTC),
         "o/n/a/u1/-/i": datetime(2000, 1, 1, 0, 7, tzinfo=UTC),
+        "o/n/a/u1/-/g": datetime(2000, 1, 1, 0, 20, tzinfo=UTC),
+        "o/n/a/u1/-/f": datetime(2000, 1, 1, 0, 20, tzinfo=UTC),
+        "o/n/a/u1/-/e": datetime(2000, 1, 1, 0, 3, tzinfo=UTC),
     }
     (read,) = store.statements("AS marked_at")
     assert read.params["anonymized"] == ANONYMIZED_REASON
@@ -4616,8 +4654,9 @@ def test_a_redaction_entry_names_a_promotion_of_the_scrubbed_value_among_the_cop
     tmp_path: Path,
 ) -> None:
     """The key's first redaction entry names a promotion of the scrubbed value past the
-    key's last redaction among the copies the store holds unscrubbed, which the apply
-    leaves, and one before it among those a redaction scrubbed."""
+    key's last redaction that scrubbed shared copies among the copies the store holds
+    unscrubbed, which the apply leaves, one before it among those a redaction scrubbed,
+    and when that redaction ended, which the apply's `memory.redact` row names."""
     source = "o/n/a/u1/-/k"
     base = int(datetime(2000, 1, 1, tzinfo=UTC).timestamp()) * 10**9
     shared = [
@@ -4625,17 +4664,36 @@ def test_a_redaction_entry_names_a_promotion_of_the_scrubbed_value_among_the_cop
         for k, s in (("s1", 570), ("s2", 720))
     ]
     shared = [c | {"promoted_from": [source]} for c in shared]
-    ended = {"ended": 1, "ended_at": "2000-01-01 00:10:00.000", "asked_through": ""}
-    marks = [{"namespace": "n", **_KEY, "marked_at": "2000-01-01 00:09:59"} | ended]
-    ch = _store(shared=shared, marks=marks)
+    ended = {"ended": 1, "ended_at": "2000-01-01 00:10:00.000"}
+    ch = _store(shared=shared, marks=[_marked("k", "2000-01-01 00:09:59", **ended)])
     out = tmp_path / "carry.jsonl"
     assert asyncio.run(restore_carry.export(ch, out)) == 0
     entries = [json.loads(line) for line in out.read_text().splitlines()[1:-1]]
     (redaction,) = [e for e in entries if e["kind"] == "redaction"]
     assert redaction["shared"] == [["s1", base + 570 * 10**9, 0]]
     assert redaction["shared_kept"] == [["s2", base + 720 * 10**9]]
+    assert redaction["shared_through"] == "2000-01-01T00:10:00+00:00"
     key = restore_carry._entry_key(redaction)
-    assert restore_carry._key_carries(out)["shared_kept"] == {key: {("s2", base + 720 * 10**9)}}
+    carries = restore_carry._key_carries(out)
+    assert carries["shared_kept"] == {key: {("s2", base + 720 * 10**9)}}
+    assert carries["shared_through"] == {key: "2000-01-01T00:10:00+00:00"}
+
+
+def test_an_apply_s_redaction_row_names_when_the_record_s_shared_scrubs_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The apply's `memory.redact` row names when the store's redactions of the key that
+    scrubbed shared copies ended, as the record names it, with the key they were promoted
+    from, though it names no copy: a record of the copy dates them by it
+    (`_CARRIED_THROUGH`)."""
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).on("FROM loom.audit_log", [])
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", _versions(None))))
+    entry = _redaction(AFTER) | {"shared_through": "2000-01-01T00:10:00+00:00"}
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    ((op, row),) = [a for a in copy.audits if a[0] == "memory.redact"]
+    subject = row["subject"]
+    assert subject["shared_through"] == "2000-01-01T00:10:00+00:00"
+    assert (subject["shared_source"], subject["shared"]) == ("o/n/a/u1/-/k", [])
 
 
 def test_a_redaction_of_a_decision_s_version_the_copy_lacks_deletes_the_records_it_ties(

@@ -3130,6 +3130,187 @@ async def test_a_promotion_of_the_redaction_marker_stays_shared_in_a_record_of_t
     await applied(again)
 
 
+def _marker_copies(ch_client: Any, org: str, key: str, version: int) -> int:
+    """The shared search rows of the redaction marker at `key` from shared `version` on."""
+    return _count(
+        ch_client,
+        "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
+        "AND memory_key = {k:String} AND version >= {v:UInt64} "
+        "AND position(content_excerpt, '[REDACTED]') > 0",
+        org,
+        k=key,
+        v=version,
+    )
+
+
+def _shared_named(path: Path, memory_id: str, key: str) -> dict[str, list[int]]:
+    """The versions of `key`'s shared copies the record's first entry of the memory names,
+    by how."""
+    entries = [json.loads(x) for x in path.read_text().splitlines()[1:]]
+    (e,) = [e for e in entries if e.get("memory_id") == memory_id and "shared" in e]
+    return {how: [c[1] for c in e[how] if c[0] == key] for how in ("shared", "shared_kept")}
+
+
+def _newest_shared(ch_client: Any, org: str, key: str) -> int:
+    (version,) = ch_client.query(
+        "SELECT max(version) FROM loom.shared WHERE org = {o:String} AND memory_key = {k:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "k": key},
+    ).result_rows[0]
+    return int(version)
+
+
+async def test_a_kept_head_s_record_of_the_copy_keeps_the_marker_s_promotion(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store redacted the promoted version under another head, which scrubbed its
+    shared copy, then, past the clocks' bound, promoted the redaction marker as the key's
+    own text and wrote the version's text again. The backup copied the memory tables while
+    the version was the head, and the shared and search tables at the end. The apply keeps
+    that head, whose text the store's head serves (`_scrub_beside`), which marks nothing:
+    its `memory.redact` row names when the record's redactions of the key that scrubbed
+    shared copies ended, so a record of the copy names the marker's promotion among the
+    copies held as written, as the first did, and its apply leaves its search row."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"kept-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    text = f"the first head: {_HEAD_SECRET}"
+    first = await o.call("memory.set", {**k, "value": text})
+    await o.call("memory.promote", k)
+    backup = {t: _rows(ch_client, o.org, t) for t in ("memory", "memory_versions")}
+    await o.set("u", key, "the second head")
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    await asyncio.sleep(_SKEW_S + 2.1)  # past the redaction's second and the clocks' bound
+    await o.set("u", key, "[REDACTED]")
+    await o.call("memory.promote", k)
+    successor = _newest_shared(ch_client, o.org, key)
+    await o.set("u", key, text)  # the store's head serves the version's text again
+    assert _marker_copies(ch_client, o.org, key, successor) == 1
+    backup |= {
+        t: _rows(ch_client, o.org, t) for t in ("shared", "shared_versions", "memory_embeddings")
+    }
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+
+    async def applied(path: Path, first_run: bool) -> None:
+        for t, rows in backup.items():
+            _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                path, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        if first_run:  # the copy's head is kept (`_scrub_beside`)
+            (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v" in x]
+            assert line.endswith(f"issued, {restore_carry._VALUE_KEPT}"), line
+        assert _marker_copies(ch_client, o.org, key, successor) == 1, out
+
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    (scrubbed,) = _shared_named(record, first["memory_id"], key)["shared"]
+    assert _shared_named(record, first["memory_id"], key) == {
+        "shared": [scrubbed],
+        "shared_kept": [successor],
+    }
+    await applied(record, True)
+    again = tmp_path / "again.jsonl"
+    assert await restore_carry.export(store, again, orgs={o.org}) == 0
+    assert _shared_named(again, first["memory_id"], key) == _shared_named(
+        record, first["memory_id"], key
+    )
+    await applied(again, False)
+
+
+async def test_a_redaction_under_a_head_of_its_text_leaves_the_marker_s_promotion(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store promoted the redaction marker as the key's own text, wrote the promoted
+    version's text again as the head, and, past the clocks' bound, redacted the version:
+    under a head that serves its text the redaction scrubs no shared copy, so it bounds
+    none either. The record names the marker's promotion, made before it, among the copies
+    the store holds as written, and an apply to a backup that copied the memory tables
+    before the key was written and the shared and search tables after leaves its search
+    row."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"under-{uuid.uuid4().hex[:8]}"
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in ("memory", "memory_versions")}
+    text = f"the first head: {_HEAD_SECRET}"
+    first = await o.call("memory.set", {**k, "value": text})
+    await o.set("u", key, "[REDACTED]")
+    await o.call("memory.promote", k)
+    successor = _newest_shared(ch_client, o.org, key)
+    await o.set("u", key, text)
+    await asyncio.sleep(_SKEW_S + 2.1)  # the head was written past the clocks' bound
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    assert _marker_copies(ch_client, o.org, key, successor) == 1  # the store's redaction left it
+    backup |= {
+        t: _rows(ch_client, o.org, t) for t in ("shared", "shared_versions", "memory_embeddings")
+    }
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    assert _shared_named(record, first["memory_id"], key) == {
+        "shared": [],
+        "shared_kept": [successor],
+    }
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    assert _marker_copies(ch_client, o.org, key, successor) == 1, out
+
+
 @pytest.mark.parametrize("how", ["extracted entities", "a later version's tag"])
 async def test_a_copy_head_s_search_row_of_its_text_stays_with_the_head_s_terms(
     control_plane_url: str,
