@@ -1353,9 +1353,10 @@ the memory again after it. Adding or removing a tag and changing the expiry rest
 value too, so they read the memory's recheck time again and send it back with the value,
 which leaves the time where it is. They send the memory's other fields as that read finds
 them too, as **Pin** does: its validity, so a memory past its end of validity stays out of
-search, its confidence, its source and its sensitivity. When that read fails, finds
-another memory of the key or finds other text, the drawer makes no change and says the
-memory changed since it was opened. A read that answers no recheck time at all, from a
+search, its confidence, its source and its sensitivity. When that read fails, the drawer
+makes no change and says why the read failed; when it finds another memory of the key or
+other text, the drawer makes no change and says the memory changed since it was opened. A
+read that answers no recheck time at all, from a
 server still on a release before recheck times during an upgrade, cannot keep it: the
 drawer makes no change and says that Loom is finishing an upgrade. A dashboard page
 loaded before the upgrade sends no recheck time with such a change, so the upgraded

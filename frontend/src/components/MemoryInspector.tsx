@@ -261,8 +261,8 @@ const MoveToTeamDialog = lazy(() => import("../flows/MoveToTeamDialog").then((m)
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
 
 type SectionId = "history" | "related" | "provenance" | "lineage" | "evidence" | "served" | "links" | "why";
-// A tag or expiry change refused because the row it would restate is not the one the
-// drawer shows or holds other text (`keptRecheck`).
+// A tag, expiry, pin or save change refused because the row it would restate is not the
+// one the drawer shows or holds other text (`keptRecheck`).
 const CHANGED_SINCE = "This memory changed since it was opened. Check the current content, then try again.";
 /** The read before a save failed: nothing was sent. */
 class ReadFailed extends Error {
