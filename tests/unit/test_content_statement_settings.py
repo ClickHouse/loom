@@ -54,7 +54,6 @@ async def test_a_content_shard_client_sends_every_statement_as_a_decision(
 ) -> None:
     _, driver = await _shard_client(monkeypatch)
     assert driver.settings == _SHARD_SETTINGS
-    assert driver.settings == {**ch.decision_settings(), "select_sequential_consistency": 1}
 
 
 async def test_neither_a_traffic_class_nor_a_caller_turns_them_off(

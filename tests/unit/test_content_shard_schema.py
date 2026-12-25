@@ -15,6 +15,7 @@ from scripts.gates.testsupport.fault_gate import census as fault_census
 from server.core import governance_journal, label_scope
 from server.core.schema import content_migrate
 from server.erasure.store import census
+from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
@@ -24,12 +25,15 @@ DERIVED = {"postings", "term_df", "vectors", "vector_codes", "vector_centres"} |
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
 PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings"} | {
-    "access_principal_groups"
+    "access_principal_groups",
+    "document_blobs",
 }
+# The tables whose key puts the write-ordered content version ahead of (org_id, ns_id).
+WRITE_ORDERED = {"segments", "vectors"}
 # The cell's per-document tables whose content documents' rows live on the shards.
 MOVED = set(census.CONTENT_MOVED)
-# The tables the cell keeps (drafts, ingestions, uploads, decisions, blobs, removal records,
-# kept items, the catalogue index).
+# The tables the cell keeps (drafts, ingestions, uploads, decisions, removal records, kept
+# items, the catalogue index).
 KEPT = {
     "documents",
     "chunks",
@@ -37,7 +41,6 @@ KEPT = {
     "knowledge_ingestions",
     "knowledge_uploads",
     "decision_sources",
-    "document_blobs",
     "document_removals",
     "knowledge_source_kept_items",
     "knowledge_catalog_index",
@@ -59,6 +62,7 @@ SHARD_OWN = {
     "metering",
     "writer_epochs",
     "held_keys",
+    "document_blobs",
     "pass_marks",
     "hold_waits",
     "pass_sets",
@@ -87,8 +91,7 @@ def test_the_set_is_the_shard_tables_and_the_moved_tables() -> None:
 
 def test_every_key_leads_with_the_directory_ids() -> None:
     for name in TABLES:
-        # `vectors` puts the write-ordered content version ahead of them.
-        lead = _key(name)[1:3] if name == "vectors" else _key(name)[:2]
+        lead = _key(name)[1:3] if name in WRITE_ORDERED else _key(name)[:2]
         assert lead == ("org_id", "ns_id"), name
         assert TABLES[name].columns["org_id"] == "UInt64", name
         assert TABLES[name].columns["ns_id"] == "UInt64", name
@@ -116,19 +119,19 @@ def test_ins_time_is_on_every_row_but_postings_and_term_df() -> None:
             assert table.columns["ins_time"] == "DateTime64(3) DEFAULT now64(3)", name
 
 
-def test_every_table_keeps_its_index_and_marks_and_merges_under_a_ceiling() -> None:
+def test_every_table_keeps_its_index_and_merges_under_a_ceiling() -> None:
     for name in TABLES:
         assert _setting(name, "primary_key_lazy_load") == "0", name
-        assert _setting(name, "prewarm_mark_cache") == "1", name
+        # Marks load as reads need them, and members cache parts as reads fetch them.
+        assert _setting(name, "prewarm_mark_cache") is None, name
+        assert _setting(name, "cache_populated_by_fetch") is None, name
         assert _setting(name, "non_replicated_deduplication_window") == "1000", name
-        ceiling = GiB if name == "heads" else 4 * GiB
+        ceiling = 8 * GiB if name == "heads" else 4 * GiB
         assert _setting(name, "max_bytes_to_merge_at_max_space_in_pool") == str(ceiling), name
         assert (
             _setting(name, "number_of_free_entries_in_pool_to_lower_max_size_of_merge")
             == "{free_entries_to_lower_merges}"
         ), name
-        fetched = _setting(name, "cache_populated_by_fetch")
-        assert fetched == ("1" if name in {"vector_codes", "vector_centres"} else None), name
 
 
 def test_heads() -> None:
@@ -178,6 +181,11 @@ def test_heads() -> None:
     assert _setting("heads", "index_granularity") == "256"
     assert _setting("heads", "min_compress_block_size") == "4096"
     assert _setting("heads", "max_compress_block_size") == "4096"
+    # Its merges write their parts through the inserting member's cache, six at the ceiling.
+    assert _setting("heads", "merge_max_bytes_to_prewarm_cache") == str(8 * GiB)
+    assert _setting("heads", "merge_total_max_bytes_to_prewarm_cache") == str(
+        content_migrate.MERGES_AT_CEILING * 8 * GiB
+    )
     assert heads.indexes == {"ins_time_minmax": "ins_time TYPE minmax GRANULARITY 1"}
 
 
@@ -190,12 +198,15 @@ def test_the_chunk_tables_carry_the_hidden_flags_and_codes_do_not() -> None:
 
 
 def test_segments_postings_and_vectors() -> None:
+    assert _key("segments") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
     assert _setting("segments", "index_granularity") == "256"
-    assert TABLES["segments"].indexes["doc_key_bloom"].startswith("doc_key TYPE bloom_filter")
+    assert TABLES["segments"].indexes == {}
     assert _key("postings") == (
         *("org_id", "ns_id", "term", "bucket"),
         *("doc_key", "content_version", "chunk"),
     )
+    # The version's access-group index, as a code row carries it.
+    assert TABLES["postings"].columns["group_index"] == "UInt32"
     assert _setting("postings", "index_granularity") == "1024"
     assert _setting("postings", "min_compress_block_size") == "4096"
     assert _setting("postings", "max_compress_block_size") == "4096"
@@ -237,6 +248,19 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert "source_id" in TABLES["access_members"].columns
     for name in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert "model" in _key(name), name
+
+
+def test_document_blobs_hold_an_original_in_parts() -> None:
+    blobs = TABLES["document_blobs"]
+    assert blobs.clause("ENGINE =") == "ReplacingMergeTree(created_at)"
+    assert _key("document_blobs") == ("org_id", "ns_id", "sha256", "hold_no", "part")
+    assert _setting("document_blobs", "index_granularity") == "128"
+    assert blobs.columns["data"] == "String CODEC(ZSTD(3))"
+    assert blobs.columns["part"] == blobs.columns["hold_no"] == "UInt32"
+    # The cell's columns, with the namespace by id.
+    cell = cell_columns("document_blobs")
+    for column in ("sha256", "data", "size", "created_at"):
+        assert blobs.columns[column] == cell[column], column
 
 
 def test_a_documents_sync_entries_in_two_maps_are_two_rows() -> None:
@@ -343,6 +367,11 @@ def test_every_table_is_in_the_erasure_census() -> None:
         "content.vector_centres",
     }
     assert {"content.hold_waits", "content.pass_sets"} <= set(census.CONTENT_NO_MEMORY_CONTENT)
+    # Sealed originals, classified as the cell's.
+    [cell_blobs] = [s for s in census._CENSUS if s.table == "loom.document_blobs"]
+    assert rows["content.document_blobs"].user_pred == cell_blobs.user_pred
+    assert rows["content.document_blobs"].speaker_step == cell_blobs.speaker_step
+    assert "content.document_blobs" in census.content_tables()
     # A content table is a census row, and the cell's residue census never reads one.
     assert not {s.table for s in census._CENSUS} & set(rows)
 

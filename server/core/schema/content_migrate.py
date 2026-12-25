@@ -53,9 +53,9 @@ _FIGURES = (
     "FROM system.tables WHERE database = currentDatabase()"
 )
 # The merges the members' cache headroom holds at the merge ceiling
-# (docs/architecture/content-shards.md#settings); `vectors`'
-# `merge_total_max_bytes_to_prewarm_cache` is as many merges at the ceiling, and a new
-# value comes with a migration that alters both.
+# (docs/architecture/content-shards.md#settings); the
+# `merge_total_max_bytes_to_prewarm_cache` of `heads` and `vectors` is as many merges at
+# their ceilings, and a new value comes with a migration that alters them all.
 MERGES_AT_CEILING = 6
 
 

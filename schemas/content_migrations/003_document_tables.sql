@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS datasets
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, content_version, dataset_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS dataset_rows
 (
@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS dataset_rows
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, doc_key, content_version, dataset_id, snapshot_id, row_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS discussion_turns
 (
@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS discussion_turns
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, revision)
-SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_parses
 (
@@ -243,7 +243,7 @@ CREATE TABLE IF NOT EXISTS document_parses
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key)
-SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_anchors
 (
@@ -319,7 +319,7 @@ CREATE TABLE IF NOT EXISTS document_anchors
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, code_namespace, path, qualified_name, doc_key, anchor_key)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_facets
 (
@@ -356,7 +356,7 @@ CREATE TABLE IF NOT EXISTS document_facets
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, field, value, doc_key)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_facet_items
 (
@@ -392,7 +392,7 @@ CREATE TABLE IF NOT EXISTS document_facet_items
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, field, value)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_links
 (
@@ -425,7 +425,7 @@ CREATE TABLE IF NOT EXISTS document_links
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, kind, edge_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_link_targets
 (
@@ -451,7 +451,7 @@ CREATE TABLE IF NOT EXISTS document_link_targets
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, target_namespace, target_key, kind, doc_key, edge_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_marks
 (
@@ -492,7 +492,7 @@ CREATE TABLE IF NOT EXISTS document_marks
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, cause, mark_id)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_mark_events
 (
@@ -529,7 +529,7 @@ CREATE TABLE IF NOT EXISTS document_mark_events
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, repo_id, day, doc_key, mark_id)
 TTL day + toIntervalDay(400)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS document_open_marks
 (
@@ -568,7 +568,7 @@ CREATE TABLE IF NOT EXISTS document_open_marks
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, section_key, cause)
-SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS item_derivations
 (
@@ -605,7 +605,7 @@ CREATE TABLE IF NOT EXISTS item_derivations
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS knowledge_held_items
 (
@@ -641,7 +641,7 @@ CREATE TABLE IF NOT EXISTS knowledge_held_items
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, match_hmac)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS item_links
 (
@@ -683,7 +683,7 @@ CREATE TABLE IF NOT EXISTS item_links
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, asserter, relation, to_key, from_key)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS item_link_ends
 (
@@ -724,7 +724,7 @@ CREATE TABLE IF NOT EXISTS item_link_ends
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, end_key, relation, direction, other_key, doc_key, asserter)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS address_aliases
 (
@@ -756,7 +756,7 @@ CREATE TABLE IF NOT EXISTS address_aliases
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, alias_key, canonical_address, doc_key)
-SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS address_alias_owners
 (
@@ -787,7 +787,7 @@ CREATE TABLE IF NOT EXISTS address_alias_owners
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, doc_key, alias_key, canonical_address)
-SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE IF NOT EXISTS link_audit_labels
 (
@@ -822,5 +822,5 @@ CREATE TABLE IF NOT EXISTS link_audit_labels
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org_id, ns_id, source_name, extractor_id, extractor_version, sample_id)
-SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, prewarm_mark_cache = 1, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 

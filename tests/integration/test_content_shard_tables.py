@@ -5,15 +5,17 @@ refuses a self-managed database with two replicas before it makes any table, and
 table's merge figure again on every run; every statement on a shard runs with the condition
 cache off and under sequential consistency; `heads` and `vectors` write compact parts whose
 forced lightweight deletes write patch parts; a pass run's `pass_sets` partition drops with
-no mutation and a done `hold_waits` row is deleted by key; and a namespace's reads open only
-its partition, a keyed `segments` read skips the parts that lack the document, a keyed
-`vectors` read reads one range of its granule, and over a stream of merged batches a key of
-an old version falls in at most two parts. Under the ClickHouse-only authority no content
-database exists."""
+no mutation and a done `hold_waits` row is deleted by key; an original is kept in parts of
+at most 64 MiB and streams back whole; and a namespace's reads open only its partition, a
+keyed `vectors` read reads one range of its granule, and over a stream of merged batches a
+key of an old version falls in at most two parts of `segments` or `vectors`. Under the
+ClickHouse-only authority no content database exists."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -208,13 +210,15 @@ def test_the_settings_hold_and_heads_and_vectors_write_compact_parts(
     free = _free_entries(ch_client)
     for table in _tables(ch_client, shard) - {"_migrations"}:
         query = _create_query(ch_client, shard, table)
-        ceiling = (1 if table == "heads" else 4) << 30
+        ceiling = (8 if table == "heads" else 4) << 30
         assert f"max_bytes_to_merge_at_max_space_in_pool = {ceiling}" in query, table
         assert f"number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free}" in query
-        assert "primary_key_lazy_load = 0" in query and "prewarm_mark_cache = 1" in query, table
-    vectors = _create_query(ch_client, shard, "vectors")
-    assert f"merge_max_bytes_to_prewarm_cache = {4 << 30}" in vectors
-    assert f"merge_total_max_bytes_to_prewarm_cache = {24 << 30}" in vectors
+        assert "primary_key_lazy_load = 0" in query, table
+        assert "prewarm_mark_cache" not in query and "cache_populated_by_fetch" not in query
+    for table, ceiling in (("heads", 8), ("vectors", 4)):
+        query = _create_query(ch_client, shard, table)
+        assert f"merge_max_bytes_to_prewarm_cache = {ceiling << 30}" in query, table
+        assert f"merge_total_max_bytes_to_prewarm_cache = {6 * ceiling << 30}" in query, table
     for table in ("heads", "vectors"):
         for _ in range(2):
             ch_client.command(
@@ -290,6 +294,62 @@ def test_a_runs_pass_sets_drop_and_done_hold_waits_go_by_key(ch_client: Any, sha
     assert ch_client.query(f"SELECT count() FROM {shard}.hold_waits").result_rows == [(0,)]
 
 
+_MiB = 1 << 20
+_BLOB_COLUMNS = ["org_id", "ns_id", "sha256", "hold_no", "part", "data", "size"]
+_BLOB_COLUMNS += ["org", "namespace"]
+
+
+def _put_original(ch_client: Any, shard: str, data: bytes, hold: int) -> str:
+    """`data` inserted into `document_blobs` in parts of at most 64 MiB, one insert a part,
+    so no insert carries more than a part. Its hex SHA-256."""
+    digest = hashlib.sha256(data).hexdigest()
+    step = 64 * _MiB
+    for n, start in enumerate(range(0, len(data), step)):
+        row = [1, 5, digest, hold, n, data[start : start + step], len(data), "acme", "team"]
+        ch_client.insert(f"{shard}.document_blobs", [row], column_names=_BLOB_COLUMNS)
+    return digest
+
+
+async def _streamed(shard: str, digest: str, hold: int) -> tuple[int, str]:
+    """An original streamed back through the shard's client, its parts in `part` order: its
+    length and hex SHA-256."""
+    c = await ch.content_shard_client(settings.ch_host, int(settings.ch_port), shard)
+    whole, size = hashlib.sha256(), 0
+    sql = (
+        "SELECT data FROM document_blobs WHERE org_id = 1 AND ns_id = 5 "
+        "AND sha256 = {sha:FixedString(64)} AND hold_no = {hold:UInt32} "
+        "ORDER BY part FORMAT RawBLOB"
+    )
+    async with c.raw_stream(sql, {"sha": digest, "hold": hold}) as stream:
+        async for chunk in stream:
+            whole.update(chunk)
+            size += len(chunk)
+    return size, whole.hexdigest()
+
+
+async def test_an_original_is_kept_in_64_mib_parts_and_streams_back_whole(
+    ch_client: Any, shard: str
+) -> None:
+    upload = os.urandom(64 * _MiB)
+    # A retried batch stores the upload again: the merge keeps one whole row.
+    for _ in range(2):
+        sealed = _put_original(ch_client, shard, upload, hold=0)
+    ch_client.command(f"OPTIMIZE TABLE {shard}.document_blobs FINAL")
+    recording = os.urandom(200 * _MiB)  # a held recording
+    held = _put_original(ch_client, shard, recording, hold=3)
+    parts = ch_client.query(
+        f"SELECT hold_no, part, length(data), size FROM {shard}.document_blobs "
+        "ORDER BY hold_no, part"
+    ).result_rows
+    assert parts == [
+        (0, 0, 64 * _MiB, 64 * _MiB),
+        *((3, n, 64 * _MiB, 200 * _MiB) for n in range(3)),
+        (3, 3, 8 * _MiB, 200 * _MiB),
+    ]
+    assert await _streamed(shard, sealed, 0) == (64 * _MiB, sealed)
+    assert await _streamed(shard, held, 3) == (200 * _MiB, held)
+
+
 def _indexes(ch_client: Any, sql: str) -> dict[str, dict[str, Any]]:
     """`EXPLAIN indexes = 1`'s index entries of the one table `sql` reads, by type (a skip
     index by its name)."""
@@ -333,26 +393,6 @@ def test_a_namespaces_read_opens_only_its_partition(ch_client: Any, shard: str, 
         assert found["Partition"]["Selected Parts"] == partitions, (table, where)
 
 
-def test_a_keyed_segments_read_skips_the_parts_that_lack_the_document(
-    ch_client: Any, shard: str
-) -> None:
-    ch_client.command(f"SYSTEM STOP MERGES {shard}.segments")
-    for part in range(4):
-        ch_client.command(
-            f"INSERT INTO {shard}.segments (org_id, ns_id, doc_key, content_version, chunk) "
-            f"SELECT 1, ns, {_DOC_KEY.format(n=f'number + {part * 1000}')}, 1, 0 "
-            "FROM numbers(300) ARRAY JOIN [5, 6] AS ns"
-        )
-    wanted = _DOC_KEY.format(n="toUInt64(2150)")  # in the third insert
-    found = _indexes(
-        ch_client,
-        f"SELECT count() FROM {shard}.segments WHERE org_id = 1 AND ns_id = 5 "
-        f"AND doc_key = {wanted}",
-    )
-    assert found["Partition"]["Selected Parts"] == 4, found
-    assert found["doc_key_bloom"]["Selected Parts"] == 1, found
-
-
 def _candidate(shard: str, version: int, chunk: int) -> str:
     """A rescoring read of one candidate, as the code row names it."""
     return (
@@ -394,37 +434,87 @@ def test_a_candidates_keyed_vectors_read_is_one_range_of_its_granule(
 _BATCHES, _BATCHES_A_PART = 30, 5
 
 
-def _stream(ch_client: Any, shard: str) -> None:
-    """`vectors` filled by a writer's batches of 20 versions each, at rising versions, and
-    merged five batches a part. Each batch embeds chunks 2 and 3 of its last three versions
-    in the next batch, so neighbouring parts' versions overlap by those."""
-    ch_client.command(f"SYSTEM STOP MERGES {shard}.vectors")
-    stage = f"{shard}.vectors_stage"
-    ch_client.command(f"CREATE TABLE {stage} AS {shard}.vectors")
+def _batch(table: str, batch: int) -> list[str]:
+    """The rows a writer's batch inserts into `table`: 20 versions of four chunks each, at
+    versions rising with the batch. A batch's segments are its own, in namespaces 5, 6 and
+    69 (in 5's partition); `vectors` holds namespace 5's, and each batch embeds chunks 2
+    and 3 of its last three versions in the next batch."""
+    first = 10_000 + batch * 100
+    if table == "segments":
+        return [
+            "(org_id, ns_id, doc_key, content_version, chunk) "
+            f"SELECT 1, ns, {_DOC_KEY.format(n='v')}, v, c FROM (SELECT {first} + "
+            "intDiv(number, 4) AS v, number % 4 AS c FROM numbers(80)) "
+            "ARRAY JOIN [5, 6, 69] AS ns"
+        ]
+    own = _rows(
+        f"{first} + intDiv(number, 4)",
+        "number % 4",
+        80,
+        where=f"NOT (v >= {first + 17} AND c >= 2)",
+    )
+    if not batch:
+        return [own]
+    return [own, _rows(f"{first - 100 + 17} + intDiv(number, 2)", "2 + number % 2", 6)]
+
+
+def _stream(ch_client: Any, shard: str, table: str = "vectors") -> None:
+    """`table` filled by a writer's batches (`_batch`) and merged five batches a part, so
+    neighbouring `vectors` parts' versions overlap by the chunks a later batch embedded."""
+    ch_client.command(f"SYSTEM STOP MERGES {shard}.{table}")
+    stage = f"{shard}.{table}_stage"
+    ch_client.command(f"CREATE TABLE {stage} AS {shard}.{table}")
+    partitions = ("5", "6") if table == "segments" else ("5",)
     for start in range(0, _BATCHES, _BATCHES_A_PART):
         for batch in range(start, start + _BATCHES_A_PART):
-            first = 10_000 + batch * 100
-            own = _rows(
-                f"{first} + intDiv(number, 4)",
-                "number % 4",
-                80,
-                where=f"NOT (v >= {first + 17} AND c >= 2)",
-            )
-            ch_client.command(f"INSERT INTO {stage} {own}")
-            if batch:
-                lagged = _rows(f"{first - 100 + 17} + intDiv(number, 2)", "2 + number % 2", 6)
-                ch_client.command(f"INSERT INTO {stage} {lagged}")
+            for rows in _batch(table, batch):
+                ch_client.command(f"INSERT INTO {stage} {rows}")
         ch_client.command(f"OPTIMIZE TABLE {stage} FINAL")
-        ch_client.command(f"ALTER TABLE {shard}.vectors ATTACH PARTITION ID '5' FROM {stage}")
+        for partition in partitions:
+            ch_client.command(
+                f"ALTER TABLE {shard}.{table} ATTACH PARTITION ID '{partition}' FROM {stage}"
+            )
         ch_client.command(f"TRUNCATE TABLE {stage}")
     ch_client.command(f"DROP TABLE {stage} SYNC")
     levels = ch_client.query(
         "SELECT level FROM system.parts WHERE database = {db:String} "
-        "AND table = 'vectors' AND active",
-        parameters={"db": shard},
+        "AND table = {t:String} AND active",
+        parameters={"db": shard, "t": table},
     ).result_rows
-    assert len(levels) == _BATCHES // _BATCHES_A_PART
+    assert len(levels) == len(partitions) * _BATCHES // _BATCHES_A_PART
     assert all(level >= 1 for (level,) in levels), levels  # each part a merge
+
+
+def test_a_page_read_of_old_segments_opens_one_partition_and_two_parts_a_key(
+    ch_client: Any, shard: str
+) -> None:
+    _stream(ch_client, shard, "segments")
+    keys = ch_client.query(
+        f"SELECT content_version, chunk FROM {shard}.segments WHERE ns_id = 5 "
+        "AND content_version < 12000 ORDER BY cityHash64(content_version, chunk) LIMIT 20"
+    ).result_rows
+    assert len(keys) == 20
+
+    def key(version: int) -> str:
+        return f"({version}, 1, 5, {_DOC_KEY.format(n=f'toUInt64({version})')})"
+
+    # The final page's read, from its candidates' keys: namespace 6's partition is pruned.
+    page = _indexes(
+        ch_client,
+        f"SELECT enc FROM {shard}.segments WHERE (content_version, org_id, ns_id, doc_key) "
+        f"IN ({', '.join(key(v) for v, _ in keys)})",
+    )
+    assert page["Partition"]["Selected Parts"] == _BATCHES // _BATCHES_A_PART, page
+    # Each key falls in the part of its batch.
+    spans = [
+        _indexes(
+            ch_client,
+            f"SELECT enc FROM {shard}.segments WHERE content_version = {v} AND org_id = 1 "
+            f"AND ns_id = 5 AND doc_key = {_DOC_KEY.format(n=f'toUInt64({v})')} AND chunk = {c}",
+        )["PrimaryKey"]["Selected Parts"]
+        for v, c in keys
+    ]
+    assert max(spans) <= 2, spans
 
 
 def test_a_key_of_an_old_version_falls_in_at_most_two_merged_parts(
