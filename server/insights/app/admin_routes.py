@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import math
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Final
@@ -185,7 +186,7 @@ async def _platform_setting_refusal(request: Request, needed: Role) -> str:
         return ""
     try:
         name = (await request.json()).get("name")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):  # nested past the parser's depth
         return ""
     if not isinstance(name, str) or name not in Settings.model_fields:
         return ""
@@ -1300,11 +1301,15 @@ async def _rubric_scores(
             c, path, {"traceId": tid, "name": rubric, "limit": _EVAL_SCORES_PER_TRACE}
         )
         r.raise_for_status()
-        for row in r.json().get("data") or []:
+        rows, _meta = backend.read_page(r, "score lookup")
+        for row in rows:
             try:
-                scores.append(float(row.get("value")))
-            except (TypeError, ValueError):
-                pass
+                score = float(row["value"])
+            # No value, one that is no number, or an integer past a float.
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(score):  # JSON reads 1e999 as infinity
+                scores.append(score)
     return scores
 
 

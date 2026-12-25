@@ -2146,11 +2146,11 @@ def test_an_own_export_leaves_out_the_chunks_an_import_wrote_and_those_memory_se
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when an own export writes a raw chunk that carries an import's mark or a chunk
-    of a `memory.set:` session, an own row's included, or leaves out a chunk that carries
-    no mark: one the extraction pipeline wrote (`memory.set_from_messages:`), and one an
-    import stored before every import marked its chunks, under the default source of that
-    build, `okf-import`, which the export cannot tell from this Loom's own."""
+    """Fails when an own export writes a raw chunk that carries an import's mark, the
+    `okf-import` source an import stored on a chunk sent with none (which
+    memory.export_evidence names `imported`), or a chunk of a `memory.set:` session, an own
+    row's included, or leaves out a chunk that carries no mark: one the extraction
+    pipeline wrote (`memory.set_from_messages:`)."""
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     _stored(loom, "me", "plan")
     sources = {
@@ -2168,13 +2168,12 @@ def test_an_own_export_leaves_out_the_chunks_an_import_wrote_and_those_memory_se
     exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(repo))
     assert {c.session_id: c.source_url for c in exported} == {
         "sess-named": "memory.set_from_messages:sess-named",
-        "sess-default": "okf-import",
     }
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith(f"wrote 1 concepts, 2 raw chunks, 0 session digests to {repo} (")
+    assert out[0].startswith(f"wrote 1 concepts, 1 raw chunks, 0 session digests to {repo} (")
     assert out[0].endswith(", 0 rows left out as copies (--own)")
     assert out[1] == (
-        "  --own left out 2 raw chunk(s) an import wrote or memory.set derived from a value"
+        "  --own left out 3 raw chunk(s) an import wrote or memory.set derived from a value"
     )
 
 

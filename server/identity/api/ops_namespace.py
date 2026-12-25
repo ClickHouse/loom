@@ -138,10 +138,9 @@ from server.operations.reply_shape import ReplyShape
 
 def _register_person_fields(input: NamespaceRegisterInput) -> tuple[str, ...]:
     """The fields of a register only a person sends, which MCP refuses: the attribution
-    opt-out lists and the label settings (`label_settings.person_fields`), a restriction,
-    which a person who keeps access makes, and the memory protection, which keeps agents
-    from what people vouch for."""
-    person = ("classification", "memory_protection")
+    opt-out lists and label settings, a restriction by a person who keeps access, memory
+    protection and the requirement for writers to submit proposals."""
+    person = ("classification", "memory_protection", "writer_proposals")
     sent = tuple(name for name in person if getattr(input, name) is not None)
     return settings_person_fields(input) + sent
 

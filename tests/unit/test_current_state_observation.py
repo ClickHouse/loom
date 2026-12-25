@@ -174,6 +174,61 @@ async def test_undated_event_omits_as_of_label() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "verified", "served"),
+    [
+        ("asserted", 0, ""),
+        ("", 0, "imported"),
+        ("imported", 1, "imported"),
+        ("external", 1, "external"),
+        ("external", 0, "external"),
+    ],
+)
+async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestation(
+    stored: str, verified: int, served: str
+) -> None:
+    """The observation repeats its row's text, so it names the copied class of the row's
+    (`imported` for a row that names none) and whether the row is `external` with no
+    attestation live, which memory.ask's probation reads: an attested `external` row's
+    observation speaks, an unattested one's is held."""
+    from server.memory.app.search.assemble import _summary_hit_to_wire
+    from server.memory.domain.probation import is_probationary
+
+    ch = StubCH(
+        returns=[
+            {
+                "memory_key": "vendor_price",
+                "content_excerpt": "$12",
+                "source_class": stored,
+                "verified": verified,
+                "event_date": "2024-05-01",
+                "distance": 0.2,
+            }
+        ]
+    )
+    (hit,) = await fetch_current_state_observation(
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        entity_filter=["vendor"],
+    )
+    ((sql, _),) = ch.calls
+    assert "source_class, verified, event_date" in sql
+    wire = _summary_hit_to_wire("ns", hit)
+    held = stored == "external" and not verified
+    assert (wire.source, wire.source_class, wire._repeats_unattested_external) == (
+        "observation",
+        served,
+        held,
+    )
+    assert is_probationary(wire) is held
+
+
+@pytest.mark.asyncio
 async def test_the_quoted_row_of_a_derived_shadow_goes_to_the_runs_record() -> None:
     """The hit quotes a row under no key of its own: the row's shadow and label set are
     noted where the leg reads it, so the run's next write takes the label, and the hit

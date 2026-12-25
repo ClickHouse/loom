@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, label_scope
+from server.core import audit_label, ch_params, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -2483,6 +2483,8 @@ def build_document_row(
             reason="access_list_not_in_mirror",
         )
     row["content_sha256"] = sha256_document_text(f"{row['title']}\n{row['content']}")
+    # The request's audit rows name a labelled document it writes only to its readers.
+    audit_label.note(row)
     return cast(DocumentInsertRow, {c: row[c] for c in DOCUMENT_COLUMNS})
 
 

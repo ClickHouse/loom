@@ -709,7 +709,9 @@ class ErasureExportOutput(AudienceEcho):
     # Per-request ledger rows in scope, by namespace, agent and time.
     agent_events: ErasureExportSection | None = None
     # Audit rows in scope, by namespace, event type and time; for `user_id`, rows whose
-    # subject mentions the user id.
+    # subject mentions the user id. A row that names a labelled row is served only when the
+    # caller's label scope admits its label, and no subject carries the labels
+    # (`row_labels`).
     audit_log: ErasureExportSection | None = None
     # The read receipts the requester may see (as `audit.reads` shows them) of the scope's
     # namespaces, or naming the user or the person, kept within the receipt retention

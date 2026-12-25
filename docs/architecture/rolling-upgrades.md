@@ -19815,6 +19815,134 @@ in ClickHouse as before.
      `tests/unit/test_removal_report_hook.py` check N's side; the mixed-version gate does
      not check this rule.
 
+823. **A chunk or summary hit names the class of the text it repeats** (no migration).
+     N's chunk hits of `memory.search`, the neighbours served beside them and the chunks
+     `memory.ask` injects name the copied class of the memory each chunk was cut from,
+     the strictest of that key's live rows, and of the chunk's own trace (an OKF import's
+     `okf:<file>`, the `okf:import` source `memory.import_evidence` stores on a chunk
+     sent with none, and the `okf-import` source some stored chunks carry read as
+     `imported`), and `imported` for a chunk no live row of its memory stands behind, a
+     raw-turn chunk that names no memory included (`provenance.chunk_class`); N's
+     `memory.get` of a `chunk:` key names the strictest class of the chunks it stitches.
+     N's session digest hits name the strictest class of the memories they repeat, its
+     entity summary hits name `imported`, and its current-state observation hit names the
+     copied class of the row it repeats, on the wire hit too. Under shared scope a fact
+     hit a copied set chunk's passage lifts in the fold takes the stricter class of the
+     two, and a set chunk made its key's hit names the chunk's class and carries its
+     probation flag, `imported` for a chunk of Loom's own text as rule 817 names it, and
+     `external` for one whose key's copied rows are all `external`, which rule 817 names
+     `imported`; under private scope the chunk is the row's own current value, so the row
+     keeps its class, and a set chunk made its row's hit names that row's class and
+     attestation, as rule 817 has it.
+     N-1 names `""` on those chunk, summary and observation hits and keeps the fact's
+     class on a lifted one. So over MCP, in the text block and in `structuredContent` for
+     a client whose model reads it, N fences a copied chunk's excerpt, a copied passage
+     and those hits' excerpts, which N-1 serves unfenced. On every transport N's
+     `memory.search` with `render="reader"` fences them in `reader_block` and its
+     `reader_instructions` carry the sentence that says what the markers mean, and N's
+     `context.pack` fences the section that prints them in `rendered`, sets that
+     section's `section_meta.<section>.copied` and counts the markers in its budget
+     (`fence_room`), so a pack near its budget can keep fewer lines on N; N-1 does none
+     of these for them. Over HTTP the other fields serve the text as stored on both
+     builds. While both builds serve, the same call reads that text fenced from N and
+     unfenced from N-1. N's reply budget counts the markers, so a reply near its budget
+     can be cut sooner on N.
+     A chunk, session digest or observation hit that `memory.ask`'s search retrieves
+     meets its probation (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`) on N: N holds it
+     out of the synthesis pool, as it holds an unattested `external` row, when a live
+     `external` row at the key of the memory the chunk was cut from does not attest its
+     content (an `external` memory a digest repeats, the row an observation repeats),
+     whatever class the hit names, `imported` included; a row of another class counts for
+     none. Under shared scope N holds a fact hit that shows a lifted copied passage when
+     the chunk's key or the fact's own row holds such a row, where N-1 holds it by the
+     fact's own class and attestation. N also holds a set chunk made its key's hit when
+     the chunk's key holds such a row; N-1 never holds that hit, which it names `""`
+     (`imported` under rule 817) whatever the key's rows. Probation runs once, on the
+     search's hits: the chunks `memory.ask` injects by identifier or mention date and the
+     hits of its later legs skip it on both builds. N-1 names no class on those hits and
+     answers from them. So while both builds serve, an answer built on an unattested
+     `external` memory's chunks, digest or observation can differ between replicas.
+     N's `memory.ask` reads the `""` of a chunk, session digest, entity summary or
+     observation hit as Loom's own text when it names its answer's class
+     (`answer_class`), and their copied class as named: an answer built on chunks of
+     Loom's own text names `""` on N and `imported` on N-1, so N serves it unfenced where
+     N-1 fences it, and an answer whose copied chunks are all `external` names `external`
+     on N and `imported` on N-1, fenced on both. A memory's rows are read under any
+     identity of the namespace at its key: a chunk row carries its own session (a
+     `memory.set` chunk sits under `memory.set:<key>`), not its memory's identity, so the
+     read cannot be keyed by the writer. Another writer's copied row at the key makes the
+     caller's own chunk copied on N, and its unattested `external` row holds that chunk
+     out of `memory.ask` too. A memory write that declares no class and whose
+     `source_trace` is exactly `okf-import` stores `imported` on N and the op's default
+     on N-1, a downgrade its writer could declare on either build; both builds read the
+     stored class as stored. The same reading names a chunk whose `source_url` is exactly
+     `okf-import` `imported` in N's `memory.export_evidence`
+     (`okf_evidence.evidence_class`) whatever memories it is linked to, where N-1 names
+     `""` on one linked to memories of Loom's own alone, so `loom export` writes
+     `imported` in that chunk's `loom:` block from N and `""` from N-1; the
+     `loom export --own` of this release leaves such a chunk home, and an earlier CLI
+     writes it.
+     N reads the classes and attestation from columns both builds' schema holds:
+     `source_url` of `loom.memory_chunks` in the statements that already read each chunk,
+     and `source_class` and `verified` of `loom.memory_embeddings`. Only the chunk leg of
+     `memory.search` reads its chunks' parent rows elsewhere under the Postgres
+     authority: from the heads `pg_memory.parent_heads` reads, where on ClickHouse it
+     reads them in the date join it already runs. The observation leg's statement and the
+     read of a set chunk's row (`pool._set_chunk_rows`) read `loom.memory_embeddings`
+     under both authorities. `memory.ask`'s chunk reads and `memory.get` of a `chunk:`
+     key read only the parents' classes, from `loom.memory_embeddings` under both
+     authorities, in one keyed read over the chunks they took
+     (`lookups.with_parent_classes`). A digest's attestation comes from the source heads
+     its text is already checked against. N stores nothing, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_set_chunk_rows_sql.py`, `tests/unit/test_chunk_leg_pg_heads.py`,
+     `tests/unit/test_chunk_hits_resolve_to_parent.py`,
+     `tests/unit/test_identifier_injection_reads.py`,
+     `tests/unit/test_summary_sources.py`,
+     `tests/unit/test_current_state_observation.py`,
+     `tests/unit/test_fold_set_chunks.py`,
+     `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
+     `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
+     side; the mixed-version gate does not check this rule.
+
+824. **A lesson on a symbol names `imported` for a memory that names no class** (no
+     migration; no wire field added or removed). On the lessons of a definition
+     (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
+     N names `imported` for a memory that stores no class or a class N does not know
+     (`provenance.fenced_class`), as both builds do on the lessons of a file
+     (`lessons[]`); N-1 names no class on such a lesson. So over MCP N fences its
+     `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
+     another form, so a rollback needs no step.
+     `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+825. **An audit row names a labelled row only to its readers** (no migration; a stored
+     form: the audit subject key `row_labels`). N's audit row of a write, removal or read
+     of a row stored in a derived shadow, or carrying a removal, holds the row's
+     namespace and label columns under `row_labels`, and N's `audit.list`, namespace
+     snapshot audit tail and `erasure.export` serve such a row only to a caller whose
+     label scope admits each entry, without the key
+     ([labels](labels.md#audit-rows-of-labelled-rows)). A row without the key is served
+     as stored, to every reader of its namespace. No release before N stores a labelled
+     write: 1.4 ends at migration 119 and computes no label, and N is the first release
+     after 1.4, whose upgrade is a full stop, so no 1.4 process reads or writes an audit
+     row while N serves and none lists N's rows with the key. A rollback is the full
+     stop's restore. `tests/unit/test_audit_label.py` and
+     `tests/integration/test_labelled_audit_rows.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+826. **A `memory.get` poll names the row's class** (no migration; no wire field added or
+     removed). When the `if_version` of a `memory.get` request holds the live version, N
+     answers `unchanged: true` with the class the whole answer names, read with the row
+     the poll reads: the class the row stores, and `imported` for one that stores none or
+     a class N does not know (`provenance.fenced_class`). N-1 answers that poll with
+     `source_class: ""`. So over MCP N fences a copied row's `memory_type` on that answer,
+     and N-1 serves it unfenced. A client that reads the class off a poll reads `""` from
+     N-1 and the row's class from N; the whole answer names the row's class on both
+     builds. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

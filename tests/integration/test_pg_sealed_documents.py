@@ -683,19 +683,19 @@ async def test_an_answer_is_stored_sealed_under_its_orgs_key_of_the_day_and_repl
     conn: Any,
 ) -> None:
     await _claim(conn, "k")
-    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, {"X-Loom-H": "1"}, "", {})
+    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, {"X-Loom-H": "1"}, "", {}, ())
     stored = await _stored(conn, "k")
     assert set(stored) == {SEALED} and "the answer's value" not in json.dumps(stored)
     assert unseal_content(stored[SEALED], await _answer_key(conn)) == ANSWER
     assert await _replayed("k") == ANSWER
     # The org's other answers of the day share its key.
     await _claim(conn, "k2")
-    await idempotency._pg_store("o", "k2", "memory.set", 200, ANSWER, None, "", {})
+    await idempotency._pg_store("o", "k2", "memory.set", 200, ANSWER, None, "", {}, ())
     assert await conn.fetchval("SELECT count(*) FROM loom.answer_keys") == 1
     assert await _replayed("k2") == ANSWER
     # One claimed the day before is sealed under that day's key.
     await _claim(conn, "yesterday", days_ago=1)
-    await idempotency._pg_store("o", "yesterday", "memory.set", 200, ANSWER, None, "", {})
+    await idempotency._pg_store("o", "yesterday", "memory.set", 200, ANSWER, None, "", {}, ())
     assert await _answer_key(conn, 1) not in (None, await _answer_key(conn))
     sealed = (await _stored(conn, "yesterday"))[SEALED]
     assert unseal_content(sealed, await _answer_key(conn, 1)) == ANSWER
@@ -709,7 +709,9 @@ async def test_the_expiry_sweep_deletes_the_key_of_a_day_whose_answers_all_expir
     with its last answer; yesterday's and today's stay, as their answers may be live."""
     for days_ago in (2, 1, 0):
         await _claim(conn, f"k{days_ago}", days_ago=days_ago, expires=f"{1 - days_ago} days")
-        await idempotency._pg_store("o", f"k{days_ago}", "memory.set", 200, ANSWER, None, "", {})
+        await idempotency._pg_store(
+            "o", f"k{days_ago}", "memory.set", 200, ANSWER, None, "", {}, ()
+        )
     assert await conn.fetchval("SELECT count(*) FROM loom.answer_keys") == 3
     assert (await idempotency.sweep_expired(10))[0] == 2
     assert await _answer_key(conn, 2) is None
@@ -736,7 +738,7 @@ async def test_an_answers_erasure_deletes_its_orgs_key_and_owes_the_tables_rewri
     no page holding the key; a claim made after the erasure stores its answer under a key of
     its own, which replays."""
     await _claim(conn, "k")
-    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, None, "", {})
+    await idempotency._pg_store("o", "k", "memory.set", 200, ANSWER, None, "", {}, ())
     await _seal(conn)  # the plain answer too, under the same key
     key = await _answer_key(conn)
     assert key is not None
@@ -761,7 +763,7 @@ async def test_an_answers_erasure_deletes_its_orgs_key_and_owes_the_tables_rewri
     assert await _answer_key_counts(conn) == (1, 1, False)
     assert await key_tables.owed() == []
     await _claim(conn, "after")
-    await idempotency._pg_store("o", "after", "memory.set", 200, ANSWER, None, "", {})
+    await idempotency._pg_store("o", "after", "memory.set", 200, ANSWER, None, "", {}, ())
     assert await _answer_key(conn) not in (None, key)
     assert await _replayed("after") == ANSWER
 
@@ -774,7 +776,7 @@ async def test_an_answer_whose_key_a_fence_deleted_is_claimed_afresh(conn: Any) 
     await conn.execute("DELETE FROM loom.answer_keys")  # as the fence does
     await _claim(conn, "later")
     # Under a new key.
-    await idempotency._pg_store("o", "later", "memory.set", 200, ANSWER, None, "", {})
+    await idempotency._pg_store("o", "later", "memory.set", 200, ANSWER, None, "", {}, ())
     owner = idempotency.Scope(key="plain", org="o", subject="s")
     got = await idempotency.check_owned(owner, "memory.set", "d")
     assert got.hit is None and not got.conflict
@@ -793,9 +795,10 @@ async def test_a_marker_written_over_a_reused_row_keeps_none_of_its_columns(
     await conn.execute(
         "INSERT INTO loom.idempotency (org, key_hash, subject, operation, request_digest, "
         "state, lease_until, status_code, response_body, response_headers, row_namespace, "
-        "handler_checks, created_at, expires_at) VALUES ('o', 'turn', 'old', 'memory.set', "
-        "'d', 'running', now() + interval '1 min', 200, $1, '{\"X-Loom-H\": \"1\"}', 'n', "
-        "'{\"o|n\": \"writer\"}', now() - interval '2 days', now() - interval '1 s')",
+        "handler_checks, served_namespaces, created_at, expires_at) VALUES ('o', 'turn', "
+        "'old', 'memory.set', 'd', 'running', now() + interval '1 min', 200, $1, "
+        "'{\"X-Loom-H\": \"1\"}', 'n', '{\"o|n\": \"writer\"}', '{n}', "
+        "now() - interval '2 days', now() - interval '1 s')",
         ANSWER,
     )
 
@@ -845,7 +848,7 @@ async def test_a_claim_from_before_the_orgs_fence_stores_no_answer(conn: Any) ->
         "INSERT INTO loom.idempotency_fences (org, fenced_at) VALUES ('o', clock_timestamp())"
     )
     idempotency._bound.set(("o", "committed", 1))
-    await idempotency._pg_store("o", "committed", "memory.set", 200, ANSWER, None, "", {})
+    await idempotency._pg_store("o", "committed", "memory.set", 200, ANSWER, None, "", {}, ())
     row = await conn.fetchrow(
         "SELECT state, response_body FROM loom.idempotency WHERE key_hash = 'committed'"
     )

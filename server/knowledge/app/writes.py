@@ -22,7 +22,7 @@ from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth.machines import fleet_at_cached, is_machine_subject
-from server.core import governance_journal, ifc, label_scope, naming, org_quota, pg
+from server.core import audit_label, governance_journal, ifc, label_scope, naming, org_quota, pg
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
@@ -2234,6 +2234,8 @@ async def _write_labelled(
                 "source_uri": w.body.source_uri,
                 "revision": out.revision,
                 **write_labels.audit_fields(w.label),
+                # The stored document's label, which decides who is served this row.
+                **audit_label.subject_field(w.body._label_columns, namespace=w.stored_in),
             },
         )
     return out
@@ -2689,17 +2691,19 @@ async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> None:
     """Delete each of `docs`, live documents at one address under a target or its derived
     shadow that a write or delete of the address leaves behind (under the other name than
     the one it acted on, or not served to its caller), under the address's claim, which
-    the caller holds: unjudged, and named in no answer, webhook or count, as a delete
-    removes a version it does not serve. One erased since its read is gone. One that stays
-    raises and leaves the rest: LegalHoldError (423) for a legal hold on it,
-    HoldsUnreadableError (503) for unread holds, HeadMoved (409) for a head moved since its
-    read, and any other failure as raised. A caller that may leave the document catches
-    `STORE_REFUSALS`: reads resolve the two names by the served one."""
+    the caller holds: unjudged, and named in no answer, webhook, count or audit row's label
+    (`audit_label.unnoted`), as a delete removes a version it does not serve. One erased
+    since its read is gone. One that stays raises and leaves the rest: LegalHoldError (423)
+    for a legal hold on it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for
+    a head moved since its read, and any other failure as raised. A caller that may leave
+    the document catches `STORE_REFUSALS`: reads resolve the two names by the served one."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     for doc in docs:
         try:
-            await _remove_document(org, doc, now)
+            # No audit row of the request takes the label of a document left behind.
+            with audit_label.unnoted():
+                await _remove_document(org, doc, now)
         except DocumentErased:
             continue  # gone with its erasure
 
@@ -3270,6 +3274,7 @@ async def _edit_under_claim(
                 "from": bool(live.protected_by),
                 "to": bool(shield["protected_by"]),
                 "channel": channel,
+                **audit_label.subject_field(live),
             },
         )
     await _audit_shown(input, live, shown)
@@ -3301,6 +3306,7 @@ async def _audit_shown(
         namespace=live.namespace,
         actor=writer_actor(),
         subject={
+            **audit_label.subject_field(live),
             "source_uri": live.source_uri,
             "revision": live.revision,
             "visible": list(shown.visible),
@@ -3454,6 +3460,10 @@ async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpda
     existing = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if existing is None:
         raise _not_found(input)
+    # The call's audit rows name a document it may read only to its label's readers, an
+    # unchanged answer's too; the read leaves none out, so one it may not read is noted for
+    # none.
+    await audit_label.note_admitted(input.org, input.namespace, existing)
     _refuse_ingested_reindex(input, existing)
     masked_heads = await _masked_heads(input, existing)
     edited, changed = _edits(input, existing, masked_heads)

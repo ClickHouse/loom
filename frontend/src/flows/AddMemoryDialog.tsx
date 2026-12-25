@@ -16,6 +16,7 @@ import { toast, toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
+import { openProposals } from "./openProposals";
 
 interface Props {
   open: boolean;
@@ -154,7 +155,12 @@ export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason 
       if (isPrivate && saved.private !== true) return showExposed(saved.namespace);
       // The answer says who reads the note: two sentences or three, with the time to read them.
       if (isPrivate) toastWithId([saved.next, saved.recorded_conversation_note].filter(Boolean).join(" "), "ok", null);
-      else toast("Memory added", "ok");
+      else if (saved.status === "proposed") {
+        const namespace = saved.namespace || identity.namespace;
+        toast(`Proposal sent to ${namespace}. An admin must accept it before it appears in team recall.`, "ok", {
+          action: openProposals(namespace, key),
+        });
+      } else toast("Memory added", "ok");
     } catch (e) {
       // Added, with only lists and search behind: the dialog closes as after a success, so
       // it is not sent again.
