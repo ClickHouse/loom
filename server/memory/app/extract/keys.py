@@ -376,7 +376,7 @@ def strip_value_suffixes(facts: list[ExtractedFact]) -> list[ExtractedFact]:
 
 
 def strip_variant_suffixes(facts: list[ExtractedFact]) -> list[ExtractedFact]:
-    """`andy_warhol_death_location_alternate` → `andy_warhol_death_location`:
+    """`ada_quill_death_location_alternate` → `ada_quill_death_location`:
     the extractor was avoiding the key it had already used
     for the attribute; the store keeps every version under one key. Pure."""
     from server.memory.app.key_supersession import strip_variant_suffix
