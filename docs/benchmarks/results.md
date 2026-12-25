@@ -2653,6 +2653,102 @@ Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server
 token, an input file or the schedule refuses the setup, 3 for a withheld run. How to run it, with its tokens
 and limits files: [running](./running.md#documents-load-mix).
 
+#### Class run
+
+`bench/documents_scale_class.py` measures, for each vector class, the values the
+settings of each vector search method take at a capacity class, and stores them as those
+settings. A capacity class is the size a deployment is sized for, over up to 10,000
+namespaces: `10m` holds up to 10,000,000 vectors with a largest collection of 3,000,000,
+`100m` up to 100,000,000 with a largest of 30,000,000. No run is published.
+
+**Scopes and bars.** A documents scope is loaded up to the class's largest collection. A
+scoped class is loaded at ten times its largest expected scope, and there its vector
+statement is held to a p95 and a CPU time a search:
+
+| Class                          | Largest expected scope |  Loaded at | p95      | CPU a search |
+| ------------------------------ | ---------------------: | ---------: | -------- | ------------ |
+| `memory`                       |                250,000 |  2,500,000 | 250 ms   | 0.5 s        |
+| `code`                         |              1,000,000 | 10,000,000 | 1,500 ms | 1.0 s        |
+| `conversations`                |                100,000 |  1,000,000 | 250 ms   | 0.5 s        |
+| `entities`, `tracker`, `other` |              1,000,000 | 10,000,000 | 250 ms   | 0.5 s        |
+
+A documents vector statement is held to 250 ms at p95 and 1 s of CPU a search. Each
+scope is a namespace of org `scale-docs`, `class-<class>-<rows>`, loaded straight into
+the class's table from the corpus's vectors (documents through `documents_scale.py`'s
+loader, five chunks a document) and kept for later runs. A namespace that holds another
+count stops the run. A copy that a leg needs with another codec, index or part layout is
+a scratch table in the database `loom_bench`, dropped by its exact name when the run
+ends.
+
+**Evidence.** Only a corpus listed in `bench/corpora/documents_scale.json`, run at its
+own width, is evidence: random vectors rank no neighbour a graph can miss and need no
+over-fetch. With `--admission` or `--apply-settings` a corpus that is not evidence stops
+the run with exit 3; without them the run goes on and every row ends with "not
+evidence". The report's header records the class, the load mix's corpus shape, the
+corpus with its width and rows, the server's build, and the spend: the provider cost of
+the org's calls since the start, the compute at `--compute-usd-per-hour` over the run's
+hours, and the cap. Once the spend reaches `--spend-cap-usd` the leg in progress stops,
+and its row and every later leg's are withheld.
+
+**Recall** is recall@10 by key against the exact scan of the same rows, a row tied with
+the tenth counting as found. The probe rule asks for a mean of 0.99 with no probe query
+under 0.95.
+
+**The legs.** Each row ends with `pass`, `fail`, `unresolved` or `withheld`, and a leg
+whose op or setting the build lacks is withheld as "not built":
+
+- `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
+  largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
+  30 and 100 (at least the shortlist floor's), against the exact scan. The passing cell
+  of least median CPU sets `vector_codes_first_multiplier_<class>`; a class with no
+  passing cell sets `vector_method_default_<class>` to `exact`. A column's codec is fixed
+  when its table is created, so the codec is reported, not set.
+- `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
+  searched 300 times at 4 a second by the codes-first statement beside the
+  [load mix](#load-mix). Straight lines of CPU and p95 against rows give the rows where
+  either reaches its bar; the lower, rounded down to 10,000, sets
+  `vector_method_threshold_<class>`. A fit with R² under 0.9 is unresolved and sets
+  nothing.
+- `graph`: the graph's loaded bytes per quantization against the block model, its
+  cold-load time and its merge-rebuild CPU, on scratch tables; and on the largest
+  documents scope, recall and CPU over `vector_hnsw_ef_search` (64 to 512) and
+  `vector_hnsw_rescore_multiplier` (4 to 16). The cheapest cell that meets the probe rule
+  sets both.
+- `ivf`: the probe-list method's settings, when the server serves the method.
+- `part-budget`: the planning time and restart attach time of a scratch graph table at
+  500, 1,000, 2,500 and 5,000 parts; the most parts planned within 25 ms and attached
+  within 60 s set `vector_index_part_budget`.
+- `min-chunks`: the first documents scope of the ladder where the graph beats the scan on
+  both p95 and CPU sets `knowledge_vector_index_min_chunks`.
+- `metadata-filter`: searches of the largest documents scope on its graph whose filters
+  keep 10%, 1% and 0.1% of its rows, beside the load mix, over
+  `vector_filter_postfilter_min_share` and `vector_filter_fetch_multiplier`. The cell of
+  least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms, with no
+  statement asking for more than `vector_index_candidate_ceiling` rows, sets both.
+- `concurrency`: scans at 1, 4 and 16 clients with the concurrent read on and off, when
+  the server has `vector_scan_concurrent_read_min_rows`; the setting stays at its default
+  only where that is faster.
+- `scoped`: each scoped class at ten times its largest expected scope, beside the load
+  mix, against its p95 and CPU bars; and the statements of `memory.set` against the
+  conflict read's 0.2 s of CPU, an upper bound since it counts all of the write's
+  statements.
+- `ivf-vs-scan`: at `100m` only, the probe-list method against the codes scan on recall,
+  p95, reads and the search rate each sustains.
+- `stored-bytes`: the documents harness's leg of that name, when the checkout has it.
+
+**Settings.** The measured values form a plan. Without `--apply-settings` the run prints
+it and changes nothing. With it, a live setting is written through
+`/v1/admin/settings.set` with the value in force at the start as `expected`, so a value
+an administrator changed during the run is kept and its row says so, and every write
+shows in `settings.history`. A restart setting is merged into `--settings-file`, the
+YAML settings file `LOOM_SETTINGS_FILE` names, keeping the settings it holds. A value a
+table's definition holds is reported for a rebuild, never applied. A leg that moves a setting to measure it restores the value in
+force when it ends, whatever stops it.
+
+Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
+token or the store refuses the setup, 3 for a refused admission or a withheld run. How to
+run it: [running](./running.md#documents-class-run).
+
 ### Graph read cost
 
 `bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row

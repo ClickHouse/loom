@@ -416,6 +416,11 @@ read the setting. The chosen methods stay: with the budget unset or above `0` ag
 each index is built from nothing. What ClickHouse must be given for the index is in
 [deployment](../operations/deployment.md#document-vector-index).
 
+The thresholds, the codes-first shortlist multiplier, the graph's search and filter
+settings, the part budget and the index minimum can be measured for a deployment's
+capacity class and stored as these settings by the documents class run
+([class run](../benchmarks/results.md#class-run)).
+
 Three more settings, read at startup, set the report's shares of a threshold:
 `LOOM_VECTOR_METHOD_REPORT_SHARE` (`0.8`), `LOOM_VECTOR_METHOD_CHECK_SHARE` (`1.0`) and
 `LOOM_VECTOR_METHOD_CLEAR_SHARE` (`0.5`). The clear share must be below the report share,

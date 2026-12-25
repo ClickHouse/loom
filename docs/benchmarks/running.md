@@ -1051,6 +1051,40 @@ names another file. The loader writes no link graph, facet items or live source,
 the entries that read them answer as not built against any build, which withholds the
 run.
 
+### Documents class run
+
+`bench/documents_scale_class.py` measures each vector search method's settings at a
+capacity class and can store them ([results](./results.md#class-run)). It spends: the
+server embeds every probe query with the corpus's model, and the legs beside the load mix
+replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
+settings needs a listed corpus at its own width:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --admission
+```
+
+Point it at a ClickHouse the run may load, and at a server from source with auth on,
+background workers off and the corpus's embedding model. `--tokens` is the load mix's
+tokens file ([documents load mix](#documents-load-mix)); its `admin` token is a platform
+admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; the
+legs `thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load
+mix, so the corpus that `--shape` names (`full` by default) is loaded first. A scope's
+namespace stays for the next run, so a second run of the same class loads nothing. The
+report is written as each row is judged, to `bench/out/documents_scale/class-<class>.json`
+unless `--out` names another file.
+
+The run prints its plan, each setting with the value in force and the measured one, and
+changes nothing. To store the plan, run again with `--apply-settings`, and with
+`--settings-file settings.yaml` when the plan holds a restart setting: the run writes the
+live settings through `/v1/admin/settings.set` and merges the restart ones into that
+file, keeping the settings it holds; the server reads it at its next start when
+`LOOM_SETTINGS_FILE` names it. A file the server would refuse is left as it is, and the
+rows it would hold fail. `settings.history` shows every write. A setting an administrator changed during the run is kept, and its row
+says so. A value held in a table's definition, such as a column's codec, needs a rebuild
+of that table; the plan reports it and nothing writes it.
+
 ### Web CPU a call
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how

@@ -48,7 +48,7 @@ import random
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -1205,13 +1205,16 @@ def limits_record(applied: Sequence[LimitRow]) -> Any:
     }
 
 
-def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str:
+def mirror_reader(
+    run: LoadRun, mirror_rows: int, spec: cf.CorpusSpec | None = None
+) -> tuple[Any, cf.Reader] | str:
     """The grouped mirror the permissioned search reads, installed unless an earlier run
     left it, and its reader of a tenth, whose directory row and the mirror's listing are
-    written: or why the mirror cannot be served. The listing is written here, before the
-    probe, since `Listing` refreshes it in a thread of its own that the probe would race:
-    a mirror with no listing, or one older than the server's stale bound, admits no
-    reader."""
+    written: or why the mirror cannot be served. The mirror holds the rows of `spec`, a
+    staged corpus of the server's model, or by default the permissioned leg's generated
+    corpus. The listing is written here, before the probe, since `Listing` refreshes it
+    in a thread of its own that the probe would race: a mirror with no listing, or one
+    older than the server's stale bound, admits no reader."""
     from bench.documents_scale_remedy import (
         install_mirror,
         refresh_listing,
@@ -1222,9 +1225,10 @@ def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str
 
     if refused := served_store(run.docs):
         return refused
-    # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
-    spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
-    cf.stage(run.docs.ch, spec)
+    if spec is None:
+        # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
+        spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
+        cf.stage(run.docs.ch, spec)
     mirror = install_mirror(run.docs.ch, MIRROR_KIND, mirror_rows, spec)
     reader = next(r for r in cf.layout(MIRROR_KIND)[1] if r.name == MIRROR_READER)
     write_principals(run.docs.ch, mirror, [reader])
@@ -1260,11 +1264,7 @@ def run_load(args: argparse.Namespace) -> int:
     result["host"] = {"cores": os.cpu_count(), "load_1m": round(os.getloadavg()[0], 1)}
 
     def keep(path: str, value: Any) -> None:
-        section, _, name = path.partition(".")
-        if name:
-            result.setdefault(section, {})[name] = value
-        else:
-            result[section] = value
+        place(result, path, value)
         _save(out, result)
         if isinstance(value, dict) and "verdict" in value and "reason" in value:
             _print_row(path, value)
@@ -1309,13 +1309,44 @@ def run_load(args: argparse.Namespace) -> int:
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
 
 
+def place(result: dict[str, Any], path: str, value: Any) -> None:
+    """`value` at `path` of the report: `section.name`, or a section of its own."""
+    section, _, name = path.partition(".")
+    if name:
+        result.setdefault(section, {})[name] = value
+    else:
+        result[section] = value
+
+
+async def run_mix[T](
+    run: LoadRun,
+    plan: Plan,
+    mirrored: tuple[Any, cf.Reader] | str,
+    extra: Callable[[], Awaitable[T]],
+) -> tuple[dict[str, Any], T]:
+    """The mix at `plan`, probed, driven and judged as `run_load` does, with `extra` (a
+    leg's own stream) started beside its schedule: the mix's report and what `extra`
+    returned. The leg sizes `plan`'s schedule to its stream, so the stream runs under
+    the mix from start to end."""
+    report: dict[str, Any] = {}
+    got: list[T] = []
+
+    async def beside() -> None:
+        got.append(await extra())
+
+    await _measure(run, plan, mirrored, lambda path, value: place(report, path, value), beside)
+    return report, got[0]
+
+
 async def _measure(
     run: LoadRun,
     plan: Plan,
     mirrored: tuple[Any, cf.Reader] | str,
     keep: Callable[[str, Any], None],
+    extra: Callable[[], Awaitable[None]] | None = None,
 ) -> Verdict:
-    """Probe, drive and judge, with the mirror's listing kept fresh throughout."""
+    """Probe, drive and judge, with the mirror's listing kept fresh throughout and
+    `extra` running beside the schedule."""
     from bench.documents_scale_remedy import Listing
 
     listing = nullcontext() if isinstance(mirrored, str) else Listing(mirrored[0], [mirrored[1]])
@@ -1327,7 +1358,11 @@ async def _measure(
                 unbuilt["search.permissioned"] = mirrored
             keep("not_built", unbuilt)
             built = tuple(e for e in MIX if e.name not in unbuilt)
-            driven = await drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            mix = drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            if extra is None:
+                driven = await mix
+            else:
+                driven, _ = await asyncio.gather(mix, extra())
     ch = run.docs.ch
     flush_logs(ch, log="query_log")
     calls_by_op = Counter(
