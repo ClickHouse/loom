@@ -17,7 +17,7 @@ import {
   PUBLIC_SUBJECT,
 } from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON } from "../lib/role";
-import { placeTitles, rowsWords } from "../lib/withheldWords";
+import { placeTitles, rowsWords } from "../lib/withheldPlaces";
 import { DryRunConfirm } from "./namespaceSettings/DryRunConfirm";
 
 /** Why a place's rows stay withheld from a public grant, by the removal rule they were

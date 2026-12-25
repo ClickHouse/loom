@@ -36,7 +36,7 @@ import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
 import { PublicGrant } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
-import { placeTitles, rowsWords } from "../lib/withheldWords";
+import { placeTitles, rowsWords } from "../lib/withheldPlaces";
 import { PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { publicGrantAllowed } from "../lib/role";
 

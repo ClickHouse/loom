@@ -1,5 +1,6 @@
-/** The words a place's withheld rows take: in Remove's confirm for everyone or the public, and
- *  in a public grant's dry run. */
+/** The places whose rows a change withholds, as Remove's confirm for everyone or the public
+ *  and a public grant's dry run name them: each place by its collection title, read on
+ *  demand, and its rows in words. */
 import { fmtInt } from "./format";
 
 /** Names each of `namespaces` by its collection title, loaded on demand as the boot loads it:

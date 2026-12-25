@@ -1106,9 +1106,14 @@ Documents page's for a role that writes or is the server's to decide, the others
 writes. This holds on every page, with these exceptions, offered only where the dashboard
 can tell the token may use them: the Documents page's Sources section; on Repositories a
 repository's Docs and Sources facets and a tracker's record sources; a repository card's
-maintainer controls (its Settings, a branch's Re-index and Remove branch, Add branch,
-Remove repository…, and its audience grants' Add group, Remove and Grant readable outside
-the org…); and a tracker's Edit mapping, Rotate, Store… and Retire. The repository's
+maintainer controls (its Settings, a branch's Re-index and Remove branch, Add branch, and
+Remove repository…); and a tracker's Edit mapping, Rotate, Store… and Retire. A repository's
+audience grants show Add group, Remove and Grant readable outside the org… only to a
+caller the `code.repo.set_access` gate admits on the trunk; to that caller, two of them are
+unavailable, with their reason: Add group on a restricted repository unless the caller is
+an org admin with a direct admin grant there, and Grant readable outside the org… unless
+the caller is also an org admin, or a platform admin, and always on a restricted
+repository. The repository's
 Access tab shows a reader its access controls with their reasons. A restricted namespace's
 own gate (a token of its org that names it, and a direct grant) is checked by its
 settings, its budget cap, a repository's Access tab and Refresh now; its other controls

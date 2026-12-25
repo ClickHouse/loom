@@ -208,7 +208,9 @@ export function RepoAudienceGrants({
   /** The dry run of adding `public` to `from`, the list shown. Its answer names the list
    *  stored now: when another change moved it since `from` was read, the card shows that
    *  list and the dry run runs again on it, so the confirm adds `public` to what is stored
-   *  and never restores an entry that change removed or drops one it added. */
+   *  and never restores an entry that change removed or drops one it added. A list that
+   *  moves under both runs closes any open step, so the card alone asks for the dry run
+   *  again, and reads the repositories as after a refusal. */
   const dryRun = async (from: readonly string[]) => {
     let base = from;
     for (let tries = 0; tries < 2; tries++) {
@@ -227,7 +229,9 @@ export function RepoAudienceGrants({
       }
       base = now;
     }
-    throw new Error(PUBLIC_CHANGED_LINE);
+    setPreview(null);
+    setError(PUBLIC_CHANGED_LINE);
+    reread();
   };
 
   /** Confirms the dry run of adding `public` to `from`. The server checks the hash only
