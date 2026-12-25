@@ -89,9 +89,9 @@ finish before the namespace's audit leaves the block out, and the audit goes on 
 packs after it. Each server process keeps the answer for twice
 `LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (two hours by default), so where the namespace's packs
 that ask for the block reach one process further apart than that, each starts the audit
-again and none carries the block. A pack narrowed to one user or session carries no block,
-as the audit counts every user's rows and calls (a token narrowed to one user or session is
-refused `namespace.audit`).
+again, and carries the block only when its other sections outlast that audit. A pack
+narrowed to one user or session carries no block, as the audit counts every user's rows and
+calls (a token narrowed to one user or session is refused `namespace.audit`).
 
 ## 2. Plan
 

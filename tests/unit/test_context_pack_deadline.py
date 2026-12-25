@@ -141,7 +141,8 @@ async def test_without_a_deadline_the_pack_waits_for_a_slow_section(
 
 
 class _Advice:
-    """The pack's advisory sections, each putting its note when the test releases it."""
+    """The pack's advisory sections, each putting its note when the test releases it. One the
+    pack does not ask for returns at once, as the real ones do."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.release = {"namespace_health": asyncio.Event(), "mentor": asyncio.Event()}
@@ -151,6 +152,8 @@ class _Advice:
 
     def _section(self, name: str) -> Any:
         async def run(input: ContextPackInput, wanted: Any, put: Any) -> None:
+            if not wanted(name):
+                return
             try:
                 await self.release[name].wait()
             except asyncio.CancelledError:
@@ -230,6 +233,25 @@ async def test_a_pack_that_asks_for_the_advice_alone_waits_for_it(
     out = await handle_context_pack(_advised("namespace_health", "mentor"))
 
     assert sorted(_sections(out)) == ["mentor", "namespace_health"]
+    assert advice.stopped == []
+
+
+async def test_a_pack_whose_other_section_does_not_run_waits_for_the_advice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`knowledge` without a query does not run, so the advice is all the pack runs."""
+    advice = _Advice(monkeypatch)
+    asyncio.get_running_loop().call_later(0.05, advice.release["namespace_health"].set)
+
+    asked = ["namespace_health", "knowledge"]
+    out = await asyncio.wait_for(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", only_sections=asked)
+        ),
+        10,
+    )
+
+    assert _sections(out) == ["namespace_health"]
     assert advice.stopped == []
 
 
