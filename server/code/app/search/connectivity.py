@@ -7,7 +7,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 from starlette.exceptions import HTTPException
 
@@ -40,8 +40,29 @@ _MAX_SECONDS = 0.15
 _PAGE_RESERVE_MS = 50
 
 
+# Why a walk stopped short, in Loom's own words: the result's `connectivity_gap` quotes
+# it, so `_bounded_ranking` reads `_Gap.reason`, never `str(exc)`.
+_GapReason = Literal[
+    "deadline",
+    "edge limit",
+    "incomplete graph",
+    "index changed",
+    "node limit",
+    "read limit",
+    "stale call",
+    "stale compiler index",
+    "stale definition",
+    "stale seed",
+    "unknown index head",
+]
+
+
 class _Gap(Exception):
-    """The walk cannot establish a complete neighborhood within its limits."""
+    """The walk cannot establish a complete neighborhood; `reason` says why."""
+
+    def __init__(self, reason: _GapReason) -> None:
+        super().__init__(reason)
+        self.reason: _GapReason = reason
 
 
 def _eligible(org: str, ns: str, prefix: str, query: str) -> Callable[[str], bool]:
@@ -376,7 +397,7 @@ async def _bounded_ranking(
         ranked = order
         reason = "neighbors sampled"
     except _Gap as exc:
-        reason = str(exc)
+        reason = exc.reason
     except TimeoutError:
         reason = "deadline"
     except Exception as exc:
