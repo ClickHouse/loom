@@ -129,18 +129,22 @@ before ClickHouse applies it; watch `system.mutations`.
   switching readers. A session is the turns one agent and user wrote under one session id.
   Each turn replays with the class it was stored with
   ([provenance](../features/provenance.md)): turns stored `derived`, `external` or
-  `imported` replay declaring it, and turns stored `extracted` declare nothing. Turns an
-  older build stored with no class declare the strictest class of the facts extracted
-  from them in their own session, as the links between a fact and its turns record it:
-  nothing when those facts are `extracted`, and `imported` when no fact is linked or the
-  links cannot be read. The server takes a declared class only with
-  `memory_extract_declared_source_class` on, and `imported` only into a namespace that
-  records conversations; otherwise it refuses the session, and the report names it. A
-  session whose turns hold more than one class replays one request per class, one after
-  another in the order of each class's earliest turn. The report counts the sessions that
-  declare each class and those holding turns stored with no class, and the command exits
-  1 when every session failed. `--dry-run` lists each call with the class it declares;
-  `--limit-sessions N` replays the first N sessions whole. After its report it prints, on
+  `imported` replay declaring it, and turns stored `extracted` declare nothing. A turn an
+  older build stored with no class is judged alone, since the stored turns keep no id of
+  the request that sent them: it declares the strictest class of the facts linked to that
+  turn in its own session, nothing when those facts are `extracted`, and `imported` when
+  no fact is linked to it or the links cannot be read. A session's turns replay as one
+  request per stored class, and its turns stored with no class as one request per run of
+  consecutive turns of one class, one request after another in the order of each one's
+  earliest turn. Each request carries the day of its own earliest turn, and none when the
+  session's turns carry only the ingest minute. The server takes a declared class only
+  with `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` on, and `imported` only into a
+  namespace that records conversations (`conversation.set_logging` turns recording on);
+  otherwise it refuses that request, the report names it, and the session's other requests
+  are still sent. The report counts the sessions that declare each class and those holding
+  turns stored with no class, and the command exits 1 when every session failed.
+  `--dry-run` lists each call with the class it declares; `--limit-sessions N` replays the
+  first N sessions whole. After its report it prints, on
   standard error, one line for each distinct list of fields the server did not apply and
   one for each part an answer could not read, with the number of calls that carried it:
   `not applied by the server: <field>, ... (in <n> calls)` or

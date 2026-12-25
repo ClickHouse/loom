@@ -32,6 +32,7 @@ def _row(
     user_id: str = "-",
 ) -> dict[str, Any]:
     return {
+        "eid": f"{sid}/{user_id}/{idx}",
         "session_id": sid,
         "agent": "kcurve",
         "user_id": user_id,
@@ -56,7 +57,7 @@ def test_rows_become_sessions_in_turn_order_with_the_session_day() -> None:
     s1, s2 = sessions
     # The query orders by index; the builder keeps that order.
     assert [m["content"] for m in s1.messages] == ["Melanie: hi", "Caroline: hello"]
-    assert s1.parts[0].observation_date == "2023-05-07" and s1.parts[0].dated_by_ingest is False
+    assert s1.parts[0].observation_date == "2023-05-07" and s1.dated_by_ingest is False
     assert all("timestamp" not in m for m in s1.messages)
     # A turn stamped off midnight carries its own timestamp.
     assert s2.messages[0]["timestamp"] == "2023-05-09T08:10:00"
@@ -68,7 +69,7 @@ def test_ingest_dated_rows_are_detected_and_replayed_without_a_date() -> None:
     t0 = datetime(2026, 9, 13, 7, 52, 42)
     rows = [_row("old", i, f"turn {i}", t0.replace(second=42 + i % 3)) for i in range(5)]
     (s,) = sessions_from_rows(rows)
-    assert s.parts[0].dated_by_ingest is True
+    assert s.dated_by_ingest is True
     bodies = request_body(s, org="o", into="dst")
     assert len(bodies) == 1 and "observation_date" not in bodies[0]
     assert all("timestamp" not in m for m in bodies[0]["messages"])
@@ -482,11 +483,10 @@ def test_each_session_replays_declaring_the_class_its_turns_were_stored_with() -
         "odd": "imported",
     }
     assert rep.declared == {"imported": 3, "external": 1}
-    assert (rep.unclassed, rep.unlinked, rep.sessions, rep.failed) == (1, 1, 5, 0)
+    assert (rep.unclassed, rep.sessions, rep.failed) == (1, 5, 0)
     out = render_report(rep, source="src", into="dst", dry_run=False)
     assert "  sessions declaring a class: external 1, imported 3" in out.splitlines()
     assert "1 session(s) hold turns stored with no class" in out
-    assert "1 with no fact linked declare imported" in out
 
 
 @pytest.mark.parametrize(
@@ -503,13 +503,13 @@ def test_each_session_replays_declaring_the_class_its_turns_were_stored_with() -
     ],
 )
 def test_the_declared_class_of_turns(stored: str, facts: list[str], declared: str | None) -> None:
-    """Fails when turns stored with no class declare other than the strictest class of the
-    facts extracted from them (a fact of no class read as `imported`), `imported` with no
+    """Fails when a turn stored with no class declares other than the strictest class of
+    the facts linked to it (a fact of no class read as `imported`), `imported` with no
     fact linked, or when a class of Loom's own (`extracted`, `observed`, `asserted`) is
     declared, which a request may not, rather than sent as an undeclared request."""
-    from server.memory.app.reextract import Turns
+    from server.memory.app.reextract import Turns, fact_class
 
-    assert Turns(stored, fact_classes=facts).declared_class == declared
+    assert Turns(stored, fact_class(facts)).declared_class == declared
 
 
 def test_a_mixed_session_posts_its_parts_one_after_another_in_turn_order() -> None:
@@ -624,13 +624,13 @@ def _id(n: int) -> str:
     return f"00000000-0000-0000-0000-{n:012d}"
 
 
-def _turn(evidence_id: str, session: str, stored: str = "", ns: str = "src") -> str:
+def _turn(evidence_id: str, session: str, stored: str = "", index: int = 0) -> str:
     return (
         "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, session_id,"
         " role, content, content_sha256, observed_at, metadata, source_class) VALUES"
-        f" ('{evidence_id}', 'o', '{ns}', 'a', '{session}', 'user', 'said in {session}', '',"
+        f" ('{evidence_id}', 'o', 'src', 'a', '{session}', 'user', 'said in {session}', '',"
         " '2023-05-07 00:00:00',"
-        """ '{"operation": "memory.set_from_messages", "index": 0}',"""
+        f""" '{{"operation": "memory.set_from_messages", "index": {index}}}',"""
         f" '{stored}')"
     )
 
@@ -653,16 +653,19 @@ def _link(memory_id: str, evidence_id: str, ns: str = "src") -> str:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
-async def test_turns_stored_with_no_class_declare_the_class_of_their_own_sessions_facts() -> None:
-    """Fails when turns stored with no class do not declare the strictest class of the
-    facts extracted from them (`imported` over `extracted`), declare one when those facts
-    are `extracted`, or declare other than `imported` when no fact is linked, or when the
-    read counts a fact adopted from another session or a link of another namespace."""
+async def test_each_turn_stored_with_no_class_declares_the_class_of_its_own_facts() -> None:
+    """Fails when a turn stored with no class does not declare the strictest class of the
+    facts linked to it (`imported` over `extracted`), declares one when those facts are
+    `extracted`, or declares other than `imported` when no fact is linked to it, even
+    beside a turn of the same session whose facts are `extracted`. Fails too when the read
+    counts a fact adopted from another session, a link of another namespace to a fact of
+    the source, or a link of the source to a fact of another namespace."""
     from server.memory.app.reextract import load_sessions
     from tests.unit.clickhouse_local import LocalCH
 
     t_imp, t_own, t_none, t_classed = _id(1), _id(2), _id(3), _id(4)
-    f_imp, f_ext, f_own, f_adopted, f_elsewhere = (_id(n) for n in range(11, 16))
+    t_said, t_copied, t_link_elsewhere, t_fact_elsewhere = _id(5), _id(6), _id(7), _id(8)
+    f_imp, f_ext, f_own, f_adopted, f_said, f_shared, f_elsewhere = (_id(n) for n in range(11, 18))
     ch = LocalCH(
         ddl("memory_evidence"),
         ddl("memory_belief_sources"),
@@ -679,31 +682,45 @@ async def test_turns_stored_with_no_class_declare_the_class_of_their_own_session
         _fact(f_adopted, "other", "imported"),
         _link(f_adopted, t_own),
         _turn(t_none, "none"),
-        # A link and a fact of another namespace name the same turn.
-        _fact(f_elsewhere, "none", "extracted", ns="elsewhere"),
-        _link(f_elsewhere, t_none, ns="elsewhere"),
         _turn(t_classed, "classed", stored="external"),
+        # One session, two requests of an older build: an undeclared one whose turn has
+        # an `extracted` fact, and one that declared `external`, whose turn has none.
+        _turn(t_said, "mix", index=0),
+        _fact(f_said, "mix", "extracted"),
+        _link(f_said, t_said),
+        _turn(t_copied, "mix", index=1),
+        # A fact of the source linked to a turn of `ns2` by a link of `ns2` (and, so the
+        # fact's id passes the versions' own filter, to another turn by a link of `src`).
+        _turn(t_link_elsewhere, "ns2"),
+        _turn(_id(9), "ns2", index=1),
+        _fact(f_shared, "ns2", "extracted"),
+        _link(f_shared, t_link_elsewhere, ns="elsewhere"),
+        _link(f_shared, _id(9)),
+        # A link of the source to a fact whose only version is in another namespace.
+        _turn(t_fact_elsewhere, "ns3"),
+        _fact(f_elsewhere, "ns3", "extracted", ns="elsewhere"),
+        _link(f_elsewhere, t_fact_elsewhere),
     )
     sessions = await load_sessions(ch, org="o", namespace="src")
-    declared = {s.session_id: [p.declared_class for p in s.parts] for s in sessions}
-    assert declared == {
-        "imp": ["imported"],
-        "own": [None],
-        "none": ["imported"],
-        "classed": ["external"],
+    declared = {
+        s.session_id: [(p.declared_class, [m["content"] for m in p.messages]) for p in s.parts]
+        for s in sessions
     }
-    facts = {s.session_id: [sorted(p.fact_classes) for p in s.parts] for s in sessions}
-    assert facts == {
-        "imp": [["extracted", "imported"]],
-        "own": [["extracted"]],
-        "none": [[]],
-        "classed": [[]],
+    assert declared == {
+        "imp": [("imported", ["said in imp"])],
+        "own": [(None, ["said in own"])],
+        "none": [("imported", ["said in none"])],
+        "classed": [("external", ["said in classed"])],
+        "mix": [(None, ["said in mix"]), ("imported", ["said in mix"])],
+        "ns2": [("imported", ["said in ns2"]), (None, ["said in ns2"])],
+        "ns3": [("imported", ["said in ns3"])],
     }
 
 
 async def test_unread_fact_classes_replay_turns_stored_with_no_class_as_imported(capsys) -> None:
-    """Fails when a failed read of the facts' classes fails the command, or leaves turns
-    stored with no class to replay undeclared, as Loom's own text."""
+    """Fails when a failed read of the facts' classes fails the command, leaves turns
+    stored with no class to replay undeclared, as Loom's own text, or prints the error's
+    text rather than its type."""
     from server.memory.app.reextract import load_sessions
 
     day = datetime(2023, 5, 7)
@@ -711,13 +728,69 @@ async def test_unread_fact_classes_replay_turns_stored_with_no_class_as_imported
     class _CH:
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
             if "memory_belief_sources" in sql:
-                raise RuntimeError("made-up failure")
+                raise RuntimeError("made-up failure text")
             return [_row("old", 0, "x", day, source_class=""), _row("new", 0, "y", day)]
 
     sessions = await load_sessions(_CH(), org="o", namespace="src")
     declared = {s.session_id: [p.declared_class for p in s.parts] for s in sessions}
     assert declared == {"old": ["imported"], "new": [None]}
-    assert "could not be read: those turns replay as imported" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "could not be read (RuntimeError): those turns replay as imported" in err
+    assert "made-up failure text" not in err
+
+
+def test_consecutive_turns_stored_with_no_class_and_one_fact_class_form_a_part() -> None:
+    """Fails when turns stored with no class are grouped other than in runs of consecutive
+    turns that share a fact class, kept in turn order."""
+    day = datetime(2023, 5, 7)
+    classes = ["extracted", "extracted", "imported", "extracted"]
+    rows = [
+        _row("s", i, f"turn {i}", day, source_class="") | {"fact_class": c}
+        for i, c in enumerate(classes)
+    ]
+    (s,) = sessions_from_rows(rows)
+    parts = [(p.declared_class, [m["content"] for m in p.messages]) for p in s.parts]
+    assert parts == [
+        (None, ["turn 0", "turn 1"]),
+        ("imported", ["turn 2"]),
+        (None, ["turn 3"]),
+    ]
+
+
+def test_each_part_is_dated_by_its_own_turns_once_the_session_is_dated() -> None:
+    """Fails when a part is judged ingest-dated alone: a single pasted turn would go out
+    with no date and its timestamp stripped, though its session's turns span hours. Fails
+    too when a part takes another part's day, or when an ingest-dated session sends any
+    part a date or a timestamp, or counts as more than one undated session."""
+    rows = [
+        _row("m", 0, "said at ten", datetime(2023, 5, 7, 10, 0)),
+        _row("m", 1, "said at half past", datetime(2023, 5, 7, 10, 30)),
+        _row("m", 0, "pasted", datetime(2023, 5, 8, 9, 15), source_class="imported"),
+    ]
+    (s,) = sessions_from_rows(rows)
+    sent = [
+        (b.get("observation_date"), [m.get("timestamp") for m in b["messages"]])
+        for b in request_body(s, org="o", into="dst")
+    ]
+    assert sent == [
+        ("2023-05-07", ["2023-05-07T10:00:00", "2023-05-07T10:30:00"]),
+        ("2023-05-08", ["2023-05-08T09:15:00"]),
+    ]
+    t0 = datetime(2026, 9, 13, 7, 52, 42)
+    ingest = [
+        _row("old", 0, "said", t0),
+        _row("old", 1, "said again", t0.replace(second=50)),
+        _row("old", 0, "pasted", t0.replace(second=44), source_class="imported"),
+    ]
+    rep, posts = _replayed(ingest)
+    assert [(p.get("observation_date"), p["messages"]) for p in posts] == [
+        (None, [{"role": "user", "content": "said"}, {"role": "user", "content": "said again"}]),
+        (None, [{"role": "user", "content": "pasted"}]),
+    ]
+    assert rep.undated == 1 and rep.sessions == 1
+    assert "undated sessions carry ingest-time evidence" in render_report(
+        rep, source="s", into="d", dry_run=False
+    )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")

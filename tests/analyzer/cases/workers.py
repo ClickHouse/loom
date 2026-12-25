@@ -491,8 +491,8 @@ async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
-    class it was stored with, and of the classes of the facts extracted from a turn
-    stored with none."""
+    class it was stored with, and of the classes of the facts linked to the turns stored
+    with none."""
     from server.memory.app.reextract import load_sessions
 
     await load_sessions(ch, org=ORG, namespace=NS)
@@ -503,7 +503,14 @@ _REEXTRACT_ROWS = rows_by_substring(
     {
         "memory_belief_sources": [],
         "loom.memory_evidence": [
-            {"session_id": "s", "agent": "a", "user_id": "-", "content": "x", "source_class": ""}
+            {
+                "eid": "00000000-0000-0000-0000-000000000001",
+                "session_id": "s",
+                "agent": "a",
+                "user_id": "-",
+                "content": "x",
+                "source_class": "",
+            }
         ],
     }
 )

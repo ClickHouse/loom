@@ -3,13 +3,17 @@
 `loom reextract` reads the message rows `memory.set_from_messages` left in
 `loom.memory_evidence` (one row per turn, session-grouped, ordered by the
 turn index, dated by `observed_at`), rebuilds each session's
-request, and replays it through the live write path of a running server into
+requests, and replays them through the live write path of a running server into
 a TARGET namespace. The source namespace is never written. The target is a
 fresh store built by the current extractor — a new writer model, a sweep
 revision, a prompt fix — that `bench/k_curve.py --reuse` can compare with the
 source before an operator swaps them. Raw histories are the only source such a
-rebuild can start from. Each turn is replayed with the class it was stored with
-(`Turns.replay_class`), so copied text is never replayed as Loom's own.
+rebuild can start from.
+
+Each turn is replayed with the class it was stored with (`Turns.replay_class`), so
+copied text is never replayed as Loom's own. A turn an older build stored with no class
+is judged alone: the rows keep no id of the request that wrote them, so it takes the
+strictest class of the facts linked to that turn, and `imported` when none is.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from typing import Any
 
 from server.clients._http import new_client
 from server.core.http_redirects import REDIRECTS, drop_location
+from server.core.repo_base import query_all_sliced
 from server.memory.domain.provenance import fenced_class, is_declarable, strictest_of
 
 # What the report says of a call answered with a redirect, after its status.
@@ -33,7 +38,8 @@ _REDIRECT_NOT_FOLLOWED = (
 )
 
 _EVIDENCE_SQL = """
-    SELECT session_id, agent, user_id, role, content, observed_at, source_class,
+    SELECT toString(evidence_id) AS eid, session_id, agent, user_id, role, content,
+           observed_at, source_class,
            toInt32OrNull(JSONExtractString(metadata, 'index')) AS idx
     FROM loom.memory_evidence
     WHERE org = {org:String} AND namespace = {ns:String}
@@ -42,25 +48,19 @@ _EVIDENCE_SQL = """
     ORDER BY session_id, idx, observed_at
 """
 
-# For each session's turns stored with no class, every class the versions of the facts
-# linked to them (`loom.memory_belief_sources`) held: only facts of the turns' own session,
-# agent and user, which leaves out the facts a request adopted from another session.
-# Tombstoned links and versions count too: a class once held is a class the text had.
+# For each of the turns `ids`, the identity of each fact linked to it
+# (`loom.memory_belief_sources`) and every class that fact's versions held. Tombstoned
+# links and versions count too: a class once held is a class the text had.
 _FACT_CLASSES_SQL = """
-    SELECT t.session_id AS session_id, t.agent AS agent, t.user_id AS user_id,
+    SELECT toString(b.evidence_id) AS eid, v.session_id AS fact_session,
+           v.agent AS fact_agent, v.user_id AS fact_user,
            groupUniqArray(v.source_class) AS classes
     FROM (
-        SELECT evidence_id, session_id, agent, user_id
-        FROM loom.memory_evidence
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND source_type = 'message' AND tombstoned_at IS NULL AND source_class = ''
-          AND JSONExtractString(metadata, 'operation') = 'memory.set_from_messages'
-    ) AS t
-    INNER JOIN (
         SELECT evidence_id, memory_id
         FROM loom.memory_belief_sources
         WHERE org = {org:String} AND namespace = {ns:String}
-    ) AS b ON b.evidence_id = t.evidence_id
+          AND evidence_id IN {ids:Array(UUID)}
+    ) AS b
     INNER JOIN (
         SELECT memory_id, session_id, agent, user_id, source_class
         FROM loom.memory_versions
@@ -68,34 +68,38 @@ _FACT_CLASSES_SQL = """
           AND memory_id IN (
               SELECT memory_id FROM loom.memory_belief_sources
               WHERE org = {org:String} AND namespace = {ns:String}
+                AND evidence_id IN {ids:Array(UUID)}
           )
-    ) AS v ON v.memory_id = b.memory_id AND v.session_id = t.session_id
-          AND v.agent = t.agent AND v.user_id = t.user_id
-    GROUP BY t.session_id, t.agent, t.user_id
+    ) AS v ON v.memory_id = b.memory_id
+    GROUP BY b.evidence_id, v.session_id, v.agent, v.user_id
 """
+
+
+def fact_class(classes: list[str]) -> str:
+    """The class a turn stored with no class is replayed with: the strictest of the
+    `classes` its linked facts held (`strictest_of`, a value outside `SOURCE_CLASSES` read
+    as `imported`), and `imported` when no fact is linked."""
+    return strictest_of(*classes) if classes else "imported"
 
 
 @dataclass
 class Turns:
-    """A session's turns stored with one class, in turn order. A request stores all its
-    turns with one class, so turns of two classes came from two requests."""
+    """Turns of one session replayed in one request (cut at the op's ceiling): all of the
+    session's turns stored with one class, which came only from requests that declared
+    it, or a run of consecutive turns stored with no class that share one `fact_class`."""
 
     stored_class: str = ""
+    # For turns stored with no class: the `fact_class` each of them has.
+    fact_class: str = "imported"
     messages: list[dict[str, Any]] = field(default_factory=list)
     observed: list[datetime] = field(default_factory=list)
-    # For turns stored with no class: the classes of the facts extracted from them in
-    # their own session (`load_sessions`); empty when none is linked.
-    fact_classes: list[str] = field(default_factory=list)
 
     @property
     def replay_class(self) -> str:
         """The class the replay stores the turns with: the one they were stored with, a
-        value outside `SOURCE_CLASSES` read as `imported` (`fenced_class`). Turns an
-        older build stored with none take the strictest class of the facts extracted from
-        them (`strictest_of`), and `imported` when no fact is linked."""
-        if self.stored_class:
-            return fenced_class(self.stored_class)
-        return strictest_of(*self.fact_classes) if self.fact_classes else "imported"
+        value outside `SOURCE_CLASSES` read as `imported` (`fenced_class`), and
+        `fact_class` for turns stored with none."""
+        return fenced_class(self.stored_class) if self.stored_class else self.fact_class
 
     @property
     def declared_class(self) -> str | None:
@@ -111,22 +115,11 @@ class Turns:
         date, or the turn's own timestamp)."""
         return min(self.observed).date().isoformat() if self.observed else ""
 
-    @property
-    def dated_by_ingest(self) -> bool:
-        """Rows written before session dating carry the ingest minute, not the
-        session day: every turn stamped inside one minute, none at midnight.
-        Such turns' date is unknown; the replay sends none."""
-        if not self.observed:
-            return True
-        if any(t.hour == 0 and t.minute == 0 and t.second == 0 for t in self.observed):
-            return False
-        return (max(self.observed) - min(self.observed)).total_seconds() < 120
-
 
 @dataclass
 class Session:
-    """The turns `agent` and `user_id` wrote under `session_id`, one `Turns` per stored
-    class, ordered by each one's earliest turn."""
+    """The turns `agent` and `user_id` wrote under `session_id`, in `Turns` parts
+    ordered by each one's earliest turn."""
 
     session_id: str
     agent: str
@@ -137,6 +130,18 @@ class Session:
     def messages(self) -> list[dict[str, Any]]:
         return [m for p in self.parts for m in p.messages]
 
+    @property
+    def dated_by_ingest(self) -> bool:
+        """Rows written before session dating carry the ingest minute, not the
+        session day: every turn of the session stamped inside one minute, none at
+        midnight. Such a session's date is unknown; the replay sends none."""
+        observed = [t for p in self.parts for t in p.observed]
+        if not observed:
+            return True
+        if any(t.hour == 0 and t.minute == 0 and t.second == 0 for t in observed):
+            return False
+        return (max(observed) - min(observed)).total_seconds() < 120
+
 
 def _earliest(p: Turns) -> datetime:
     return min(p.observed, default=datetime.max)
@@ -144,11 +149,17 @@ def _earliest(p: Turns) -> datetime:
 
 def sessions_from_rows(rows: list[dict[str, Any]]) -> list[Session]:
     """Group evidence rows into sessions by session id, agent and user, and each
-    session's turns by stored class in turn order. A row without an index keeps its
+    session's turns into parts: one per stored class, and one per run of consecutive
+    turns stored with no class that share the `fact_class` the row carries (`imported`
+    when it carries none). Turns keep their order. A row without an index keeps its
     query order. A turn's own timestamp is carried when it is not the session-day
     midnight. Pure."""
     by_id: dict[tuple[str, str, str], Session] = {}
+    last: dict[tuple[str, str, str], Turns] = {}
     for r in rows:
+        content = str(r.get("content") or "")
+        if not content.strip():
+            continue
         key = (
             str(r.get("session_id") or "-"),
             str(r.get("agent") or "-"),
@@ -156,13 +167,18 @@ def sessions_from_rows(rows: list[dict[str, Any]]) -> list[Session]:
         )
         s = by_id.setdefault(key, Session(*key))
         stored = str(r.get("source_class") or "")
-        part = next((p for p in s.parts if p.stored_class == stored), None)
+        judged = str(r.get("fact_class") or "imported")
+        prev = last.get(key)
+        if stored:
+            part = next((p for p in s.parts if p.stored_class == stored), None)
+        elif prev is not None and not prev.stored_class and prev.fact_class == judged:
+            part = prev
+        else:
+            part = None
         if part is None:
-            part = Turns(stored)
+            part = Turns(stored, "imported" if stored else judged)
             s.parts.append(part)
-        content = str(r.get("content") or "")
-        if not content.strip():
-            continue
+        last[key] = part
         msg: dict[str, Any] = {"role": str(r.get("role") or "user"), "content": content}
         at = r.get("observed_at")
         if isinstance(at, datetime):
@@ -171,8 +187,8 @@ def sessions_from_rows(rows: list[dict[str, Any]]) -> list[Session]:
                 msg["timestamp"] = at.isoformat()
         part.messages.append(msg)
     for s in by_id.values():
-        s.parts = sorted((p for p in s.parts if p.messages), key=_earliest)
-    return [s for s in by_id.values() if s.parts]
+        s.parts.sort(key=_earliest)
+    return list(by_id.values())
 
 
 def request_body(
@@ -180,11 +196,12 @@ def request_body(
 ) -> list[dict[str, Any]]:
     """The `memory.set_from_messages` requests for one session, in the order of its
     parts: each part's turns cut into 400-message calls (the op's ceiling), each
-    declaring the part's `declared_class` when it has one. `dates="auto"` sends the
-    part's day unless its rows are ingest-dated; `"none"` never sends one."""
+    declaring the part's `declared_class` when it has one. `dates="auto"` sends each
+    part's day unless the session's rows are ingest-dated; `"none"` never sends one."""
+    undated = dates == "none" or s.dated_by_ingest
     out: list[dict[str, Any]] = []
     for part in s.parts:
-        date = "" if dates == "none" or part.dated_by_ingest else part.observation_date
+        date = "" if undated else part.observation_date
         # An ingest-minute stamp is not the turn's moment: undated turns are sent as
         # bare messages (sessions_from_rows keeps a timestamp only off midnight).
         msgs = (
@@ -221,38 +238,53 @@ class Report:
     undated: int = 0
     # Sessions per class their requests declare.
     declared: Counter[str] = field(default_factory=Counter)
-    # Sessions holding turns stored with no class, and those of them with no fact linked
-    # to such turns, which declare `imported`.
+    # Sessions holding turns stored with no class.
     unclassed: int = 0
-    unlinked: int = 0
     errors: list[str] = field(default_factory=list)
 
 
+async def _fact_classes(
+    ch: Any, rows: list[dict[str, Any]], *, org: str, namespace: str
+) -> dict[str, list[str]]:
+    """For each turn of `rows` stored with no class, the classes of the facts linked to
+    it that belong to its own session, agent and user, which leaves out a fact its
+    request adopted from another session. Read in slices of turn ids."""
+    turns = {str(r["eid"]): r for r in rows if not r.get("source_class")}
+    linked = await query_all_sliced(
+        ch, _FACT_CLASSES_SQL, {"org": org, "ns": namespace, "ids": list(turns)}, "ids"
+    )
+    out: dict[str, list[str]] = {}
+    for f in linked:
+        eid = str(f["eid"])
+        turn = turns.get(eid) or {}
+        fact = (f["fact_session"], f["fact_agent"], f["fact_user"])
+        if fact == (turn.get("session_id"), turn.get("agent"), turn.get("user_id")):
+            out.setdefault(eid, []).extend(str(c) for c in f["classes"])
+    return out
+
+
 async def load_sessions(ch: Any, *, org: str, namespace: str) -> list[Session]:
-    """The namespace's sessions, each part stored with no class given the classes of the
-    facts extracted from it (`_FACT_CLASSES_SQL`). A read of those classes that fails
-    gives none, so those parts replay as `imported`."""
-    params = {"org": org, "ns": namespace}
-    sessions = sessions_from_rows(list(await ch.query_all(_EVIDENCE_SQL, params=params) or []))
-    unclassed = [(s, p) for s in sessions for p in s.parts if not p.stored_class]
-    if not unclassed:
-        return sessions
-    try:
-        rows = await ch.query_all(_FACT_CLASSES_SQL, params=params)
-    except Exception:  # noqa: BLE001 — the parts replay as `imported`, the strictest class
-        print(
-            "  the classes of the facts extracted from turns stored with no class could not "
-            "be read: those turns replay as imported",
-            file=sys.stderr,
-        )
-        return sessions
-    classes = {
-        (str(r["session_id"]), str(r["agent"]), str(r["user_id"])): [str(c) for c in r["classes"]]
-        for r in rows or []
-    }
-    for s, part in unclassed:
-        part.fact_classes = classes.get((s.session_id, s.agent, s.user_id), [])
-    return sessions
+    """The namespace's sessions. Each turn stored with no class carries the `fact_class`
+    of the facts linked to it; a read of those classes that fails gives none, so such
+    turns replay as `imported`."""
+    rows = list(await ch.query_all(_EVIDENCE_SQL, params={"org": org, "ns": namespace}) or [])
+    if any(not r.get("source_class") for r in rows):
+        try:
+            classes = await _fact_classes(ch, rows, org=org, namespace=namespace)
+        except Exception as e:  # noqa: BLE001 — the turns replay as `imported`, the strictest class
+            print(
+                "  the classes of the facts linked to turns stored with no class could not "
+                f"be read ({type(e).__name__}): those turns replay as imported",
+                file=sys.stderr,
+            )
+            classes = {}
+        rows = [
+            r
+            if r.get("source_class")
+            else r | {"fact_class": fact_class(classes.get(str(r["eid"]), []))}
+            for r in rows
+        ]
+    return sessions_from_rows(rows)
 
 
 def _failure(r: Any) -> str:
@@ -302,12 +334,10 @@ async def replay(
         bodies = request_body(s, org=org, into=into, dates=dates)
         rep.sessions += 1
         rep.messages += len(s.messages)
-        if any("observation_date" not in body for body in bodies):
+        if dates == "none" or s.dated_by_ingest:
             rep.undated += 1
         rep.declared.update({c for p in s.parts if (c := p.declared_class)})
-        unclassed = [p for p in s.parts if not p.stored_class]
-        rep.unclassed += bool(unclassed)
-        rep.unlinked += any(not p.fact_classes for p in unclassed)
+        rep.unclassed += any(not p.stored_class for p in s.parts)
         failed = False
         for body in bodies:
             rep.calls += 1
@@ -366,8 +396,8 @@ def render_report(rep: Report, *, source: str, into: str, dry_run: bool) -> str:
     if rep.unclassed:
         lines.append(
             f"  {rep.unclassed} session(s) hold turns stored with no class (an older build "
-            "wrote them), which declare the strictest class of the facts extracted from "
-            f"them; {rep.unlinked} with no fact linked declare imported"
+            "wrote them): each such turn declares the strictest class of the facts linked "
+            "to it, and imported when none is"
         )
     lines += [f"  ✗ {e}" for e in rep.errors[:20]]
     return "\n".join(lines)
