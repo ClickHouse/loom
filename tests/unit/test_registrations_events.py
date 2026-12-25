@@ -570,3 +570,69 @@ def test_a_syntax_error_does_not_end_the_extraction(
 def test_a_call_with_type_arguments_is_a_call() -> None:
     [fact] = _facts('function f() {}\nbus.on<Paid>("k", f as Handler);\n', "src/a.ts")
     assert (fact.role, fact.key, fact.symbol) == ("on", "k", "src.a::f")
+
+
+@pytest.mark.parametrize(
+    ("path", "statement"),
+    [
+        ("src/pay.py", "if enabled: bus.on('k', bill)"),
+        ("src/pay.py", "if enabled: pass\nelse: bus.on('k', bill)"),
+        ("src/pay.py", "enabled and bus.on('k', bill)"),
+        ("src/pay.py", "bus.on('k', bill) if enabled else None"),
+        ("src/pay.py", "if enabled: bus.connect(bill)"),
+        ("src/pay.py", "if enabled:\n    @receiver(bus)\n    def refund(): pass"),
+        ("src/pay.js", "if (enabled) bus.on('k', bill);"),
+        ("src/pay.js", "enabled || bus.on('k', bill);"),
+        ("src/pay.ts", "enabled ? bus.on('k', bill) : null;"),
+        ("src/pay.ts", "bus?.on('k', bill);"),
+        ("src/pay.ts", "for (const item of items) bus.on('k', bill);"),
+    ],
+)
+def test_a_conditional_handler_keeps_the_emitter_as_evidence(path: str, statement: str) -> None:
+    top = (
+        "from .bus import bus\ndef bill(): pass\n"
+        if path.endswith(".py")
+        else "import {bus} from './bus';\nfunction bill() {}\n"
+    )
+    [fact] = _facts(top + statement, path)
+    assert fact.role == "on" and fact.receiver == f"conditional:{BUS}"
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        (
+            "src/pay.py",
+            """from .bus import bus
+def bill(): pass
+if bus.on('a', bill): pass
+bus.on('b', bill) and setup()
+if enabled:
+    def start():
+        bus.on('c', bill)
+""",
+        ),
+        (
+            "src/pay.js",
+            """import {bus} from './bus';
+function bill() {}
+if (bus.on('a', bill)) setup();
+bus.on('b', bill) && setup();
+if (enabled) {
+    const start = () => bus.on('c', bill);
+}
+""",
+        ),
+    ],
+)
+def test_an_evaluated_condition_and_a_nested_function_are_unguarded(path: str, source: str) -> None:
+    assert _receivers(source, path) == [BUS, BUS, BUS]
+
+
+def test_only_an_optional_access_before_registration_can_skip_the_call() -> None:
+    source = """import * as api from './bus';
+function bill() {}
+api?.bus.on('paid', bill);
+api.bus.on('paid', bill)?.enable();
+"""
+    assert _receivers(source, "src/pay.ts") == [f"conditional:{BUS}", BUS]
