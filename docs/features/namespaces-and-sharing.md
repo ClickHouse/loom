@@ -331,7 +331,9 @@ sending `include_per_item: true` is served from the collection:
   `session.brief_get`) and every read a client marks as one it made on its own
   (`X-Loom-Read: automatic`);
 - `bulk_per_item` binds the bulk reads (`memory.list`, `memory.bulk_get`, `memory.keys`,
-  `memory.export_evidence`, `namespace.snapshot`).
+  `memory.export_evidence`, `namespace.snapshot`). No bulk read serves per-item content
+  yet, since none reads a mirrored document and no stored row carries per-item entries,
+  so this limit is stored and gated now and bounds nothing until one does.
 
 Each takes `any`, every caller; `people`, a call made with a person's own credential,
 such as a CLI login or a personal token, and not a service account, an agent's token or

@@ -7,7 +7,7 @@
  *  the deployment's default and three limits that only a collection's settings show. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import type { NamespaceInfo } from "../../api";
+import type { CollectionEntry, NamespaceInfo } from "../../api";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
@@ -484,10 +484,19 @@ async function pickLimit(label: string, option: string) {
   await userEvent.click(within(screen.getAllByRole("dialog").at(-1) as HTMLElement).getByText(option));
 }
 
+// The collection as the list answers it to the caller the store holds: one with an org or
+// platform claim opens its settings without being its admin.
+function listedCollection(): CollectionEntry {
+  const claims = useStore.getState().whoami?.roles ?? [];
+  const claimed = claims.includes("org_admin") || claims.includes("platform_admin");
+  return { namespace: "col-plans", parent: "", personal: false, role: claimed ? "viewer" : "admin" };
+}
+
 describe("the Governance tab's per-item limits", () => {
-  // Fails when a collection's admin misses either limit, or a namespace's dialog, whose save
-  // goes through namespace.register, which does not take them, shows one.
-  it("shows both limits on a collection's settings and neither on a namespace's", async () => {
+  // Fails when a collection's admin, or an org or platform admin who is not its admin, misses
+  // either limit, or a namespace's dialog, whose save goes through namespace.register, which
+  // does not take them, shows one.
+  it("shows both limits on a collection's settings to whoever opens them and neither on a namespace's", async () => {
     await renderAsRoles(
       () => <NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />,
       ["admin", "org_admin"],
@@ -502,14 +511,17 @@ describe("the Governance tab's per-item limits", () => {
     );
 
     stored = LIMITED;
-    useStore.setState({ whoami: { authenticated: true, subject: "c@example.com", org: "dev", roles: ["USER"] } });
-    const collection = { namespace: "col-plans", parent: "", personal: false, role: "admin" as const };
-    render(<CollectionSettingsDialog org="dev" collection={collection} open onOpenChange={() => {}} />);
-    await settle();
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
-    const panel = screen.getByRole("tabpanel", { name: "Governance" });
-    expect(within(panel).getByLabelText(RECALL)).toHaveTextContent("The deployment's default");
-    expect(within(panel).getByLabelText(BULK)).toHaveTextContent("People's own calls only");
+    await renderAsRoles(
+      () => <CollectionSettingsDialog org="dev" collection={listedCollection()} open onOpenChange={() => {}} />,
+      ["admin", "org_admin", "platform_admin"],
+      async (_role, view) => {
+        await settle();
+        fireEvent.mouseDown(view.getByRole("tab", { name: "Governance" }));
+        const panel = view.getByRole("tabpanel", { name: "Governance" });
+        expect(within(panel).getByLabelText(RECALL)).toHaveTextContent("The deployment's default");
+        expect(within(panel).getByLabelText(BULK)).toHaveTextContent("People's own calls only");
+      },
+    );
   });
 
   // Fails when the dialog loses what each limit binds and what neither binds, or a pick goes

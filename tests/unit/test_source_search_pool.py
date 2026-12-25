@@ -445,19 +445,24 @@ async def test_a_left_out_count_bounds_each_leg_after_the_readers_check(world, m
 
 
 @pytest.mark.parametrize("fails", ["statement", "check"])
-@pytest.mark.parametrize("serves", [False, True], ids=["serves-none", "clamped-serves"])
+@pytest.mark.parametrize(
+    ("marked", "serves"),
+    [(False, False), (True, False), (True, True)],
+    ids=["serves-none", "clamped-all-refused", "clamped-serves"],
+)
 async def test_a_failed_left_out_count_names_no_count_and_marks_a_serving_mirror_unread(
-    world, monkeypatch, fails, serves
+    world, monkeypatch, fails, marked, serves
 ):
-    """A plan whose scope serves no copy loses none to the failure; a clamped plan that
-    serves the copies of the collections its limits admit (`marked`) serves none of them
+    """A plan whose scope serves no copy loses none to the failure, nor does a marked
+    plan whose every source a collection limit refused; a clamped plan that serves the
+    copies of the collections its limits admit (`discovery_sources`) serves none of them
     once the plan failed, and says so as a failed search does. Fails when a failed count
     leaves a number, marks a plan that serves nothing unread, leaves a serving plan's
     lost copies unnoted, or reads on once its check failed."""
     plan, q, _sizes, _opened, _closed, _install = world
     plan.discovery_sources = {(STALE_MIRROR, STALE_SID): "docs"} if serves else {}
     plan.left_out_sources = {(MIRROR, SID): "docs"}
-    plan.marked = serves
+    plan.marked = marked
     read: list[int] = []
 
     async def failing_check(batch, *, chunks):
