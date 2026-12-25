@@ -672,9 +672,11 @@ function Decisions({
   const named = dispute.claims.length > 2;
   const withdraw = async (decision: Decision, { memory_key_a, memory_key_b, current }: Recorded) => {
     const { title, removed } = WITHDRAWALS[decision];
-    // Removing a record sends its name to review only when the record still holds and
-    // the name does not need review already.
-    const toReview = current && standingOf(dispute) !== "review";
+    // Removing a record sends its name to review only when the record still holds and a
+    // recorded decision holds the name's state. What the definitions apply to holds
+    // alternatives, whatever is recorded, and a name in review needs it already.
+    const standing = standingOf(dispute);
+    const toReview = current && (standing === "allowed" || standing === "confirmed");
     const sure = await confirmAction({
       title,
       message: toReview ? `${removed}, and the name needs review again.` : `${removed}.`,
@@ -795,6 +797,9 @@ function DisputesSection({
   const [error, setError] = useState<unknown>(null);
   const [absent, setAbsent] = useState(false);
   const [reload, setReload] = useState(0);
+  // The reload count the section on screen was asked at, whatever the read answered: the
+  // names, a failure, or that the server has no such read.
+  const [answered, setAnswered] = useState(-1);
   // The claim whose Applies to dialog is open.
   const [scoping, setScoping] = useState<DefinitionClaim | null>(null);
   // The decision whose dialog is open, and the two claims it is about.
@@ -808,7 +813,13 @@ function DisputesSection({
     () => [...(read?.disputes ?? [])].sort((a, b) => ORDER[standingOf(a)] - ORDER[standingOf(b)]),
     [read],
   );
-  const readAgain = () => setReload((n) => n + 1);
+  // Each read asked for again takes the next count. It is kept outside the state so that a
+  // withdrawal knows the count of its own read, whichever render made its callback.
+  const asks = useRef(0);
+  const readAgain = () => {
+    asks.current += 1;
+    setReload(asks.current);
+  };
   // A decision recorded or withdrawn: the names are read again, and the host counts again.
   const decided = () => {
     readAgain();
@@ -816,22 +827,23 @@ function DisputesSection({
   };
   // The name the list on screen was read for.
   const readFor = useRef(term);
-  // The label of the name a decision was withdrawn from. The read that follows removes the
-  // decision's line, and with it the Withdraw button the closed confirm gave the focus back
-  // to: focus that fell to the page goes to the first button left in that name's panel, or
-  // to the page's heading when the name is not drawn.
+  // The name a decision was withdrawn from (its panel's label), and the count its own read
+  // was asked at. That read removes the decision's line, and with it the Withdraw button
+  // the closed confirm gave the focus back to: focus that fell to the page goes to the
+  // first button left in that name's panel, or to the page's heading when the name is not
+  // drawn. An answer asked earlier still draws the line, so the name waits for a later one.
   const section = useRef<HTMLElement>(null);
-  const withdrawnFrom = useRef<string | null>(null);
+  const withdrawn = useRef<{ from: string; asked: number } | null>(null);
   useLayoutEffect(() => {
-    const name = withdrawnFrom.current;
-    if (name === null) return;
-    withdrawnFrom.current = null;
+    const pending = withdrawn.current;
+    if (pending === null || answered < pending.asked) return;
+    withdrawn.current = null;
     if (document.activeElement !== document.body) return;
     const panels = [...(section.current?.querySelectorAll<HTMLElement>("section[aria-label]") ?? [])];
     focusInMain(
-      panels.find((p) => p.getAttribute("aria-label") === name)?.querySelector<HTMLElement>("button") ?? null,
+      panels.find((p) => p.getAttribute("aria-label") === pending.from)?.querySelector<HTMLElement>("button") ?? null,
     );
-  }, [read, error]);
+  }, [answered]);
 
   useAbortableEffect(
     (signal, live) => {
@@ -852,7 +864,11 @@ function DisputesSection({
       )
         .then((r) => live() && setRead(r))
         .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
-        .finally(() => live() && onAnswered(memoriesVersion));
+        .finally(() => {
+          if (!live()) return;
+          setAnswered(reload);
+          onAnswered(memoriesVersion);
+        });
     },
     [identity.org, identity.namespace, reload, memoriesVersion, reason, term],
   );
@@ -892,12 +908,7 @@ function DisputesSection({
       {reason ? (
         <p className="m-0 text-sm text-text-muted">{reason}</p>
       ) : error ? (
-        <ListState
-          kind="error"
-          things="names with definitions that differ"
-          error={error}
-          onRetry={() => setReload((n) => n + 1)}
-        />
+        <ListState kind="error" things="names with definitions that differ" error={error} onRetry={readAgain} />
       ) : read === null ? (
         <LoadingSkeleton label="Loading names with definitions that differ">
           <SkeletonCard />
@@ -928,8 +939,8 @@ function DisputesSection({
                     dispute={d}
                     withdrawReason={withdrawReason}
                     onWithdrawn={() => {
-                      withdrawnFrom.current = d.names.join(", ");
                       decided();
+                      withdrawn.current = { from: d.names.join(", "), asked: asks.current };
                     }}
                   />
                   <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
