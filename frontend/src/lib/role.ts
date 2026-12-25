@@ -1,4 +1,5 @@
 import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
+import type { NamespaceRole } from "./namespaceRole";
 
 /**
  * Who may see admin surfaces.
@@ -23,8 +24,11 @@ import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
  * - `canAdministerOrgs`: that, on a server with auth on, the gate on the org ops.
  * - `adminRoleLabel`: the role the account menu names, "Platform admin" or "Org admin".
  * - `adminEverywhere`: an admin claim read as admin on every namespace the dashboard shows —
- *   `hasAdminClaim`, but not on a delegated token, whose claim the gate caps at its creator's
- *   live grants.
+ *   a platform admin claim, or `hasAdminClaim` on a token the server admits past its claim
+ *   (`readsOrg`), but not on a delegated token, whose claim the gate caps at its creator's
+ *   live grants. Any other admin claim is read per namespace, as a writer claim is
+ *   (`rowRole`): the gate counts it only where the token names the namespace, and caps it
+ *   at a grant held there.
  * - `isNamespaceAdmin`: the caller is admin on the current namespace — an
  *   admin claim that reaches every namespace, or an active row from `namespace.list_mine`
  *   whose role there is `admin` (`rowRole`).
@@ -79,13 +83,25 @@ export function hasAdminClaim(whoami: WhoAmI | null): boolean {
   return claimIn(whoami, ADMIN_CLAIMS);
 }
 
-/** An admin claim the dashboard reads as admin on every namespace it shows (the token names
- *  the namespaces it reaches): `hasAdminClaim`, except on a delegated token, whose claim the
- *  gate caps at its creator's live grants (`authz._check_delegated`): its role is read per
- *  namespace, from list_mine's `token_role` (`rowRole`), as `canCallOn` reads a repository
- *  row's `my_role`. */
+/** An admin claim the dashboard reads as admin on every namespace it shows. Auth off is one.
+ *  On a token that is not delegated, so is a platform admin claim, whose reach covers every
+ *  org (`authz.platform_reach`), the one opened in this tab too (`lib/openedOrg.ts`), where
+ *  `reads_org` answers for the token's own org alone; and so is `hasAdminClaim` on a token
+ *  the server admits past what its claim names and its grants (`readsOrg`: an org admin's
+ *  own reach, or a flat `*` claim; a `*` claim of a lower role has that reach too, so both
+ *  are asked). A flat admin claim over named namespaces is not one: the gate counts it only
+ *  where the token names the namespace and caps it at a grant its subject holds there
+ *  (`authz.claim_cap`), and elsewhere the grant decides. Nor is a delegated token's, which
+ *  the gate caps at its creator's live grants (`authz._check_delegated`). Their role is read
+ *  per namespace, from list_mine's row (`rowRole`), as `canCallOn` reads a repository row's
+ *  `my_role`. Not seen here, and left to the server: a `*` claim's token that also names a
+ *  namespace is capped there at a grant its subject holds, and a token's `ns_write` bounds
+ *  what it writes. */
 export function adminEverywhere(whoami: WhoAmI | null): boolean {
-  return hasAdminClaim(whoami) && !(whoami?.authenticated && whoami.delegated);
+  if (!whoami) return false;
+  if (!whoami.authenticated) return true;
+  if (whoami.delegated) return false;
+  return hasPlatformAdminClaim(whoami) || (hasAdminClaim(whoami) && readsOrg(whoami));
 }
 
 /** A token whose role on each namespace is its own, which list_mine answers as `token_role` on
@@ -95,15 +111,34 @@ export function rolePerRow(whoami: WhoAmI): boolean {
   return !!whoami.authenticated && (!!whoami.ns_roles || !!whoami.delegated);
 }
 
-/** The role a list_mine row gives the caller on its namespace, before any flat claim: the
- *  gate's answer for the token there (`token_role`) where it is given; for a token whose role
- *  is its own on every row (`rolePerRow`), none without it (the gate admits it at no role there,
- *  or could not answer), since a grant row names the subject's role, which the token's can be
- *  below; else the row's role (`jwt` for a claim-only row). A pending row gives none. */
-export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry): MyNamespaceEntry["role"] | null {
+/** The token's flat claim as a role on a namespace it covers, as the server counts it
+ *  (`wieldedRoles`): an org or platform admin claim reaches ADMIN there. */
+function flatClaim(whoami: WhoAmI): NamespaceRole | null {
+  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
+  if (roles.some((r) => ADMIN_CLAIMS.has(r))) return "admin";
+  if (roles.includes("writer")) return "writer";
+  if (roles.includes("viewer")) return "viewer";
+  return null;
+}
+
+/** The role a list_mine row gives the caller on its namespace: the gate's answer for the
+ *  token there (`token_role`) where it is given; for a token whose role is its own on every
+ *  row (`rolePerRow`), none without it (the gate admits it at no role there, or could not
+ *  answer), since a grant row names the subject's role, which the token's can be below; on a
+ *  claim-only row (`jwt`) without one, the flat claim, admin included, which the server
+ *  honours on a namespace the claim reaches (`authz.check_authorized`); else the grant row's
+ *  role, which the gate caps the claim at on a namespace the token names
+ *  (`authz.claim_cap`) and goes by alone on one a claim over named namespaces does not
+ *  name. A pending row gives none. Not told apart here, and left to the server: a `jwt` row
+ *  the gate answered with no role, as on a restricted namespace the claim names, from one
+ *  it was not asked about (`lib/ownReach.ts` adds such a row to the list); and a `*` claim
+ *  below admin over a lower grant row, which reads the grant where the gate admits the
+ *  claim: `callReason` says the server decides there (`starReaches`). */
+export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry): NamespaceRole | null {
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
-  return rolePerRow(whoami) ? null : row.role;
+  if (rolePerRow(whoami)) return null;
+  return row.role === "jwt" ? flatClaim(whoami) : row.role;
 }
 
 export function hasOrgAdminClaim(whoami: WhoAmI | null): boolean {

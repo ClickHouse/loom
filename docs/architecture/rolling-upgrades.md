@@ -19694,9 +19694,9 @@ in ClickHouse as before.
      canonical; N-1 names its stored class and no attestation. Under shared scope N does
      not read the promoted row a set chunk becomes the hit of, so it names `imported` and
      no attestation on that hit. N names on a governed definition its source's copied
-     class, `imported` when its source was not read and `""` for Loom's own text, and
-     whether an attestation binds its source's text, and `imported` on a shared copy a
-     search at another time serves, whose history keeps no class; N-1 names `""` on both.
+     class and `""` for Loom's own text, and whether an attestation binds its source's
+     text, and `imported` on a shared copy a search at another time serves, whose
+     history keeps no class; N-1 names `""` on both.
      `memory.ask` holds an unattested `external` row out of the hits of the question's own
      search (`memory_ask_exclude_unverified_external`, on by default): on N that covers
      such a row only that search's legs, the tiers, a set chunk or a governed definition
@@ -19945,7 +19945,37 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-827. **Every leg of `memory.ask` holds an unattested `external` row out of its answer,
+827. **The dashboard reads an admin claim as admin on every namespace only where the server
+     admits it past its claim** (no migration; no stored form or wire field differs). N's
+     dashboard reads an `admin`, `org_admin` or `platform_admin` claim a token wields as
+     admin on every namespace only with `LOOM_AUTH_REQUIRED=false`, for a platform admin,
+     or where whoami says `reads_org` (rule 465: an org admin's own reach, or a flat `*`
+     claim), and never on a delegated token (rule 461). It reads a flat token's other admin
+     claim per namespace from the `namespace.list_mine` row, as it reads a writer claim:
+     the row's `token_role` where the gate answered one, the flat claim on a `jwt` row
+     without one, else the grant's role, since the gate caps a claim at the grant its
+     subject holds on a namespace the token names and goes by the grant alone on one a
+     claim over named namespaces does not name. With no row the role is unknown: the
+     controls `canCall` and `callReason` gate hold back there and send nothing. N-1's
+     dashboard reads every admin claim that is not delegated as admin everywhere, so a tab
+     on N-1's bundle offers a token whose admin claim names other namespaces, or whose
+     grant there is lower, controls whose calls answer 403. A replica older than rule 465
+     answers whoami without `reads_org`, and N's dashboard then takes the platform admin
+     role for it: a tab on N's bundle whose whoami such a replica answered reads an org
+     admin's and a `*` admin claim's role per row too. On a namespace where the token's
+     subject holds a lower grant it shows that role and holds back the controls above it;
+     on one with no row the controls `canCall` and `callReason` gate hold back, naming the
+     role they need to an org admin and saying the server decides to a `*` claim; and on
+     either it hides the Admin drawer, its org-wide entries included, though the server
+     would admit the calls, until a reload reaches a replica that answers the field. A
+     platform admin reads as admin everywhere throughout. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. Nothing is stored, so a rollback needs no step.
+     `frontend/src/lib/role.test.ts`, `frontend/src/lib/namespaceRole.test.ts` and
+     `frontend/src/lib/canCall.test.ts` check N's side; the mixed-version gate does not
+     check this rule.
+
+829. **Every leg of `memory.ask` holds an unattested `external` row out of its answer,
      and the rows its own legs read name their class** (no migration; no wire field added
      or removed). While `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N passes the
      hits each leg adds through probation as they join the pool: the question's own
