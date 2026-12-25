@@ -120,8 +120,8 @@ async def uncited_for_run(
     org: str, namespace: str, run_id: str, *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The (kind, item_key) pairs of a kind a credit can name (`CREDIT_KINDS`) that the run
-    was served in `namespace` and credited none of, in order. For tests: no op reads
-    credits. The run's rows are found by `run_id_bloom_idx` in both tables."""
+    was served in `namespace` and credited none of, in order. For tests: no op calls it.
+    The run's rows are found by `run_id_bloom_idx` in both tables."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT kind, item_key

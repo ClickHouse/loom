@@ -68,6 +68,10 @@ SOURCES_WITHOUT_SECTION: Final = (
     "sources and kinds filter the knowledge, catalog and live sections; add knowledge or "
     "catalog to sections or leave sources and kinds out."
 )
+CITATION_PRIOR_BY_DATE: Final = (
+    'citation_prior reorders hits by relevance; it cannot be combined with order: "recent" '
+    "or with a query of no word, which lists by date."
+)
 # The knowledge options `search.query` passes to its knowledge section as sent.
 PASSTHROUGH: Final = (
     "search_mode",
@@ -151,6 +155,8 @@ def instants_asked(input: SearchInput, order: Order) -> Instants | None:
             "source_classes": validity and bool(input.source_classes),
             "formats": validity and bool(input.formats),
             "block_types": validity and bool(input.block_types),
+            # The citation prior reads today's citations.
+            "citation_prior": input.citation_prior > 0,
         },
     )
 
@@ -255,6 +261,8 @@ async def build_plan(
         # A page continues its first call's order: the order rule refuses none.
         served = continued_order(input, "recent") if continued else served_order(input)
     order, order_applied, listing = served
+    if input.citation_prior > 0 and order == "recent":
+        raise ValidationError(CITATION_PRIOR_BY_DATE, field="citation_prior")
     instants = instants_asked(input, order)
     sections = set(input.sections or SECTION_NAMES)
     # A live hit is undated and carries no tag: under a window, required or excluded tags

@@ -31958,6 +31958,15 @@
       "boolean"
      ]
     },
+    "citation_prior": {
+     "default": 0.0,
+     "maximum": 1.0,
+     "minimum": 0.0,
+     "required": false,
+     "type": [
+      "number"
+     ]
+    },
     "collapse_documents": {
      "default": false,
      "required": false,
@@ -33081,7 +33090,8 @@
       "meaning",
       "key",
       "title",
-      "filter"
+      "filter",
+      "citation_prior"
      ],
      "required": true,
      "type": [

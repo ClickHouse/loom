@@ -2,9 +2,9 @@
 
 `bench/relied_on_set.py` writes (query, gold_keys) pairs labelled by use.
 This runs every arm — a JSON dict of field overrides of the request `--op`
-sends (`memory.search` by default, or `search.query`), the same shape
-`retrieval_recall.py --param` takes — over the same questions, scores each
-question per arm (reciprocal rank and hit@k of the best-ranked gold key,
+sends (`memory.search` by default, `search.query` or `knowledge.search`), the
+same shape `retrieval_recall.py --param` takes — over the same questions, scores
+each question per arm (reciprocal rank and hit@k of the best-ranked gold key,
 `retrieval_recall.score_one`), and reports the PAIRED bootstrap delta of every
 arm against the first one (`bench/bootstrap`): the 2.5th percentile of the mean
 delta is the number a default moves on, not the point estimate.
@@ -13,6 +13,14 @@ delta is the number a default moves on, not the point estimate.
         --dataset bench/datasets/relied_on/<org>__<namespace>.json \\
         --base-url $LOOM_BASE_URL --token $TOK --top-k 10 \\
         --arms '[{}, {"reinforcement_weight": 0}, {"personalization": "none"}]'
+
+`--op knowledge.search` sweeps a document set (`relied_on_set.py --kind
+document`), whose gold keys are source URIs: a hit's key is its document's
+`source_uri`, each document once at its first hit. The citation prior's sweep:
+
+    python bench/relied_on_sweep.py --op knowledge.search \\
+        --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \\
+        --top-k 10 --arms '[{}, {"citation_prior": 0.25}, {"citation_prior": 0.5}]'
 
 Questions from the same trace agent (or the same `cluster` field, when the
 dataset carries one) are resampled together so correlated questions do not
@@ -249,6 +257,51 @@ def hit_labels(scores: ArmScores, k: int) -> dict[str, list[str]]:
     return {str(i): ["CORRECT" if r.found_by(k) else "WRONG"] for i, r in enumerate(scores.rows)}
 
 
+# The ops a sweep searches with: those `retrieval_recall.score_one` scores, and
+# knowledge.search, whose hits are keyed by their document's `source_uri`.
+SWEPT_OPS = (*OPS, "knowledge.search")
+
+
+def document_keys(resp: dict[str, Any]) -> dict[str, Any]:
+    """A `knowledge.search` answer as `score_one` reads it: each hit keyed by its
+    document's `source_uri`, each document once at its first hit, in order."""
+    seen: set[str] = set()
+    hits = []
+    for hit in resp.get("results") or []:
+        uri = str(hit.get("source_uri") or "")
+        if uri and uri not in seen:
+            seen.add(uri)
+            hits.append({**hit, "memory_key": uri})
+    return {**resp, "results": hits}
+
+
+def search_body(
+    op: str,
+    dataset: dict[str, Any],
+    query: str,
+    arm: dict[str, Any],
+    *,
+    top_k: int,
+    namespace_scope: str,
+    credit: bool = False,
+) -> dict[str, Any]:
+    """The request of one question under `arm`. A memory read reads every agent and,
+    unless `credit`, credits no recall (an evaluation read: search.query has no such
+    field, and a read of it that names no consumer credits nothing,
+    server/memory/app/recall_credit.py); a document search sends neither. The arm's
+    fields win."""
+    body: dict[str, Any] = {
+        "org": dataset["org"],
+        "namespace": dataset["namespace"],
+        "query": query,
+        "top_k": top_k,
+        "namespace_scope": namespace_scope,
+    }
+    if op != "knowledge.search":
+        body.update({"agent": "*", **measurement_fields(op, credit=credit)})
+    return {**body, **arm}
+
+
 def _search(
     client: Any, base_url: str, token: str, body: dict[str, Any], op: str = "memory.search"
 ) -> dict[str, Any]:
@@ -281,22 +334,21 @@ def run_arm(
 ) -> ArmScores:
     rows: list[Row] = []
     for n, q in enumerate(dataset["questions"], start=1):
-        body = {
-            "org": dataset["org"],
-            "namespace": dataset["namespace"],
-            "agent": "*",
-            "query": q["query"],
-            "top_k": top_k,
-            "namespace_scope": namespace_scope,
-            # An evaluation read credits no recall unless --credit. search.query has no
-            # such field; a read of it that names no consumer credits nothing
-            # (server/memory/app/recall_credit.py).
-            **measurement_fields(op, credit=credit),
-            **arm,
-        }
+        body = search_body(
+            op,
+            dataset,
+            q["query"],
+            arm,
+            top_k=top_k,
+            namespace_scope=namespace_scope,
+            credit=credit,
+        )
         try:
             resp = _search(client, base_url, token, body, op)
-            row = score_one(resp, list(q["gold_keys"]), op)
+            if op == "knowledge.search":
+                row = score_one(document_keys(resp), list(q["gold_keys"]))
+            else:
+                row = score_one(resp, list(q["gold_keys"]), op)
         except Exception as e:  # noqa: BLE001 — a failed question is a row, not a crash
             row = Row(query="", gold_keys=list(q["gold_keys"]))
             row.error = str(e)[:120]
@@ -389,9 +441,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--op",
         default="memory.search",
-        choices=OPS,
+        choices=SWEPT_OPS,
         help="the op each arm calls; search.query keys its hits by memory_key or source_uri "
-        "and ranks them within their section",
+        "and ranks them within their section, and knowledge.search keys each document by its "
+        "source_uri at its first hit",
     )
     p.add_argument(
         "--arms",

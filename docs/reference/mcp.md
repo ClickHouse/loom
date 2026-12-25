@@ -845,6 +845,11 @@ as without it ([linked items](../features/unified-search.md#linked-items)). A to
 with a `coding` or `tasks` part does not list it, and `context` alone hides it
 ([`loom_search` on `context`](#loom_search-on-context)); a call that sends it is served.
 
+`citation_prior` reorders the document hits by how many distinct callers cited each
+document in a check that found the quote
+([citation prior](../features/unified-search.md#citation-prior)). No listing names it; a
+call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,
@@ -1284,7 +1289,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 114,393 | 114.4 | 28,598 |
+| `core`, `full` | 9 | 114,410 | 114.4 | 28,602 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1315,7 +1320,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 716,632 | 716.6 | 179,158 |
+| `all`, `full` | 89 | 716,666 | 716.7 | 179,166 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,027 | 172.0 | 43,006 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,959 | 97.0 | 24,239 |

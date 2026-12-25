@@ -17,6 +17,7 @@ from bench.relied_on_sweep import (
     cluster_keys,
     compare,
     compare_kinds,
+    document_keys,
     ips_recall,
     kinds_of,
     load_runs,
@@ -24,6 +25,7 @@ from bench.relied_on_sweep import (
     per_question,
     questions_digest,
     run_arm,
+    search_body,
 )
 from bench.retrieval_recall import Row, score_one
 
@@ -319,3 +321,86 @@ def test_a_live_arm_scores_each_question_with_its_kind() -> None:
     assert {path for path, _ in sent} == {"/v1/search.query"}
     # search.query has no evaluation-read field, so none is sent
     assert all("auto_touch" not in body for _, body in sent)
+
+
+class _Client:
+    """Answers every search with `results` and keeps each request's path and body."""
+
+    def __init__(self, results: list[dict]) -> None:
+        self.results, self.posted = results, []
+
+    def post(self, url: str, *, json: dict, headers: dict, timeout: float) -> object:
+        self.posted.append((url, json))
+        results = self.results
+
+        class _Reply:
+            status_code = 200
+            headers: dict = {}
+
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict:
+                return {"results": results}
+
+        return _Reply()
+
+
+def test_a_document_sweep_searches_documents_and_keys_each_hit_by_its_uri() -> None:
+    """Fails when a document arm posts to memory.search, sends memory-only fields, or
+    scores a document's second passage as a rank of its own."""
+    client = _Client(
+        [
+            {"source_uri": "runbooks/a.md", "chunk_idx": 0},
+            {"source_uri": "runbooks/a.md", "chunk_idx": 1},
+            {"source_uri": "runbooks/b.md", "chunk_idx": 0},
+        ]
+    )
+    dataset = {
+        "org": "acme",
+        "namespace": "docs",
+        "questions": [{"query": "q", "gold_keys": ["runbooks/b.md"]}],
+    }
+    arm = {"citation_prior": 0.5}
+    scores = run_arm(
+        client,
+        base_url="http://loom.example.com/",
+        token="",
+        dataset=dataset,
+        arm=arm,
+        top_k=10,
+        namespace_scope="this",
+        op="knowledge.search",
+    )
+    [(url, body)] = client.posted
+    assert url == "http://loom.example.com/v1/knowledge.search"
+    assert body == {
+        "org": "acme",
+        "namespace": "docs",
+        "query": "q",
+        "top_k": 10,
+        "namespace_scope": "this",
+        "citation_prior": 0.5,
+    }
+    [row] = scores.rows
+    assert (row.returned, row.hit_rank) == (["runbooks/a.md", "runbooks/b.md"], 2)
+
+
+def test_document_keys_keep_each_document_once_at_its_first_hit() -> None:
+    resp = {
+        "results": [
+            {"source_uri": "b"},
+            {"source_uri": ""},
+            {"source_uri": "a"},
+            {"source_uri": "b"},
+        ]
+    }
+    assert [h["memory_key"] for h in document_keys(resp)["results"]] == ["b", "a"]
+
+
+def test_a_memory_sweep_reads_every_agent_and_lets_the_arm_win() -> None:
+    dataset = {"org": "acme", "namespace": "docs"}
+    body = search_body(
+        "memory.search", dataset, "q", {"top_k": 3}, top_k=10, namespace_scope="all_mine"
+    )
+    assert (body["agent"], body["top_k"], body["namespace_scope"]) == ("*", 3, "all_mine")
