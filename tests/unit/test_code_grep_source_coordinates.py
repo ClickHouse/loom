@@ -428,6 +428,100 @@ async def test_one_matching_first_fragment_keeps_its_enclosing_span(
     ]
 
 
+async def test_split_decorator_belongs_to_the_enclosing_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import grep, grep_source, read
+    from server.code.domain.extract.lang_python import parse_python
+    from server.code.domain.extract.py_decorated_chunks import python_chunks
+
+    source = ("@command('needle" + "a" * 7100 + "')\ndef flags():\n    return True\n").encode()
+    path = "commands.py"
+    parsed = parse_python(path, source)
+    [symbol] = [s for s in parsed.symbols if s.kind == "function"]
+    [piece] = [c for c in python_chunks(parsed, max_chars=6000) if "needle" in c.content]
+    row = {
+        "path": path,
+        "start_line": piece.start_line,
+        "end_line": piece.end_line,
+        "content": piece.content,
+        "scope": piece.scope,
+        "symbol_ids": piece.symbol_ids,
+        "indexed_commit": "a" * 40,
+        "kind": piece.kind,
+    }
+
+    async def spans(org, ns, ids):
+        return [
+            {
+                "path": path,
+                "symbol_id": ids[0],
+                "start_line": symbol.start_line,
+                "end_line": symbol.end_line,
+            }
+        ]
+
+    async def fill(repo, org, ns, ranges, **kwargs):
+        read._fill_ranges(source, ranges, len(source))
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fill)
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [row],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert not grep._line_coverage_fields(pool, None).get("partial")
+    assert [(hit["line"], hit["scope_start_line"], hit["scope_end_line"]) for hit in hits] == [
+        (1, 1, 3)
+    ]
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_split_unit_lookup_keeps_other_results_at_the_deadline(expired: bool) -> None:
+    import asyncio
+
+    from server.code.app import grep
+    from server.code.domain.deadline import Budget
+
+    budget = Budget(200, started=0) if expired else Budget(100)
+    looked_up = []
+
+    async def spans(org, ns, ids):
+        looked_up.extend(ids)
+        await asyncio.sleep(1)
+        raise AssertionError("lookup outlived the budget")
+
+    chunk = {
+        "path": "commands.py",
+        "start_line": 1,
+        "end_line": 1,
+        "content": "@command('needle # … line continues\n",
+        "scope": "flags",
+        "symbol_ids": ["s"],
+        "indexed_commit": "a" * 40,
+        "kind": "function",
+    }
+    ordinary = dict(chunk, path="z.py", scope="ok", symbol_ids=[], content="needle = 1\n")
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk, ordinary],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        budget,
+    )
+    assert looked_up == ([] if expired else ["s"])
+    assert [hit["path"] for hit in hits] == ["z.py"]
+    assert "symbol spans" in grep._line_coverage_fields(pool, budget)["partial_reason"]
+
+
 async def test_cursor_does_not_recover_across_mixed_source_revisions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
