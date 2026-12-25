@@ -360,7 +360,8 @@ export function withoutHeld(answer, held) {
   const lines = answer.rendered.split("\n");
   const out = [];
   for (const row of answer.rows) {
-    // A row with check lines prints on several lines, which go with it.
+    // A row with check lines, or a disputed definition with the other definitions
+    // under it, prints on several lines, which go with it.
     const own = row.line.split("\n");
     const at = held(row) ? linesAt(lines, own) : -1;
     if (at < 1) continue;

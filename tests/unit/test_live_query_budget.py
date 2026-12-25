@@ -615,3 +615,50 @@ async def test_over_mcp_a_csv_call_refused_for_a_marked_first_row_serves_it_at_i
     [c] = out.calls
     assert c.status == "ok" and c.row_count >= 1, (c.row_count, c.cut)
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
+
+
+@pytest.mark.parametrize("second", ["marker", "fenced"])
+async def test_over_mcp_a_refusal_counts_the_note_a_row_its_least_reaches_needs(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, second: str
+) -> None:
+    """A call whose first row passes the budget is refused with the least budget that
+    serves it. A reply of that least can hold the second row too, and a marker in it, or
+    a copied cell the fence fences, makes MCP write the line that says what the markers
+    mean. Fails when the least is measured with only the rows the refused budget
+    reached: sent back at that least, the skeleton takes that line and the call is
+    refused again. At its least the call serves its first row, and the text MCP writes
+    fits beside the room a page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    if second == "marker":
+        marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+        rows = [[1000, "x" * 4000], [1001, marker], *([1002 + i, "y"] for i in range(50))]
+        _serve(monkeypatch, engine, large=rows)
+        calls = [_call("large", format="csv")]
+    else:
+        columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+        engine.results["copied"] = [
+            [1000, "x" * 4000, "asserted"],
+            [1001, "Words a source wrote", "external"],
+            *([1002 + i, "y", "asserted"] for i in range(50)),
+        ]
+        serve(monkeypatch, engine, [ch_operation("copied", columns=columns, params=())])
+        calls = [_call("copied", format="table")]
+
+    async def ask(chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    out, _ = await ask(2000)
+    [c] = out.calls
+    assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+    assert c.rewrite is not None
+    least = c.rewrite["min_reply_chars"]
+    assert len(str(least)) == len("2000"), "the echoed reply_chars keeps its length"
+    out, budget = await ask(least)
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least

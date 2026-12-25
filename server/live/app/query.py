@@ -1191,8 +1191,9 @@ async def _plan(
     store its rows answered as a cut whose handle and `next` are as long as any it is
     given, so the cuts never take the reply past the budget, and with the line that says
     what the fences mean when a row a reply can hold is fenced or holds a marker
-    (`_holds_marker`), so the least budget a refusal names serves its first row; a call
-    that answers whole leaves that room unused. What the skeleton leaves is shared by
+    (`_needs_note`). A refusal's least budget counts that line too when a row a reply of
+    that least can hold needs it, so the least serves the call's first row; a call that
+    answers whole leaves that room unused. What the skeleton leaves is shared by
     `fairshare.allocate`. A call within its share answers whole; another answers the
     whole rows that fit its share, found by bisection, and `store` keeps all its rows for
     its `next`. A call whose first row needs more than all that is left answers
@@ -1220,7 +1221,7 @@ async def _plan(
         if sent := [d for d in done if d.fmt != "csv"]:
             noted = await asyncio.to_thread(_add_fences, sent, budget.chars)
         # A row the fence leaves as written can still hold a marker, a csv cell's too.
-        noted = noted or await asyncio.to_thread(_holds_marker, done, budget.chars)
+        noted = noted or await asyncio.to_thread(_needs_note, done, budget.chars, fence=False)
     # The transport names what set every budget it binds; one that names nothing is the
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
@@ -1232,6 +1233,11 @@ async def _plan(
         first = d.prefix[1] if len(d.prefix) > 1 else 0
         if first > available:
             least = skeleton + first
+            # Sent back at `least`, the reply reaches rows this one did not, and a fenced
+            # cell or a marker among them adds the line on the markers to the skeleton.
+            if budget.fences_copied_text and not noted:
+                if await asyncio.to_thread(_needs_note, done, least, fence=True):
+                    least += units.NOTE_LINE_CHARS
             d.refusal = {
                 "min_reply_chars": least,
                 "bound_by": bound_by,
@@ -1307,16 +1313,28 @@ def _margin(budget: ReplyBudget) -> int:
     return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
 
 
-def _holds_marker(done: Sequence[_Done], chars: int) -> bool:
-    """Whether a call's rows that a reply of `chars` can hold, as its answer writes them,
-    hold a data fence marker (`prompt_fence.has_fence`), as a cell that keeps text fenced
-    earlier does: MCP then writes the line that says what the markers mean though the
-    fence fenced nothing, a csv text's cells included (`lean_results.tool_text`). The rows
-    read are those `_add_fences` reads: the first always, whose size a refusal names."""
+def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
+    """Whether MCP writes the line that says what the markers mean for a call's rows that a
+    reply of `chars` can hold, as its answer writes them (`lean_results.tool_text`): when
+    they hold a data fence marker (`prompt_fence.has_fence`), as a cell that keeps text
+    fenced earlier does, a csv text's cells included; with `fence`, also when the fence
+    fences a cell of a call that is not csv, as `_add_fences` finds for the rows it reads.
+    The rows read are those `_add_fences` reads: the first always, whose size a refusal
+    names."""
     for d in done:
         reach = max(1, bisect.bisect_right(d.prefix, chars) - 1)
         rendered = formats.render(d.table, d.fmt, reach, d.constants)
-        if units.note_chars({"constants": rendered.constants, "rows": rendered.rows}, 0):
+        cells: Any = {
+            "columns": list(d.table.columns),
+            "constants": rendered.constants,
+            "rows": rendered.rows,
+        }
+        count = 0
+        names = [name for name, _ in d.table.columns]
+        held = itertools.islice(d.table.rows, reach)
+        if fence and d.fmt != "csv" and prompt_fence.may_fence_rows(names, held):
+            cells, count = prompt_fence.fence_untrusted(cells, prompt_fence.new_nonce())
+        if units.note_chars(cells, count):
             return True
     return False
 

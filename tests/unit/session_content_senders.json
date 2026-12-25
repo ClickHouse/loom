@@ -600,7 +600,7 @@
   },
   "reviewed_source_sha256": {
     "integrations/claude-code-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
-    "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "a459849ae5c24f59ad0266ea67dd7df74272f4dc3ae734b4beda6e612674df17",
+    "integrations/claude-code-plugin/hooks/loom-file-context.mjs": "e3703bfc3eb9ecd9135b2d087a0c0254ee634510598d31a3cc891a46b615fe53",
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",
@@ -631,7 +631,7 @@
     "integrations/claude-code-plugin/lib/user-corrections.mjs": "b0953a8b45a0f376c52a78e3c0a3ba479b34f85cd9c1eae2c53835906d7090d8",
     "integrations/claude-code-plugin/lib/workstream-start.mjs": "c278c67c44fc17534b8596a743afebfd66255b8b24ee318b507fbc7ffb2ef1de",
     "integrations/codex-plugin/hooks/loom-code-note.mjs": "c300a1a207139956414e2fdd15e40918d94356010354ea45fa35b1f845fa3185",
-    "integrations/codex-plugin/hooks/loom-file-context.mjs": "a459849ae5c24f59ad0266ea67dd7df74272f4dc3ae734b4beda6e612674df17",
+    "integrations/codex-plugin/hooks/loom-file-context.mjs": "e3703bfc3eb9ecd9135b2d087a0c0254ee634510598d31a3cc891a46b615fe53",
     "integrations/codex-plugin/hooks/loom-flush.mjs": "27f95a24de0f3cbda1e37cfc940148e6045aa02d60473f3d8e7dbfe457980093",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "214710fb24746c407e4ddcf5f59c3f48a114e2ffe817e2c189092d5345340309",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "f30d1caa27c37744177a9c3599be5690212e2438b663a9a39a9134be95378531",

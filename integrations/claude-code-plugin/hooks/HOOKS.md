@@ -1338,30 +1338,30 @@ in.
   state of the record's code in that file, so a record whose code changed
   in the second file is printed there. A row the server prints with lines
   under it (its check lines, or the other definitions of a disputed
-  definition) is taken out with those lines, which its line spans. A row
-  the server marks `binding` (a
-  team row, a decision, a constraint) is never taken out: the block's
-  header is what says it holds for that file. In a block sent without some
-  of its rows the header's count is still the server's, of the rows it
-  printed and those its closing lines count, and the sentence on what was
-  compared (told from a legend of labels by its words) goes when no row left
-  says a code state. A file's block, its memory rows and its documents
-  together, prints the sentence on the markers of copied text once, and none
-  when no line left fences copied text; edit lines that fence a copied
-  document's path lead with it. Before an edit a line or a record counts as held for the
-  same 30 min as a file, and PreCompact forgets them with the files. A
-  block from a server that names no rows is sent whole. After a read a
-  file already asked about is
-  not asked about again, and costs no git call and no request. Before an
-  edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
-  not asked about again; one the server did not answer for stays unseen, so its
-  next edit or read asks. An empty answer counts
-  as asked, except while the checkout's last repository lookup is one the
-  server did not answer: the request then lacks the id of a fork's parent
-  that only the server names, so the file's next read or edit asks again.
-  Where the mode runs the code index, a read or an edit that asks renews
-  first a repository lookup that is ten minutes old, or that went unanswered
-  in less time than this one has, since the team-rules
+  definition) is taken out with those lines, which its line spans, and only
+  when the context holds that line: a record a recall gave whole holds its
+  own text, not those lines. A row the server marks `binding` (a team row, a
+  decision, a constraint) is never taken out: the block's header is what
+  says it holds for that file. In a block sent without some of its rows the
+  header's count is still the server's, of the rows it printed and those its
+  closing lines count, and the sentence on what was compared (told from a
+  legend of labels by its words) goes when no row left says a code state. A
+  file's block, its memory rows and its documents together, prints the
+  sentence on the markers of copied text once, and none when no line left
+  fences copied text; edit lines that fence a copied document's path lead
+  with it. Before an edit a line or a record counts as held for the same 30
+  min as a file, and PreCompact forgets them with the files. A block from a
+  server that names no rows is sent whole. After a read a file already asked
+  about is not asked about again, and costs no git call and no request.
+  Before an edit a file asked about in the last 30 min
+  (LOOM_FILE_CONTEXT_TTL_MIN) is not asked about again; one the server did
+  not answer for stays unseen, so its next edit or read asks. An empty
+  answer counts as asked, except while the checkout's last repository lookup
+  is one the server did not answer: the request then lacks the id of a
+  fork's parent that only the server names, so the file's next read or edit
+  asks again. Where the mode runs the code index, a read or an edit that
+  asks renews first a repository lookup that is ten minutes old, or that
+  went unanswered in less time than this one has, since the team-rules
   namespace comes from it and under Claude Code only a shell read, search or
   issue search the code hook judges looks the checkout up before a shell
   command: 1 s for its first request and what is left of it, 0.5 s at

@@ -667,15 +667,18 @@ test("a file's block says what the markers mean once, and not once no line fence
   assert.equal(withoutHeld(alone, () => true).rendered, "");
 });
 
-// A decision row with check lines, as the server prints it (`_with_checks` in
-// server/memory/app/for_file.py): its line, then one fenced line per check under it.
+// A set-aside decision with check lines, as the server prints it (`_line` and
+// `_with_checks` in server/memory/app/for_file.py): no current decision, so not
+// `binding`, and one fenced line per check under its line. A decision in force is
+// `binding` and never left out.
 const CHECKED = row(
-  "decisions",
+  "code-repo",
   "decision:7f3a",
   [
-    "- Decision: ship the export in 18 days [id: decision:7f3a]",
-    "  Check the number <<data text 076474c1>> 18 days <</data 076474c1>> at 12:04",
-    "  Check the term <<data text 0c12818e>> Loomis <</data 0c12818e>>, it may be " +
+    "- Team memory (by dana, 14 days ago): (set aside: a constraint, 15 Dec) Ship the export in 18 days. " +
+      "[id: decision:7f3a]",
+    "  Check the number <<data text 076474c1>> 18 days <</data 076474c1>> at 12:04 into the recording",
+    "  Check the term <<data text 0c12818e>> Loomis <</data 0c12818e>> at 12:04 into the recording, it may be " +
       "<<data suggestion 133191ee>> Loom <</data 133191ee>>",
   ].join("\n"),
 );
