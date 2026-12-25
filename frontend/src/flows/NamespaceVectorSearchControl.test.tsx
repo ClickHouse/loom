@@ -457,20 +457,24 @@ describe("NamespaceVectorSearchControl", () => {
     expect(confirmButton(d)).not.toHaveAttribute("aria-disabled");
   });
 
-  // Fails when a removal is priced as a build, or does not say what it frees.
-  it("the scan's dry run on an index says what the removal frees", async () => {
-    await show({ ...READY, recommended: ["codes_first"] });
-    const d = await openDialog();
-    expect(sent("knowledge.vector_search_set")).toEqual([
-      { org: "dev", namespace: "docs", method: "brute_force", dry_run: true },
-    ]);
-    const lines = within(d).getByRole("region", { name: "Dry run" });
-    expect(lines).toHaveTextContent("Storage7.6 GiB freed");
-    expect(lines).toHaveTextContent("Memory768.0 MiB of ClickHouse memory freed");
-    await userEvent.click(confirmButton(d));
-    await settle();
-    expect(toast).toHaveBeenCalledWith("Index removed", "ok");
-  });
+  // Fails when a removal is priced as a build, or does not say what it frees, or when the
+  // dialog does not open on the scan the watch recommends, compressed or exact.
+  it.each(["codes_first", "exact"] as const)(
+    "the %s scan's dry run on an index says what the removal frees",
+    async (scan) => {
+      await show({ ...READY, recommended: [scan] });
+      const d = await openDialog();
+      expect(sent("knowledge.vector_search_set")).toEqual([
+        { org: "dev", namespace: "docs", method: "brute_force", dry_run: true },
+      ]);
+      const lines = within(d).getByRole("region", { name: "Dry run" });
+      expect(lines).toHaveTextContent("Storage7.6 GiB freed");
+      expect(lines).toHaveTextContent("Memory768.0 MiB of ClickHouse memory freed");
+      await userEvent.click(confirmButton(d));
+      await settle();
+      expect(toast).toHaveBeenCalledWith("Index removed", "ok");
+    },
+  );
 
   // Fails when a build is read once and never again, when a figure alone is announced, or
   // when the first answer is announced.

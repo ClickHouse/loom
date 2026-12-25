@@ -30,10 +30,11 @@ const minutes = (seconds: number) => {
 };
 
 /** The method the dialog opens on: the first method the threshold watch recommends, when
- *  the namespace's documents take it now, else the one they hold. */
+ *  the namespace's documents take it now, else the one they hold. The watch recommends the
+ *  class's scan as it reads, compressed or exact, which `brute_force` sets. */
 function firstPick(status: VectorSearchStatus): VectorSearchMethod {
   const first = status.recommended?.[0];
-  if (first === "codes_first") return "brute_force";
+  if (first === "codes_first" || first === "exact") return "brute_force";
   if (first === "hnsw" && (status.eligible || status.method === "hnsw")) return "hnsw";
   return status.method;
 }
