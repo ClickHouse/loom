@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import Counter
 from collections.abc import Sequence
 from heapq import nlargest
 from operator import attrgetter
@@ -32,6 +31,7 @@ from server.memory.domain.search_types import (
     REPLACED_LIFT,
     RowKey,
     hit_row_key,
+    hit_sort_key,
     is_replaced,
     names_row,
 )
@@ -72,19 +72,19 @@ async def bring_replaced(ctx: SearchContext) -> list[_MemorySearchHit]:
     input = ctx.input
     if not _asked(input):
         return []
-    found: dict[str, set[RowKey]] = {}
+    found: dict[str, list[RowKey]] = {}  # by namespace, the best first
     excluded = set(input.exclude_keys)
     facts = (h for h in ctx.all_hits if _is_fact(h) and h.memory_key not in excluded)
     for h in nlargest(input.top_k, facts, key=_rank):
         # by the name the search reads: a labelled row's own is its target's shadow
         ns = h.namespace or input.namespace
-        found.setdefault(ns, set()).add(hit_row_key(h, input.namespace))
+        found.setdefault(ns, []).append(hit_row_key(h, input.namespace))
 
     async def read(ns: str) -> list[_MemorySearchHit]:
         q = await labelled(_search_query_for(ctx, ns))
         where, params = _build_where(q)
         names = names_key_sql(q, params, alias="")
-        params |= {"qv": params.pop("q"), "page": sorted(found[ns]), "top_k": input.top_k}
+        params |= {"qv": params.pop("q"), "page": found[ns], "top_k": input.top_k}
         rows = await get_client().query_all(replaced_facts_sql(" AND ".join(where), names), params)
         return [_replaced_hit(ns, row) for row in rows]
 
@@ -119,28 +119,33 @@ def place_replaced(ctx: SearchContext, brought: Sequence[_MemorySearchHit]) -> N
         if is_replaced(h) and h.superseded_by:
             behind.setdefault((h.namespace or input.namespace, h.superseded_by), []).append(h)
     added = {id(h) for h in brought}
-    placed: dict[int, _MemorySearchHit] = {}
+    order: list[_MemorySearchHit] = []
+    placed: set[int] = set()
     # A role's ceiling can lower `top_k` below what the caller keeps.
     room = min(input._kept_hits or input.top_k, input.top_k) // 2
-    ties = Counter(map(_rank, ctx.all_hits))
-    last = 0.0  # the score of the row placed last
+
+    def score_below_last(h: _MemorySearchHit) -> None:
+        h.rank_score = math.nextafter(order[-1].rank_score, -math.inf)
+        h.score_components["rank_score"] = h.rank_score
 
     def move(old: _MemorySearchHit, h: _MemorySearchHit) -> None:
-        # Below the last score, since `hit_sort_key` breaks a tie by distance; equal to it when
-        # another row ties, which would else come between.
-        score = last if ties[last] > 1 else math.nextafter(last, -math.inf)
-        comps = old.score_components
-        comps[REPLACED_LIFT] = score - old.rank_score
+        own, comps = old.rank_score, old.score_components
         # The digests take their scores from the band of the raw ones, which the move leaves as
         # it was: a found row keeps its own, and an added one has none but its successor's.
         scored = h if id(old) in added else old
         comps["rank_score_raw"] = scored.score_components.get("rank_score_raw", scored.rank_score)
-        comps["rank_score"] = old.rank_score = score
+        score_below_last(old)
+        comps[REPLACED_LIFT] = old.rank_score - own
 
     def place(h: _MemorySearchHit) -> None:
-        nonlocal room, last
-        placed[id(h)] = h
-        last = h.rank_score
+        nonlocal room
+        # The retry of a weak search sorts the page again, and there a tie goes by distance: a
+        # row that ties with the one before it could come between a fact and what it replaced.
+        last = order[-1] if order else None
+        if last and h.rank_score >= last.rank_score and hit_sort_key(h) < hit_sort_key(last):
+            score_below_last(h)
+        order.append(h)
+        placed.add(id(h))
         if not _is_fact(h):
             return
         for old in behind.get((h.namespace or input.namespace, h.memory_key), ()):
@@ -158,4 +163,4 @@ def place_replaced(ctx: SearchContext, brought: Sequence[_MemorySearchHit]) -> N
     for h in sorted(ctx.all_hits, key=_rank, reverse=True):
         if id(h) not in placed and id(h) not in added:
             place(h)
-    ctx.all_hits = list(placed.values())
+    ctx.all_hits = order

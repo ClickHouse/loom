@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
+from uuid import NAMESPACE_OID, uuid5
 
 import pytest
 
@@ -220,10 +221,24 @@ async def test_a_sort_that_breaks_ties_by_distance_keeps_the_order(links: _Links
     assert sorted(ctx.all_hits, key=hit_sort_key) == ctx.all_hits
 
 
-async def test_a_third_fact_that_ties_does_not_come_between(links: _Links) -> None:
-    links.add("old", "new", similarity=0.5)
-    ctx = _ctx(_hit("new", 0.9), _hit("x", 0.9), top_k=2)
-    assert _keys(await _page(ctx)) == ["new", "old"]
+@pytest.mark.parametrize(
+    ("tied", "order"),
+    [
+        ([("new", 0.5, ""), ("x", 0.6, "")], ["new", "old", "x"]),
+        ([("x", 0.4, ""), ("new", 0.5, "")], ["x", "new", "old"]),
+        ([("new", 0.5, ""), ("older", 0.8, "old")], ["new", "old", "older"]),
+    ],
+    ids=["behind", "ahead", "what-it-replaced"],
+)
+async def test_a_fact_that_ties_with_the_successor_does_not_come_between(
+    links: _Links, tied: list[tuple[str, float, str]], order: list[str]
+) -> None:
+    """Nor in a sort that breaks the tie by distance, where the nearer of two goes first."""
+    links.add("old", "new", similarity=0.7)
+    links.add("older", "old")
+    ctx = _ctx(*(_hit(key, 0.9, by, similarity=similarity) for key, similarity, by in tied))
+    assert await _ranked(ctx) == [(key, 0.9) for key in order]
+    assert sorted(ctx.all_hits, key=hit_sort_key) == ctx.all_hits
 
 
 async def test_only_the_first_facts_of_the_ranking_are_followed(links: _Links) -> None:
@@ -414,7 +429,9 @@ async def test_a_failed_read_leaves_the_pool_and_says_so(
 
 # ---------------------------------------------------------------- the statement
 
-_IDS = {"old": f"{1:032x}", "new": f"{2:032x}"}
+
+def _id(key: str) -> str:
+    return str(uuid5(NAMESPACE_OID, key))
 
 
 def _stored(key: str, status: str, *, version: int = 1, by: str = "", **fields: str) -> list[str]:
@@ -427,11 +444,10 @@ def _stored(key: str, status: str, *, version: int = 1, by: str = "", **fields: 
         names = ", ".join([*columns, *literals])
         return f"INSERT INTO loom.{table} ({names}) VALUES ({', '.join(values)})"
 
-    ids = {"memory_id": f"toUUID('{_IDS[key][:8]}-0000-0000-0000-{_IDS[key][-12:]}')"}
-    link = f"toString(toUUID('{_IDS[by][:8]}-0000-0000-0000-{_IDS[by][-12:]}'))" if by else "''"
+    link = {"memory_id": _id(key), "superseded_by": _id(by) if by else ""}
     vector = {"embedding": VECTOR, "memory_key_embedding": VECTOR, "embedding_dim": "3072"}
     return [
-        insert("memory", row, ids | {"superseded_by": link, "version": str(version)}),
+        insert("memory", row | link, {"version": str(version)}),
         insert(
             "memory_embeddings",
             row | {"scope": "private", "embedding_model": "m"},
@@ -444,10 +460,13 @@ _TABLES = [*EMBEDDINGS, ddl("memory"), ddl("memory_categories"), ddl("categories
 _PAIR = [*_stored("new", "active"), *_stored("old", "superseded", by="new")]
 
 
-async def _brought(monkeypatch: pytest.MonkeyPatch, setup: list[str], **fields: Any) -> list[str]:
+async def _brought(
+    monkeypatch: pytest.MonkeyPatch, setup: list[str], *weaker: _MemorySearchHit, **fields: Any
+) -> list[str]:
     ch = RecordedCH(*_TABLES, *setup)
     monkeypatch.setattr(replaced, "get_client", lambda: ch)
-    ctx = replace(_ctx(_hit("new", 0.9, user="u1", session="s"), **fields), query_vec=[0.1] * 3072)
+    best = _hit("new", 0.9, user="u1", session="s")
+    ctx = replace(_ctx(*weaker, best, **fields), query_vec=[0.1] * 3072)
     degradations.begin()
     brought = await replaced.bring_replaced(ctx)
     assert degradations.current() == []
@@ -497,3 +516,14 @@ async def test_the_read_keeps_the_readers_label_and_the_rows_of_now(
     deleted = _stored("old", "superseded", version=2, by="new", tombstoned_at="now()")
     assert await _brought(monkeypatch, [*_PAIR, *restored]) == []
     assert await _brought(monkeypatch, [*_PAIR, *deleted]) == []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_what_the_best_fact_replaced_comes_before_the_newer_ones_of_a_weaker_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    setup = [*_PAIR, *_stored("less", "active")]
+    for n in range(3):
+        setup += _stored(f"later{n}", "superseded", version=n + 2, by="less")
+    less = _hit("less", 0.5, user="u1", session="s")
+    assert await _brought(monkeypatch, setup, less, top_k=2) == ["old", "later2"]

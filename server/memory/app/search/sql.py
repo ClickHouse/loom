@@ -337,31 +337,45 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
 
 
 def replaced_facts_sql(where_sql: str, names: str) -> str:
-    """The rows that the rows of `{page}` replaced, newest first. `where_sql` is the fact
-    leg's own (`_build_where`), so a row the search's filters leave out is not among them;
-    `names` holds the namespace's names alone, over bare columns.
+    """The rows that the rows of `{page}` replaced: in the page's order of the rows that
+    replaced them, newest first, so the cap keeps what the best ones replaced. `where_sql` is
+    the fact leg's own (`_build_where`), so a row the search's filters leave out is not among
+    them; `names` holds the namespace's names alone, over bare columns.
 
     The link is the successor's `memory_id`, stored on the replaced row of `loom.memory`.
     The two inner reads take no `FINAL`: they only pick keys. The outer one judges the newest
     version of each row, and the read that names the successor confirms the link
-    (`served_superseded.annotate_pool_superseded`). The sets and the read take one snapshot
-    of the parts, and the condition cache is off: it keeps granules by part name, while the
-    sets' rows change."""
+    (`served_superseded.annotate_pool_superseded`). It takes the keys as a set: `IN` over the
+    array itself does not use the primary key. The reads take one snapshot of the parts, and
+    the condition cache is off: it keeps granules by part name, while the sets' rows change."""
+    page = "{page:Array(Tuple(String, String, String, String, String))}"
+    key = "(namespace, agent, user_id, session_id, memory_key)"
+    hit_key = "(e.namespace, e.agent, e.user_id, e.session_id, e.memory_key)"
     return f"""
+        WITH (
+            SELECT groupArray(id)
+            FROM (
+                SELECT toString(memory_id) AS id
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {key} IN {page}
+                ORDER BY indexOf({page}, {key})
+            )
+        ) AS successors, (
+            SELECT groupArray(replaced_key)
+            FROM (
+                SELECT {key} AS replaced_key
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {names}
+                  AND superseded_by IN (SELECT arrayJoin(successors))
+                ORDER BY indexOf(successors, superseded_by), version DESC, replaced_key
+            )
+        ) AS replaced
         SELECT {_HIT_COLUMNS}
         FROM loom.memory_embeddings AS e FINAL
         WHERE {where_sql}
           AND e.status = 'superseded'
-          AND (e.namespace, e.agent, e.user_id, e.session_id, e.memory_key) IN (
-            SELECT namespace, agent, user_id, session_id, memory_key
-            FROM loom.memory
-            PREWHERE org = {{org:String}} AND {names} AND superseded_by IN (
-                SELECT toString(memory_id)
-                FROM loom.memory
-                PREWHERE org = {{org:String}}
-                  AND (namespace, agent, user_id, session_id, memory_key)
-                      IN {{page:Array(Tuple(String, String, String, String, String))}}))
-        ORDER BY e.version DESC, e.agent, e.user_id, e.session_id, e.memory_key
+          AND {hit_key} IN (SELECT arrayJoin(replaced))
+        ORDER BY indexOf(replaced, {hit_key})
         LIMIT {{top_k:UInt32}}
         SETTINGS enable_shared_storage_snapshot_in_query = 1, use_query_condition_cache = 0
     """
