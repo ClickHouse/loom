@@ -1464,7 +1464,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "documents, the version of the head a privacy removal read, with how each "
+        "removal was decided: mechanisms, listing sizes and "
         "digests, profile digests, and the author entries that emptied a chat copy, each "
         "member or bot id as its digest; no title or text. The record a removal or "
         "retirement leaves so the purge and knowledge.restore know why the document went."

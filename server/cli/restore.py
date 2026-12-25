@@ -836,7 +836,8 @@ async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
     reads `purged` deleted with its deliveries and its source's content key, and taken
     from its org's document count (`restore_reconcile.delete_purged_heads`): the record is
     in ClickHouse, which the restore left as it was. The dry run counts the heads. Either
-    names, after the count, the first twenty heads its commit time alone matched and
+    names, after the count, the first twenty heads its commit time alone matched, each
+    at the address of a record that holds no version of the head its removal read, and
     counts the rest (`_time_matched_lines`). False, with the failure printed, when the
     heads were not all deleted or counted; then nothing else runs."""
     from server.core import governance_journal
@@ -864,8 +865,9 @@ async def _purged_heads(ch: Any, *, apply: bool, steps: list[StepTime]) -> bool:
 
 def _time_matched_lines(heads: Sequence[tuple[str, str, str]], more: int) -> list[str]:
     """One line for each of `heads` (org, namespace, source address), the heads of the
-    count above them that no purged record names by the document id they carry: each was
-    committed before the record at its address entered `purged`, and ClickHouse holds no
+    count above them that no purged record names by the document id they carry: each is
+    at the address of a record that holds no version of the head its removal read, was
+    committed before that record entered `purged`, and ClickHouse holds no
     row of the address at or above its version. A document written at such an address
     between the removal and the purge, whose delivery ClickHouse has not taken, is among
     them. Then how many `more` there are."""

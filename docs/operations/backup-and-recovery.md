@@ -973,6 +973,9 @@ says; then:
    ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
    which that restore left as it was. The reconcile of a ClickHouse restore does not
    publish such a head.
+   A record holds the version of the head its removal read: a document written at the
+   address above that version is not the purged document's, so its head is kept, and the
+   reconcile of a ClickHouse restore publishes it.
    The delivery worker and that reconcile's publication send no delivery of such a
    document: it is parked with the `last_error`
    `not published: a purged privacy removal at its address`
@@ -981,7 +984,8 @@ says; then:
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
    After the count the command lists the heads it matched by commit
-   time alone, the first twenty and a count of the rest, in the dry run too: have the
+   time alone, each at the address of a record that holds no such version, the first
+   twenty and a count of the rest, in the dry run too: have the
    source of a document written at such an address after the removal write it again once
    the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
    head out as well. With both stores restored, reconcile Postgres first, then
@@ -1285,23 +1289,30 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   live or deleted, of each document whose privacy removal record in ClickHouse reads
   `purged`, with the deliveries of its address and its source's content key, keeps the
   document's id as deletion evidence and takes a live head from the org's document
-  count. A head is such a document's when it carries the document id the record names,
-  or when it was committed before the record entered `purged` and ClickHouse holds no
-  row of the address at or above its version, as the head of a text written before the
-  one the record names is. A document written at the address between the removal and
-  the purge, whose row ClickHouse holds, or since the purge, is kept; under a head
-  committed before the purge that is kept, the deliveries of older versions are
-  deleted. One written between the removal and the purge whose delivery ClickHouse has
-  not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  count. A record holds the version of the head its removal read (`removed_version`, 0
+  on a record that holds none). A head is such a document's when it carries the document
+  id the record names; when it was committed before the record entered `purged` at a
+  version at or below the one the record holds, as the head of a text written before the
+  one the record names is, whatever ClickHouse holds; or, for a record that holds no
+  version, when it was committed before the record entered `purged` and ClickHouse holds
+  no row of the address at or above its version. A document written at the address
+  above the version the record holds, or since the purge, is kept, and the reconcile of
+  a ClickHouse restore holds and publishes it; under a head committed before the purge
+  that is kept, the deliveries of older versions are deleted. At the address of a record
+  that holds no version, a document written between the removal and the purge whose row
+  ClickHouse holds is kept, and one whose delivery ClickHouse has not taken carries
+  another id, was committed before the record entered `purged` and has no row in
+  ClickHouse, so its head, that delivery and its key are deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
-  restore's reconcile) sends no delivery at such an address whose row carries the
-  document id the record names, or a version older than the moment the record entered
-  `purged`: it parks the delivery with the `last_error`
+  restore's reconcile) judges a delivery as this step judges a head: it sends no
+  delivery at such an address whose row carries the document id the record names, or a
+  version older than the moment the record entered `purged` that is at or below the
+  version the record holds, or any such version for a record that holds none. It parks
+  the delivery with the `last_error`
   `not published: a purged privacy removal at its address`,
   and this step deletes it where it deletes its head; under a head that stays,
-  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. A
-  delivery ClickHouse has not taken of a
+  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. At the
+  address of a record that holds no version, a delivery ClickHouse has not taken of a
   document written between the removal and the purge is parked the same way.
   The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
   that text.
@@ -1310,7 +1321,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   `content_key_retire` worker runs
   ([content keys](../architecture/storage-authority.md#content-keys)).
   The dry run prints the count. After the count, either run prints one line for each
-  head it matched by commit time alone, with its org, namespace and source address: the
+  head it matched by commit time alone, at the address of a record that holds no
+  version, with its org, namespace and source address: the
   first twenty, then how many more there are. If the step fails, nothing else runs, and
   the reconcile exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the

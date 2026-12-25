@@ -2978,6 +2978,7 @@ CREATE TABLE IF NOT EXISTS loom.document_removals
     `listing_count` UInt64 DEFAULT 0,
     `listing_digest` String DEFAULT '',
     `profile_digest` String DEFAULT '',
+    `removed_version` UInt64 DEFAULT 0,
     INDEX state_set state TYPE set(8) GRANULARITY 4,
     INDEX changed_minmax changed_at TYPE minmax GRANULARITY 4
 )

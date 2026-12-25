@@ -593,6 +593,14 @@ async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await P.unfinished_mutations(postings=True, ch=ch)
 
 
+async def _restore_newest_versions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The newest version ClickHouse holds of each document head a reconcile after a
+    restore compares with it."""
+    from server.knowledge.app import restore_reconcile
+
+    await restore_reconcile._newest_versions(ch, [(ORG, NS, "doc://a")])
+
+
 async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement on `loom.document_removals`: the record reads by address, the
     keyset pages by state with each filter, the purge worker's walk and lag, the hold
@@ -624,7 +632,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
-    await R.purged_at([("o", "n", "a" * 64)], ch=ch)
+    await R.purges([("o", "n", "a" * 64)], ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
         removal_id="r1",
@@ -1195,6 +1203,12 @@ def cases() -> list[Case]:
             _document_removals,
             {},
             rows=rows_by_substring({"AS cut": [{"cut": datetime(2031, 1, 1, tzinfo=UTC)}]}),
+        ),
+        Case(
+            "workers.restore_newest_versions",
+            "server.knowledge.app.restore_reconcile",
+            _restore_newest_versions,
+            {},
         ),
         Case(
             "workers.decision_purge",

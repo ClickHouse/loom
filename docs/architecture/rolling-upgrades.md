@@ -19314,6 +19314,28 @@ in ClickHouse as before.
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
      gate does not check this rule.
 
+808. **The version of the head a privacy removal read** (`407_document_removal_version.sql`,
+     the column `removed_version` of `loom.document_removals` with a default of 0):
+     nothing is gated. N writes on a record its privacy removal leaves `removed` the
+     version of the head that removal read, 0 on every other record, and carries the
+     column on every rewrite. N-1 writes its records with the default, and a rewrite N-1
+     makes of a record N wrote (the purge's `purged`, a release's `removed`) carries
+     only the columns N-1 knows, so the newest version of that record holds 0. After a
+     restore, N's `loom reconcile` judges a `purged` record that holds 0 by the time it
+     entered the state, a head committed before it being the purged document's when
+     ClickHouse holds no row of the address at or above its version, with the line it
+     prints for each head matched that way; it judges a record that holds a version by
+     that version, among the heads committed before the record entered the state: a
+     head at or below it is the purged document's, one above it is kept. N's delivery
+     worker and the publication of N's reconcile judge a claimed delivery the same way.
+     N-1's reconcile and publication judge every record by its time. The restore
+     procedure runs `loom migrate` before `loom reconcile`
+     ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)).
+     A rollback leaves the column, which N-1 ignores.
+     `tests/unit/test_document_removals_sql.py`, `tests/unit/test_restore_reconcile.py`
+     and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -359,3 +359,93 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     assert await _held(own_pg, beside[1]) == other | {"documents": 1}
     await commit([_text("kept.md", 3, "k")], {"kept.md": 2})
     assert (await _held(own_pg))["heads"] == {("kept.md", 3)}
+
+
+_ADDRESSES = tuple(f"doc://made-up/{n}" for n in ("one", "two", "three", "four", "five", "six"))
+
+
+async def test_a_head_is_a_purged_documents_by_its_id_or_by_its_commit_time_and_the_version_a_record_holds(
+    own_pg: Any,
+) -> None:
+    """Six heads of org-a's namespace a, each at the address of one `purged` record, as
+    `pg_documents.purged_heads` answers them (version, named, timed). `one`, at version 7
+    under another id, was committed before its record entered the state and stands above
+    the version 5 the record holds: answered, neither named nor timed. `two`, at version
+    3, stands below it: named. `three` carries the id its record names, a record that
+    entered the state before the commit: named. `four` was committed before a record
+    that holds no version entered the state: timed. `five` and `six`, at versions 7 and
+    3, were committed after their records entered the state under another id: not
+    answered, whatever the version. Namespace b of org-a and namespace a of org-b hold a
+    head at each address that carries the id its record names: none is answered. Fails
+    when a head above the version a record holds is named or timed, when a version at or
+    below it names a head committed since the record entered the state, or when the read
+    reaches the address in another namespace or another org."""
+    from server.knowledge.store import pg_documents
+
+    async def commit(rows: list[dict[str, Any]]) -> None:
+        targets = {r["source_uri"]: pg_documents.DOCUMENT_ROW for r in rows}
+        await pg_documents.commit(rows, over={}, targets=targets)
+
+    one, two, three, four, five, six = _ADDRESSES
+    await commit(
+        [
+            _text(one, 7, "h-one"),
+            _text(two, 3, "h-two"),
+            _text(three, 5, "r-three"),
+            _text(four, 7, "h-four"),
+            _text(five, 7, "h-five"),
+            _text(six, 3, "h-six"),
+        ]
+    )
+    for at in (("org-a", "b"), ("org-b", "a")):
+        await commit([_text(uri, 2, f"r-{uri.rsplit('/', 1)[1]}", at) for uri in _ADDRESSES])
+    now = datetime.now(UTC)
+    ahead, past = now + timedelta(days=1), now - timedelta(days=1)
+    records = [
+        (one, "r-one", 5, ahead),
+        (two, "r-two", 5, ahead),
+        (three, "r-three", 0, past),
+        (four, "r-four", 0, ahead),
+        (five, "r-five", 5, past),
+        (six, "r-six", 5, past),
+    ]
+    assert await pg_documents.purged_heads(*_HERE, records) == {
+        one: (7, False, False),
+        two: (3, True, False),
+        three: (5, True, False),
+        four: (7, False, True),
+    }
+    # The other two namespaces' heads are their own namespaces' answers: each named by
+    # its id, and the one at `four` committed before a record that holds no version too.
+    named = {uri: (2, True, uri == four) for uri in _ADDRESSES}
+    assert await pg_documents.purged_heads("org-a", "b", records) == named
+    assert await pg_documents.purged_heads("org-b", "a", records) == named
+
+
+async def test_the_hold_of_a_window_leaves_out_a_head_by_its_org_namespace_and_address(
+    own_pg: Any,
+) -> None:
+    """Four heads committed since the point: `one` and `two` in org-a's namespace a,
+    `one` in org-a's namespace b and `one` in org-b's namespace a.
+    `pg_documents.hold_for_republish` given the first to leave out holds the other
+    three, and the first keeps the delivery its commit wrote. Fails when the leave-out
+    matches a head without its org, its namespace or its address: two are then held."""
+    from server.core import pg_lease
+    from server.knowledge.store import pg_documents
+
+    one, two = _ADDRESSES[:2]
+    heads = [("org-a", "a", one), ("org-a", "a", two), ("org-a", "b", one), ("org-b", "a", one)]
+    point = datetime.now(UTC) - timedelta(minutes=1)
+    for org, ns, uri in heads:
+        row = _text(uri, 1, f"d-{org}-{ns}", (org, ns))
+        await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
+    try:
+        assert await pg_documents.hold_for_republish(point, heads[:1]) == 3
+        held = await own_pg.fetch(
+            "SELECT org, namespace, source_uri FROM loom.knowledge_deliveries "
+            "WHERE lease_until = 'infinity' AND last_error = $1",
+            pg_lease.HELD_BY_RECONCILE,
+        )
+        assert {tuple(r.values()) for r in held} == set(heads[1:])
+    finally:
+        await pg_documents.release_held()
