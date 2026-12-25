@@ -56,7 +56,8 @@ _TWIN_SCOPE = "org = {org:String} AND namespace = {ns:String} AND embedding_mode
 def weight_sql(table: str) -> str:
     """The rows of one namespace's twin and its live keys, which a purge compares, the
     twin's engine, and its mutations queued before the cutoff and not done. The row count
-    reads the key columns; the live-key count also reads `version` and `tombstoned_at`."""
+    reads the three scope columns; the live-key count reads the whole sort key, `version`
+    and `tombstoned_at`."""
     return f"""SELECT
     (SELECT count() FROM {table} WHERE {_TWIN_SCOPE}) AS rows,
     (SELECT count() FROM {table} FINAL
