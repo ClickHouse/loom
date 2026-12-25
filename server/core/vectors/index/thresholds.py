@@ -10,10 +10,16 @@ gauges.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import time
+from dataclasses import dataclass, field
+from typing import Final
 
 from server.core.vectors.index.classes import VectorClass
 from server.settings import settings
+
+# Three of the threshold watch's intervals: a watch with no completed pass since reads as
+# stale, and a process whose passes stopped completing stops reporting its last levels.
+FRESH_S: Final = 900.0
 
 
 def scan_rows(cls: VectorClass) -> int:
@@ -56,7 +62,8 @@ def exact_rows(cls: VectorClass) -> int:
     raise ValueError(f"unknown vector class {cls!r}")
 
 
-class Levels(NamedTuple):
+@dataclass(frozen=True)
+class Levels:
     """What the threshold watch's last pass in this process found, for the gauges: the
     largest share and the rows by (class, serving method), and the scopes whose graph is
     not helping by class."""
@@ -64,6 +71,7 @@ class Levels(NamedTuple):
     share: dict[tuple[str, str], float]
     rows: dict[tuple[str, str], int]
     not_helping: dict[str, int]
+    at: float = field(default_factory=time.monotonic)
 
 
 _levels: list[Levels | None] = [None]
@@ -76,4 +84,6 @@ def record_levels(levels: Levels | None) -> None:
 
 
 def levels() -> Levels | None:
-    return _levels[0]
+    """The levels of this process's last pass, while it completed one within `FRESH_S`."""
+    found = _levels[0]
+    return found if found is not None and time.monotonic() - found.at < FRESH_S else None

@@ -11,6 +11,7 @@ import { BUILT, LAST_VERIFIED, deadRowsPart, modelPart, partsPart } from "../lib
 import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useOpReason } from "../lib/useOpReason";
+import { size } from "../lib/vectorMethods";
 
 // The two methods, in the words the command line and the docs use for them.
 const METHODS = ["brute_force", "hnsw"] as const;
@@ -18,16 +19,6 @@ const LABEL: Record<VectorSearchMethod, string> = { brute_force: "Brute force (f
 
 // How often the status is read again while the index builds.
 const BUILDING_POLL_MS = 10_000;
-
-/** A byte count as the server and the command line print it: `1.3 GiB`. */
-function size(bytes: number): string {
-  let value = bytes;
-  for (const unit of ["B", "KiB", "MiB", "GiB"]) {
-    if (value < 1024) return unit === "B" ? `${value} B` : `${value.toFixed(1)} ${unit}`;
-    value /= 1024;
-  }
-  return `${value.toFixed(1)} TiB`;
-}
 
 /** A recall as the count of every 1,000 true top-ten results a method found. */
 const perThousand = (recall: number) => fmtInt(Math.round(recall * 1000));

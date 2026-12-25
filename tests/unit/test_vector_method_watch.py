@@ -15,7 +15,7 @@ import pytest
 
 from server.core import org_registry, pg
 from server.core.errors import AuthInsufficientError
-from server.core.vectors.index import pg_state, thresholds
+from server.core.vectors.index import methods, pg_state, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import REPORT_KINDS, ReportSlot
 from server.core.vectors.index.state import SlotValues
@@ -229,6 +229,34 @@ def test_a_graph_whose_reads_are_mostly_filtered_is_not_helping(world: World) ->
     ]
     levels = thresholds.levels()
     assert levels is not None and levels.not_helping["documents"] == 1
+
+
+def test_a_scope_that_serves_a_method_no_share_is_measured_for_is_not_judged(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope serving `ivf` is past no threshold its rows measure: it is never judged
+    against the scan's, so a large one is not listed."""
+    served = {**methods.SERVED, "documents": methods.SERVED["documents"] | {"ivf"}}
+    monkeypatch.setattr(methods, "SERVED", served)
+    world.values[False] = SlotValues({("big", "method"): "ivf"})
+    world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000)]
+    assert run(world) == {"scopes": 0, "listed": 0, "written": 0}
+    levels = thresholds.levels()
+    assert levels is not None and levels.share == {}
+
+
+def test_the_gauge_levels_lapse_once_no_pass_completes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process whose passes stop completing stops reporting its last levels after three
+    intervals, as the report reads the watch as stale."""
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400)]
+    run(world)
+    found = thresholds.levels()
+    assert found is not None and found.share["memory", "codes_first"] == 0.92
+    later = found.at + thresholds.FRESH_S
+    monkeypatch.setattr(thresholds.time, "monotonic", lambda: later)
+    assert thresholds.levels() is None
 
 
 def test_a_mirror_is_reported_under_its_owner_and_its_slots_stay_under_its_own_name(

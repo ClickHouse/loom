@@ -983,6 +983,39 @@ async def test_the_ledger_names_a_would_skip_only_on_a_read_the_graph_does_not_s
     assert failed == [f"docs|documents||{SCAN}|failed|-|search"]
 
 
+async def test_a_scan_counts_every_filter_and_a_serving_graph_only_its_own(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filtered read the plan takes from a serving graph for another reason (inside
+    its failure window, or past the candidate ceiling) is one the graph would serve: its
+    note names no would-skip. On a namespace a scan serves, a scan runs no share count:
+    a filter, or label removals the caller does not hold, name one."""
+    from server.core import request_work
+
+    async def noted(q: HybridSearchQuery) -> list[str]:
+        bag = request_work.begin()
+        await _search(q, _CH(scan=[_scanned("doc://a", 0.4)]))
+        return bag.vector_legs
+
+    _hold(_state(detail={"rows": 1000}))
+    vector_index_read._skips.put((ORG, "docs"), True)
+    failing = await noted(_q(tags=["policy"]))
+    assert failing == [f"docs|documents||{SCAN}|failed|-|search"]
+    vector_index_read.reset_skips()
+    wide = await noted(_q(tags=["policy"], top_k=126))
+    assert wide == [f"docs|documents||{SCAN}|page_size|-|search"]
+
+    _hold(_state(method=vi.BRUTE_FORCE))
+    assert await noted(_q(tags=["policy"])) == [f"docs|documents||{SCAN}|-|filtered|search"]
+    assert await noted(_q()) == [f"docs|documents||{SCAN}|-|-|search"]
+
+    async def scoped(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("docs",), unheld={"docs": ("acme/private",)})
+
+    monkeypatch.setattr(label_scope, "scope", scoped)
+    assert await noted(_q()) == [f"docs|documents||{SCAN}|-|permission|search"]
+
+
 async def test_the_fallback_note_stays_out_of_provider_health(clock: ManualClock) -> None:
     """One namespace's index does not mark the deployment: the note is in `degraded`
     and no provider's failures count it."""

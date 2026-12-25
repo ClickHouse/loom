@@ -32,6 +32,7 @@ from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import thresholds
 from server.core.vectors.index.classes import VectorClass
 from server.knowledge.api.models_vector_search import (
     VectorSearchReportEntry,
@@ -50,8 +51,7 @@ log = logging.getLogger(__name__)
 
 OP: Final = "knowledge.vector_search_report"
 WATCH: Final = "knowledge_vector_method_watch"
-# Three of the watch's intervals: a watch with no pass since reads as stale.
-STALE_AFTER: Final = timedelta(seconds=900)
+STALE_AFTER: Final = timedelta(seconds=thresholds.FRESH_S)
 EVERY_ORG_REFUSED: Final = "Every organization needs the PLATFORM_ADMIN role; name an org."
 # The entry fields a slot's detail holds as they are.
 _ENTRY_DETAIL: Final = (
@@ -96,7 +96,7 @@ class _Held(NamedTuple):
 
     state: str
     not_helping: bool
-    flags: list[str]
+    flags: list[report.Flag]
     detail: dict[str, Any]
 
 
@@ -107,11 +107,8 @@ def _held(held: Mapping[str, store.SlotRow], now: datetime) -> _Held | None:
     if (now - newest.written_at).total_seconds() >= report.EXPIRED_S:
         return None
     state = held[store.THRESHOLD].value if store.THRESHOLD in held else "clear"
-    not_helping = store.NOT_HELPING in held and held[store.NOT_HELPING].value == "open"
-    flags = (["method_threshold_passed"] if state != "clear" else []) + (
-        ["method_not_helping"] if not_helping else []
-    )
-    return _Held(state, not_helping, flags, newest.detail)
+    not_helping = store.NOT_HELPING in held and held[store.NOT_HELPING].value == report.OPEN
+    return _Held(state, not_helping, report.flags(state, not_helping), newest.detail)
 
 
 def _entry(

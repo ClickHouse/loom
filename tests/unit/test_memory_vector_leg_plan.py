@@ -295,6 +295,23 @@ async def test_a_failed_read_is_scanned_and_the_scope_skipped_a_while(
     assert (await _plan(_q(scope="private", agent="*"))).leg.method == "hnsw"
 
 
+async def test_a_scan_counts_every_filter_and_a_serving_graph_only_its_own(
+    world: dict[str, Any],
+) -> None:
+    """A filtered read the plan takes from a serving graph inside its failure window is
+    one the graph would serve: no would-skip. On a scope a scan serves, a scan runs no
+    share count: a filter, or label removals the caller does not hold, name one."""
+    world["fail"] = TimeoutError("past the limit")
+    await _plan(_q())
+    plan = await _plan(_q(user_id="u1"))
+    assert (plan.leg.skipped, plan.leg.would_skip) == (vi.SKIP_FAILED, None)
+    world["values"] = {("team", "method"): "codes_first"}
+    plan = await _plan(_q(user_id="u1"))
+    assert (plan.leg.skipped, plan.leg.would_skip) == (None, vi.SKIP_FILTERED)
+    assert (await _plan(_q(label=REMOVALS))).leg.would_skip == vi.SKIP_PERMISSION
+    assert (await _plan(_q())).leg.would_skip is None
+
+
 async def test_filters_that_keep_a_small_share_are_scanned(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

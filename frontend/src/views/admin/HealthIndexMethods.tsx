@@ -8,7 +8,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
-import { bindingText, noRecommendationText, percent } from "../../lib/vectorMethods";
+import { bindingText, noRecommendationText, percent, size } from "../../lib/vectorMethods";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { LoadingSkeleton } from "../../components/ui";
@@ -34,18 +34,6 @@ export function reportState(
   return lines;
 }
 
-/** A byte count in binary units, as the server's estimate words it. */
-function bytes(n: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = n;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`;
-}
-
 function scopeLabel(scope: string): string {
   if (scope === "") return "Whole namespace";
   if (scope === "mirror") return "Mirrored sources";
@@ -54,7 +42,7 @@ function scopeLabel(scope: string): string {
 
 function cost(e: VectorSearchReportEntry): string {
   if (!e.cost) return "—";
-  return `${bytes(e.cost.memory_bytes)}, ${Math.max(1, Math.round(e.cost.build_seconds / 60))} min`;
+  return `${size(e.cost.memory_bytes)}, ${Math.max(1, Math.round(e.cost.build_seconds / 60))} min`;
 }
 
 function row(e: VectorSearchReportEntry, everyOrg: boolean) {

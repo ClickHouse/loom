@@ -122,7 +122,7 @@ BINDING_TEXT: Final[dict[str, str]] = {
         "{filtered}% of reads filtered, key-range or version-resolved, which the graph does "
         "not serve"
     ),
-    "below_minimum": "fewer rows than half the graph minimum",
+    "below_minimum": "fewer rows than the graph minimum",
 }
 # What a report with no recommended method says in its place, by the scope's kind.
 NO_RECOMMENDATION: Final[dict[str, str]] = {

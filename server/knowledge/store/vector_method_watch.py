@@ -197,7 +197,8 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
     client = ch or _default_client()
     where = "" if org is None else " AND org = {org:String}"
     params = {} if org is None else {"org": org}
-    tables = [MEMORY_STATE] if pg.enabled() else [MEMORY_STATE, CHUNK_STATE]
+    chunks_in_pg = index_state.in_postgres(DOCUMENT_INDEX)
+    tables = [MEMORY_STATE] if chunks_in_pg else [MEMORY_STATE, CHUNK_STATE]
     rows: list[SlotRow] = []
     for table in tables:
         sql = (
@@ -205,7 +206,7 @@ async def report_slots(org: str | None = None, *, ch: _CHClient | None = None) -
             f"FROM {table} FINAL WHERE {_SLOT_TERM}{where}"
         )
         rows += [_slot_row(r) for r in await client.query_all(sql, params)]
-    if pg.enabled():
+    if chunks_in_pg:
         if org is None:
             found = await pg.fetch(_PG_SLOTS)
         elif pg.unstorable(org):
@@ -222,7 +223,7 @@ async def scope_slots(
     """The threshold and not-helping rows of one scope."""
     names = [slot(THRESHOLD, cls, scope), slot(NOT_HELPING, cls, scope)]
     table = state_table(cls)
-    if table == CHUNK_STATE and pg.enabled():
+    if table == CHUNK_STATE and index_state.in_postgres(DOCUMENT_INDEX):
         if pg.unstorable([org, namespace, *names]):
             return []
         found = await pg.fetch(

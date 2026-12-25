@@ -249,18 +249,26 @@ target, with scope `derived`). Its share is that of the method it serves now:
   index memory budget, its active parts over the part budget, and its rebuild time over
   22 hours.
 
+A scope that serves `ivf` is not measured: its reads scan the clusters they probe, which
+its rows do not bound. It is never listed, and no recommendation names `ivf`.
+
 The private memory scope, below the report share, reads its write-time conflict check's
-p95 over 200 ms instead when that is larger: `binding` says which term binds. A scope is listed
-(`report`) at `LOOM_VECTOR_METHOD_REPORT_SHARE` of its threshold, reads `over` at
+p95 over 200 ms instead when that is larger: `binding` says which term binds. A scope is
+listed (`report`) at `LOOM_VECTOR_METHOD_REPORT_SHARE` of its threshold, reads `over` at
 `LOOM_VECTOR_METHOD_CHECK_SHARE`, and leaves the list only below
-`LOOM_VECTOR_METHOD_CLEAR_SHARE`, so a scope near one share does not flap. A built graph
-is reported as not helping when at least 100 of its reads in the last hour were filtered,
-key-range or version-resolved past what the graph serves (sent to the scan, or left short
-by their filters) and they reach `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE`, or when its rows
-fall below half the index minimum. A read the graph serves under its filters counts as
-served. A namespace configured `hnsw` that never built its graph is never reported as not
-helping: it serves the scan, as it should. A scope the watch no longer measures (its rows
-are gone, or its org takes no work) leaves the list two hours after its last
+`LOOM_VECTOR_METHOD_CLEAR_SHARE`, so a scope near one share does not flap.
+
+A built graph is reported as not helping when it had at least 100 reads in the last hour,
+of which `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE` or more were filtered, key-range or
+version-resolved past what the graph serves (sent to the scan, or left short by their
+filters), or when its rows fall below half the index minimum. It stays reported while its
+rows are below the minimum or half that share of its reads are filtered. A read the graph
+serves under its filters is not counted as filtered, nor is one the scan answered for
+another reason, such as a failed graph read. On a scope a scan serves, every read under a
+filter, a past record time or label removals the caller does not hold counts as
+filtered. A namespace configured `hnsw` that never built its graph is never reported as
+not helping: it serves the scan, as it should. A scope the watch no longer measures (its
+rows are gone, or its org takes no work) leaves the list two hours after its last
 measurement.
 
 Each entry gives the scope's rows, its share, the term that binds it, its projected p95
@@ -278,7 +286,7 @@ Where to read it:
   every page, `--json`);
 - `loom doctor --capacity --check`, which fails while a scope reads `over`, while the
   watch's state cannot be read, or when the watch has not completed a pass in 15 minutes,
-  and warns while one is listed;
+  and warns while one is past its report share;
 - `knowledge.vector_search_status`, whose `threshold_state`, `binding`, `share`,
   `recommended` and the fields beside them give the namespace's documents report;
 - the incidents `vector_method_threshold` and `vector_method_not_helping`

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fixture from "./vectorBindingText.fixture.json";
-import { BINDING_TEXT, NO_RECOMMENDATION, bindingText, noRecommendationText, percent } from "./vectorMethods";
+import { BINDING_TEXT, NO_RECOMMENDATION, bindingText, noRecommendationText, percent, size } from "./vectorMethods";
 
 describe("vector threshold report words", () => {
   it("hold the templates the server words a report with", () => {
@@ -21,6 +21,13 @@ describe("vector threshold report words", () => {
   it("round halves up", () => {
     expect(percent(0.845)).toBe(85);
     expect(percent(0.8449)).toBe(84);
+  });
+
+  it("print a byte count in binary units, to one decimal past bytes", () => {
+    expect(size(512)).toBe("512 B");
+    expect(size(1536)).toBe("1.5 KiB");
+    expect(size(1.25 * 1024 ** 3)).toBe("1.3 GiB");
+    expect(size(2 * 1024 ** 4)).toBe("2.0 TiB");
   });
 
   it("say why a mirror has no recommendation, and why any other scope has none", () => {

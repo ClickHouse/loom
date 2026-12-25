@@ -67,6 +67,15 @@ def test_a_scan_scope_reads_the_share_of_its_serving_methods_threshold() -> None
     assert r.method_share(exact, T) == (0.5, "vector_rows")
 
 
+def test_only_the_methods_a_share_is_measured_for_are_judged() -> None:
+    """An `ivf` read scans the clusters it probes, which the scope's rows do not bound:
+    no share is measured for it, and no recommendation names it."""
+    assert r.JUDGED == {"exact", "codes_first", "hnsw"}
+    served = frozenset({"exact", "codes_first", "hnsw", "ivf"})
+    past = facts(cls="documents", scope="", kind="namespace", served=served, rows=2_400_000)
+    assert "ivf" not in r.judge(past, T, r.Prev()).recommended
+
+
 def test_a_graph_scope_reads_its_largest_term() -> None:
     graph = facts(
         configured="hnsw",
@@ -140,8 +149,28 @@ def test_the_binding_of_a_scope_whose_threshold_is_clear_is_the_not_helping_one(
     both = replace(graph, reads=200, filtered=180, parts=2_100)
     j = r.judge(both, T, r.Prev())
     assert (j.state, j.not_helping, j.binding) == ("report", True, "graph_parts")
-    assert j.flags == ["method_threshold_passed", "method_not_helping"]
+    assert r.flags(j.state, j.not_helping) == ["method_threshold_passed", "method_not_helping"]
     assert j.recommended == ("codes_first",)
+    assert r.flags("clear", False) == []
+
+
+def test_a_graph_held_open_by_its_rows_binds_below_minimum() -> None:
+    """A graph that opened below half the minimum and grew past it stays not helping
+    while its rows are below the minimum: its rows bind, not a filtered share it never
+    had."""
+    graph = facts(configured="hnsw", serving="hnsw", graph_built=True, rows=150_000, parts=5)
+    held = r.Prev(not_helping=True)
+    j = r.judge(graph, T, held)
+    assert (j.not_helping, j.binding, j.filtered_share) == (True, "below_minimum", None)
+    # A filtered share past half the cut holds it open too, and then binds.
+    j = r.judge(replace(graph, reads=200, filtered=60), T, held)
+    assert (j.not_helping, j.binding) == (True, "filtered_share")
+    j = r.judge(replace(graph, reads=200, filtered=40), T, held)
+    assert (j.not_helping, j.binding) == (True, "below_minimum")
+    # Opening, the filtered share binds only at the cut itself.
+    small = replace(graph, rows=90_000, reads=200, filtered=60)
+    assert r.judge(small, T, r.Prev()).binding == "below_minimum"
+    assert r.judge(replace(small, filtered=100), T, r.Prev()).binding == "filtered_share"
 
 
 def test_recommend_lists_served_methods_cheapest_first() -> None:

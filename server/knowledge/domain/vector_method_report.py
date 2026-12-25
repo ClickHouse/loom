@@ -11,6 +11,9 @@ through a graph. Its share is that of the method it serves now, whose rows
 - `hnsw`: the largest of the graph's loaded bytes over the org's share of the index
   memory budget, its parts over the part budget, and its rebuild time over 22 hours.
 
+A scope that serves another method is not judged (`JUDGED`): an `ivf` read scans the
+clusters it probes, which the scope's rows do not bound.
+
 A memory scope whose vector share is below the report share reads the share of its
 write-time conflict check's p95 over 200 ms where that is larger: a wall time stands in
 for CPU time, since the read is single-threaded.
@@ -21,12 +24,12 @@ The state moves with hysteresis: from `clear` to `report` at the report share an
 `over` at the check share; from `report` back to `clear` only below the clear share; from
 `over` back to `report` below the check share.
 
-A graph is not helping when at least 100 of its reads in the window were filtered,
-key-range or version-resolved and they reach the not-helping share, or when its rows
-fall below half the graph minimum. It clears once its rows reach the minimum and its
-filtered reads fall below half that share (or under 100 reads), or once the scope no
-longer holds a built graph. A scope that never built one is never flagged: a document
-namespace configured `hnsw` below the minimum serves the scan, as it should.
+A graph is not helping when it had at least 100 reads in the window, of which the
+not-helping share or more were filtered, key-range or version-resolved, or when its rows
+fall below half the graph minimum. It stays so while its rows are below the minimum or,
+from 100 reads, half that share of them are filtered; it clears otherwise, and once the
+scope no longer holds a built graph. A scope that never built one is never flagged: a
+document namespace configured `hnsw` below the minimum serves the scan, as it should.
 
 Pure: no I/O.
 """
@@ -69,7 +72,10 @@ MIN_READS: Final = 100
 DEFAULT_READS_PER_HOUR: Final = 3600.0
 # The longest a graph rebuild may take: 22 hours.
 REBUILD_BOUND_S: Final = 79_200.0
-# Cheapest first: the order `recommend` lists methods in.
+# The methods whose share `method_share` measures; a scope serving another is not judged.
+JUDGED: Final[frozenset[Method]] = frozenset({"exact", "codes_first", "hnsw"})
+# Cheapest first: the order `recommend` lists methods in. `ivf`, with no share measured,
+# is never recommended.
 _CHEAPEST: Final[tuple[Method, ...]] = ("codes_first", "hnsw")
 
 
@@ -147,18 +153,19 @@ class Judgement:
     recommended: tuple[Method, ...]
 
     @property
-    def flags(self) -> list[Flag]:
-        out: list[Flag] = []
-        if self.state != "clear":
-            out.append("method_threshold_passed")
-        if self.not_helping:
-            out.append("method_not_helping")
-        return out
-
-    @property
     def listed(self) -> bool:
         """Whether the report lists the scope."""
         return self.state != "clear" or self.not_helping
+
+
+def flags(state: str, not_helping: bool) -> list[Flag]:
+    """The flags of a scope in `state`, whose graph is or is not helping."""
+    out: list[Flag] = []
+    if state != "clear":
+        out.append("method_threshold_passed")
+    if not_helping:
+        out.append("method_not_helping")
+    return out
 
 
 def filtered_share(f: ScopeFacts) -> float | None:
@@ -182,7 +189,8 @@ def rows_share(cls: VectorClass, method: Method, rows: int, t: Thresholds) -> fl
 
 
 def method_share(f: ScopeFacts, t: Thresholds) -> tuple[float, Binding]:
-    """The serving method's share of its threshold, with the term that binds it."""
+    """The serving method's share of its threshold, with the term that binds it; the
+    serving method is one of `JUDGED`."""
     if f.serving == "hnsw":
         return _graph_share(f, t)
     return rows_share(f.cls, f.serving, f.rows, t), "vector_rows"
@@ -219,8 +227,13 @@ def not_helping_next(prev_open: bool, f: ScopeFacts, t: Thresholds) -> bool:
     return f.rows < t.min_rows or (share is not None and share >= 0.5 * t.not_helping)
 
 
-def _not_helping_binding(f: ScopeFacts, t: Thresholds) -> Binding:
-    return "below_minimum" if f.rows < 0.5 * t.min_rows else "filtered_share"
+def _not_helping_binding(prev_open: bool, f: ScopeFacts, t: Thresholds) -> Binding:
+    """The term that opens or holds the scope's not-helping: its filtered share where it
+    reaches the cut the rule applies (the not-helping share to open, half of it to stay
+    open), else its rows, below the graph minimum."""
+    share = filtered_share(f)
+    cut = 0.5 * t.not_helping if prev_open else t.not_helping
+    return "filtered_share" if share is not None and share >= cut else "below_minimum"
 
 
 def graph_share_at(f: ScopeFacts, t: Thresholds) -> float:
@@ -267,7 +280,7 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
     not_helping = not_helping_next(prev.not_helping, f, t)
     shown: Binding | None = binding
     if state == "clear":
-        shown = _not_helping_binding(f, t) if not_helping else None
+        shown = _not_helping_binding(prev.not_helping, f, t) if not_helping else None
     target = TARGETS[f.cls]
     return Judgement(
         state=state,

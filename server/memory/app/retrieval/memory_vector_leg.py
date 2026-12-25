@@ -271,22 +271,27 @@ async def plan_leg(
 ) -> MemoryLegPlan:
     """How the fact statement whose WHERE is `where`, with its `params`, on the key axis
     or off it, ranks the request's scope, with why a graph could not serve it whatever
-    the scope's method (`LegPlan.would_skip`). An unreadable state serves the scan."""
-    plan = await _plan_leg(q, where, params, key_axis=key_axis, ch=ch)
-    narrowing = _narrowing(q, where)
-    would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
+    the scope's method (`LegPlan.would_skip`): on a scope a scan serves, the request's
+    own reason or what its filters and label removals narrow; on one whose graph serves,
+    only the filter that sent the read to the scan. An unreadable state serves the scan."""
+    state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
+    plan = await _plan_leg(q, state, where, params, key_axis=key_axis, ch=ch)
+    would = ""
+    if budget.switched_off() or state.serving != "hnsw":
+        narrowing = _narrowing(q, where)
+        would = _request_reason(q) or (narrowing.reason() if narrowing.terms() else "")
     return dataclasses.replace(plan, leg=vector_index_read.with_would_skip(plan.leg, would))
 
 
 async def _plan_leg(
     q: SearchQuery,
+    state: methods.MethodState,
     where: Sequence[str],
     params: Mapping[str, Any],
     *,
     key_axis: bool,
     ch: _CHClient,
 ) -> MemoryLegPlan:
-    state = await methods.method_for(q.org, q.namespace, "memory", q.scope, spec=MEMORY_INDEX)
     scan = await _scan(ch)
     if budget.switched_off() or "hnsw" not in (state.configured, state.serving):
         return _scanned(q, scan)

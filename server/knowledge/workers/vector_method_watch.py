@@ -7,7 +7,8 @@ method: an admin does, from the report.
 A scope is reported under the address its control sets it by. A mirror's rows go under
 the namespace that owns it, with scope `mirror`, its slots kept under the mirror's own
 name; a derived shadow's go under its target, with scope `derived`, slots and all. A code
-store's rows have no control of their own and are left out.
+store's rows have no control of their own and are left out, as is a scope serving a
+method no share is measured for (`ivf`).
 """
 
 from __future__ import annotations
@@ -260,6 +261,8 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         configured, serving = state.configured, state.serving
         if at.kind == "mirror":
             configured = serving = methods.class_scan(s.cls)
+        if serving not in report.JUDGED:  # no share is measured for it (`JUDGED`)
+            continue
         graph = graphs.get((s.cls, s.org, s.namespace, s.scope)) if serving == "hnsw" else None
         rows = graph.rows if graph is not None else s.rows
         n, filtered = reads.get((s.cls, s.org, at.slot_namespace, at.slot_scope), (0, 0))

@@ -165,9 +165,10 @@ class LegPlan:
     rescored: int = 0
     # Why a graph could not serve this read whatever the namespace's method: its filters
     # or label removals (`filtered`, `permission`) or a past record time
-    # (`version_resolved`). None on a read its graph serves, post-filtered or not, and
-    # when nothing would keep the read from a graph. A scan runs no share count, so on a
-    # scan any filter counts.
+    # (`version_resolved`). None on a read its graph serves, post-filtered or not, on one
+    # the plan took from a serving graph for any other reason, and when nothing would
+    # keep the read from a graph. A scan runs no share count, so on a namespace a scan
+    # serves any filter or removal counts.
     would_skip: str | None = None
 
 
@@ -227,7 +228,10 @@ def _scanned(leg: LegPlan, reason: str) -> LegPlan:
 
 def with_would_skip(leg: LegPlan, would: str) -> LegPlan:
     """`leg` with why a graph could not serve it: nothing on a leg its graph reads; on a
-    scan, the filter that sent it there, else `would`, the request's own."""
+    scan, the filter that sent it there, else `would`. A caller passes the request's own
+    reason as `would` for a namespace that serves a scan, and '' for one whose graph
+    serves: a graph read the plan took to the scan for another reason (a failed or
+    unverified graph, a page past the ceiling) is one the graph would serve."""
     why = None
     if leg.method != "hnsw":
         why = (leg.skipped if leg.skipped in FILTER_SKIPS else None) or would or None
@@ -304,10 +308,11 @@ def _readable(scope: label_scope.LabelScope, namespace: str, params: dict[str, A
 
 
 async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: bool = True) -> Plan:
-    """How the vector leg ranks each of the request's namespaces, and why a namespace
-    whose method is `hnsw` is not read through its graph. An unreadable state serves
-    every namespace's scan. `removals=False` plans for a caller who holds every label
-    entry: what a namespace serves whoever asks."""
+    """How the vector leg ranks each of the request's namespaces, why a namespace whose
+    method is `hnsw` is not read through its graph, and why a graph could not serve each
+    read (`LegPlan.would_skip`). An unreadable state serves every namespace's scan.
+    `removals=False` plans for a caller who holds every label entry: what a namespace
+    serves whoever asks."""
     names = tuple(dict.fromkeys(q.namespaces))
     reason = _request_reason(q)
     off = budget.switched_off()
@@ -317,8 +322,11 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     values = await index_state.slot_values(DOCUMENT_INDEX, q.org)
     legs: dict[str, LegPlan] = {}
     graph: list[str] = []
+    scans: list[str] = []  # the namespaces a scan serves, whatever the request
     for ns in names:
         state = methods.method_from(values, ns, "documents")
+        if off or state.serving != "hnsw":
+            scans.append(ns)
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
         elif off or "hnsw" not in (state.configured, state.serving):
@@ -334,10 +342,28 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient, *, removals: b
     if graph:
         served = await _graph_legs(q, graph, ch, scan=scan, removals=removals)
         legs.update((leg.namespace, leg) for leg in served)
-    would = reason if reason != vi.SKIP_REQUESTED else ""
-    if not would and search._filters(q)[0]:
-        would = vi.SKIP_FILTERED
-    return Plan(tuple(with_would_skip(legs[ns], would) for ns in names))
+    would = await _scan_would_skips(q, scans, removals=removals)
+    return Plan(tuple(with_would_skip(legs[ns], would.get(ns, "")) for ns in names))
+
+
+async def _scan_would_skips(
+    q: search.HybridSearchQuery, scans: Sequence[str], *, removals: bool
+) -> dict[str, str]:
+    """Why a graph could not serve the request's read of each namespace a scan serves: a
+    past record time, hidden chunks or its filters, else the label removals of the
+    namespace it does not hold; none when nothing would. A scan runs no share count, so
+    any filter or removal counts. The label scope is the request's over its namespaces,
+    as `_graph_legs` reads it."""
+    if not scans:
+        return {}
+    if q.record_ns is not None:
+        return dict.fromkeys(scans, vi.SKIP_VERSION_RESOLVED)
+    if q.include_hidden or search._filters(q)[0]:
+        return dict.fromkeys(scans, vi.SKIP_FILTERED)
+    if not removals:
+        return {}
+    scope = await label_scope.scope(q.org, q.namespaces)
+    return {ns: vi.SKIP_PERMISSION for ns in scans if scope.unheld.get(ns)}
 
 
 async def _graph_legs(

@@ -164,8 +164,9 @@ class VectorSearchStatusOutput(BaseModel):
     # conversations, entities, tracker, other. Deployment-wide: no namespace's data.
     class_defaults: list[VectorClassDefault] = Field(default_factory=list, max_length=7)
     # What the threshold watch last found of the namespace's whole document scope, each
-    # null (and `recommended` and `flags` empty) while the watch has not evaluated it,
-    # or no longer does.
+    # null (and `recommended` and `flags` empty) while the scope has never been listed:
+    # the watch has not evaluated it, or has found it clear each time. Null again once
+    # the watch no longer evaluates it.
     # `clear`, `report` (past vector_method_report_share of its method's threshold) or
     # `over` (past vector_method_check_share).
     threshold_state: ReportState | None = None
