@@ -6,21 +6,25 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from dataclasses import replace
-from typing import Any
+from itertools import groupby, pairwise
+from typing import Any, NamedTuple
 
 from server.memory.app.ask.identity import memory_identity_where
+from server.memory.domain.definitions import joined_chars, unspaced
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
 
-# A superseded fact row is not current, and neither is the
-# sentence in a verbatim chunk or a session summary that restated it. The
-# search returns all three (status IN active, superseded, conflicted; the
-# chunk and summary planes never hear about supersession), the reader line
-# carries no state, and on questions over updated facts every one of
-# twelve single-hop misses answered the retired value from one of them.
+# A superseded fact row is not current, and neither is the sentence in a
+# verbatim chunk or a session summary that restated it. The search checks a
+# summary against its source rows at read time and a chunk against the one
+# row it names as its parent, so a chunk still restates the other rows of its
+# session, and either restates the older of two active rows that disagree. The
+# reader line carries no state, and on questions over updated facts every one
+# of twelve single-hop misses answered the retired value from one of the three.
 _STALE_STOP = frozenset(
     "the a an of in on at to for with by as is are was were be been and or it its this "
     "that these those his her their he she they user users has have had from into".split()
@@ -37,12 +41,30 @@ def _statement_text(text: str) -> str:
     return _KEY_TAG_RE.sub("", text or "").strip().strip('"').strip()
 
 
+def _folded(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).lower()
+
+
+def _word_kind(c: str) -> str:
+    """The kind of word the character `c` is part of, "" for none."""
+    if not c[0].isalnum():
+        return ""
+    return "unspaced" if unspaced(c[0]) else "spaced"
+
+
 def _stale_tokens(text: str) -> set[str]:
-    return {
-        w
-        for w in re.findall(r"[a-z0-9]+", _statement_text(text).lower())
-        if w not in _STALE_STOP and (len(w) >= 3 or w.isdigit())
-    }
+    """The words a statement is compared by, in any script. A script written
+    without spaces shows no words, so its text reads as its pairs of
+    neighbouring characters."""
+    words: set[str] = set()
+    for kind, run in groupby(joined_chars(_folded(_statement_text(text))), key=_word_kind):
+        if kind == "unspaced":
+            words.update(a + b for a, b in pairwise(run))
+        elif kind:
+            word = "".join(run)
+            if word not in _STALE_STOP and (len(word) >= 3 or word.isdigit()):
+                words.add(word)
+    return words
 
 
 def _with_excerpt(h: Any, text: str) -> Any:
@@ -267,71 +289,111 @@ def split_pool_by_state(hits: list[Any]) -> tuple[list[Any], list[Any]]:
     return cur, old
 
 
-def mask_stale_sentences(hits: list[Any], superseded: list[Any]) -> tuple[list[Any], int]:
-    """Drop from chunk and summary excerpts the sentences that restate a
-    superseded row. A sentence restates one when it shares at least three of
-    the row's content tokens and at least one token the row's successor
-    (the current row under the same key, when in the pool) does not carry —
-    the distinguishing value. Fact rows are left alone (they carry state).
-    Returns the hits (wire objects copied, not mutated) and the mask count.
-    Pure."""
-    if not superseded:
-        return hits, 0
+# Where a sentence ends within its line: past the space after its mark, or at
+# the mark of a script that puts no space there.
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?]\s)|(?<=[。！？])")
+# What a chunk writes before each turn: `[user] ` or `[user @ 2026-02-10 08:10] `.
+_TURN_TAG_RE = re.compile(r"\[\w+(?: @ [\d: -]+)?\] ")
+
+
+class _Mask(NamedTuple):
+    """A retired row as a sentence is compared with it."""
+
+    words: set[str]
+    old: set[str]  # those its successor lacks: the retired value
+    new: set[str]  # those only its successor has: the current value
+    need: int  # how many of `words` a sentence that restates the row holds
+
+    def hides(self, sentence: set[str]) -> bool:
+        """Whether a sentence of these words states the retired value and not
+        the current one: "moved from 7777 to 8123" is not out of date."""
+        return (
+            len(sentence & self.words) >= self.need
+            and not sentence.isdisjoint(self.old)
+            and sentence.isdisjoint(self.new)
+        )
+
+
+def _masks_of(hits: list[Any], superseded: list[Any]) -> list[_Mask]:
     current_by_key: dict[str, str] = {}
     for h in hits:
         if str(getattr(h, "source", "fact") or "fact") == "fact":
             current_by_key.setdefault(
                 str(getattr(h, "memory_key", "")), str(getattr(h, "content_excerpt", "") or "")
             )
-    masks: list[tuple[set[str], set[str], int]] = []
+    masks: list[_Mask] = []
     for o in superseded:
-        toks = _stale_tokens(str(getattr(o, "content_excerpt", "") or ""))
+        words = _stale_tokens(str(getattr(o, "content_excerpt", "") or ""))
         succ_text = str(getattr(o, "successor_text", "") or "") or current_by_key.get(
             str(getattr(o, "memory_key", "")), ""
         )
         succ = _stale_tokens(succ_text)
         # The old value is what the retired row says and its successor does
         # not. A retired row whose successor restates it word for word (a
-        # same-key re-extraction) has no old value and masks nothing; without
-        # a known successor the whole statement must be restated (four of
-        # five tokens), so an update the extractor missed is not masked by
-        # the row it should have replaced.
-        if succ:
-            distinct = toks - succ
-            need = 3
-        else:
-            distinct = toks
-            need = max(3, -(-len(toks) * 4 // 5))
-        if len(toks) >= 3 and distinct:
-            masks.append((toks, distinct, need))
+        # same-key re-extraction) has no old value and masks nothing.
+        old = words - succ
+        if len(words) < 3 or not old:
+            continue
+        # The whole statement must be restated (four of five words) without a
+        # known successor, so an update the extractor missed is not masked by
+        # the row it should have replaced, and in a script read as pairs of
+        # characters, where three shared pairs can be one word.
+        whole = not succ or any(unspaced(w[0]) for w in words)
+        need = max(3, -(-len(words) * 4 // 5)) if whole else 3
+        masks.append(_Mask(words, old, succ - words, need))
+    return masks
+
+
+def _without_stale(text: str, masks: list[_Mask]) -> tuple[str, list[str]]:
+    """`text` without the sentences a mask hides, and those sentences. A
+    sentence ends with its line too: the turns of a chunk and the facts of a
+    summary each stand on their own, often with no mark at the end."""
+    # Reading words is slow, and most excerpts hold no retired value.
+    folded = _folded(text)
+    masks = [m for m in masks if any(w in folded for w in m.old)]
+    if not masks:
+        return text, []
+    lines: list[str] = []
+    dropped: list[str] = []
+    tag = ""  # of a turn no line of which is kept yet, so the rest keeps its speaker
+    for line in text.splitlines():
+        if m := _TURN_TAG_RE.match(line):
+            tag, line = m[0], line[m.end() :]
+        sentences = _SENTENCE_END_RE.split(line)
+        kept: list[str] = []
+        for sentence in sentences:
+            words = _stale_tokens(sentence)
+            (dropped if any(m.hides(words) for m in masks) else kept).append(sentence)
+        if any(kept) or len(kept) == len(sentences):
+            lines.append(tag + "".join(kept))
+            tag = ""
+    return "\n".join(lines).strip(), dropped
+
+
+def mask_stale_sentences(hits: list[Any], superseded: list[Any]) -> tuple[list[Any], int]:
+    """Drop from chunk and summary excerpts the sentences that restate a
+    superseded row. A sentence restates one when it shares at least three of
+    the row's content words and at least one word the row's successor (the
+    current row under the same key, when in the pool) does not carry — the
+    distinguishing value — and holds no word that only the successor carries.
+    Fact rows are left alone (they carry state). Returns the hits (wire
+    objects copied, not mutated) and the mask count. Pure."""
+    masks = _masks_of(hits, superseded)
     if not masks:
         return hits, 0
     out: list[Any] = []
     masked = 0
     for h in hits:
-        src = str(getattr(h, "source", "fact") or "fact")
         text = str(getattr(h, "content_excerpt", "") or "")
-        if src not in ("chunk", "summary") or not text:
-            out.append(h)
-            continue
-        kept: list[str] = []
-        changed = False
-        for sent in re.split(r"(?<=[.!?])\s+", text):
-            st = _stale_tokens(sent)
-            stale = any(
-                len(st & toks) >= need and (st & distinct) for toks, distinct, need in masks
-            )
-            if stale:
-                changed = True
-                masked += 1
+        if str(getattr(h, "source", "fact") or "fact") in ("chunk", "summary") and text:
+            left, dropped = _without_stale(text, masks)
+            if dropped:
+                masked += len(dropped)
                 logger.debug(
-                    "stale-mask dropped from %s: %s", getattr(h, "memory_key", ""), sent[:160]
+                    "stale-mask dropped from %s: %s",
+                    getattr(h, "memory_key", ""),
+                    [s[:160] for s in dropped],
                 )
-                continue
-            kept.append(sent)
-        if not changed:
-            out.append(h)
-            continue
-        new_text = " ".join(kept).strip() or "[statements superseded by later memories removed]"
-        out.append(_with_excerpt(h, new_text))
+                h = _with_excerpt(h, left or "[statements superseded by later memories removed]")
+        out.append(h)
     return out, masked

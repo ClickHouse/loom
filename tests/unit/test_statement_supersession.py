@@ -6,7 +6,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from server.memory.app.ask.supersession import mask_stale_sentences, split_pool_by_state
+from server.memory.app.chunk_projection import _conversation_text
 from server.memory.app.key_supersession import strip_variant_suffix
 
 
@@ -303,3 +306,102 @@ def test_the_key_tag_on_an_ask_excerpt_is_not_part_of_the_statement() -> None:
         "france",
         "paris",
     }
+
+
+PORT = ("The default server port is 7777.", "The default server port is 8123.")
+
+
+def _masked(old, new, text, source="chunk"):
+    """The excerpt `text` once `new` replaced `old`, and how many of its sentences went."""
+    retired = SimpleNamespace(
+        memory_key="k", content_excerpt=old, successor_text=new, source="fact", status="superseded"
+    )
+    out, n = mask_stale_sentences([_hit("hit", text, source=source, status="")], [retired])
+    return out[0].content_excerpt, n
+
+
+def _turns(*said, at=""):
+    return _conversation_text([{"role": r, "content": c, "timestamp": at} for r, c in said])
+
+
+def test_a_transcript_without_end_marks_loses_only_the_outdated_turn() -> None:
+    port = ("user", "the default server port is 7777")
+    rest = [("assistant", "Postgres 16 runs on db-3"), ("user", "passwords rotate monthly")]
+    assert _masked(*PORT, _turns(port, *rest)) == (_turns(*rest), 1)
+    assert _masked(*PORT, _turns(*rest, port)) == (_turns(*rest), 1)
+    # The facts of a summary are lines too.
+    facts = "The default server port is 7777\nPostgres 16 runs on db-3"
+    assert _masked(*PORT, facts, source="summary") == ("Postgres 16 runs on db-3", 1)
+
+
+def test_what_is_left_of_a_turn_keeps_its_speaker() -> None:
+    turn = "The default server port is 7777. Lint is clean.\n\n- Postgres 16 runs on db-3"
+    text, n = _masked(*PORT, _turns(("user", "status?"), ("assistant", turn)))
+    assert (text, n) == (
+        "[user] status?\n[assistant] Lint is clean.\n\n- Postgres 16 runs on db-3",
+        1,
+    )
+    turn = "The default server port is 7777\nPostgres 16 runs on db-3"
+    text, n = _masked(*PORT, _turns(("user", "status?"), ("assistant", turn)))
+    assert (text, n) == ("[user] status?\n[assistant] Postgres 16 runs on db-3", 1)
+
+
+def test_a_sentence_that_also_states_the_new_value_stays() -> None:
+    why = "The default server port moved from 7777 to 8123 because 7777 clashed with the proxy."
+    assert _masked(*PORT, why) == (why, 0)
+    assert _masked(*PORT, f"{PORT[0]} {why}") == (why, 1)
+
+
+def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
+    at = "2026-02-10 08:10"
+    # A retired day is not restated by all that was said on it.
+    said = ("assistant", "Postgres 16 runs on db-3")
+    old, new = "The release is planned for 2026-02-10", "The release is planned for 2026-03-01"
+    assert _masked(old, new, _turns(("user", old), said, at=at)) == (_turns(said, at=at), 1)
+    # Nor does the year of the new value make a turn of that year current.
+    old = "User works at Acme as a data engineer"
+    new = "User works at Globex as a data engineer since 2026-03-01"
+    turns = _turns(("user", "I work at Acme as a data engineer"), said, at=at)
+    assert _masked(old, new, turns) == (_turns(said, at=at), 1)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "text", "left"),
+    [
+        (
+            "Порт сервера по умолчанию 7777",
+            "Порт сервера по умолчанию 8123",
+            "Тесты прошли. Порт сервера по умолчанию 7777. Порт сервера сменили с 7777 на 8123.",
+            "Тесты прошли. Порт сервера сменили с 7777 на 8123.",
+        ),
+        (
+            "默认服务器端口是7777",
+            "默认服务器端口是8123",
+            "测试通过了。默认服务器端口是7777。默认服务器端口从7777改为8123。",
+            "测试通过了。默认服务器端口从7777改为8123。",
+        ),
+        # Vowel signs are part of their word.
+        (
+            "सर्वर का डिफ़ॉल्ट पोर्ट 7777 है",
+            "सर्वर का डिफ़ॉल्ट पोर्ट 8123 है",
+            "सर्वर का डिफ़ॉल्ट पोर्ट 7777 है\nपासवर्ड हर महीने बदलता है",
+            "पासवर्ड हर महीने बदलता है",
+        ),
+        # A trip to the city shares many pairs of characters with living there.
+        (
+            "ユーザーは東京に住んでいます",
+            "ユーザーは大阪に住んでいます",
+            "ユーザーは東京に行きました。ユーザーは東京に住んでいます。",
+            "ユーザーは東京に行きました。",
+        ),
+        (
+            "ผู้ใช้อาศัยอยู่ที่กรุงเทพ",
+            "ผู้ใช้อาศัยอยู่ที่เชียงใหม่",
+            "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน\nผู้ใช้อาศัยอยู่ที่กรุงเทพ",
+            "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน",
+        ),
+    ],
+    ids=["russian", "chinese", "hindi", "japanese", "thai"],
+)
+def test_a_restatement_in_any_script_is_masked_alone(old, new, text, left) -> None:
+    assert _masked(old, new, text) == (left, 1)

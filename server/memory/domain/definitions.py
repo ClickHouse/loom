@@ -92,6 +92,11 @@ def _in(c: str, ranges: tuple[tuple[int, int], ...]) -> bool:
     return any(lo <= ord(c) <= hi for lo, hi in ranges)
 
 
+def unspaced(c: str) -> bool:
+    """Whether `c` is of a script written without spaces between words."""
+    return _in(c, _UNSPACED)
+
+
 def _word_char(c: str) -> bool:
     return unicodedata.category(c)[0] in "LN"
 
@@ -108,7 +113,7 @@ def _edge_kind(c: str) -> str:
         return "latin"
     if _in(c, _HANGUL):
         return "hangul"
-    if _in(c, _UNSPACED) or not c.isalpha():
+    if unspaced(c) or not c.isalpha():
         return "none"
     return "spaced"
 
