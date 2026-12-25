@@ -352,7 +352,8 @@ async def test_the_cursor_holds_no_namespace_list(monkeypatch: pytest.MonkeyPatc
     ch.calls.clear()
     out = await ks.handle_knowledge_search(_input(namespaces=[], top_k=5, cursor=forged))
     [order] = ch.statements(CUT)
-    assert order.params["nss"] == ["n", "m"]
+    assert order.params["ls_g0"] == ["m", "n"]
+    assert order.params["nss"] == ["m", "n"]
     assert (order.params["c_ns"], order.params["c_uri"]) == ("other", "secret")
     assert [(h.namespace, h.source_uri) for h in out.results] == [("n", "a"), ("n", "c")]
 
