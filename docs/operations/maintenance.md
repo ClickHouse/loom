@@ -414,7 +414,8 @@ logged as `purged twin`. Only the ingest worker purges, so with
 (`Replicated*`) is never purged, since its copy could read a replica that has not fetched
 every part: compact it instead. A purge waits while a mutation on the twin queued more than
 an interval ago is not done, since each copy adds the live rows once more and only its own
-delete takes them away. A `loom code vector-twin` fill that runs around a purge can lose
+delete takes them away. Each of the two is logged as `not purged`, with the engine or the
+mutation count. A `loom code vector-twin` fill that runs around a purge can lose
 rows to its delete; run it again afterwards, or run it with the purge off. The copy and the
 delete each end within `LOOM_CH_TIMEOUT_DDL_S` (300 s) and halfway through the tail the pass
 budget leaves before the pass's deadline, so the pass has the rest to finish in. A purge can

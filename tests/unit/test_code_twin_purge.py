@@ -13,6 +13,7 @@ a failed purge as a pass error. The interval setting refuses a value shorter tha
 from __future__ import annotations
 
 import json
+import logging
 import time
 import uuid
 from collections.abc import Callable
@@ -212,9 +213,10 @@ def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
 
 
 class _Statements:
-    """The statements a purge sends, over a twin of `engine` heavy enough to purge with
-    `stalled` mutations queued before the cutoff, and the deadline each runs under; each
-    takes `takes` seconds of `clock`."""
+    """The statements a purge sends, over a twin in `database` of `engine` heavy enough to
+    purge with `stalled` mutations queued before the cutoff, and the deadline each runs
+    under; each takes `takes` seconds of `clock`. `system.tables` and `system.mutations`
+    name the twin only under `database`."""
 
     def __init__(
         self,
@@ -222,10 +224,12 @@ class _Statements:
         takes: float = 0.0,
         engine: str = "ReplacingMergeTree",
         stalled: int = 0,
+        database: str = "loom",
     ) -> None:
         self.sent: list[str] = []
         self.bounds: list[float | None] = []
         self.clock, self.takes, self.engine, self.stalled = clock, takes, engine, stalled
+        self.database = database
 
     def _send(self, sql: str) -> None:
         self.sent.append(sql)
@@ -234,9 +238,15 @@ class _Statements:
             self.clock.advance(self.takes)
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
-        assert (params["twin_db"], params["twin_name"]) == ("loom", "code_chunks_prefix")
         self._send(sql)
-        return {"rows": 12, "live": 5, "engine": self.engine, "stalled": self.stalled}
+        twin = (params["twin_db"], params["twin_name"])
+        named = twin == (self.database, "code_chunks_prefix")
+        return {
+            "rows": 12,
+            "live": 5,
+            "engine": self.engine if named else "",
+            "stalled": self.stalled if named else 0,
+        }
 
     async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
         self._send(sql)
@@ -246,28 +256,47 @@ class _Statements:
     "engine, purged",
     [
         ("ReplicatedReplacingMergeTree", False),
+        ("", False),
         ("SharedReplacingMergeTree", True),
         ("ReplacingMergeTree", True),
     ],
 )
-async def test_a_self_hosted_replicated_twin_is_never_purged(
-    twin_configured: None, engine: str, purged: bool
+async def test_a_self_hosted_replicated_twin_or_one_of_no_engine_is_never_purged(
+    twin_configured: None, engine: str, purged: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a purge copies or deletes on a self-hosted replicated twin, where the copy
-    can read a replica that has not fetched every part, or skips one on shared storage or
-    one server."""
+    can read a replica that has not fetched every part, or on one whose engine it did not
+    find, or skips one on shared storage or one server, or skips without a log line."""
     ch = _Statements(engine=engine)
-    assert (await _purge(ch) is not None) == purged
+    with caplog.at_level(logging.INFO, logger=pt_store.__name__):
+        assert (await _purge(ch) is not None) == purged
     assert len(ch.sent) == (3 if purged else 1)
+    assert ("not purged: engine" in caplog.text) == (not purged)
 
 
-async def test_a_twin_whose_mutations_stall_is_not_purged(twin_configured: None) -> None:
+async def test_the_twin_is_looked_up_in_the_database_it_lives_in(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the purge looks its twin up in `system.tables` and `system.mutations`
+    under the schema's alias, where a deployment with its own database finds no engine and
+    no mutation."""
+    monkeypatch.setattr(settings, "ch_database", "loom_prod")
+    ch = _Statements(database="loom_prod")
+    assert await _purge(ch) == (12, 5)
+    assert len(ch.sent) == 3
+
+
+async def test_a_twin_whose_mutations_stall_is_not_purged(
+    twin_configured: None, caplog: pytest.LogCaptureFixture
+) -> None:
     """Fails when a purge copies while a mutation on the twin queued before the cutoff is
     not done: the last purge's delete may be among them, and each copy would add the live
-    rows once more."""
+    rows once more. Fails as well when it holds without a warning."""
     ch = _Statements(stalled=1)
-    assert await _purge(ch) is None
+    with caplog.at_level(logging.WARNING, logger=pt_store.__name__):
+        assert await _purge(ch) is None
     assert len(ch.sent) == 1
+    assert "not purged: 1 mutations" in caplog.text
 
 
 async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(

@@ -4,6 +4,7 @@ served rows, and the purge of the twin rows FINAL no longer serves (see
 
 from __future__ import annotations
 
+import logging
 import time
 from asyncio import sleep
 from collections.abc import Iterator
@@ -15,8 +16,11 @@ from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
 from server.core import governance_journal
 from server.core.ch import checked_attempts, class_timeout_s, statement_timeout
+from server.core.ch_names import split_table
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
+
+logger = logging.getLogger(__name__)
 
 
 def fill_sql(table: str, dim: int) -> str:
@@ -164,8 +168,9 @@ class PrefixTwinMixin(CodeRepoBase):
         """Purge `label`'s twin rows of one namespace up to the version `cutoff`
         (`purge_sql`) when its rows reach `min_ratio` times its live keys, each statement
         ending by `stop_at` (`time.monotonic()`). Returns the rows and live keys it counted,
-        or None below the ratio, on a self-hosted replicated twin, which it never purges, or
-        while a mutation on the twin queued before the cutoff is not done.
+        or None: below the ratio; on a self-hosted replicated twin or one whose engine
+        `system.tables` does not name, which it never purges; or while a mutation on the
+        twin queued before the cutoff is not done. It logs the last two as `not purged`.
         Raises when the label is not a configured prefix twin, and TimeoutError when
         `stop_at` passes before a statement; a copy that failed once sent returns only once
         it has reached its bound (`_Sent.outlast`)."""
@@ -173,22 +178,34 @@ class PrefixTwinMixin(CodeRepoBase):
         if parsed is None or label not in mapping():
             raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         table, base = code_vector_table(label), parsed[1]
-        twin_db, twin_name = table.split(".", 1)
+        twin_db, twin_name = split_table(table)
         params = {"org": org, "ns": ns, "label": label, "base": base, "cutoff": cutoff}
         with _until(stop_at, "read"):
             weight = await self._ch.query_one(
                 weight_sql(table), {**params, "twin_db": twin_db, "twin_name": twin_name}
             )
         assert weight is not None  # four scalar subqueries answer one row
+        engine, stalled = str(weight["engine"]), int(weight["stalled"])
         # A copy read on a replica that has not fetched every part misses their keys, and
         # the delete, which every replica applies, then removes their rows everywhere. On
         # shared storage a replica's part list trails the shared one by moments, and the
-        # rows the copy reads are older than the interval less a writer's hold on a row.
-        if str(weight["engine"]).startswith("Replicated"):
+        # rows the copy reads are older than the interval less a writer's hold on a row. An
+        # engine not found is one the purge cannot vouch for.
+        if not engine or engine.startswith("Replicated"):
+            logger.info("code twin %s of %s/%s not purged: engine %r", label, org, ns, engine)
             return None
         # The last purge's delete may be among them: another copy would add the live rows
         # once more, which only its own delete takes away.
-        if int(weight["stalled"]):
+        if stalled:
+            logger.warning(
+                "code twin %s of %s/%s not purged: %d mutations on %s queued before the"
+                " cutoff are not done",
+                label,
+                org,
+                ns,
+                stalled,
+                table,
+            )
             return None
         rows, live = int(weight["rows"]), int(weight["live"])
         if rows < min_ratio * max(live, 1):
