@@ -280,8 +280,8 @@ async def count_left_out(
     count is taken before the page is cut. It reads no copy's row, so a pass that decides
     by the copies it found (a private-first search, a wider width) can gather another
     number. A failed read fails the plan and the answer names no count. A plan that serves
-    no copy leaves no mirror unread; a clamped plan that serves the copies of the
-    collections its limits admit (`plan.marked`) serves none of them either, so its
+    no copy leaves no mirror unread; a clamped plan that still serves the copies of the
+    collections its limits admit (`discovery_sources`) serves none of them either, so its
     mirrors read as unread, as `collect_leg`'s do."""
     left_out = _asked(plan.left_out_sources, query)
     if not left_out or query.top_k <= 0 or plan.failed:
@@ -309,7 +309,7 @@ async def count_left_out(
     except Exception:  # noqa: BLE001 — a failed count fails the mirror plan, never the search
         plan.failed = True
     if plan.failed:
-        if plan.marked and not plan.unread:
+        if plan.discovery_sources and not plan.unread:
             degradations.partial("knowledge", "mirror_unread")
             plan.unread = True
         per_item_scope.note_uncounted()

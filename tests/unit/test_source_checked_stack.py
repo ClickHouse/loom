@@ -254,6 +254,42 @@ async def test_a_stack_that_serves_copies_counts_those_a_collection_limit_left_o
     assert counted == [(refused, 2, ("semantic",))]
 
 
+async def test_memory_stack_under_a_refusing_limit_counts_nothing_and_answers_no_entry(
+    world, monkeypatch
+):
+    """`memory.stack` prepares its plan without the count: the collection a limit refuses
+    leaves the plan with no source to count, so the stack runs no count and its answer
+    carries no entry, as under a limit that admits the caller."""
+    counted = []
+
+    async def count_left_out(plan, query, *, legs, ordinary):
+        counted.append(plan)
+
+    async def prepare(org, namespaces):
+        # `prepare`'s clamp step over the fixture's mapped sources.
+        await source_access._clamp(world.plan, per_item_scope.current())
+        source_access._bind(world.plan)
+        return world.plan
+
+    limits = {per_item_scope.RECALL_LIMIT: "off", per_item_scope.BULK_LIMIT: "off"}
+    monkeypatch.setattr(source_search, "count_left_out", count_left_out)
+    monkeypatch.setattr(
+        source_access.per_item_limits, "limits_for", AsyncMock(return_value={"docs": limits})
+    )
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    scope = per_item_scope.PerItemScope(
+        per_item_scope.Items.ADMITTED,
+        per_item_scope.Rows.ADMITTED,
+        clamp=frozenset({per_item_scope.RECALL_LIMIT}),
+        counts=True,
+    )
+    with per_item_scope.bound(scope):
+        await stack.handle_memory_stack(request())
+        entry = per_item_scope.applied_entry()
+    assert world.plan.discovery_sources == world.plan.left_out_sources == {}
+    assert counted == [] and entry is None
+
+
 async def test_a_stacks_count_is_shadowed_by_the_ordinary_heads_a_served_pass_reads(
     world, monkeypatch
 ):
