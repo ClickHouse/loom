@@ -559,13 +559,14 @@ def _checks_end(text: str, start: int) -> int:
 def _claim_of(text: str, start: int) -> str:
     """The key the item whose `- [` line starts at `start` names in the lead its text
     starts with (`_CLAIM_LINE`); "" for an item whose text starts with none. This reads
-    the printed text. The `memories` and stack sections print a stored value bare, so
-    a row's value can start with the lead's words. Printed directly after an item that
-    is labelled with the key those words name and holds no lead (`_says_nothing`), such
-    a row is taken for a claim of that item. A cut inside the row, or inside the item
-    before it, then falls at that item's start. Several such rows in a row are walked
-    over together (`_definition_start`, `_claims_end`): a cut in the last drops all of
-    them and the item before. Each drops whole: the mistake cuts no item in two."""
+    the printed text. Every section prints stored text directly after an item's label
+    (a memory's value, a document's passage, a procedure's steps), so an item's text
+    can start with the lead's words. Printed directly after an item that is labelled
+    with the key those words name and holds no lead (`_says_nothing`), such an item is
+    taken for a claim of the item before it. A cut inside either then falls at the
+    start of the item before. Several such items in a row are walked over together
+    (`_definition_start`, `_claims_end`): a cut in the last drops all of them and the
+    item before them. Each drops whole: the mistake cuts no item in two."""
     named = _CLAIM_LINE.match(text, start)
     return named[1] if named else ""
 

@@ -1179,13 +1179,14 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
-- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`) is
-  fenced in `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>`
-  ([copied text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret
-  and the section's text, so the same section is the same bytes in every pack and the stable prefix holds. The
-  section's budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says
-  what the markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is
-  true for a fenced section.
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`), or
+  another claim of a disputed definition whose row stores no class or one Loom does not know, is fenced in
+  `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>` ([copied
+  text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret and the
+  section's text, so the same section is the same bytes in every pack and the stable prefix holds. The section's
+  budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says what the
+  markers mean. `sections` and `blocks` hold each body unfenced, and `section_meta.<section>.copied` is true for a
+  fenced section.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb

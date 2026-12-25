@@ -708,6 +708,8 @@ def _row_line(
         dispute=dispute.lead,
     )
     row = f"- {_own_name(h, home)}{marks}{by}: {body}{dispute.note}"
+    # The row, its check lines, then its other claims' lines. Check lines belong to a
+    # meeting decision and other claims to a definition, so no row prints both.
     line = _with_checks(row, h, fence=fence, checks=checks)
     return "\n".join([line, *dispute.items])
 
