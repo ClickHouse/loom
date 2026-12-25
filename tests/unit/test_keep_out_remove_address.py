@@ -1,8 +1,9 @@
 """`erasure.suppressions_remove` with `address`: one document an entry keeps out whole let
 back in. The link's resolution and the entry's store are faked; each refusal is a 422 in
-its own words that removes nothing, in a fixed order, the entry's next version is built
-from the entry read after the link's reads under the entry's claim, which every Remove
-of the entry takes, and the audit row holds the entry id and the address's hash only."""
+its own words that removes nothing, in a fixed order, a resolution that cannot read
+answers its 503 with nothing removed, the entry's next version is built from the entry
+read after the link's reads under the entry's claim, which every Remove of the entry
+takes, and the audit row holds the entry id and the address's hash only."""
 
 from __future__ import annotations
 
@@ -12,7 +13,12 @@ from typing import Any
 import pytest
 
 from server.core import leases
-from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.erasure.api.models_speaker import ErasureSuppressionsRemoveInput
 from server.erasure.app import suppressions
 from server.erasure.domain import keep_out
@@ -55,13 +61,15 @@ _UNCHANGED = object()
 
 class World:
     """The entry as stored, what the link resolves to, and each write. `during_link`, when
-    set, is what the entry becomes while the link is read; `slow_write` keeps a let-back's
-    insert in flight until another call has had its chance to run."""
+    set, is what the entry becomes while the link is read; `unread`, when set, is what
+    resolving the link raises; `slow_write` keeps a let-back's insert in flight until
+    another call has had its chance to run."""
 
     def __init__(self) -> None:
         self.stored: dict[str, Any] | None = _row(added=(WIKI, SITEMAP))
         self.during_link: Any = _UNCHANGED
         self.resolved = Resolved(addresses=((("wiki", WIKI),)), unrecognised="", listing_only=())
+        self.unread: Exception | None = None
         self.written: list[tuple[str, dict[str, Any]]] = []
         self.calls: list[str] = []
         self.slow_write = False
@@ -79,6 +87,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def resolve_entry(org: str, namespace: str, given: str) -> Resolved:
         w.calls.append("resolve")
+        if w.unread is not None:
+            raise w.unread
         if w.during_link is not _UNCHANGED:
             w.stored = w.during_link
         return w.resolved
@@ -228,6 +238,21 @@ async def test_a_link_that_resolves_to_no_address_is_not_recognised(
     detail = await _refused()
     assert (detail["reason"], detail["message"]) == ("link_not_recognised", UNRECOGNISED_WORDS)
     assert world.written == []
+
+
+async def test_a_link_whose_resolution_cannot_read_answers_503_and_removes_nothing(
+    world: World,
+) -> None:
+    """A read of the link's resolution that fails, or more entries holding its addresses
+    than `erasure_keep_out_max_entries`, raises its BackendUnavailableError: the let-back
+    answers it with no write, and the entry stays as stored."""
+    world.unread = BackendUnavailableError("a read that decides the answer failed")
+    before = dict(world.stored or {})
+    with pytest.raises(BackendUnavailableError) as unread:
+        await _let_back(LINK)
+    assert unread.value.to_detail()["code"] == "BACKEND_UNAVAILABLE"
+    assert world.calls == ["entry", "resolve"]
+    assert world.written == [] and world.stored == before
 
 
 async def test_a_link_with_two_copies_is_refused_naming_both_even_when_one_is_not_held(
