@@ -2851,7 +2851,7 @@ def _naming_themselves(
         check=False,
         env={**os.environ, "LC_ALL": "C"},  # each byte a character, UTF-8 or not
     )
-    if proc.returncode > 1:  # 1: no file names any
+    if proc.returncode not in (0, 1):  # 1: no file names any
         raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
     longest = max(map(len, specs))
     # a name the grep's text of a literal can end inside, at a quote or a line's end, counts

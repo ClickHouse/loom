@@ -5538,6 +5538,25 @@ def test_the_own_name_grep_reads_git_s_paths_as_the_file_names_the_scopes_hold(
     assert _MOD._naming_themselves(tmp_path, rewrite, [package], [package]) == {package[1]}
 
 
+@pytest.mark.parametrize("status", [-9, 2, 128])
+def test_an_own_name_grep_that_did_not_answer_fails_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """`git grep` exits 0 where a file names a package and 1 where none does. Killed by a
+    signal (a negative status here) or failed, it read less than the sources, so the check
+    fails rather than answer that no source imports `@x/lib` by its own name."""
+    monkeypatch.syspath_prepend(str(_SCRIPT.parent))
+    rewrite = importlib.import_module("scip_ts_paths")
+    package = ("@x/lib", tmp_path / "packages/lib", _LIB_INDEX)
+
+    def stopped(args: list[str], *_rest: Any, **_kw: Any) -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(args, status, b"", b"")
+
+    monkeypatch.setattr(_MOD.subprocess, "run", stopped)
+    with pytest.raises(subprocess.CalledProcessError):
+        _MOD._naming_themselves(tmp_path, rewrite, [package], [package])
+
+
 @pytest.mark.parametrize("rewrite", [False, True], ids=["linked", "rewrite"])
 @pytest.mark.parametrize(
     ("spec", "moves"),
