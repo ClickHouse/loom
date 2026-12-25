@@ -544,6 +544,12 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("git.example:443/acme/api", "/srv/m.git") == "git.example/acme/api"
     # brackets around a host name hold no address: the name is read as a dotted host
     assert repo_key("[git.example]:443/acme/api", "/srv/m.git") == "[git.example]/acme/api"
+    # so is a name with text after the brackets of an address
+    assert repo_key("[2001:db8::0.0.0.1]x/acme/api", "/srv/m.git") == "[2001/acme/api"
+    # a name is the key as written where the key keeps its first part: one with a `..`
+    # segment after the address, or an `@` in its first part, is read as a dotted host
+    assert repo_key("[2001:db8::0.0.0.1]/../acme/team", "/srv/m.git") == "[2001/acme/team"
+    assert repo_key("[2001:db8::0.0.0.1%eth0@team]/team/api", "/srv/m.git") == "[2001/team/api"
     # the other hosts' ssh-over-443 names and any port
     assert repo_key("", "ssh://git@altssh.gitlab.com:443/g/t.git") == "gitlab.com/g/t"
     assert repo_key("", "ssh://git@altssh.bitbucket.org:443/a/w") == "bitbucket.org/a/w"
@@ -571,7 +577,8 @@ def test_a_name_that_starts_with_an_address_in_brackets_is_keyed_by_the_whole_ad
     whose first part is an IPv6 address in brackets written with a dotted quad as it
     keys one written without: the name as written, percent-decoded, lower-cased,
     without `.git`, with the port that follows the brackets. That is the key of a URL
-    remote on that host, spelled the same way, and on that port."""
+    remote on that host, spelled the same way, and on that port, where it is none of 22,
+    80 and 443."""
     assert repo_key(name, remote) == key == repo_key("", f"https://{key}.git")
 
 
@@ -1084,6 +1091,8 @@ def test_entries_over_paths_named_by_two_addresses_in_brackets_resolve_each_to_i
     tags = _tags(monkeypatch, api, team)
     assert tags == [reference_tag(url) for url in urls]
     assert all(tags) and tags[0] != tags[1]
+    # a port after the brackets of a name is no part of the id
+    assert entry_tag(api.git_remote, "[2001:db8::0.0.0.1]:8443/acme/api") == tags[0]
     assert set(repo_scope.repo_names("acme")) == set(tags)
     for cfg, tag, url in zip((api, team), tags, urls, strict=True):
         for ref in (cfg.repo, cfg.namespace, tag, url):
