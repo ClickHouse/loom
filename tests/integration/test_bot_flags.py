@@ -27,7 +27,7 @@ import json
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,15 @@ _PENDING = {
 
 def _hex() -> str:
     return uuid.uuid4().hex[:8]
+
+
+@pytest.fixture(scope="module")
+def signed_in() -> Iterator[str]:
+    """A server a bot signs in to, on the suite's stores and signing secret: `/oauth/token`
+    is mounted only where there is something to sign in to, which the suite's own server,
+    with auth off, has not."""
+    with loom_server("bot-flags", {"LOOM_AUTH_REQUIRED": "true"}) as url:
+        yield url
 
 
 def _stores[T](base: str, call: Callable[[Any], Awaitable[T]]) -> T:
@@ -251,7 +260,12 @@ def _audited(ch_client: Any, org: str, actor: str, op: str) -> list[dict[str, An
 
 @pytest.mark.parametrize("flags", list(_PENDING.values()), ids=list(_PENDING))
 def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
-    control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any, flags: BotFlags
+    control_plane_url: str,
+    signed_in: str,
+    mint_test_token: Mint,
+    tmp_path: Path,
+    ch_client: Any,
+    flags: BotFlags,
 ) -> None:
     """Fails when a bot whose flag this build cannot enforce is served, wider than its
     flag allows, refused in a way a client drops its token for, or refused after a
@@ -262,7 +276,7 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         await register_rows(ch, [_namespace(org, ns)])
         return await _saved_bot(org, {ns: "writer"}, flags, tmp_path)
 
-    token = _issued(base, _stores(base, seed), tmp_path)
+    token = _issued(signed_in, _stores(base, seed), tmp_path)
     assert _claim(token) == bot_flags.to_claim(bot_flags.from_row(bot_flags.to_row(flags)))
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     at = {"org": org, "namespace": ns}
@@ -305,7 +319,7 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
 
 
 def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
-    control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any
+    control_plane_url: str, signed_in: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any
 ) -> None:
     """Fails when a grants-only bot's read of a namespace it holds admin on is answered
     apart from one of a namespace that does not exist, when it is served any call but the
@@ -327,7 +341,7 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
         return names
 
     names = _stores(base, seed)
-    granter, twin = (_issued(base, name, tmp_path) for name in names)
+    granter, twin = (_issued(signed_in, name, tmp_path) for name in names)
     assert _claim(granter) == {"grants_only": True, "grants_only_max_role": "viewer"}
     assert _claim(twin) is None
     fact = {"org": org, "namespace": held, "agent": "itest", "memory_key": "fact/1"}
