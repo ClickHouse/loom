@@ -494,12 +494,6 @@ def _cut(t: _Turn) -> bool:
     return False
 
 
-def _later(*stamps: str) -> str:
-    """The latest of `stamps` read as times; '' when none reads as one."""
-    timed = [(at, s) for s in stamps if (at := parse_iso_aware(s)) is not None]
-    return max(timed)[1] if timed else ""
-
-
 def _skewed_now() -> str:
     return sync.stamp_of(utc_now() - timedelta(seconds=sync.STAMP_SKEW_S))
 
@@ -618,7 +612,7 @@ async def _stream(
             return out
         if not after:
             # The run's first page holds its newest change; a run starting over waits anew.
-            newest = _later(*(str(n.get("updatedAt") or "") for n in nodes))
+            newest = kind.later(*(str(n.get("updatedAt") or "") for n in nodes))
             state[top_key] = sync.capped(newest, started) if nodes else _skewed_now()
             state.pop(waited_key, None)
         out = await handle(nodes)
@@ -663,7 +657,7 @@ async def _commented(t: _Turn, comments: Nodes) -> str:
         issue = c.get("issue")
         issue_id = str(issue.get("id") or "") if isinstance(issue, dict) else ""
         if linear.valid_id(issue_id) and issue_id not in t.handled:
-            hints[issue_id] = _later(hints.get(issue_id, ""), str(c.get("updatedAt") or ""))
+            hints[issue_id] = kind.later(hints.get(issue_id, ""), str(c.get("updatedAt") or ""))
     if not hints:
         return "ok"
     try:
@@ -706,7 +700,7 @@ async def _issue(t: _Turn, node: dict[str, Any], hint: str, *, refetch: bool = F
     f = {
         "id": node_id,
         "name": f"{node.get('identifier') or ''} {node.get('title') or ''}".strip(),
-        "modifiedTime": kind.revision_of(node, _later(hint, held)),
+        "modifiedTime": kind.revision_of(node, kind.later(hint, held)),
         "webViewLink": str(node.get("url") or ""),
     }
     meta = ItemMeta(
@@ -1160,7 +1154,7 @@ def _stale(t: _Turn, node: Mapping[str, Any], uri: str) -> bool:
     if prior is None or (uri and prior["source_uri"] != uri):
         return True
     stored = prior["source_revision"]
-    return _later(str(node.get("updatedAt") or ""), stored) != stored
+    return kind.later(str(node.get("updatedAt") or ""), stored) != stored
 
 
 async def _reconcile(

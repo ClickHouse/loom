@@ -20010,6 +20010,23 @@ in ClickHouse as before.
      `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
      gate does not check this rule.
 
+831. **A fresh read re-reads a tracker issue** (no migration; no stored form or wire field
+     differs). N's `linear` reader binds an issue's `linear://<organization>/issue/<id>`
+     address beside a project document's link, so N reads an issue copy's state through
+     its source's credential and answers it in `fresh`, where N-1 binds no issue address
+     and answers `fresh_unavailable: no_binding` with nothing sent
+     ([tracker teams](document-sources.md#tracker-teams-and-workspaces)). While both
+     builds serve, the same `knowledge.get` with `fresh` answers an issue copy's state from
+     N and `no_binding` from N-1, and a search's permission recheck of a connected
+     source's issue copy reads it on N and names it in `coverage.recheck_unavailable` on
+     N-1. An issue N finds changed, gone or moved asks its source's sync, which a turn of
+     either build runs alike. N's issue state read, which a turn's lookup of an absent
+     issue copy shares, also asks for the issue's last change, link and newest comment;
+     the lookup of either build decides on the fields it read before. Nothing is stored,
+     so a rollback needs no step. `tests/unit/test_read_item_native.py` and
+     `tests/unit/test_live_fresh.py` check N's side; the mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
