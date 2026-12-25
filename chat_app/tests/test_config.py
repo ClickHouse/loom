@@ -458,6 +458,22 @@ def test_an_audience_naming_a_group_needs_the_owner_to_alert(
     assert (error.code, error.path) == ("owner_contact_required", "identity.owner_contact")
 
 
+@pytest.mark.parametrize(
+    ("loom", "path"),
+    [
+        ({"namespaces": ["eng", "@me"]}, "loom.namespaces.1"),
+        ({"namespace": "@me"}, "loom.namespace"),
+    ],
+)
+def test_the_personal_collection_alias_is_refused_as_a_namespace(
+    tmp_path: Path, files: dict[str, str], loom: dict[str, Any], path: str
+) -> None:
+    data = valid(files)
+    data["loom"] |= loom
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("personal_namespace", path)
+
+
 def test_a_conversation_the_map_lists_twice_is_refused(
     tmp_path: Path, files: dict[str, str]
 ) -> None:

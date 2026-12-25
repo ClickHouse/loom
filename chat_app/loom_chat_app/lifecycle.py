@@ -90,7 +90,6 @@ DRAINED = "drained"
 # The reasons a picked turn looks for its answer post with, whatever its attempts: a
 # drain does not count its attempt, and `chat-app replay` resets them.
 _RESUMED_REASONS = frozenset({DRAINED, REPLAYED})
-_MEMBERS_FAILED: Final = Refused("check_failed", "refused", "conversation_lookup")
 _TOO_LONG: Final = Refused("question_too_long", "too_long", "question_too_long")
 # The outcomes `_refuse` counts in `refusals`: a turn refused for its conversation, its
 # person or its length. The limits count their own refusals.
@@ -232,22 +231,29 @@ class Runner:
         # Counted in every admission pass: an earlier pass may have ended before its count.
         if turn.was == "stored" and not await self._within_limit(turn, facts.kind):
             return None
-        resolved = await self._resolve(turn, facts)
+        state = self.readiness()  # one reading for the audience and the readiness checks
+        resolved = await self._resolve(turn, facts, state)
         if isinstance(resolved, Refused):
             await self._refuse(turn, resolved, facts.kind)
             return None
         res, kind = resolved
+        if res.delivery == "asker" and isinstance(decision, identity.Automation):
+            # A bot cannot be sent a direct message, and not everyone here may read it.
+            await self.finish(turn, "failed", "skipped", "automation_restricted")
+            return None
         if res.delivery != turn.delivery:
-            if turn.was == "admitted":
+            if turn.was == "stored":
+                await self._record_delivery(turn, res.delivery)
+                turn = dataclasses.replace(turn, delivery=res.delivery)
+            elif state.ready:
                 # A fact changed since the admission pass recorded where the answer goes:
-                # the turn ends there, and no answer goes elsewhere.
+                # the turn ends there, and no answer goes elsewhere. A replica that is not
+                # ready made no membership check, so it refuses below under its check.
                 vars = {"request_id": turn.request_id}
                 await self._note(turn, "unavailable", vars, kind=kind)
                 await self.finish(turn, "failed", "error", "audience_changed")
                 return None
-            await self._record_delivery(turn, res.delivery)
-            turn = dataclasses.replace(turn, delivery=res.delivery)
-        if not await self._ready(turn, kind):
+        if not await self._ready(turn, kind, state):
             return None
         if isinstance(decision, identity.Mapped):
             confirmed = await identity.confirm_grant(
@@ -275,21 +281,21 @@ class Runner:
         return TurnContext(kind, _asker(decision), asked.text, res)
 
     async def _resolve(
-        self, turn: Turn, facts: ConversationFacts
+        self, turn: Turn, facts: ConversationFacts, state: ReadinessState
     ) -> tuple[Resolution, ConversationKind] | Refused:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
-        when its members cannot be read. A replica that is not ready makes no
-        membership check: the conversation falls back as after a failed one."""
-        state = self.readiness()
+        when its members cannot be read. Its members are read only when the rules need
+        them (`audience.reads_members`). A replica that is not ready makes no membership
+        check: the conversation falls back as after a failed one."""
         member = None
-        if facts.kind != "direct":  # its other party is the asker, checked as a person
+        if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)
             try:
                 members = await self.directory.members(ref)
             except PlatformError as e:
                 logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=e.code)
-                return _MEMBERS_FAILED
+                return admission.LOOKUP_FAILED
             facts = dataclasses.replace(facts, has_guests=any(p.is_guest for p in members))
             group = self.cfg.audience.map.get(turn.conversation)
             if group and facts.kind == "private" and not facts.has_guests and state.ready:
@@ -301,12 +307,12 @@ class Runner:
         )
         return res, facts.kind
 
-    async def _ready(self, turn: Turn, kind: ConversationKind) -> bool:
-        """Whether the replica is ready. A replica that is not refuses the turn with the
-        unavailable note, settling it with the first failing check as the reason, so no
-        question is asked while Loom's trust, its acting-for or the app's token is
+    async def _ready(self, turn: Turn, kind: ConversationKind, state: ReadinessState) -> bool:
+        """Whether the replica is ready (`state`). A replica that is not refuses the turn
+        with the unavailable note, settling it with the first failing check as the reason,
+        so no question is asked while Loom's trust, its acting-for or the app's token is
         broken."""
-        failures = self.readiness().failures
+        failures = state.failures
         if not failures:
             return True
         unavailable = Refused("unavailable", "error", failures[0].name)

@@ -52,6 +52,7 @@ ConfigCode = Literal[
     "audience_map_not_group",
     "audience_map_duplicate",
     "owner_contact_required",
+    "personal_namespace",
 ]
 
 DEFAULT_PATH = Path("/etc/loom-chat-app/config.yaml")
@@ -89,6 +90,10 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+# Loom reads this name as each asker's personal collection.
+PERSONAL_ALIAS: Final = "@me"
+
+
 def _sendable_namespace(value: str) -> str:
     # The SDK's own rule for a header value, as a namespace is sent: one the SDK refuses
     # to send is a static error here, not a failure of every turn.
@@ -98,6 +103,12 @@ def _sendable_namespace(value: str) -> str:
         raise PydanticCustomError(
             "invalid_value", "must be printable ASCII text with no space at either end"
         ) from None
+    if value == PERSONAL_ALIAS:
+        # Loom echoes the collection's own name as read, outside the answer set the app
+        # checks, so no answer that read it would ever be posted.
+        raise PydanticCustomError(
+            "personal_namespace", "name a namespace; @me is each asker's personal collection"
+        )
     return value
 
 

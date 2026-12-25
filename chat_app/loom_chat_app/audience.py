@@ -24,15 +24,21 @@ import json
 import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Final, Literal
 
 from loom_chat_app import logs
-from loom_chat_app.adapters.base import Adapter, ConversationRef, Person, PlatformError
+from loom_chat_app.adapters.base import (
+    Adapter,
+    ConversationKind,
+    ConversationRef,
+    Person,
+    PlatformError,
+)
 from loom_chat_app.admission import ConversationFacts
 from loom_chat_app.config import ASKER, AudienceConfig, LoomConfig, is_group
-from loom_chat_app.loom_client import AnswerResult, LoomClient, LoomFailure
+from loom_chat_app.loom_client import AnswerResult, LoomClient, LoomFailure, bounded
 from loom_chat_app.store.base import Delivery, Store
 from loom_chat_app.ttl_cache import TtlCache
 
@@ -42,15 +48,20 @@ MEMBERS_IN_CHUNK: Final = 500
 # outside until each such person stands alone: about 2 * log2(500), 18 calls, per
 # outside person. The count stops at this many of them.
 OUTSIDE_CAP: Final = 50
-# After its first `COUNT_BURST` calls, the group count makes one every `COUNT_PACE_S`,
-# 20 a minute: a third of Loom's default limit of membership checks per caller, so the
-# turns' membership checks keep the rest of the bot's budget while a count runs.
-COUNT_BURST: Final = 20
-COUNT_PACE_S: Final = 3.0
-# How long the turns' path waits after a directory read it started before the next.
+# After its first `BURST` calls, a periodic check makes one every `PACE_S`, 20 a minute:
+# a third of Loom's default limit of membership checks per caller for the group count,
+# and well under the platform's limit of conversation lookups for the map's read, so the
+# turns keep the rest of either budget while a check runs.
+BURST: Final = 20
+PACE_S: Final = 3.0
+# How long after a directory read that failed the next may start; a read the platform
+# says cannot succeed waits a whole period.
 DIRECTORY_RETRY_S: Final = 60.0
 # How many persons the directory does not hold are looked up at once.
 LOOKUPS_AT_ONCE: Final = 8
+# How long a turn with more members than that to look up waits for the directory's read
+# in flight, when the directory was never read or is two periods old.
+DIRECTORY_WAIT_S: Final = 30.0
 _CACHE_MAX: Final = 10_000
 
 Rule = Literal["direct", "guests", "workspace", "map", "private", "asker", "group_incomplete"]
@@ -76,7 +87,8 @@ class GroupState:
 
     outside: int
     capped: bool = False  # the count stopped at `OUTSIDE_CAP`
-    checked: bool = True  # False until a count was read: the group counts as incomplete
+    checked: bool = True  # False while no count is stored: the group counts as incomplete
+    failed: str = ""  # with no count stored, why the last count failed
 
     @property
     def count(self) -> str:
@@ -88,6 +100,15 @@ UNCHECKED: Final = GroupState(1, checked=False)
 
 def _incomplete(group: str, groups: Mapping[str, GroupState]) -> bool:
     return groups.get(group, UNCHECKED).outside > 0
+
+
+def reads_members(kind: ConversationKind, conversation: str, cfg: AudienceConfig) -> bool:
+    """Whether `resolve` needs the conversation's members: not for a direct conversation,
+    whose other party is the asker, nor for a private one the map does not list while
+    `audience.private` sends its answers to the asker alone, whoever its members are."""
+    if kind == "direct":
+        return False
+    return kind == "public" or conversation in cfg.map or cfg.private != ASKER
 
 
 def resolve(
@@ -161,12 +182,17 @@ def _as_count(value: object) -> int:
 class Directory:
     """The workspace's people and the conversations' members, per process.
 
-    The people come from the platform's directory, read every `audience.group_check_s`.
-    On the turns' path the read runs in the background, so no turn waits for the whole
-    directory: a person is served as the last read found them while it is under two
-    periods old, and one it does not hold, or every one before a read succeeded, is
-    looked up alone, `LOOKUPS_AT_ONCE` at a time, and kept `membership_cache_s`. A
-    conversation's members are kept `membership_cache_s`."""
+    The people come from the platform's directory, read every `audience.group_check_s`,
+    first by the readiness pass before the replica serves (`refresh`). On the turns' path
+    the read runs in the background: a person is served as the last read found them while
+    it is under two periods old, so a person's guest, deactivated and email flags may be
+    that old. A person it does not hold is looked up alone, `LOOKUPS_AT_ONCE` at a time,
+    as the adapter keeps them. A turn with more than that to look up because the
+    directory was never read, or is two periods old, first waits up to `DIRECTORY_WAIT_S`
+    for the read in flight, and a read that lands between lookups serves the rest. A read
+    that fails is tried again `DIRECTORY_RETRY_S` later, or a period later when the
+    platform says it cannot succeed. A conversation's members are kept
+    `membership_cache_s`."""
 
     def __init__(
         self,
@@ -180,19 +206,21 @@ class Directory:
         self._clock = clock
         self._people: dict[str, Person] = {}
         self._read_at = -math.inf  # when the last read succeeded
-        self._next_at = 0.0  # when the turns' path may start the next read
-        self._reading: asyncio.Task[None] | None = None
-        self._persons: TtlCache[str, Person] = TtlCache(
-            cfg.membership_cache_s, _CACHE_MAX, clock=clock
-        )
+        self._next_at = 0.0  # when the next read may start
+        self._reading: asyncio.Task[None] | None = None  # the read in flight, or the last
         self._members: TtlCache[ConversationRef, tuple[str, ...]] = TtlCache(
             cfg.membership_cache_s, _CACHE_MAX, clock=clock
         )
 
+    def refresh(self) -> None:
+        """Start the directory's read in the background once it is due."""
+        if self._age() >= self._refresh_s:
+            self._read()
+
     async def everyone(self) -> list[Person]:
         """Every person of the workspace, the directory read again when it is due;
         `PlatformError` when that read fails, whichever caller started it."""
-        if self._clock() - self._read_at >= self._refresh_s:
+        if self._age() >= self._refresh_s:
             await asyncio.shield(self._read())
         return list(self._people.values())
 
@@ -203,42 +231,71 @@ class Directory:
         if ids is None:
             ids = tuple(await self._adapter.members(ref))
             self._members.put(ref, ids)
-        found = {user_id: held for user_id in ids if (held := self._held(user_id)) is not None}
-        missing = [user_id for user_id in ids if user_id not in found]
-        for i in range(0, len(missing), LOOKUPS_AT_ONCE):
-            batch = missing[i : i + LOOKUPS_AT_ONCE]
-            looked_up = await asyncio.gather(*map(self._look_up, batch), return_exceptions=True)
+        self.refresh()
+        found: dict[str, Person] = {}
+        missing = self._serve(ids, found)
+        if len(missing) > LOOKUPS_AT_ONCE and self._age() >= 2 * self._refresh_s:
+            # Each lookup spends the platform's budget for them: the read serves all at once.
+            await self._landed()
+            missing = self._serve(missing, found)
+        while missing:
+            read_at = self._read_at
+            batch, missing = missing[:LOOKUPS_AT_ONCE], missing[LOOKUPS_AT_ONCE:]
+            looked_up = await asyncio.gather(
+                *map(self._adapter.person, batch), return_exceptions=True
+            )
             for user_id, person in zip(batch, looked_up, strict=True):
                 if isinstance(person, BaseException):
                     raise person
                 found[user_id] = person
+            if self._read_at != read_at:
+                missing = self._serve(missing, found)
         return [found[user_id] for user_id in ids]
 
-    def _held(self, user_id: str) -> Person | None:
-        """The person as the last read found them, starting the next read in the
-        background once one is due, else as a lookup kept them."""
-        age = self._clock() - self._read_at
-        if age >= self._refresh_s and self._clock() >= self._next_at:
-            self._read()
-        held = self._people.get(user_id) if age < 2 * self._refresh_s else None
-        return held or self._persons.get(user_id)
+    async def close(self) -> None:
+        """Cancel the read in flight, at shutdown."""
+        if self._reading is not None:
+            self._reading.cancel()
+            await asyncio.gather(self._reading, return_exceptions=True)
 
-    async def _look_up(self, user_id: str) -> Person:
-        found = await self._adapter.person(user_id)
-        self._persons.put(user_id, found)
-        return found
+    def _age(self) -> float:
+        return self._clock() - self._read_at
+
+    def _serve(self, ids: Sequence[str], found: dict[str, Person]) -> list[str]:
+        """Put in `found` each of `ids` the last read holds while it is under two periods
+        old; the others."""
+        people = self._people if self._age() < 2 * self._refresh_s else {}
+        missing = []
+        for user_id in ids:
+            if (person := people.get(user_id)) is not None:
+                found[user_id] = person
+            else:
+                missing.append(user_id)
+        return missing
+
+    async def _landed(self) -> None:
+        """Wait up to `DIRECTORY_WAIT_S` for the read in flight. One that fails or runs
+        longer leaves the members to their lookups."""
+        if self._reading is not None and not self._reading.done():
+            await asyncio.wait((self._reading,), timeout=DIRECTORY_WAIT_S)
 
     def _read(self) -> asyncio.Task[None]:
-        """The read in flight, or a new one. A failed read is logged however it started,
-        and raised to whoever awaits it."""
-        if self._reading is None or self._reading.done():
+        """The read in flight; the last one while it failed and the next may not start
+        yet, so awaiting it raises that failure again; else a new one. A failed read is
+        logged however it started."""
+        if self._reading is None or (self._reading.done() and self._clock() >= self._next_at):
             self._next_at = self._clock() + DIRECTORY_RETRY_S
             self._reading = asyncio.create_task(self._fill())
             self._reading.add_done_callback(_log_failed_read)
         return self._reading
 
     async def _fill(self) -> None:
-        people = await self._adapter.everyone()
+        try:
+            people = await self._adapter.everyone()
+        except PlatformError as e:
+            if not e.retryable:  # such as a directory past the adapter's bound
+                self._next_at = self._clock() + self._refresh_s
+            raise
         self._people = {p.user_id: p for p in people}
         self._read_at = self._clock()
 
@@ -261,9 +318,10 @@ def _verified(person: Person) -> str:
 
 class MembershipCheck:
     """Whether every person in a mapped private conversation is a member of its group,
-    kept `audience.membership_cache_s` per conversation and group. A check reads the
-    members afresh, so what it keeps is never older than that; a failed check is never
-    kept."""
+    kept `audience.membership_cache_s` per conversation and group. A check reads who the
+    members are afresh, so a member who joined or left counts within that time, and reads
+    each one as the directory serves them (`Directory`), whose flags may be two
+    `audience.group_check_s` old; a failed check is never kept."""
 
     def __init__(
         self,
@@ -317,6 +375,33 @@ def _result_key(group: str) -> str:
     return f"group_check:{group}"
 
 
+def _why(e: PlatformError | LoomFailure) -> str:
+    """The code a failed check is stored and told under: Loom's reason, else the code."""
+    return bounded((e.reason if isinstance(e, LoomFailure) else "") or e.code)
+
+
+class _Paced:
+    """A periodic check's calls under its lease: the first `BURST` at once, then one every
+    `PACE_S`, each first renewing the lease."""
+
+    def __init__(
+        self, store: Store, lease: str, holder: str, sleep: Callable[[float], Awaitable[object]]
+    ) -> None:
+        self._store = store
+        self._lease = lease
+        self._holder = holder
+        self._sleep = sleep
+        self._calls = 0
+
+    async def turn(self) -> bool:
+        """Wait for the next call's turn; False once another replica took the lease."""
+        self._calls += 1
+        if self._calls <= BURST:
+            return True
+        await self._sleep(PACE_S)
+        return await self._store.meta_renew(self._lease, self._holder)
+
+
 class GroupCheck:
     """How many full members of the workspace, neither guests, bots nor deactivated, are
     outside each group `audience.workspace` or `audience.private` names: one without a
@@ -342,8 +427,10 @@ class GroupCheck:
 
     async def run(self, *, request_id: str) -> None:
         """Count each group this replica holds the period's lease for, and store it. A
-        count that fails is logged and its lease dropped, so the next pass of any
-        replica counts it again."""
+        count that fails is logged, and stored as failed while no count is stored, so
+        readiness warns of it. Its lease is dropped, so the next pass of any replica counts
+        again, unless the platform said its directory cannot be read whole: the next count
+        then waits out the period."""
         for group in self._cfg.groups():
             lease = f"group_check_lease:{group}"
             if not await self._store.meta_lease(lease, self._holder, self._cfg.group_check_s):
@@ -352,7 +439,9 @@ class GroupCheck:
                 state = await self._count(group, lease, request_id)
             except (PlatformError, LoomFailure) as e:
                 logs.warning("group_check_failed", error=e.code, request_id=request_id)
-                await self._store.meta_delete(lease)
+                await self._failed(group, _why(e))
+                if isinstance(e, LoomFailure) or e.retryable:
+                    await self._store.meta_delete(lease)
                 continue
             if state is None:
                 continue
@@ -361,7 +450,8 @@ class GroupCheck:
             await self._store.meta_put(_result_key(group), json.dumps(row))
 
     async def states(self) -> dict[str, GroupState]:
-        """Each group's last stored count; `UNCHECKED` for one never counted or unread."""
+        """Each group's last stored count; `UNCHECKED` for one never counted or unread,
+        naming why its last count failed when one did."""
         return {group: await self._state(group) for group in self._cfg.groups()}
 
     async def _state(self, group: str) -> GroupState:
@@ -370,29 +460,34 @@ class GroupCheck:
             row = json.loads(stored) if stored is not None else None
         except ValueError:
             row = None
-        if not isinstance(row, dict) or not isinstance(row.get("outside"), int):
+        if not isinstance(row, dict):
             return UNCHECKED
-        return GroupState(row["outside"], row.get("capped") is True)
+        if isinstance(row.get("outside"), int):
+            return GroupState(row["outside"], row.get("capped") is True)
+        failed = row.get("failed")
+        return replace(UNCHECKED, failed=failed) if isinstance(failed, str) else UNCHECKED
+
+    async def _failed(self, group: str, why: str) -> None:
+        """Store why the count failed, unless a count is stored: the last count stands."""
+        if (await self._state(group)).checked:
+            return
+        row = {"failed": why, "checked_at": datetime.now(UTC).isoformat()}
+        await self._store.meta_put(_result_key(group), json.dumps(row))
 
     async def _count(self, group: str, lease: str, request_id: str) -> GroupState | None:
-        """The group's count; None when another replica took the period's lease. A paced
-        call first renews the lease, so no replica starts a second count of the group
-        while this one runs."""
-        full = [
-            p
-            for p in await self._directory.everyone()
-            if not (p.is_guest or p.is_bot or p.deactivated or p.external)
-        ]
+        """The group's count; None when another replica took the period's lease, which
+        the count renews once the directory is read and at each paced call."""
+        people = await self._directory.everyone()
+        if not await self._store.meta_renew(lease, self._holder):
+            return None
+        full = [p for p in people if not (p.is_guest or p.is_bot or p.deactivated or p.external)]
         emails = [_verified(p) for p in full]
         outside = emails.count("")
         pending = _chunks([email for email in emails if email])
-        calls = 0
+        paced = _Paced(self._store, lease, self._holder, self._sleep)
         while pending and outside < OUTSIDE_CAP:
-            if calls >= COUNT_BURST:
-                await self._sleep(COUNT_PACE_S)
-                if not await self._store.meta_renew(lease, self._holder):
-                    return None
-            calls += 1
+            if not await paced.turn():
+                return None
             chunk = pending.pop()
             if await self._loom.members_in(group, chunk, request_id=request_id):
                 continue
@@ -413,22 +508,37 @@ class MapCheck:
     """Which conversations `audience.map` lists are public: the map is never used for
     one, and readiness warns of each and alerts the owner. One replica per
     `audience.group_check_s` reads every listed conversation and stores the set, a
-    conversation it cannot read kept as it was last found. Every replica reads the set,
-    so each warns and settles the owner's alerts from the same fact."""
+    conversation it cannot read kept as it was last found. Its reads are paced as the
+    group count's calls, since every turn's conversation lookup spends the same budget.
+    Every replica reads the set, so each warns and settles the owner's alerts from the
+    same fact."""
 
-    def __init__(self, cfg: AudienceConfig, store: Store, adapter: Adapter, *, holder: str) -> None:
+    def __init__(
+        self,
+        cfg: AudienceConfig,
+        store: Store,
+        adapter: Adapter,
+        *,
+        holder: str,
+        sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+    ) -> None:
         self._cfg = cfg
         self._store = store
         self._adapter = adapter
         self._holder = holder
+        self._sleep = sleep
 
     async def run(self) -> None:
         """Read the map's conversations and store the public ones, when this replica
-        takes the period's lease."""
+        takes the period's lease; a read whose lease another replica took stores
+        nothing."""
         if not await self._store.meta_lease(_MAP_LEASE, self._holder, self._cfg.group_check_s):
             return
         public = set(await self.public())
+        paced = _Paced(self._store, _MAP_LEASE, self._holder, self._sleep)
         for conversation in self._cfg.map:
+            if not await paced.turn():
+                return
             try:
                 info = await self._adapter.conversation(ConversationRef("", conversation))
             except PlatformError as e:
@@ -438,13 +548,16 @@ class MapCheck:
                 public.add(conversation)
             else:
                 public.discard(conversation)
-        await self._store.meta_put(_MAP_KEY, json.dumps(sorted(public & self._cfg.map.keys())))
+        await self._store.meta_put(_MAP_KEY, json.dumps(sorted(public)))
 
     async def public(self) -> list[str]:
-        """The listed conversations last found public, as stored."""
+        """The conversations this replica's map lists that were last found public, as
+        stored."""
         stored = await self._store.meta_get(_MAP_KEY)
         try:
             found = json.loads(stored) if stored is not None else []
         except ValueError:
             found = []
-        return [c for c in found if isinstance(c, str)] if isinstance(found, list) else []
+        if not isinstance(found, list):
+            return []
+        return [c for c in found if isinstance(c, str) and c in self._cfg.map]

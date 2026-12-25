@@ -89,9 +89,9 @@ async def main(cfg: ChatAppConfig) -> None:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
+        # One directory of the workspace's people for the readiness passes and the turns.
+        directory = audience.Directory(adapter, cfg.audience)
         try:
-            # One directory of the workspace's people for the readiness passes and the turns.
-            directory = audience.Directory(adapter, cfg.audience)
             readiness = Readiness(cfg, loom, turns, adapter, directory=directory)
             while not await turns.take_owner():
                 await readiness.check_once()
@@ -100,6 +100,7 @@ async def main(cfg: ChatAppConfig) -> None:
             await readiness.check_once()
             await _serve(cfg, turns, adapter, loom, readiness, directory, stop)
         finally:
+            await directory.close()
             for sig in (signal.SIGTERM, signal.SIGINT):
                 loop.remove_signal_handler(sig)
     finally:

@@ -3769,7 +3769,12 @@ an answer whose echo differs from what the app sent is never posted.
   it.** The bot checks its members with `identity.members_in`, which answers one boolean
   for the whole list and names no person or group. A bot may check only the groups it
   was registered with (`loom bot create --audience-groups`), and the check is never
-  kept once it fails. A member with no verified email counts as outside.
+  kept once it fails. A member with no verified email counts as outside. Who the
+  members are is read afresh at least every `audience.membership_cache_s`; each one's
+  guest, deactivated and email flags come from the workspace's directory, which a
+  replica reads every `audience.group_check_s` and serves for up to two of them. So a
+  full member made a guest may still read the answers posted in a conversation they are
+  in for up to two periods, two hours at the default.
 - **A map entry is never used for a public conversation.** Anyone in the workspace can
   join a public conversation, so its members say nothing of who reads the answer; it is
   read under the workspace's audience instead, and the owner is told the entry is
@@ -3782,7 +3787,7 @@ an answer whose echo differs from what the app sent is never posted.
   One operator setting widens: under `audience.public_while_incomplete: keep`, a public
   conversation is read under its group even while full members are outside it or before
   its first count, and readiness warns `audience_group_incomplete` once a count finds
-  someone outside.
+  someone outside or fails.
 
 ## Response headers
 

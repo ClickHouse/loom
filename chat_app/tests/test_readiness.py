@@ -658,6 +658,71 @@ async def test_a_group_missing_full_members_warns_and_alerts_the_owner_once_coun
     assert owner_posts(world.platform) == [alert]
 
 
+async def test_a_group_whose_count_failed_warns_and_alerts_the_owner_once(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+) -> None:
+    world.platform.people = {"ana": member("ana")}
+    fake_loom.members_error = (
+        403,
+        {"code": "AUTH_INSUFFICIENT", "message": "refused", "reason": "group_not_registered"},
+    )
+    check = make_readiness(OWNER, {"private": "group:staff"})
+    await check.audience_pass()
+    state = await check.check_once()
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=unchecked")
+    ]
+    await check.check_once()
+    unchecked = (
+        "owner_audience_group_unchecked",
+        {"group": "group:staff", "reason": "group_not_registered"},
+    )
+    assert owner_posts(world.platform) == [unchecked]
+    # Counted once the bot is registered: the alert names the count from then on.
+    fake_loom.members_error = None
+    await check.audience_pass()
+    state = await check.check_once()
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=1")
+    ]
+    counted = ("owner_audience_group_incomplete", {"count": "1", "group": "group:staff"})
+    assert owner_posts(world.platform) == [unchecked, counted]
+
+
+async def test_a_readiness_pass_starts_the_directory_s_read(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    check = make_readiness()
+    await check.check_once()
+    await asyncio.sleep(0)
+    assert world.platform.lookups["people"] == 1
+    await check.check_once()
+    await asyncio.sleep(0)
+    assert world.platform.lookups["people"] == 1
+
+
+async def test_a_stopped_loop_waits_for_its_audience_pass_to_end(
+    make_readiness: Callable[..., Readiness], world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = make_readiness(OWNER, {"private": "group:staff"})
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def long_pass() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(check, "audience_pass", long_pass)
+    stop = asyncio.Event()
+    running = asyncio.create_task(check.run(stop))
+    await started.wait()
+    stop.set()
+    await running
+    assert ended.is_set()
+
+
 async def test_a_public_workspace_audience_warns(
     make_readiness: Callable[..., Readiness], world: World
 ) -> None:

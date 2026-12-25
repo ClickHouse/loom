@@ -22,18 +22,19 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter`,
 `help_pointer_form`, `email_domains_empty`, `canary_is_person`, `delegation_needs_key`,
 `delegation_return_url_required`, `delegation_state_key_required`,
-`audience_map_not_group`, `audience_map_duplicate` and `owner_contact_required`. `serve` then asks Loom
-what only Loom can tell, and refuses the same way with `unmapped_service_refused` and a
-reason (`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or
-`unchecked`) before it opens the platform's event connection. With `delegation.enabled`
-it also refuses a `delegation.state_key_file` it cannot read (`unreadable`) or that holds
-under 32 bytes (`invalid_value`).
+`audience_map_not_group`, `audience_map_duplicate`, `owner_contact_required` and
+`personal_namespace`. `serve` then asks Loom what only Loom can tell, and refuses the
+same way with `unmapped_service_refused` and a reason (`audit_reads_required`,
+`restricted_namespace`, `not_trusted_caller` or `unchecked`) before it opens the
+platform's event connection. With `delegation.enabled` it also refuses a
+`delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32 bytes
+(`invalid_value`).
 
 | Key                                | Default                      | Meaning                                                                                                                |
 | ---------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `loom.url`                         | required                     | the Loom server, an address without `user:password@`                                                                   |
 | `loom.org`                         | required                     | the org the app asks in                                                                                                |
-| `loom.namespace`                   | required                     | the home namespace answers read: printable ASCII with no space at either end                                           |
+| `loom.namespace`                   | required                     | the home namespace answers read: printable ASCII with no space at either end, never `@me`                              |
 | `loom.namespaces`                  | `[]`                         | further namespaces answers may read, at most 100, each under the same rule; sent with each question                    |
 | `loom.consumer`                    | `loom-chat-app`              | the consumer stamped on each request                                                                                   |
 | `loom.client_id`                   | `""`                         | a bot's client id; with `loom.key_file`, the app signs in as that bot and renews its token                             |

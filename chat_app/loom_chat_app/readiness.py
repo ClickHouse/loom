@@ -18,12 +18,14 @@ what each failure points at: a namespace, a field or a reason.
 
 A warning never fails readiness: a token file's token that ends soon, a public workspace
 audience, a conversation `audience.map` lists that is public, and a group an audience
-names that full members of the workspace are outside. The last two also send the owner
-one alert each (`alerts`). `audience_pass`, which `run` starts in the background after
-each pass, has one replica per `audience.group_check_s` read the map's conversations
-(`audience.MapCheck`) and count each group (`audience.GroupCheck`), and store what it
-found. Each pass reads what is stored, so every replica warns and alerts from the same
-facts, and `Runner` resolves audiences with the counts.
+names that full members of the workspace are outside, or whose count failed before any
+count was stored. The last two also send the owner one alert each (`alerts`).
+`audience_pass`, which `run` starts in the background after each pass, has one replica
+per `audience.group_check_s` read the map's conversations (`audience.MapCheck`) and count
+each group (`audience.GroupCheck`), and store what it found. Each pass reads what is
+stored, so every replica warns and alerts from the same facts, and `Runner` resolves
+audiences with the counts. Each pass also starts the read of the workspace's directory
+once it is due (`audience.Directory.refresh`), so the first turns find it read.
 """
 
 from __future__ import annotations
@@ -114,7 +116,8 @@ class ReadinessWarning:
     """Something to fix; the replica still answers."""
 
     name: WarningName
-    # The days left, a conversation id, or a group and its count outside; never a person.
+    # The days left, a conversation id, or a group and its count outside (`unchecked`
+    # when its count failed); never a person.
     detail: str = ""
 
 
@@ -189,6 +192,13 @@ def _trusted(p: _Pass) -> bool:
     return bool(subject) and p.canary.get().get("impersonated_by") == subject
 
 
+def _outside(group: GroupState) -> str:
+    """A group's count outside, as a warning names it."""
+    if not group.checked:
+        return "unchecked"
+    return f"{audience.OUTSIDE_CAP}+" if group.capped else str(group.outside)
+
+
 async def stop_within(stop: asyncio.Event, seconds: float) -> bool:
     """Wait up to `seconds` for `stop`; whether it is set."""
     with contextlib.suppress(TimeoutError):
@@ -218,10 +228,12 @@ class Readiness:
         self._state: State | None = None
         self._warned_on = ""  # the UTC day the warnings were last logged
         self._status_failed = False
-        directory = directory or audience.Directory(adapter, cfg.audience)
+        self._directory = directory or audience.Directory(adapter, cfg.audience)
         holder = secrets.token_hex(8)  # this replica, in the audience checks' leases
         self._map = audience.MapCheck(cfg.audience, store, adapter, holder=holder)
-        self._groups = audience.GroupCheck(cfg.audience, store, directory, loom, holder=holder)
+        self._groups = audience.GroupCheck(
+            cfg.audience, store, self._directory, loom, holder=holder
+        )
         self._audience_task: asyncio.Task[None] | None = None
         self._checks: dict[CheckName, Check] = {
             "platform_disconnected": self._platform_disconnected,
@@ -265,6 +277,7 @@ class Readiness:
         finally:
             if self._audience_task is not None:
                 self._audience_task.cancel()
+                await asyncio.gather(self._audience_task, return_exceptions=True)
 
     async def audience_pass(self) -> None:
         """Read the map's conversations, and count each group, where this replica takes
@@ -281,6 +294,7 @@ class Readiness:
     async def check_once(self) -> State:
         now = self._clock()
         request_id = "ready-" + secrets.token_hex(6)
+        self._directory.refresh()
         reads = await asyncio.gather(
             asyncio.wait_for(
                 self._loom.whoami(on_behalf_of=None, request_id=request_id, ceiling_access=True),
@@ -310,7 +324,8 @@ class Readiness:
         owned = not any(f.check == "embedded_store_taken" for f in failures)
         read = await self._audience_read() if owned else None
         public, groups = read or ([], {})
-        incomplete = {g: s for g, s in groups.items() if s.checked and s.outside}
+        # A group never counted is warned of once a count failed, so replicas agree on it.
+        incomplete = {g: s for g, s in groups.items() if s.outside and (s.checked or s.failed)}
         if read is not None:
             await self._alert_owner(public, incomplete)
         warnings = (*self._token_warnings(p), *self._audience_warnings(public, incomplete))
@@ -330,20 +345,29 @@ class Readiness:
     async def _alert_owner(
         self, public: Sequence[str], incomplete: Mapping[str, GroupState]
     ) -> None:
-        """An owner alert for each public conversation the map lists and each group with
-        full members outside it, and the claims of the causes that cleared dropped."""
+        """An owner alert for each public conversation the map lists, each group with full
+        members outside it and each group whose count failed, and the claims of the
+        causes that cleared dropped."""
         for conversation in public:
             vars = {"conversation": conversation}
             await alerts.owner_alert(
                 self._store, self._adapter, self._cfg, "audience_map_public", conversation, vars
             )
         await alerts.settle(self._store, "audience_map_public", public)
-        for group, counted in incomplete.items():
-            vars = {"count": counted.count, "group": group}
+        counted = {g: s for g, s in incomplete.items() if s.checked}
+        for group, state in counted.items():
+            vars = {"count": state.count, "group": group}
             await alerts.owner_alert(
                 self._store, self._adapter, self._cfg, "audience_group_incomplete", group, vars
             )
-        await alerts.settle(self._store, "audience_group_incomplete", incomplete)
+        await alerts.settle(self._store, "audience_group_incomplete", counted)
+        failed = {g: s for g, s in incomplete.items() if not s.checked}
+        for group, state in failed.items():
+            vars = {"group": group, "reason": state.failed}
+            await alerts.owner_alert(
+                self._store, self._adapter, self._cfg, "audience_group_unchecked", group, vars
+            )
+        await alerts.settle(self._store, "audience_group_unchecked", failed)
 
     def _audience_warnings(
         self, public: Sequence[str], incomplete: Mapping[str, GroupState]
@@ -353,12 +377,7 @@ class Readiness:
             found.append(ReadinessWarning("audience_workspace_public"))
         found += [ReadinessWarning("audience_map_public", c) for c in public]
         found += [
-            ReadinessWarning(
-                "audience_group_incomplete",
-                f"{group}={audience.OUTSIDE_CAP}+"
-                if counted.capped
-                else f"{group}={counted.outside}",
-            )
+            ReadinessWarning("audience_group_incomplete", f"{group}={_outside(counted)}")
             for group, counted in incomplete.items()
         ]
         return found

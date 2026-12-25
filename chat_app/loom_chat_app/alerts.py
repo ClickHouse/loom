@@ -19,7 +19,12 @@ from loom_chat_app.adapters.base import Adapter, PlatformError, Target
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.store.base import Store, StoreUnavailable
 
-Kind = Literal["audience_map_public", "audience_group_incomplete", "loom_misconfigured"]
+Kind = Literal[
+    "audience_map_public",
+    "audience_group_incomplete",
+    "audience_group_unchecked",
+    "loom_misconfigured",
+]
 
 
 def _claim_key(kind: Kind, key: str = "") -> str:

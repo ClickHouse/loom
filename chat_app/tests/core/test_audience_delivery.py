@@ -6,18 +6,20 @@ left out."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
 import pytest
-from conftest import Backend
+from conftest import Backend, ask
 from fake_loom import ABSENT, FakeLoom
-from loom_chat_app import metrics
+from loom_chat_app import intake, metrics
 from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
-from loom_chat_app.store.base import Store, Turn
+from loom_chat_app.readiness import Failure, State
+from loom_chat_app.store.base import Store, Turn, turn_id
 
 from core.turns import TTL, both_passes, put, turn
 
@@ -28,6 +30,8 @@ OWNER = {"email_domains": ["example.com"], "owner_contact": "owner-1"}
 THREAD = Target("channel-1", "m1")
 DM = Target.dm("member-1")
 WITHHELD = {"complete": True, "legs": [], "withheld": {"audience": 2}}
+
+NOT_READY = State(0.0, (Failure("loom_not_ready"),), (), ("handbook",))
 
 
 @pytest.fixture
@@ -249,6 +253,74 @@ async def test_a_conversation_changed_between_the_passes_ends_the_turn_unanswere
         ("delivered_pointer", THREAD),
     ]
     assert fake_loom.requests == []
+
+
+async def test_a_replica_not_ready_refuses_under_its_check_not_as_a_changed_conversation(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    in_channel(platform, "private", "member-2")
+    fake_loom.members["group:eng"] = {"member-1@example.com", "member-2@example.com"}
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    admitting = await store.pick_stored("replica-a", TTL)
+    assert admitting is not None
+    await make_runner(identity=OWNER, audience=MAPPED).run_turn(admitting)
+    assert (await turn(store, tid)).delivery == "thread"
+    # The answering replica makes no membership check while it is not ready.
+    answering = await store.pick("replica-b", TTL)
+    assert answering is not None
+    not_ready = make_runner(
+        "replica-b", identity=OWNER, audience=MAPPED, readiness=lambda: NOT_READY
+    )
+    await not_ready.run_turn(answering)
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("failed", "error", "loom_not_ready")
+    assert placed(platform) == [("unavailable", THREAD, "")]
+    assert "not_ready_refusal" in capsys.readouterr().err
+    assert fake_loom.requests == []
+
+
+async def test_a_private_conversation_answered_to_the_asker_reads_no_member(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_channel(platform, "private", "member-2")
+
+    async def unread(ref: ConversationRef) -> list[str]:
+        raise PlatformError("internal_error", retryable=False)
+
+    monkeypatch.setattr(platform, "members", unread)
+    done = await mention(store, platform, make_runner())
+    assert (done.state, done.delivery) == ("posted", "asker")
+    assert [(e, t) for e, t, _ in placed(platform)] == [
+        ("answer", DM),
+        ("delivered_pointer", THREAD),
+    ]
+
+
+async def test_an_automation_in_a_conversation_answered_to_the_asker_is_skipped(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    in_channel(platform, "private")
+    platform.people["bot-user"] = member("bot-user", email="", is_bot=True, bot_id="B1")
+    e = dataclasses.replace(
+        ask(platform, "m1", requester="bot-user", thread_key="m1", kind="mention"),
+        from_bot=True,
+        bot_id="B1",
+    )
+    await intake.take(e, store, platform, lambda: None, automations={"B1"})
+    tid = turn_id(e.platform, e.workspace, e.conversation, e.key)
+    await both_passes(store, make_runner(identity={"automations": ["B1"]}))
+    done = await turn(store, tid)
+    # A bot cannot be sent a direct message, and the conversation may not read the answer.
+    assert (done.state, done.outcome, done.reason) == ("failed", "skipped", "automation_restricted")
+    assert platform.posts == [] and fake_loom.requests == []
 
 
 async def test_a_resumed_turn_finds_the_answer_it_sent_to_the_asker(
