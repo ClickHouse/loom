@@ -173,7 +173,7 @@ async def test_a_save_over_mcp_answers_the_verdict(
             body = {"namespace": a.namespace, "agent": "t", "memory_key": key, "value": CLOSE}
             tool, arguments = "loom_memory_set", {**body, "memory_type": "semantic", **more}
             if routed:
-                tool, arguments = "loom_op", {"op": "memory.set", "input": arguments}
+                tool, arguments = "loom_op", {"op": "memory.set", "arguments": arguments}
             return dict(await _catalog.mcp(client, token, tool, arguments, "?toolset=core"))
 
         waited = await save("style_v2")

@@ -138,18 +138,6 @@ def test_stage_a_reads_once_at_the_candidates_max(monkeypatch: pytest.MonkeyPatc
     assert len(ch.calls) == 2 and len(ch.calls[1][1]["ids"]) == 12
 
 
-def test_a_check_made_after_its_row_reads_live_rows_written_before_it_alone() -> None:
-    """The check of a write that answered first: the bound joins the filter of the rows a
-    search serves and does not replace it, so an ended row is nobody's peer there either."""
-    ch = _TwoStageCH([("a", 0.05)], {"a"})
-    late = {**_BASE, "before_s": 1_700_000_000, "before_version": 7}
-    asyncio.run(cf.nearest_peer_rows(ch, late, write_scope=EVERYWHERE_KEY))
-    asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY))
-    after, before = (sql for sql, params in ch.calls if "ids" in params)
-    assert after == before + conflict_candidates.written_before(late)
-    assert CURRENT_ROWS in after
-
-
 def test_every_candidate_dead_answers_no_peer_after_one_read_of_each_stage() -> None:
     ch = _TwoStageCH([(f"d{i:04d}", 0.01) for i in range(3000)], set())
     assert _run(ch) == []
@@ -413,7 +401,8 @@ def test_a_renamed_key_is_excluded_by_every_peer_statement_and_only_when_named()
 def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> None:
     """Stage B of a check made once its row is in keeps pinned rows and rows stored before
     it, by `created_at` and then `version`; any other check adds nothing. Stage A, whose
-    vector rows a status mirror re-emits at later versions, is left as it is."""
+    vector rows a status mirror re-emits at later versions, is left as it is. The filter
+    of the rows a search serves holds either way, so a row past its end is no peer."""
     inserted = {**_BASE, "before_s": 1_800_000_000, "before_version": 42}
     for params, filtered in ((inserted, True), (dict(_BASE), False)):
         ch = _TwoStageCH([("near", 0.01)], {"near"})
@@ -423,6 +412,7 @@ def test_a_check_after_its_own_insert_weighs_only_rows_stored_before_it() -> Non
         assert "before_version" not in stage_a
         clause = conflict_candidates.written_before(params)
         assert (clause in stage_b) and bool(clause) is filtered
+        assert CURRENT_ROWS in stage_b
         assert ("{before_version:UInt64}" in stage_b) is filtered
         if filtered:
             assert (sent["before_s"], sent["before_version"]) == (1_800_000_000, 42)
