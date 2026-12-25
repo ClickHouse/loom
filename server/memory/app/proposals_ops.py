@@ -282,8 +282,8 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     # Each row's stored hash by memory id: the checks of a high row are read with the
     # hash its proposal does not serve.
     stored: dict[str, str] = {}
-    # Each row's stated source by memory id: its class, `imported` for a row that names
-    # none (`fenced_class`), and its trace.
+    # Each row's stated source by memory id: its class as stored, "" for a row that names
+    # none, and its trace.
     stated: dict[str, tuple[str, str]] = {}
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
@@ -292,10 +292,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
         stored[mid] = hash_text(r.get("content_sha256"))
-        stated[mid] = (
-            fenced_class(str(r.get("source_class") or "")),
-            str(r.get("source_trace") or ""),
-        )
+        stated[mid] = (str(r.get("source_class") or ""), str(r.get("source_trace") or ""))
         said_by = memory_stage.said_by_of(r.get("tags") or ())
         stage = memory_stage.row_stage(r)
         proposal = MemoryProposal(
@@ -333,7 +330,7 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             stage=stage,
             # A proposal is served as one, never as a current row.
             label=served_label.label(stage, said_by, not_current=""),
-            source_class=copied_class(stated[mid][0]),
+            source_class=copied_class(fenced_class(stated[mid][0])),
         )
         kept.append((proposal, int(r["version"])))
     await _name_copy_sources(input.org, [p for p, _v in kept])

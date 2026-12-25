@@ -6317,6 +6317,7 @@ export interface RestingDocumentOut {
   namespace: string;
   source_uri: string;
   title: string;
+  source_class?: string;
 }
 
 export interface DecisionOutcomeOutput {
@@ -7247,6 +7248,15 @@ export interface SpeakerIdentifiersInput {
   left_out_slack_user_ids?: string[];
 }
 
+export interface AddedRowsPage {
+  /** The namespace of the page's documents; null for memory ids from memory.list answers, each found in the one namespace holding it that you read. */
+  namespace?: string | null;
+  /** Document addresses (source_uri) a knowledge.grep answer listed. Default []. */
+  documents?: string[];
+  /** Memory ids a memory.list answer listed. Default []. */
+  memories?: string[];
+}
+
 export interface ErasureSpeakerPreviewInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -7262,6 +7272,16 @@ export interface ErasureSpeakerPreviewInput {
   earlier?: Record<string, Record<string, string[]>>;
   /** Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. Default {}; at most 2,000 a namespace. */
   earlier_revisions?: Record<string, Record<string, number>>;
+  /** An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the  */
+  preview_id?: string | null;
+  /** Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered miss */
+  added_rows?: AddedRowsPage[];
+  /** added_next's cursor: the next page of the added rows listed. Default null. */
+  added_cursor?: string | null;
+  /** A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows an */
+  from_erasure?: string | null;
+  /** carried_next's cursor: carry the next added rows of the completed erasure from_erasure named into preview_id's record. Default null. */
+  carried_cursor?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -7407,6 +7427,36 @@ export interface SpeakerOutsideRow {
   basis: "quotes" | "names";
 }
 
+export interface SpeakerAddedRow {
+  namespace: string;
+  key: string;
+  kind: "document" | "memory";
+  label: "covered_by_selection" | "matched_item" | "matched_name_only" | "not_erased_outside" | "head_kept" | "erased_whole";
+  words: string;
+  erases?: boolean;
+  synced?: boolean;
+  held?: boolean;
+  repo_file?: boolean;
+  not_searched?: boolean;
+  lines?: SpeakerAddedLine[];
+  lines_gone?: number;
+  gone_line?: string;
+  value_withheld?: boolean;
+}
+
+export interface SpeakerAddedLine {
+  line: number;
+  text: string;
+  kind: "identifier" | "display_name" | "name";
+}
+
+export interface SpeakerAddedUnrecorded {
+  namespace?: string;
+  key: string;
+  reason: "missing" | "no_match";
+  words: string;
+}
+
 export interface ErasureSpeakerPreviewOutput {
   audience?: string | null;
   namespaces: SpeakerPreviewNamespace[];
@@ -7422,6 +7472,15 @@ export interface ErasureSpeakerPreviewOutput {
   outside_rows?: SpeakerOutsideRow[];
   outside_rows_more?: number;
   outside_line?: string;
+  continued?: boolean;
+  added_rows?: SpeakerAddedRow[];
+  added_rows_total?: number;
+  added_next?: NextCall | null;
+  added_unrecorded?: SpeakerAddedUnrecorded[];
+  added_left_out?: string[];
+  carried_next?: NextCall | null;
+  not_searched_line?: string;
+  follow_up_line?: string;
 }
 
 export interface ErasureStatusInput {
@@ -7453,6 +7512,18 @@ export interface SpeakerReceiptMirror {
 export interface HeldDerived {
   namespace: string;
   source_uri: string;
+}
+
+export interface AddedOutcome {
+  namespace: string;
+  key: string;
+  kind: string;
+  label: string;
+  outcome: string;
+  words: string;
+  repo_file?: boolean;
+  follow_up?: string;
+  source?: string;
 }
 
 export interface ErasureStatusOutput {
@@ -7506,6 +7577,11 @@ export interface ErasureStatusOutput {
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
   held_derived?: HeldDerived[] | null;
+  added_rows?: AddedOutcome[] | null;
+  added_rows_total?: number | null;
+  added_erased?: Record<string, number> | null;
+  added_namespaces?: string[] | null;
+  added_namespaces_label?: string | null;
   held_sentence?: string | null;
   derived_line?: string | null;
   reached_namespaces?: string[] | null;
@@ -13158,7 +13234,7 @@ export interface KnowledgeSourceTranscription {
   files_counted?: number;
   /** Some lengths were estimated from file size, or were not given. */
   estimated?: boolean;
-  /** The listing stopped at its bound or at the probe's time limit, or a recording scope's count was scaled from the people listed; the hours are a floor. */
+  /** The hours are not exact: a floor when the count stopped at its bound, the probe's time limit, a rate limit, a store search or listing that did not finish or a r */
   cut?: boolean;
   /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
   backfill_hours: number;
@@ -13680,7 +13756,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone bu */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace; null for anyone else. */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
   hold_ids?: string[] | null;
 }
 
@@ -17205,6 +17281,7 @@ export interface MemorySetPeer {
   excerpt?: string;
   valid_at?: string | null;
   similarity?: number;
+  source_class?: string;
 }
 
 export interface OntologyNote {
@@ -17735,6 +17812,7 @@ export interface BacklinkEdge {
 export interface BacklinkRelated {
   memory_key: string;
   shared_entities?: string[];
+  source_class?: string;
 }
 
 export interface MemoryBacklinksOutput {
@@ -18898,6 +18976,7 @@ export interface DigestRow {
   valid_at?: string | null;
   created_at?: string | null;
   version?: number;
+  source_class?: string;
 }
 
 export interface MemoryDigestsOutput {
@@ -19999,6 +20078,7 @@ export interface MemoryLineageOutput {
   rationale?: string;
   source_trace?: string;
   source_resource_id?: string;
+  source_class?: string;
   mechanism?: "auto" | "review" | "import" | "unknown";
   supporters?: LineageSupporter[];
   candidate?: LineageCandidate | null;
@@ -20334,6 +20414,7 @@ export interface OutlineSession {
   headline?: string;
   key_facts?: number;
   rows?: number;
+  source_class?: string;
 }
 
 export interface OutlineHub {
@@ -20998,12 +21079,14 @@ export interface MemoryRelatedHit {
   content_excerpt: string;
   overlap_count: number;
   shared_entities: string[];
+  source_class?: string;
 }
 
 export interface MemoryRelatedOutput {
   audience?: string | null;
   results: MemoryRelatedHit[];
   source_entities: string[];
+  source_class?: string;
   reason?: string;
   identity?: IdentityEntry[] | null;
 }
@@ -21307,6 +21390,7 @@ export interface SearchTraceHit {
   rank: number;
   source?: string;
   parent_memory_key?: string;
+  source_class?: string;
 }
 
 export interface MemorySearchTraceOutput {
@@ -21339,6 +21423,7 @@ export interface SearchTraceLogRow {
   ts: string; // date-time
   agent: string;
   query: string;
+  source_class?: string;
   returned_keys: string[];
   returned_scores: number[];
   top_k: number;
@@ -21714,6 +21799,7 @@ export interface MemoryTimelineEntry {
   valid_at?: string | null;
   created_at: string; // date-time
   namespace?: string;
+  source_class?: string;
 }
 
 export interface MemoryTimelineOutput {

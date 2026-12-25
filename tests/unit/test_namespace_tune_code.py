@@ -182,7 +182,14 @@ async def test_a_draft_registers_its_name_with_code_refs_in_id_form(world: World
     ]
     # The id form: the repository's id, so a ref names the repository it was drafted from.
     assert [split_stored(r) for r in refs][1] == (SHOP.repo_id, "db/schema.sql", "customers")
-    args = {"org": "o", "namespace": "ns", "kind": "entity_type", "name": "customer"}
+    args = {
+        "org": "o",
+        "namespace": "ns",
+        "kind": "entity_type",
+        "name": "customer",
+        # Either write is refused once the namespace stores an entry of this kind and name.
+        "if_match_sha256": "absent",
+    }
     description = "One row per paying customer."
     assert customer.apply.op == "namespace.register_ontology"
     assert customer.apply.args == {

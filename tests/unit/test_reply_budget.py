@@ -82,33 +82,32 @@ async def _fit(
 # ------------------------------------------------------------------ the bound
 
 
+# What an MCP budget says of how the reply is sent: fenced, with the coverage line.
+_MCP = {"fences_copied_text": True, "writes_coverage_line": True}
+
+
 @pytest.mark.parametrize(
     ("call", "connection", "mcp", "expected"),
     [
-        (40_000, 20_000, True, ReplyBudget(20_000, "connection", 40_000, fences_copied_text=True)),
-        (5_000, 20_000, True, ReplyBudget(5_000, "call", None, fences_copied_text=True)),
-        (
-            100_000,
-            None,
-            True,
-            ReplyBudget(48_000, "transport_ceiling", 100_000, fences_copied_text=True),
-        ),
-        (None, None, True, ReplyBudget(48_000, "transport_ceiling", None, fences_copied_text=True)),
-        (None, 9_000, True, ReplyBudget(9_000, "connection", None, fences_copied_text=True)),
+        (40_000, 20_000, True, ReplyBudget(20_000, "connection", 40_000, **_MCP)),
+        (5_000, 20_000, True, ReplyBudget(5_000, "call", None, **_MCP)),
+        (100_000, None, True, ReplyBudget(48_000, "transport_ceiling", 100_000, **_MCP)),
+        (None, None, True, ReplyBudget(48_000, "transport_ceiling", None, **_MCP)),
+        (None, 9_000, True, ReplyBudget(9_000, "connection", None, **_MCP)),
         (None, None, False, ReplyBudget()),
         (100_000, None, False, ReplyBudget(100_000, "call", None)),
-        (20_000, 20_000, True, ReplyBudget(20_000, "call", None, fences_copied_text=True)),
+        (20_000, 20_000, True, ReplyBudget(20_000, "call", None, **_MCP)),
     ],
 )
 def test_the_budget_is_the_lowest_bound_and_names_it(call, connection, mcp, expected):
-    """The lowest bound, named; an MCP budget says the reply is sent fenced, an HTTP one
-    that it is sent as it is."""
+    """The lowest bound, named; an MCP budget says the reply is sent fenced, with the
+    coverage sentence on a line of its own, an HTTP one that it is sent as it is."""
     assert reply_budget(call, connection, mcp=mcp) == expected
 
 
 def test_the_transport_ceiling_is_read_on_every_call(monkeypatch):
     monkeypatch.setattr(settings, "mcp_reply_max_chars", 12_000)
-    expected = ReplyBudget(12_000, "transport_ceiling", fences_copied_text=True)
+    expected = ReplyBudget(12_000, "transport_ceiling", **_MCP)
     assert reply_budget(None, None, mcp=True) == expected
 
 
