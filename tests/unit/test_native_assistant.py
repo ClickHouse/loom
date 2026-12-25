@@ -1728,7 +1728,7 @@ def test_tool_failure_records_no_receipt_and_withholds_done(offline, monkeypatch
                 runtime.Ticket("org", "ns", "t", 1, "viewer"),
                 [{"role": "user", "content": "policy"}],
                 answer,
-                live=True,
+                progress=True,
             ):
                 received.append(frame)
         assert b"data: [DONE]\n\n" not in received

@@ -178,7 +178,7 @@ _LIVE = {
     "live.query": (
         "Run approved live operations of this answer's namespaces, each `op` named "
         "<namespace>/<live source>/<operation> with its typed `params`; each call that "
-        "answers rows carries the `cite` marker a live citation writes."
+        "answers carries the `cite` marker a live citation writes."
     ),
 }
 DESCRIPTIONS = {

@@ -1,8 +1,9 @@
 """An answer runs the approved live operations of its set through `live.query`: each call
 counts as one tool call, a request is checked before it is sent (named operations of the
 set only, within the tool budget and the answer's time), a whole request refused for load
-is shown to the model and the answer goes on, and the calls that answered rows are cited
-by their receipt digests. `live: false` offers no live operation."""
+is shown to the model and the answer goes on, a refusal is no step and no read, and the
+calls that answered are cited by their receipt digests. `live: false` offers no live
+operation."""
 
 from __future__ import annotations
 
@@ -12,13 +13,20 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from starlette.responses import JSONResponse
 
 from server.assistant.api.models import AssistantAskInput
 from server.assistant.app import ask, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import (
+    AssistantUpstreamError,
+    BackendUnavailableError,
+    LoomServerError,
+    OverloadedError,
+    RateLimitedError,
+)
 from server.settings import settings
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -96,7 +104,41 @@ def test_a_request_waits_no_longer_than_the_setting_or_the_answer_s_own_end(
         "code": "NO_TIME_LEFT",
         "message": "no time is left for a live operation",
     }
-    assert len(offline) == 2
+    assert refused.refused and len(offline) == 2
+
+
+def test_a_setting_under_a_second_is_the_wait_and_never_refuses_for_time(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "live_query_deadline_s", 0.5)
+
+    async def sent() -> tools.Receipt:
+        loop = asyncio.get_running_loop()
+        with idle_time(loop, ManualClock(t=100.0)):
+            tool = tools.Tools("acme", HOME, "t", "r", ends_at=loop.time() + 60.0)
+            return await tool.call(LIVE, _calls(1), origin="model_tool")
+
+    assert not asyncio.run(sent()).refused
+    assert offline[-1][1]["deadline_ms"] == 500
+
+
+def test_a_repeated_live_request_ends_the_answer_however_long_it_may_wait(
+    offline: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "live_query_deadline_s", 30.0)
+
+    async def twice() -> None:
+        loop = asyncio.get_running_loop()
+        clock = ManualClock(t=100.0)
+        with idle_time(loop, clock):
+            tool = tools.Tools("acme", HOME, "t", "r", ends_at=loop.time() + 10.0)
+            await tool.call(LIVE, _calls(1), origin="model_tool")
+            clock.t += 2.0
+            await tool.call(LIVE, _calls(1), origin="model_tool")
+
+    with pytest.raises(AssistantUpstreamError, match="repeated"):
+        asyncio.run(twice())
+    assert [args["deadline_ms"] for _, args in offline] == [10_000]
 
 
 def test_a_call_with_a_statement_of_its_own_is_refused_as_named_operations_only(
@@ -186,7 +228,7 @@ def test_live_false_offers_no_live_operation_and_echoes_it(
         monkeypatch,
         "Which tickets are open?",
         turns=["Nothing stored in Loom answers this."],
-        live_option=False,
+        live=False,
         scripted=played,
         answer_set=AnswerSet(HOME, (HOME,), unread_count=0),
     )
@@ -198,13 +240,14 @@ def test_live_false_offers_no_live_operation_and_echoes_it(
         monkeypatch,
         "Which tickets are open?",
         turns=[Turn(calls=[(LIVE, _calls(1))])],
-        live_option=False,
+        live=False,
     )
     assert events[-1]["error"]["reason"] == "model_failed"
 
 
 def _refused(code: str, retry_after_s: float | None = None) -> JSONResponse:
-    body: dict[str, Any] = {"error": "refused upstream", "code": code}
+    """A refusal as the MCP transport answers a 4xx: an `isError` result with its body."""
+    body: dict[str, Any] = {"code": code, "message": "refused upstream", "status": 429}
     if retry_after_s is not None:
         body["retry_after_s"] = retry_after_s
     result = {"content": [{"type": "text", "text": "refused"}], "isError": True}
@@ -213,28 +256,134 @@ def _refused(code: str, retry_after_s: float | None = None) -> JSONResponse:
     )
 
 
-@pytest.mark.parametrize(
-    ("code", "wait", "shown"),
-    [("RATE_LIMITED", 20, 20), ("OVERLOADED", None, None), ("BACKEND_UNAVAILABLE", 2.5, 3)],
-)
-def test_a_whole_live_request_refused_for_load_is_shown_and_the_answer_goes_on(
-    monkeypatch: pytest.MonkeyPatch, code: str, wait: float | None, shown: int | None
-) -> None:
-    def tools_answer(name: str, args: dict[str, Any]) -> Any:
-        return _refused(code, wait) if name == LIVE else {"results": []}
+def _through_mcp(monkeypatch: pytest.MonkeyPatch, raised: LoomServerError) -> tools.Tools:
+    """An answer's tools whose `live.query` handler raises `raised`, each call answered
+    by the MCP transport's own tool call on the assistant toolset."""
+    from server.transport import gates, mcp_call
+    from tests.unit.test_loom_search_mcp_render import ORG, _make_harness, _principal
 
+    _make_harness(monkeypatch)
+
+    async def handled(*_args: Any, **_kwargs: Any) -> Any:
+        raise raised
+
+    def client(**kw: Any) -> httpx.AsyncClient:
+        async def answer(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content)
+            out = await mcp_call._call_tool(
+                body["id"], body["params"], _principal(), "loom-assistant", "", "assistant"
+            )
+            return httpx.Response(200, json=out)
+
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer), base_url=kw["base_url"])
+
+    monkeypatch.setattr(gates, "handled", handled)
+    monkeypatch.setattr(tools, "new_client", client)
+    return tools.Tools(ORG, "team", "token", "run")
+
+
+@pytest.mark.parametrize(
+    ("raised", "shown"),
+    [
+        # A 429 is an `isError` result; a 503 a JSON-RPC error.
+        (RateLimitedError("busy", retry_after_s=20), 20),
+        (OverloadedError("busy", retry_after_s=2), 2),
+        (BackendUnavailableError("down", retry_after_s=5), 5),
+    ],
+)
+def test_a_whole_live_request_refused_for_load_is_shown_to_the_model(
+    monkeypatch: pytest.MonkeyPatch, raised: LoomServerError, shown: int
+) -> None:
+    tool = _through_mcp(monkeypatch, raised)
+    receipt = asyncio.run(
+        tool.call(LIVE, {"calls": [{"op": "team/tickets/status"}]}, origin="model_tool")
+    )
+    assert receipt.refused
+    assert receipt.result == {
+        "error": {
+            "code": raised.code,
+            "message": tools._LIVE_REFUSALS[raised.code],
+            "retry_after_s": shown,
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("envelope", "shown"),
+    [
+        # No hint, a fractional one rounded up, and one that is no number.
+        ({"error": {"code": -32000, "data": {"code": "OVERLOADED"}}}, None),
+        ({"error": {"data": {"code": "BACKEND_UNAVAILABLE", "retry_after_s": 2.5}}}, 3),
+        (
+            {
+                "result": {
+                    "isError": True,
+                    "structuredContent": {"code": "RATE_LIMITED", "retry_after_s": True},
+                }
+            },
+            None,
+        ),
+    ],
+)
+def test_a_refusal_s_retry_hint_is_shown_only_as_whole_seconds(
+    envelope: dict[str, Any], shown: int | None
+) -> None:
+    refused = tools._live_refused(envelope)
+    assert refused is not None and refused["error"].get("retry_after_s") == shown
+    assert set(refused["error"]) == {"code", "message"} | ({"retry_after_s"} if shown else set())
+
+
+@pytest.mark.parametrize(
+    "envelope",
+    [
+        {"error": {"data": {"code": "VALIDATION_FAILED"}}},
+        {"error": {"code": -32000, "message": "internal"}},
+        {"result": {"isError": True, "structuredContent": {"code": "NOT_FOUND"}}},
+        {"result": {"structuredContent": {"code": "RATE_LIMITED"}}},
+    ],
+)
+def test_any_other_answer_is_no_live_refusal(envelope: dict[str, Any]) -> None:
+    assert tools._live_refused(envelope) is None
+
+
+def test_a_503_on_another_tool_still_ends_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _through_mcp(monkeypatch, OverloadedError("busy", retry_after_s=2))
+    with pytest.raises(AssistantUpstreamError) as failed:
+        asyncio.run(tool.call("loom_knowledge_search", {"query": "tickets"}, origin="model"))
+    assert failed.value.extra["reason"] == "tool_failed"
+
+
+@pytest.mark.parametrize(
+    ("turn", "code"),
+    [
+        # Refused before it is sent: more calls than the budget holds.
+        (Turn(calls=[(LIVE, _calls(11))]), "TOOL_BUDGET"),
+        # Sent and refused whole for load.
+        (Turn(calls=[(LIVE, _calls(1))]), "RATE_LIMITED"),
+    ],
+)
+def test_a_refused_live_request_is_no_step_and_no_read_and_the_answer_goes_on(
+    monkeypatch: pytest.MonkeyPatch, turn: Turn, code: str
+) -> None:
+    def tools_answer(name: str, _args: dict[str, Any]) -> Any:
+        return _refused("RATE_LIMITED", 20) if name == LIVE else {"results": []}
+
+    # A count question: the host's read is the SQL catalog, which holds no namespace data,
+    # so the support rests on the live request alone.
     answer, events = run_answer(
         monkeypatch,
-        "Which tickets are open?",
-        turns=[Turn(calls=[(LIVE, _calls(1))]), "The live source is busy; ask again shortly."],
+        "How many tickets are open?",
+        turns=[turn, "The live source is busy; ask again shortly."],
         tools_answer=tools_answer,
         offers_live=True,
+        assistant_max_tool_calls=10,
     )
     assert not any(isinstance(e, dict) and "error" in e for e in events)
     (receipt,) = [r for r in answer.state.receipts if r.op == "live.query"]
-    error = receipt.result["error"]
-    assert error["code"] == code and error.get("retry_after_s") == shown
-    assert set(error) == {"code", "message"} | ({"retry_after_s"} if shown else set())
+    assert receipt.refused and receipt.result["error"]["code"] == code
+    done = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
+    assert "live.query" not in {step["op"] for step in done["steps"]}
+    assert answer.support == done["support"] == "none"
 
 
 def test_a_rate_limit_on_another_tool_still_ends_the_answer(
@@ -260,8 +409,6 @@ def test_an_answer_offers_live_operations_only_where_its_set_holds_an_approved_s
     rows: list[Any] = []
 
     async def registered(_org: str, _namespaces: Any) -> list[Any]:
-        if isinstance(rows, Exception):
-            raise rows
         return rows
 
     monkeypatch.setattr(runtime.registrations, "rows", registered)

@@ -310,7 +310,7 @@ def test_a_live_request_finds_only_the_calls_that_answered_rows() -> None:
         {"status": "rate_limited", "row_count": 2},
     ]
     assert project_result({"calls": calls}, op_name="live.query")["out_hits"] == "2"
-    refused = {"calls": [{"status": "denied", "row_count": None}]}
+    refused = {"calls": [{"status": "refused", "row_count": None}]}
     assert project_result(refused, op_name="live.query")["out_hits"] == "0"
 
 

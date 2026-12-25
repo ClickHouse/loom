@@ -1,17 +1,16 @@
 """A `live.query` call is cited by the start of its own receipt digest: only a call that
-answered rows and carries a receipt gets a `cite` marker, the marker adds a bounded number
-of characters to the result, and a cited prefix finds one call or none."""
+answered (`ok` or `partial`) and carries a receipt gets a `cite` marker, the marker adds a
+bounded number of characters to the result, and a cited prefix finds one call or none."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, get_args
+from typing import Any
 
 import pytest
 
 from server.assistant.domain import live_cites
-from server.live.api.models import CallStatus
 
 
 def receipt_digest(op: str, rows: list[dict[str, Any]]) -> str:
@@ -25,10 +24,6 @@ def call(status: str = "ok", *, op: str = "acme-handbook/tickets/status", **extr
     if status in ("ok", "partial"):
         out["receipt"] = {"digest": receipt_digest(op, rows)}
     return {**out, **extra}
-
-
-def test_the_statuses_are_the_live_plane_s() -> None:
-    assert live_cites.LIVE_CALL_STATUSES == get_args(CallStatus)
 
 
 @pytest.mark.parametrize(
@@ -49,14 +44,17 @@ def test_a_digest_is_the_call_s_receipt_digest_lower_cased_else_none(
     assert live_cites.digest({"receipt": receipt}) == digest
 
 
-def test_only_a_call_that_answered_rows_with_a_receipt_is_cited() -> None:
+def test_only_a_call_that_answered_with_a_receipt_is_cited() -> None:
     ok, partial = call(), call("partial", op="acme-handbook/tickets/open")
+    # An answer of no rows is cited too: the citation says the operation found none.
+    empty = call(op="acme-handbook/tickets/closed", rows=[], row_count=0)
     unreceipted, limited = call(receipt=None), call("rate_limited")
-    result = {"request_id": "r", "calls": [ok, partial, unreceipted, limited]}
+    result = {"request_id": "r", "calls": [ok, partial, empty, unreceipted, limited]}
     marked = live_cites.calls(live_cites.annotate(result))
     assert [c.get("cite") for c in marked] == [
         f"[live:{ok['receipt']['digest'][:12]}]",
         f"[live:{partial['receipt']['digest'][:12]}]",
+        f"[live:{empty['receipt']['digest'][:12]}]",
         None,
         None,
     ]

@@ -124,25 +124,26 @@ def run_answer(
     *,
     turns: Sequence[Turn | str],
     tools_answer: ToolAnswer = _no_results,
-    live: bool = False,
+    progress: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
     answer_set: AnswerSet | None = None,
-    live_option: bool | None = None,
+    live: bool | None = None,
     offers_live: bool = False,
     scripted: list[ScriptedModel] | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
     tool call is answered by `tools_answer` behind the MCP transport's own bounds, and
-    `overrides` are settings. The spend gate admits every call. With `clock`, the answer's
+    `overrides` are settings. The spend gate admits every call. With `progress`, the
+    stream sends its steps as the streamed chat route does. With `clock`, the answer's
     loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
     clock alone. With `search_results`, the scripted route sends document reads as search
     results, as a route of `SEARCH_RESULT_PROVIDERS` does. With `answer_set`, the answer
-    reads that set, its home namespace first; else `acme-handbook` alone. `live_option` is
-    the request's `live` option, and the answer offers `live.query` when `offers_live`.
-    With `scripted`, the model is appended to it. Returns the answer and the events a
-    client reads, decoded, a failure ending them as the route's error event."""
+    reads that set, its home namespace first; else `acme-handbook` alone. `live` is the
+    request's `live` option, and the answer offers `live.query` when `offers_live`. With
+    `scripted`, the model is appended to it. Returns the answer and the events a client
+    reads, decoded, a failure ending them as the route's error event."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -178,7 +179,7 @@ def run_answer(
             1,
             "viewer",
             answer_set=answer_set,
-            live=live_option,
+            live=live,
             offers_live=offers_live,
         )
         events: list[Any] = []
@@ -186,7 +187,7 @@ def run_answer(
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
             try:
                 async for chunk in runtime.stream(
-                    ticket, [{"role": "user", "content": question}], answered, live=live
+                    ticket, [{"role": "user", "content": question}], answered, progress=progress
                 ):
                     events.append(_event(chunk))
             except LoomServerError as e:

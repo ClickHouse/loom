@@ -483,7 +483,7 @@ async def chat_completions(request: Request) -> Any:
     # Only a streamed answer sends its steps and the end of its text while it runs (a whole
     # one sends neither).
     if payload.get("stream"):
-        chunks = runtime.stream(ticket, messages, held.answer, live=True)
+        chunks = runtime.stream(ticket, messages, held.answer, progress=True)
         return _AnswerStream(_streamed(chunks, held), held)
     return await _whole(runtime.stream(ticket, messages, held.answer), held)
 

@@ -1,7 +1,8 @@
-"""The citable calls of a `live.query` result. A call that answered rows is cited by the
-first 12 hex digits of its own receipt digest, `[live:<12 hex>]`, which the live plane
-computes over the operation, its bound parameters and the whole result: a citation names
-what ran, never what the model asked for. Pure: the receipts belong to the app layer."""
+"""The citable calls of a `live.query` result. A call that answered (`ok` or `partial`)
+is cited by the first 12 hex digits of its own receipt digest, `[live:<12 hex>]`, which
+the live plane computes over the operation, its bound parameters and the whole result: a
+citation names what ran, never what the model asked for. Pure: the receipts belong to the
+app layer."""
 
 from __future__ import annotations
 
@@ -9,17 +10,6 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-# Every status a live call answers with (`server.live.api.models.CallStatus`).
-LIVE_CALL_STATUSES: Final = (
-    "ok",
-    "partial",
-    "cut_off",
-    "rate_limited",
-    "refused",
-    "unavailable",
-    "not_found",
-    "skipped",
-)
 # The hex digits of a receipt digest a citation writes: the grammar's minimum.
 CITE_LEN: Final = 12
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
@@ -44,8 +34,8 @@ def digest(call: Mapping[str, Any]) -> str:
 
 
 def succeeded(call: Mapping[str, Any]) -> bool:
-    """Whether a citation may name the call: it answered rows (`ok` or `partial`) and
-    carries a receipt digest."""
+    """Whether a citation may name the call: it answered (`ok` or `partial`), with rows
+    or none, and carries a receipt digest."""
     return call.get("status") in ("ok", "partial") and digest(call) != ""
 
 

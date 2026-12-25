@@ -1047,7 +1047,8 @@ def _found_rows(field: str, rows: list[Any]) -> int:
     """How many of `rows` are a find: in `code.symbol`'s presence answer (`presence`) only a
     row whose verdict is "present" counts, in the worklist's kinds (`kinds`) only a
     kind whose `total` is above 0, and in `live.query`'s calls (`calls`) only a call
-    that answered rows (`ok` or `partial`); every other list counts each row."""
+    that answered rows (`ok` or `partial`, with `row_count` above 0); every other list
+    counts each row."""
     if field == "presence":
         return sum(1 for row in rows if isinstance(row, dict) and row.get("verdict") == "present")
     if field == "calls":

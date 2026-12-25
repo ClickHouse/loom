@@ -168,7 +168,7 @@ is stored: the snippet and tags leave only in the response, never on the ledger.
 ### Live operations
 
 An answer runs the approved operations of its live sources through `live.query` and
-cites the calls that answered rows. It offers `live.query` when its `live` option is not
+cites the calls that answered. It offers `live.query` when its `live` option is not
 `false` and a namespace of its set holds a live source with an approved spec, read once
 from the cached registrations when the answer opens; a failed read offers none. Under
 `live: false` no live operation is offered.
@@ -187,16 +187,20 @@ sent, in this order:
 
 A refusal shown to the model is its call's result, `{"error": {"code", "message"}}`, and
 counts as one tool call. A request is sent with `deadline_ms`, the smaller of
-`live_query_deadline_s` and the time left before the answer's deadline. A whole request
-refused `RATE_LIMITED`, `OVERLOADED` or `BACKEND_UNAVAILABLE` is shown to the model the
-same way, with `retry_after_s` when the refusal carries one, and the answer goes on
-without it; on any other op those refusals end the answer. Per-call statuses
+`live_query_deadline_s` and the time left before the answer's deadline; a request the
+same as an earlier one of the answer, whatever its `deadline_ms`, ends the answer as any
+repeated tool request does. A whole request refused `RATE_LIMITED` (a 429, which the MCP
+transport answers as an `isError` result), `OVERLOADED` or `BACKEND_UNAVAILABLE` (a 503,
+which it answers as a JSON-RPC error) is shown to the model the same way, with
+`retry_after_s` when the refusal carries one, and the answer goes on without it; on any
+other op those refusals end the answer. A refusal shown to the model, like a reply past
+its budget, is no step of the answer and no read its support counts. Per-call statuses
 (`rate_limited`, `cut_off` and the rest) arrive in a whole result and stay as they are.
 
-Each call that answered rows (`ok` or `partial`) and carries a receipt gains a `cite`
-marker, `[live:<12 hex>]`: the first 12 hex digits of the call's own `receipt.digest`,
-which the live plane computes over the operation, its bound parameters and the whole
-result. The host never computes a digest of its own. A live citation verifies when
+Each call that answered (`ok` or `partial`, with rows or none) and carries a receipt gains
+a `cite` marker, `[live:<12 hex>]`: the first 12 hex digits of the call's own
+`receipt.digest`, which the live plane computes over the operation, its bound parameters
+and the whole result. The host never computes a digest of its own. A live citation verifies when
 exactly one such call of this answer has a digest starting with the cited one; a prefix
 two calls share is `the live citation is ambiguous`, and one no call has is `this answer
 ran no such live operation`. A verified live citation carries the call's `operation`
@@ -212,7 +216,8 @@ in the model's context; no table, log or ledger row holds them.
 ### Steps
 
 Host context and model-selected tools have separate `origin` values in progress events.
-Each tool has a run id and an existing request-ledger row. Model progress records the
+Each tool call sent has a run id and an existing request-ledger row; a live request the
+host refuses before sending it has neither, and no step. Model progress records the
 logical turn, physical attempts, duration and usage status. Generations use existing
 trace spans and customer attribution. Streaming text is provisional until `[DONE]`.
 EOF, a failed tool, a malformed model frame, a provider refusal or an exhausted budget

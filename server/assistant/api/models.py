@@ -84,7 +84,7 @@ class AssistantCitation(BaseModel):
     # True when the answer's own tool calls read the memory key or ran the statement, or
     # the document or this build's documentation page holds the section, or a code
     # result returned the cited path and line span, or one live call of the answer
-    # answered rows under the cited receipt digest.
+    # answered (`ok` or `partial`) under the cited receipt digest.
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""

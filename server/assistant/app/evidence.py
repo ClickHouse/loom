@@ -28,7 +28,8 @@ def support(
     unknown_names: list[str] | None = None,
 ) -> str:
     rows = []
-    for receipt in receipts:
+    # A refusal answered as a call's result read nothing (`Receipt.refused`).
+    for receipt in (r for r in receipts if not r.refused):
         projected = project_result(receipt.result, op_name=receipt.op)
         rows.append(
             rule.CallRow(receipt.op, projected.get("out_found", ""), projected.get("out_hits", ""))
@@ -215,8 +216,8 @@ _AMBIGUOUS = "the live citation is ambiguous"
 
 def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
     """A live citation, verified when exactly one call of this answer's `live.query`
-    receipts answered rows under a receipt digest starting with the cited one: it then
-    carries what that call answered, never its rows."""
+    receipts answered (`ok` or `partial`) under a receipt digest starting with the cited
+    one: it then carries what that call answered, never its rows."""
     pool = [
         call
         for receipt in receipts

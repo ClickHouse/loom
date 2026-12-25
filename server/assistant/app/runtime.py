@@ -602,7 +602,8 @@ def _event(obj: str, run_id: str, **fields: Any) -> bytes:
 
 def _steps(answer: Answer) -> list[dict[str, Any]]:
     receipts = answer.state.receipts if answer.state else []
-    return [asdict(step) for step in steps_of([receipt.op for receipt in receipts])]
+    # A refusal answered as a call's result is no step the answer took.
+    return [asdict(step) for step in steps_of([r.op for r in receipts if not r.refused])]
 
 
 async def stream(
@@ -610,9 +611,10 @@ async def stream(
     messages: list[dict[str, str]],
     answer: Answer,
     *,
-    live: bool = False,
+    progress: bool = False,
 ) -> AsyncIterator[bytes]:
-    """Provisional native output, then checked citations and the terminal marker."""
+    """Provisional native output, then checked citations and the terminal marker; with
+    `progress`, the steps as they run and the end of the text."""
     answer.mirrored, answer.answer_set, answer.live = (
         ticket.mirrored,
         ticket.answer_set,
@@ -621,7 +623,7 @@ async def stream(
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
-    chunks = _stream(ticket, messages, answer, live=live)
+    chunks = _stream(ticket, messages, answer, progress=progress)
     try:
         while True:
             with private_work() if ticket.mirrored else contextlib.nullcontext():
@@ -651,7 +653,7 @@ async def _stream(
     messages: list[dict[str, str]],
     answer: Answer,
     *,
-    live: bool,
+    progress: bool,
 ) -> AsyncGenerator[bytes]:
     state = agent.State()
     answer.state, answer.run_id = state, state.run_id
@@ -673,7 +675,7 @@ async def _stream(
         async with asyncio.timeout_at(ends_at):
             async with contextlib.aclosing(source):
                 async for frame in source:
-                    if live and frame.get("object") in ("loom.context", "loom.tool"):
+                    if progress and frame.get("object") in ("loom.context", "loom.tool"):
                         yield _event("loom.step", state.run_id, steps=_steps(answer))
                     for choice in frame.get("choices", []):
                         text = (choice.get("delta") or {}).get("content")
@@ -689,7 +691,7 @@ async def _stream(
                     )
                     yield ("data: " + json.dumps(frame) + "\n\n").encode()
             answer.prompt_tokens, answer.completion_tokens = state.input_tokens, state.output_tokens
-            async with contextlib.aclosing(_ended(ticket, answer, live=live)) as ended:
+            async with contextlib.aclosing(_ended(ticket, answer, progress=progress)) as ended:
                 async for chunk in ended:
                     yield chunk
     except TimeoutError as e:
@@ -719,11 +721,11 @@ async def _stream(
         ticket.release()
 
 
-async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerator[bytes]:
-    """The stream's last events once the native runtime's ended: `loom.text_done` (`live` only), the
-    checks' `loom.citations`, then `[DONE]`."""
+async def _ended(ticket: Ticket, answer: Answer, *, progress: bool) -> AsyncGenerator[bytes]:
+    """The stream's last events once the native runtime's ended: `loom.text_done` (with
+    `progress` only), the checks' `loom.citations`, then `[DONE]`."""
     try:
-        if live:
+        if progress:
             yield _event("loom.text_done", answer.run_id)
         yield await _checked(ticket, answer)
         yield b"data: [DONE]\n\n"

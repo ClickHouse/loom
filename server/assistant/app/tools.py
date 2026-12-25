@@ -67,14 +67,19 @@ _INPUTS = frozenset(
 
 # The live op, whose calls each count as one tool call of the answer.
 LIVE_OP = "live.query"
+# The input the host sets on every live request: how long it may wait (`Tools.call`).
+_LIVE_DEADLINE = "deadline_ms"
 # A live call's keys that would run a statement of the caller's own: an answer runs
 # approved operations only. Every other key of a call is the operation's own.
 _AD_HOC_KEYS = frozenset({"source", "sql", "promql"})
 _CALL_KEYS = frozenset(LiveCallIn.model_fields) - _AD_HOC_KEYS
-# not a setting: the least time worth sending a live call with; below it, it is refused
+# not a setting: the least time before the answer's end worth sending a live call in;
+# with less left, the call is refused
 LIVE_MIN_DEADLINE_MS = 1000
 # A whole live request refused for load or availability: the model is told and answers
-# without it, as from a partial read. Any other op's refusal ends the answer.
+# without it, as from a partial read. Any other op's refusal ends the answer. A 429 comes
+# back as an `isError` result and a 503 as a JSON-RPC error, each with its code and retry
+# hint in its body (`server.transport.mcp_refusals`).
 _LIVE_REFUSALS = {
     "RATE_LIMITED": "live operations are rate limited: answer without them, or say when",
     "OVERLOADED": "live operations are overloaded: answer without them",
@@ -101,6 +106,14 @@ class Receipt:
     # call (`endpoint_posture.watch_quotes`).
     quoted: frozenset[tuple[str, str]] = frozenset()
     quoted_records: frozenset[endpoint_posture.RecordKind] = frozenset()
+    # A refusal the model reads as the call's result (`Refusal`, `Tools._refused`): no
+    # step of the answer, and no read its support counts.
+    refused: bool = False
+
+
+class Refusal(dict[str, Any]):
+    """A tool's refusal answered as its result, for the model to act on: what it reads,
+    marked so the receipt is never taken for a read (`Receipt.refused`)."""
 
 
 class Tools:
@@ -136,32 +149,26 @@ class Tools:
         reads one namespace of it, the home namespace for every other op."""
         return self.members if op in ASSISTANT_SET_MEMBER_OPS else (self.namespace,)
 
-    def forced(self, op: str) -> dict[str, Any]:
-        """The arguments a call of `op` carries whatever the model sent: the op's own, on
-        the set's search the rest of the set, so that one call reads all of it, and on a
-        live request its deadline (`live_deadline_ms`)."""
-        out: dict[str, Any] = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
+    def forced(self, op: str) -> dict[str, object]:
+        """The arguments a call of `op` carries whatever the model sent: the op's own, and
+        on the set's search the rest of the set, so that one call reads all of it."""
+        out = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
         if op in ASSISTANT_SET_SEARCH_OPS and len(self.members) > 1:
             out["namespaces"] = list(self.members[1:])
-        if op == LIVE_OP:
-            out["deadline_ms"] = self.live_deadline_ms()
         return out
 
-    def live_deadline_ms(self) -> int:
-        """The longest a live request may wait: `live_query_deadline_s`, and never past
-        the answer's own end."""
-        most = int(settings.live_query_deadline_s * 1000)
+    def _time_left_ms(self) -> int | None:
+        """The time left before the answer ends; None for an answer with no end."""
         if self.ends_at is None:
-            return most
-        left = int((self.ends_at - asyncio.get_running_loop().time()) * 1000)
-        return max(1, min(most, left))
+            return None
+        return int((self.ends_at - asyncio.get_running_loop().time()) * 1000)
 
-    def _live_refusal(self, raw: dict[str, Any], deadline_ms: int) -> tuple[str, str] | None:
+    def _live_refusal(self, raw: dict[str, Any], left_ms: int | None) -> tuple[str, str] | None:
         """Why a `live.query` request is refused before it is sent, as the code and message
-        the model reads, or None to send it. A call of a namespace outside the answer's
-        set ends the answer; the other refusals the model can act on."""
-        calls = raw.get("calls")
-        entries = [c for c in calls if isinstance(c, dict)] if isinstance(calls, list) else []
+        the model reads, or None to send it; `left_ms` is the answer's time left. A call
+        of a namespace outside the answer's set ends the answer; the other refusals the
+        model can act on."""
+        entries = live_cites.calls(raw)
         if any(_AD_HOC_KEYS & c.keys() for c in entries):
             return "NAMED_OPERATIONS_ONLY", "this answer runs named operations only"
         if any(set(c) - _CALL_KEYS or not isinstance(c.get("op"), str) for c in entries):
@@ -178,7 +185,7 @@ class Tools:
         left = settings.assistant_max_tool_calls - self.calls_used
         if _counted(raw) > left:
             return "TOOL_BUDGET", f"the answer has {left} tool calls left"
-        if deadline_ms < LIVE_MIN_DEADLINE_MS:
+        if left_ms is not None and left_ms < LIVE_MIN_DEADLINE_MS:
             return "NO_TIME_LEFT", "no time is left for a live operation"
         return None
 
@@ -188,13 +195,17 @@ class Tools:
         """A call refused before it is sent, answered with the refusal for the model to act
         on: one tool call of the budget, and the answer goes on."""
         self.calls_used += 1
-        receipt = Receipt(op, dict(raw), {"error": {"code": code, "message": message}}, origin, 0)
+        result = {"error": {"code": code, "message": message}}
+        receipt = Receipt(op, dict(raw), result, origin, 0, refused=True)
         self.receipts.append(receipt)
         return receipt
 
     def _hidden(self, op: str) -> set[str]:
         """The inputs the host sets: never offered, and a call naming one is checked."""
-        return {"org", "namespace", "consumer", *ASSISTANT_DROPPED_ARGS, *self.forced(op)}
+        hidden = {"org", "namespace", "consumer", *ASSISTANT_DROPPED_ARGS, *self.forced(op)}
+        if op == LIVE_OP:
+            hidden.add(_LIVE_DEADLINE)
+        return hidden
 
     def descriptors(self, names: set[str]) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
@@ -278,8 +289,10 @@ class Tools:
                 + ", ".join(allowed),
                 reason="namespace_not_in_set",
             )
-        forced = self.forced(op.name)
-        if op.name == LIVE_OP and (refusal := self._live_refusal(raw, forced["deadline_ms"])):
+        live = op.name == LIVE_OP
+        # Read once: the refusal and the deadline sent judge the same time left.
+        left_ms = self._time_left_ms() if live else None
+        if live and (refusal := self._live_refusal(raw, left_ms)):
             return self._refused(op.name, raw, origin, *refusal)
         args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
         # Code reads use MCP's configured plane target and existing caller grants.
@@ -299,7 +312,9 @@ class Tools:
         args.pop("reply_chars", None)
         if op.read_only and "reply_chars" in op.input_model.model_fields:
             args["reply_chars"] = settings.assistant_max_tool_result_chars
-        args.update(forced)
+        args.update(self.forced(op.name))
+        if live:
+            args[_LIVE_DEADLINE] = _live_deadline_ms(left_ms)
         args.update(
             {
                 k: v
@@ -311,13 +326,17 @@ class Tools:
         dedup = args
         if op.name.endswith(".search") and isinstance(args.get("query"), str):
             dedup = {"query": " ".join(args["query"].casefold().split())}
+        elif live:
+            # The wait shrinks as the answer runs: the same request is a repeat whatever
+            # it may wait.
+            dedup = {k: v for k, v in args.items() if k != _LIVE_DEADLINE}
         signature = json.dumps([op.name, dedup], sort_keys=True, separators=(",", ":"))
         if signature in self.seen:
             raise AssistantUpstreamError(
                 "the answer repeated a completed tool request", reason="model_failed"
             )
         self.seen.add(signature)
-        self.calls_used += _counted(args) if op.name == LIVE_OP else 1
+        self.calls_used += _counted(args) if live else 1
         started = time.monotonic()
 
         # ASGI requests bind fresh auth, work and cost context. A child task prevents
@@ -347,7 +366,8 @@ class Tools:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
             )
-        if op.name == LIVE_OP:
+        refused = isinstance(result, Refusal)
+        if live and not refused:
             # After the result bounds, which hold the result as it came: the receipt and
             # the model read the same marked calls.
             result = live_cites.annotate(result)
@@ -360,6 +380,7 @@ class Tools:
             watch.cost_usd,
             quoted=frozenset(quoted.scopes),
             quoted_records=frozenset(quoted.records),
+            refused=refused,
         )
         self.receipts.append(receipt)
         return receipt
@@ -393,10 +414,11 @@ class Tools:
             )
         try:
             envelope = response.json()
-            result = envelope["result"]
             op = self.operations.get(name)
-            live = op is not None and op.name == LIVE_OP
-            if result.get("isError") and (answered := _answered_refusal(result, live)) is not None:
+            if op is not None and op.name == LIVE_OP and (answered := _live_refused(envelope)):
+                return answered
+            result = envelope["result"]
+            if result.get("isError") and (answered := _answered_refusal(result)) is not None:
                 return answered
             if result.get("isError") or envelope.get("error"):
                 raise AssistantUpstreamError(
@@ -426,25 +448,43 @@ def _counted(args: dict[str, Any]) -> int:
     return max(1, len(calls)) if isinstance(calls, list) else 1
 
 
-def _answered_refusal(result: dict[str, Any], live: bool) -> dict[str, Any] | None:
-    """An `isError` result the model acts on as the tool's answer: a reply past its
-    budget, as its text and reason, which name how to narrow the call; a whole live (`live`)
-    request refused for load or availability, as its code, a fixed message and when to
-    ask again. None for any other, which ends the answer. An expired page is an answer,
-    not an error, and needs nothing here."""
-    structured = result.get("structuredContent")
-    if not isinstance(structured, dict):
+def _live_deadline_ms(left_ms: int | None) -> int:
+    """The longest a live request may wait: `live_query_deadline_s`, and never past the
+    answer's end, `left_ms` away (None for no end)."""
+    most = max(1, int(settings.live_query_deadline_s * 1000))
+    return most if left_ms is None else min(most, left_ms)
+
+
+def _live_refused(envelope: dict[str, Any]) -> Refusal | None:
+    """A whole live request refused for load or availability, as the model reads it: its
+    code, a fixed message and, when the refusal names one, when to ask again. The body is
+    an `isError` result's (a 429) or a JSON-RPC error's `data` (a 503). None for any other
+    answer."""
+    result, error = envelope.get("result"), envelope.get("error")
+    if isinstance(result, dict) and result.get("isError"):
+        body = result.get("structuredContent")
+    else:
+        body = error.get("data") if isinstance(error, dict) else None
+    if not isinstance(body, dict):
         return None
-    code = structured.get("code")
-    if live and isinstance(code, str) and (message := _LIVE_REFUSALS.get(code)):
-        error: dict[str, Any] = {"code": code, "message": message}
-        wait = structured.get("retry_after_s")
-        if isinstance(wait, int | float) and not isinstance(wait, bool) and wait >= 0:
-            error["retry_after_s"] = math.ceil(wait)
-        return {"error": error}
-    if structured.get("reason") != "reply_budget_too_small":
+    code = body.get("code")
+    if not isinstance(code, str) or (message := _LIVE_REFUSALS.get(code)) is None:
+        return None
+    refused: dict[str, Any] = {"code": code, "message": message}
+    wait = body.get("retry_after_s")
+    if isinstance(wait, int | float) and not isinstance(wait, bool) and wait >= 0:
+        refused["retry_after_s"] = math.ceil(wait)
+    return Refusal(error=refused)
+
+
+def _answered_refusal(result: dict[str, Any]) -> Refusal | None:
+    """An `isError` result the model acts on as the tool's answer, as its text and reason:
+    a reply past its budget, which names how to narrow the call. None for any other, which
+    ends the answer. An expired page is an answer, not an error, and needs nothing here."""
+    structured = result.get("structuredContent")
+    if not isinstance(structured, dict) or structured.get("reason") != "reply_budget_too_small":
         return None
     text = " ".join(
         str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict)
     )
-    return {"tool_error": text, "reason": "reply_budget_too_small"}
+    return Refusal(tool_error=text, reason="reply_budget_too_small")
