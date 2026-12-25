@@ -339,6 +339,9 @@ type AddSourceProps = DialogProps & {
   /** `knowledge.source.list`'s `slack_private_channels`: a slack source may read private
    *  channels of a restricted place. */
   slackPrivateChannels?: boolean;
+  /** `knowledge.source.list`'s `slack_private_channel_members`: such a source may keep its
+   *  private channels for each channel's members. */
+  slackPrivateChannelMembers?: boolean;
   /** `knowledge.source.list`'s `linear_private_team_members`: a tracker source of teams may
    *  keep its private teams for each team's members. With a `destination`, the answer of the
    *  list of the place picked. */
@@ -364,6 +367,7 @@ function SourceRegistration({
   allowShared: fixedShared = true,
   destination,
   slackPrivateChannels = false,
+  slackPrivateChannelMembers = false,
   linearPrivateTeamMembers = false,
 }: AddSourceProps) {
   const allowShared = destination ? destination.admin : fixedShared;
@@ -577,10 +581,15 @@ function SourceRegistration({
     if (!privateOffered && (form.privateChannels !== "" || form.audienceAttested))
       setForm((f) => noticeFormChange(f, { ...f, privateChannels: "", audienceAttested: false }));
   }, [privateOffered, form.privateChannels, form.audienceAttested]);
-  // Member access to a tracker's private teams goes with the list that offered it.
+  // Member access to a tracker's private teams, or to a chat source's private channels, goes
+  // with the list that offered it.
   useEffect(() => {
     if (!linearPrivateTeamMembers && form.privateTeams === "members") setForm((f) => ({ ...f, privateTeams: "" }));
   }, [linearPrivateTeamMembers, form.privateTeams]);
+  useEffect(() => {
+    if (!slackPrivateChannelMembers && form.privateChannels === "members")
+      setForm((f) => noticeFormChange(f, { ...f, privateChannels: "" }));
+  }, [slackPrivateChannelMembers, form.privateChannels]);
   const audience = form.privateChannels !== "namespace" || form.audienceAttested;
   // A recording source read by scope needs the statement that its notice was given.
   const participantsNotice = needsParticipantsNotice(form);
@@ -839,6 +848,7 @@ function SourceRegistration({
             namespace={namespace}
             title={label}
             classification={classification}
+            members={slackPrivateChannelMembers}
           />
         }
       />

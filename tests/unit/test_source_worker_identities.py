@@ -19,7 +19,12 @@ import pydantic
 import pytest
 
 from server.core import keyed_hash
-from server.core.errors import LoomServerError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerBudget,
@@ -438,6 +443,31 @@ def test_members_are_stored_normalized_and_an_incomplete_group_admits_nobody(
     assert eng["members"] == ["ana@example.com"]
     assert eng["read_at"] == claimed_at
     assert groups.rows[(MIRROR, src.source_id, "ops")]["members"] == []
+
+
+def test_groups_written_into_a_live_mirror_set_the_latch_first(
+    world: _World,
+    upstream_budgets: FakeBudgets,
+    mirror: Any,
+    stream: Any,
+    mirror_latch_world: Any,
+) -> None:
+    """Fails when a page of groups is stored in a mirror the namespace already has without
+    the deployment's mirror latch set first, or is stored when the latch cannot be set."""
+    _records, groups = stream
+    mirror.live = MIRROR
+    src = _identity_source(world)
+    claim = _identity_claim().claim
+    world.tick(5)
+    eng = {"id": "eng@example.com", "members": ["ana@example.com"]}
+    mirror_latch_world.fault = "wrong_engine"
+    with pytest.raises(BackendUnavailableError):
+        _page(claim, groups=[eng])
+    assert groups.rows == {} and not mirror_latch_world.enabled
+    mirror_latch_world.fault = ""
+    assert _page(claim, groups=[eng]).groups_written == 1
+    assert mirror_latch_world.enabled
+    assert groups.rows[(MIRROR, src.source_id, "eng@example.com")]["members"] == ["ana@example.com"]
 
 
 def test_a_blank_or_repeated_group_id_is_counted_as_not_stored(

@@ -986,7 +986,8 @@ across conversations, and the application runs its commands. `AsyncLoomMemoryToo
 memory tool bases and run those commands against Loom: each file is a Loom document, so
 every agent of the namespace reads the same files, `knowledge.search` finds what they say,
 and the files stay in the Loom deployment. Install with
-`pip install 'clickhouse-loom[claude-memory]==1.4.1'` (`anthropic` 2.11.x).
+`pip install 'clickhouse-loom[claude-memory]==1.4.1'`. In `clickhouse-loom` 1.3.0 through
+1.4.2 the extra installs `anthropic` 2.11.x; later releases allow 2.11.x or 2.25.x.
 
 ```python
 import anthropic
@@ -1007,8 +1008,9 @@ async with Agent(org="acme", namespace="support") as loom_agent:
 ```
 
 In TypeScript, `loomMemoryTool(agent, { store }, extras)` returns the SDK's `betaMemoryTool`
-(with `extras` such as `cache_control`) over the same documents (`@anthropic-ai/sdk` is an
-optional peer dependency, 1.8.x or 1.11.x). Install the SDK and native peer with
+(with `extras` such as `cache_control`) over the same documents. `@anthropic-ai/sdk` is an
+optional peer dependency: 1.8.x or 1.11.x in `@clickhouse/loom` 1.3.0 through 1.4.2, and
+1.8.x, 1.11.x or 1.25.x in later releases. Install the SDK and native peer with
 `npm install @clickhouse/loom@1.4.1 '@anthropic-ai/sdk@>=1.11.0 <1.12.0'`:
 
 ```ts
