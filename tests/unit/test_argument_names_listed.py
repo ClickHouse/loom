@@ -611,6 +611,7 @@ _ECHO_SITES: dict[str, str] = {
     "transport/http.py::_validate_payload": "a dict body passed `_checked_body`; another reads none",
     "transport/lean_results.py::_with_ignored_args": "a served call passed the check",
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
+    "transport/mcp_outcome.py::reply_adds": "an admitted call passed `named_argument_error`",
     "knowledge/app/composites.py::_unread": "names a part's keys only when `names_fit` holds",
     "operations/arguments.py::unread_paths": "names none; its caller is `_unread` above",
 }
