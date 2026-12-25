@@ -31,6 +31,7 @@ export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
+    (compactPlan() && p.includes("```") && PROVIDED_CODE.test(query)) ||
     LITERAL_QUERY_RE.test(query) ||
     LOCAL_QUERY_RE.test(query) ||
     CHAT_RE.test(query)
@@ -111,10 +112,51 @@ const IMPACT_RES = [
   ),
 ];
 
+// Compact planning applies only to automatic pointers. Explicit tool calls keep their own limits.
+const compactPlan = () => process.env.LOOM_PROMPT_PLAN === "compact";
+
+const PROVIDED_CODE = /^(?:explain|review|summarize|rewrite|format) (?:only )?(?:this|the following) (?:snippet|code|function|diff)\b/i;
+const CODE_WORD = /\b(?:code|functions?|class|methods?|tests?|implementation|module|repo|repository|files?|symbols?|bug|errors?|failed|crash|regression|exception|traceback|panic|segfault|timeout|compiler|compile|stack trace)\b/i;
+const CODE_SHAPE = /[a-z][A-Z]|\w_\w|::|[\w-]+\.[A-Za-z]\w*/;
+const LOCATION = /^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9_]+:[1-9]\d{0,8}$/;
+const FLOW = new RegExp(
+  "^(?:show|trace|find) (?:me )?(?:the )?(?:call (?:path|chain)|flow) from " + NAME + " to " + NAME + "[.?!]?$",
+  "i",
+);
+const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
+const validName = (name, token) =>
+  typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
+
+function compactLookup(prompt, query, token) {
+  if (historyCue(prompt) || memoryRequested(query)) return null;
+  const flow = FLOW.exec(query);
+  if (flow) {
+    const [, name, flowTo] = flow;
+    if (name === flowTo || !validName(name, token) || !validName(flowTo, token)) return null;
+    return { op: "code.edit_context", name, flowTo, compact: true };
+  }
+  // A filename in a traceback or an instruction may have nothing to do with the edit.
+  const target = /^(?:fix|edit|change|inspect|explain|review|read|open|update|locate)(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(query);
+  if (target) {
+    const name = target[1].replace(/^`|`$/g, "").replace(/[.,!?]$/, "");
+    if (name.length <= 256 && LOCATION.test(name)) {
+      if (redactSecrets(name, token) !== name) return null;
+      return { op: "code.symbol", name, includeBody: false, compact: true };
+    }
+  }
+  return undefined;
+}
+
 /** Select only explicit named lookups; unclear code questions retain semantic search. */
 export function codeLookup(prompt, token) {
   if (!shouldAsk(prompt)) return null;
-  const query = searchQuery(prompt).slice(0, 2000);
+  const compact = compactPlan();
+  const text = searchQuery(prompt);
+  const query = text.slice(0, 2000);
+  if (compact) {
+    const direct = compactLookup(prompt, text, token);
+    if (direct !== undefined) return direct;
+  }
   if (/^what would (?:this change|these changes|it) (?:affect|impact)\b/i.test(query)) return null;
   for (const [op, patterns] of [
     ["code.symbol", DEFINITION_RES],
@@ -130,25 +172,31 @@ export function codeLookup(prompt, token) {
       if (op === "code.symbol") {
         const includeBody =
           pattern === DEFINITION_RES[1] || /\b(?:what does|how does|explain)\b/i.test(query.slice(match[0].length));
-        return { op, name, includeBody };
+        return compact ? { op, name, includeBody: false, compact } : { op, name, includeBody };
       }
-      return { op, name };
+      return compact ? { op, name, compact } : { op, name };
     }
   }
   if (memoryRequested(query)) return null;
+  if (compact) {
+    // Local conversation and formatting instructions have no high-precision lookup.
+    if (!CODE_WORD.test(query) && !CODE_SHAPE.test(query)) return null;
+    return { op: "code.search", prompt, compact };
+  }
   return { op: "code.search", prompt };
 }
 
 /** Typed requests carry only a validated identifier, identity and fixed bounds. */
 export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
-  if (lookup.op === "code.search") return searchBody(repo, lookup.prompt, { topK, token });
+  if (lookup.compact) topK = 1;
+  if (lookup.op === "code.search") {
+    const request = searchBody(repo, lookup.prompt, { topK, token });
+    if (lookup.compact) request.rerank = "none";
+    return request;
+  }
   const name = String(lookup.name || "");
-  if (
-    !/^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/.test(name) ||
-    name.length > 256 ||
-    redactSecrets(name, token) !== name
-  )
-    return null;
+  const location = lookup.compact && lookup.op === "code.symbol" && name.length <= 256 && LOCATION.test(name);
+  if (!(location ? redactSecrets(name, token) === name : validName(name, token))) return null;
   const body = {
     org: repo.org,
     namespace: repo.namespace,
@@ -156,11 +204,13 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
+    return { ...body, flow_to: lookup.flowTo, token_budget: 900, include_related_source: false };
   if (lookup.op === "code.symbol")
     return {
       ...body,
       token_budget: 600,
-      include_body: lookup.includeBody === true,
+      include_body: !lookup.compact && lookup.includeBody === true,
       include_history: false,
       include_examples: false,
       uses: false,
@@ -401,7 +451,7 @@ export function issueShaped(query) {
  *  whose query reads as a bug report. It reads the prompt alone, so the hook
  *  knows the prompt's bound before it looks the repository up. */
 export const pickAsked = (lookup, token) =>
-  lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
+  !lookup?.compact && lookup?.op === "code.search" && issueShaped(promptQuery(lookup.prompt, token));
 
 // The server's bounds on `deadline_ms` (tests/fixtures/search-intent.json holds both
 // sides to them). It reads 1 to 199 as the smaller, 0 as no deadline, and refuses a

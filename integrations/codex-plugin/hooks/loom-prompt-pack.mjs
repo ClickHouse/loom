@@ -173,6 +173,7 @@ async function indexedRepo(root, timeoutMs) {
 }
 
 function requestLookup(op, body, options) {
+  if (op === "code.edit_context") return postBounded("code.edit_context", body, options);
   if (op === "code.symbol") return postBounded("code.symbol", body, options);
   if (op === "code.callers") return postBounded("code.callers", body, options);
   if (op === "code.impact") return postBounded("code.impact", body, options);
@@ -181,7 +182,18 @@ function requestLookup(op, body, options) {
 
 function renderLookup(lookup, body, response, repo) {
   if (!response || response.abstain || response.ambiguous) return "";
+  if (lookup.op === "code.edit_context") {
+    const flow = response.flow;
+    if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
+    const first = flow.hops[0];
+    if (typeof first?.path !== "string" || !first.path || /[\r\n]/.test(first.path) || !Number.isInteger(first.line) || first.line < 1) return "";
+    return renderPack(
+      { results: [{ path: first.path, start_line: first.line }] },
+      { cap: 1, header: "Loom index pointers for this prompt, candidates: first call site on a static path:" },
+    ).text;
+  }
   if (lookup.op === "code.symbol") {
+    if (lookup.compact && response.definitions?.length !== 1) return "";
     const text = symbolAnswerText(response, { asOf: repo.asOf, namespace: repo.namespace });
     const definition = response.definitions?.[0];
     const signature = definition?.signature;
@@ -190,7 +202,8 @@ function renderLookup(lookup, body, response, repo) {
       return answer;
     return `${answer}\n${recalledDataBlock(definition.body)}`;
   }
-  if (lookup.op === "code.impact") return renderBlast(lookup.name, response, { maxNames: TOP_K });
+  const cap = lookup.compact ? 1 : TOP_K;
+  if (lookup.op === "code.impact") return renderBlast(lookup.name, response, { maxNames: cap });
   const results = (response.edges || [])
     .filter((e) => e.path && e.line && e.from_symbol)
     .map((e) => ({
@@ -206,8 +219,8 @@ function renderLookup(lookup, body, response, repo) {
   return renderPack(
     { results },
     {
-      cap: TOP_K,
-      header: `Loom code.callers returned indexed relationships (showing at most ${TOP_K}); ${precision}${bounded}:`,
+      cap,
+      header: `Loom code.callers returned indexed relationships (showing at most ${cap}); ${precision}${bounded}:`,
     },
   ).text;
 }
@@ -285,8 +298,13 @@ async function main() {
   const res = await requestLookup(lookup.op, body, options);
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
-    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
+    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: lookup.compact ? 1 : TOP_K, minConfidence: MIN_CONF }) : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
+  // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
+  if (lookup.compact) {
+    scheduleExit(0);
+    return text && Buffer.byteLength(text) <= 480 && !/[\r\n].*[\r\n]/.test(text) ? packPayload(text) : undefined;
+  }
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
   const context = [text, check].filter(Boolean).join("\n");
