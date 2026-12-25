@@ -133,7 +133,7 @@ async def test_a_mirrored_request_keeps_no_counts_in_an_idempotent_answer(
     monkeypatch.setattr(context, "current_auth", lambda: _reader(platform=True))
     row = _status_row()
 
-    async def begin(value: Any) -> Any:
+    async def begin(value: Any, **_: Any) -> Any:
         return value, {"mirror_marked": True}, row["id"], row["requested_at"]
 
     async def run(**kw: Any) -> ErasureRequestOutput:
@@ -148,8 +148,13 @@ async def test_a_mirrored_request_keeps_no_counts_in_an_idempotent_answer(
             failure_reason="verify.residue: ErasureResidueError: residue after erasure: 47",
         )
 
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
     monkeypatch.setattr(handlers, "begin_erasure", begin)
     monkeypatch.setattr(handlers, "run_saga", run)
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
     out = await handlers.handle_erasure_request(
         ErasureRequestInput(org="o", scope_type="namespace", scope_value="team", requester="reader")
     )

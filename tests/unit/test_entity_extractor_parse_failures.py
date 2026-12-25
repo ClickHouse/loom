@@ -54,6 +54,8 @@ def _row(key: str = "k1") -> dict[str, Any]:
         "value": "User works with Alice at ClickHouse on the staging cluster.",
         "version": 1,
         "content_sha256": "",
+        "label_set_id": 0,
+        "reach_removed": [],
     }
 
 

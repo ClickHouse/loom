@@ -74,6 +74,8 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
     # A fresh id: the role gate refuses a writer before any job is read.
     "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
+    # A finding is a record's address: `record:<namespace>/<schema>/<key>`.
+    "knowledge.links.confirm": {"finding": "record:canary/canary/canary"},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
     "knowledge.query_history.add": {"databases": ["canary"]},
     "knowledge.reports.request_removal": {
@@ -88,6 +90,19 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     },
     "knowledge.source.worker.claim": {"readers": ["canary"], "profile_digests": ["a" * 64]},
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
+    # A batch holds one document at least.
+    "knowledge.source.worker.put_batch": {
+        "entries": [
+            {
+                "document_id": "canary",
+                "revision": "1",
+                "title": "canary",
+                "text_sha256": "a" * 64,
+                "mime_type": "text/plain",
+                "payload": "canary",
+            }
+        ]
+    },
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
     "live.source.approve": {"digest": "a" * 64},
     "memory_schema.register": {"fields": [{"name": "canary"}]},

@@ -560,11 +560,33 @@ reading the bytes. A generated input needs its own map to the original source.
 The array is empty for a line without measured ranges, including inferred calls.
 An empty array gives no evidence that a line contains only one call.
 
-The C++ compiler converter checks the original UTF-8 source for an explicit
-invocation at the referenced name. It normalizes the producer's column units
-and preserves line endings. Repeated calls, nested calls and direct recursion
-keep their expression ranges. A reference to an implicit operator, an inferred
-factory construction or a call without source can still have only a line.
+Compiler converters check the original UTF-8 source for an explicit
+invocation at the referenced name. They normalize the producer's column units
+and preserve line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A C++ reference to an implicit operator, an
+inferred factory construction or a call without source can still have only a line.
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
+`scripts/scip_harness/scip_sites.py` maps compiler definitions onto syntax
+nodes. The innermost callable must have a compiler identity and the invocation
+must be in its body and inside any compiler bounds. This separates adjacent
+methods on one line and prevents a callback body from leaking into its caller.
+In `register(handler)`, only `register` is invoked. Unmappable positions and
+conflicting targets leave gaps in call coverage. When embedded source disagrees
+with checkout bytes the converter skips the document. A file with a callable
+definition and references to bind also needs source with usable line breaks.
+If the source is missing or cannot be aligned, the converter lists the file in
+`skipped_files`. The apply keeps the earlier rows and marks the file stale.
+An explicit `--source-root ''` permits a conversion without source that can
+replace calls with an empty list.
+
+TypeScript resolves workspace packages from the checkout's `package.json`
+files. A term without a compiler body span needs its source line to distinguish
+a function from a constant or field. The definition pass uses the same
+checkout or embedded text as the call check. A missing package mapping or
+unresolved term kind protects both the definition and any caller whose edge
+depends on it, including callers in a window that excludes the definition.
+
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.
 
@@ -651,6 +673,13 @@ the step owed. After a drain, a retry with the same revision and targets
 resumes at the first batch that did not fit. `code.index_status` warns
 while repairs remain. The value of `dependents_scans` counts pending lookups
 and retry batches. Its `since` records when the backlog began in Unix seconds.
+
+A graph read checks the counts in `dependents_owed`, `dependents_pending` and
+`dependents_scans` together. Any outstanding work makes caller and callee lists
+and impact counts lower bounds across the namespace (`repair_pending`). A failed
+read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes
+all three rows because a repair can finish at the same indexed commit.
 
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
@@ -1128,6 +1157,15 @@ a candidate only when both rows have just that type. A literal event such as
 `paid()` keeps its parentheses. An `on` key that exactly matches an observer method
 such as `subscribe()` can also denote a callback passed to that method. The reader
 leaves these ambiguous keys out of event matches in both directions.
+
+A handler registered inside an `if` branch, a conditional expression, a switch or
+match case, or a loop body or increment keeps the qualifier `conditionally`.
+The same applies on the right side of a short-circuit expression or assignment
+and to an optional member access such as `bus?.on("paid", bill)`. The `receiver` field prefixes the
+emitter tokens with `conditional:`. The handler contributes no candidate in either
+direction. A matching emitter reports the first conditional registration's path and
+line and a count of any others. An unguarded registration on that bus still counts.
+The check stops at a function boundary and does not infer conditions from early exits.
 
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such

@@ -40,7 +40,13 @@ from itertools import product
 from typing import Any, Final, Literal, get_args
 
 from server.core.diagnostics import public_only
-from server.core.read_envelope import RERANK_CALL_SKIPS, Coverage, NoteReason, selected_legs
+from server.core.read_envelope import (
+    RERANK_CALL_SKIPS,
+    Coverage,
+    LegCoverage,
+    NoteReason,
+    selected_legs,
+)
 from server.observability import label_cap
 from server.observability.token_estimate import estimate_value
 from server.settings import rerank_endpoint_map
@@ -158,6 +164,7 @@ _run_reads_recorded: Any = None
 _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
+_labels_derivation_skipped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _op_cost: Any = None
@@ -1169,6 +1176,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
+    global _labels_derivation_skipped
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1275,6 +1283,14 @@ def _init_run_instruments(meter: Any) -> None:
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",
+        unit="1",
+    )
+    # Rows a background derivation left out of what it read (`labels.derivable`): shadow
+    # rows always, and before every build carries a derived row's removals, rows that carry
+    # removals. By worker.
+    _labels_derivation_skipped = meter.create_counter(
+        name="loom.labels.derivation_skipped",
+        description="Rows a derivation left out as labelled or carrying removals, by worker",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -2653,11 +2669,11 @@ def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
 @public_only
 def record_coverage(op: str, cov: Coverage) -> None:
     """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
-    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
-    `source_<state>` for a source not current, `connect_to_read` and `source_withheld`
-    for a source that served the caller nothing, `withheld_<reason>` for copies left
-    out. Labels are bounded: the op is one of the search ops, the reasons come from the
-    coverage vocabularies. Never raises."""
+    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched
+    (`leg_not_ready` for one not ready yet), `source_<state>` for a source not current,
+    `connect_to_read` and `source_withheld` for a source that served the caller nothing,
+    `withheld_<reason>` for copies left out. Labels are bounded: the op is one of the
+    search ops, the reasons come from the coverage vocabularies. Never raises."""
     if _search_coverage_incomplete is None or cov.complete:
         return
     try:
@@ -2699,12 +2715,18 @@ def record_search_collapsed(folded: Mapping[str, int]) -> None:
 def coverage_reasons(cov: Coverage) -> list[str]:
     """Why `cov` is not complete, each reason once, in the block's order."""
     reasons = [
-        *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
+        *(_leg_reason(leg) for leg in selected_legs(cov.legs) if leg.state != "searched"),
         *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
         *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
         *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
     ]
     return list(dict.fromkeys(reasons))
+
+
+def _leg_reason(leg: LegCoverage) -> str:
+    # Advice the pack stopped waiting for counts apart from the legs a deadline or a timeout
+    # cut (`leg_cut_off`).
+    return "leg_not_ready" if leg.reason == "not_ready" else f"leg_{leg.state}"
 
 
 UNLISTED_MODEL = "unlisted"
@@ -3351,10 +3373,11 @@ def record_governance_removals(
 ) -> None:
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
-    notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
-    retention_shortened for the rewrites; `reason`: why a person asked the removal, a
-    `document` rule's or a source's removal for good (privacy, legal, quality or other),
-    '' otherwise. No org, namespace, source name or address. Never raises."""
+    notion, linear, slack, or mcp for a source assigned to a worker); `cause`: retention,
+    rule, store_deleted, source_removed, or retention_shortened for the rewrites;
+    `reason`: why a person asked the removal, a `document` rule's or a source's removal
+    for good (privacy, legal, quality or other), '' otherwise. No org, namespace, source
+    name or address. Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:
@@ -3968,6 +3991,17 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_labels_derivation_skipped(worker: str, n: int) -> None:
+    """Count `n` rows a derivation left out as labelled or carrying removals."""
+    if _labels_derivation_skipped is None or n <= 0:
+        return
+    try:
+        _labels_derivation_skipped.add(n, attributes={"worker": worker})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

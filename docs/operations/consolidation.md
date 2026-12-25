@@ -112,7 +112,7 @@ write of their grants.
 | What it needs                 | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The same version on both      | the rows are copied as stored: each store's migration ledger is compared, and the older side upgrades first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 420 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 424 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | One type on both              | both on ClickHouse, or both on ClickHouse and Postgres, whose Postgres the absorb reads with `--from-postgres`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | The team's stores as they are | a team's deployment that a [deployment move](deployment-moves.md) took to other stores is absorbed from those: the stores it left hold its copy of the move's time, and the absorb refuses them, naming where it went. So are stores whose every org another deployment's absorb took, and the orgs such an absorb took while the team kept others: absorb those from that deployment. Where an absorb of them here landed before the move or that absorb, or committed its Postgres copy, and the team's stores did not refuse its orgs since, both deployments serve those orgs, and the refusal names them: keep each org on one and delete it on the other with `org.delete`, and absorb from where they went the team's other orgs, which the refusal names, leaving out those an absorb landed here. Under the Postgres authority, a `--from-postgres` whose deployment or epoch is not its ClickHouse's is refused: name the Postgres the team's servers use now |
 | Orgs that are new here        | each team's org lands under its own name; to merge into an org that exists, or to rename one, use `loom instance merge`; an org with any row here (a token minted here for it left one) is refused too; so is an org another team's absorb brings here before it lands, which no merge, import or new org may take meanwhile: bring yours under another name with `loom instance merge --from-env <the team's settings file> --org <org>=<name>` and the others with `--org`, and one the team took on after its absorb began is also deleted on the team's deployment (suspended with `org.update`, deleted with `org.delete` and `immediate`, and the absorb run again once `org.get` reads it `deleted`); under the Postgres authority, where an absorb brings every org and the team's deployment lets none go, merge all of the team's orgs instead                                                                                                                |
@@ -411,16 +411,14 @@ vector search once the worker's walk over every memory reaches them, one slice o
    version, and an import refuses a bundle of another: export with a build whose bundles
    the target's build reads, such as the same release.
 
-   A bundle carries no label, removal or cited run
-   ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a memory or a
-   document of the namespace that carries one refuses the export. A write whose label
-   holds an entry, a namespace or a person, is stored in the derived shadow of the
-   namespace it is written to (`<namespace>~derived`). A deletion of such a memory that
-   refuses its value again, as `memory.delete` does, and an erasure of it record their
-   refusals under the shadow. A namespace whose shadow holds a live memory or document,
-   or such a refusal, refuses the export before anything is written, and the refusal
-   names each such namespace. Deleting the shadow's memories with `memory.delete` does
-   not lift the refusal, since each such deletion records one under the shadow.
+   A write whose label holds an entry, a namespace or a person, is stored in the derived
+   shadow of the namespace it is written to (`<namespace>~derived`). The bundle carries
+   the shadow's memories with their labels, but not the deletion refusals recorded
+   there: a deletion of such a memory that refuses its value again, as `memory.delete`
+   does, and an erasure of it record their refusals under the shadow. A namespace whose
+   shadow holds such a refusal refuses the export before anything is written, and the
+   refusal names each such namespace. Deleting the shadow's memories with `memory.delete`
+   does not lift the refusal, since each such deletion records one under the shadow.
 
    A bundle carries no label settings either: a namespace to export whose settings
    differ from the defaults refuses the export before anything is written. So does such
@@ -494,6 +492,25 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 Imported memories do not retain capture provenance. Capture credentials are issued by
 the destination deployment and apply to new writes there.
+
+A memory keeps its label: the bundle carries the rows of each namespace's derived shadow
+with their label entries, each row's removals, and the incarnation of each namespace they
+name. An entry or removal that names a namespace the plan lands names that landing on the
+target, and one that names a namespace the plan does not land keeps its name, which no
+reader on the target holds. The plan refuses such a name while the target org has a
+namespace of it or the plan lands one: map that namespace, or skip the namespaces whose
+rows name it. A row labelled with a namespace erased on the source since the row was
+written is read by no one there and stays behind, counted as `memories_of_erased_labels`.
+A label that names a person names the `user:` subject the plan maps them to, in any case,
+and a bot's form of it keeps the bot only where the plan maps the bot; a row labelled for
+a person the plan drops, or maps to two users by the case of their name, stays behind,
+counted as `memories_of_dropped_users`. The plan refuses a bundle with labelled rows
+until every server of the target runs a build that stores them. A merge refuses a row
+that carries a label or removals, which `memory.bulk_set` would store without them: land
+the namespace as a created one. A document that carries removals stays behind, named in
+`left_behind` as `documents_with_removals`, and so does a document of a derived shadow,
+as `documents_labelled`
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)).
 
 ## From the dashboard, the API or the SDK
 
@@ -655,8 +672,10 @@ During a rolling upgrade, `instance.export`, `instance.import` and an upload's f
 part answer 503 until every replica serves the transfer tables
 ([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of a build without
 the derived shadow check of [step 3](#procedure) exports a namespace without its shadow
-and leaves behind a labelled write stored there: during an upgrade to a build with the
-check, export once every replica runs it
+and leaves behind a labelled write stored there, and one of a build that carries no label
+refuses a namespace whose shadow holds a live memory or document, or whose own memory or
+document carries a label, a removal or a cited run: during an upgrade, export once every
+replica runs the build that carries labels
 ([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.absorb`, `instance.transfer.delete` and each
 `instance.bundle.put_part` and `instance.bundle.get_part` write an audit row; the map file

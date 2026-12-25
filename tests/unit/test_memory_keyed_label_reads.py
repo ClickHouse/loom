@@ -321,6 +321,21 @@ async def test_an_id_in_a_capped_shadow_resolves_for_a_request_holding_its_entri
     assert await memory_reads.namespaces_of_id(ORG, MID, strong=True, ch=ch) == []
 
 
+async def test_successor_keys_are_found_by_names_and_the_removals_tested_on_the_heads(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the successor read tests a removal before the merge, where an older version
+    that lacks it would name a successor the scope leaves out."""
+    ch = RecordingCH(strict=False)
+    row = RowKey(NS, "bot", "-", "-", "k")
+    await dedup.superseded_successors(ORG, [row], scope=WHOLE_NAMESPACE, ch=ch)
+    (statement,) = ch.calls
+    replaced, successors = statement.sql.split("LEFT JOIN", 1)
+    before, after = successors.split("PREWHERE", 1)[1].split("\n            WHERE", 1)
+    assert NAMES in before and "reach_removed" not in before
+    assert TESTS in replaced and TESTS in after
+
+
 async def test_a_pooled_row_is_scoped_by_its_target(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:

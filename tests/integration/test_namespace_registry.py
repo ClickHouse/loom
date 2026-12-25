@@ -176,9 +176,10 @@ async def test_re_register_updates_metadata(control_plane_url: str, admin_tok_fo
         base_url=control_plane_url,
         api_key=admin_tok_for(ORG),
     ) as a:
-        await a.namespaces.register(owner_email="first@x.com", tags=["v1"])
-        await a.namespaces.register(owner_email="second@x.com", tags=["v2"])
+        first = await a.namespaces.register(owner_email="first@x.com", tags=["v1"])
+        again = await a.namespaces.register(owner_email="second@x.com", tags=["v2"])
         info = await a.namespaces.get()
+    assert (first["created"], again["created"]) == (True, False)
     assert info["owner_email"] == "second@x.com"
     assert "v2" in info["tags"]
     assert "v1" not in info["tags"]

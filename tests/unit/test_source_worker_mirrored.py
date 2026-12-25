@@ -112,6 +112,7 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
         "link_patterns",
         "put_batch",
         "push_contract",
+        "api_version_hold",
         "access_lists",
     ]
 
@@ -253,6 +254,7 @@ def test_a_lists_class_is_stored_once_every_process_reads_it(
         "link_patterns",
         "put_batch",
         "push_contract",
+        "api_version_hold",
         "access_lists",
         "discoverability",
     ]
@@ -304,12 +306,21 @@ def test_a_mirrored_sources_copies_are_withheld_by_its_list_bound_and_never_coun
 
 def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -> None:
     """Fails when every reader of the namespace is shown how many documents a mirrored
-    source listed, uploaded, retired, refused, failed or holds: each copy is for the
-    readers its list admits, as a native mirrored source's counts are shown to none."""
+    source listed, uploaded, retired, refused, failed or holds, or how many of their links
+    and facet values were not stored: each copy is for the readers its list admits, as a
+    native mirrored source's counts are shown to none."""
     from server.knowledge.app import sources
 
     src = _mirrored(world)
-    counts = {"listed": 7, "uploaded": 5, "too_large": 1}
+    counts = {
+        "listed": 7,
+        "uploaded": 5,
+        "too_large": 1,
+        "links_invalid": 1,
+        "links_capped": 4,
+        "links_refused": {"relation_unknown": 2},
+        "facets_dropped": 3,
+    }
     detail = {
         "verified_at": ops.START.isoformat(),
         "counts": counts,
@@ -323,9 +334,17 @@ def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -
     assert (shown.documents_seen, shown.changed, shown.removed) == (0, 0, 0)
     assert (shown.unconverted, shown.unconverted_reasons) == (0, {})
     assert (shown.absent_held, shown.copies, shown.reader_stats) == (0, 0, {})
+    assert (shown.links_invalid, shown.links_capped, shown.links_refused) == (0, 0, {})
+    assert shown.facets_dropped == 0
     assert shown.failed_reasons == {}
     plain = sources._assigned_sync(world.assign("guide"), detail, ops.START)
     assert (plain.documents_seen, plain.changed, plain.removed) == (7, 5, 2)
+    assert (plain.links_invalid, plain.links_capped, plain.links_refused) == (
+        1,
+        4,
+        {"relation_unknown": 2},
+    )
+    assert plain.facets_dropped == 3
     assert plain.failed_reasons == {"timeout": 2}
 
 

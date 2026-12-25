@@ -2673,8 +2673,9 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     # The workers delete the tokens before the step that deletes the account rows. The
     # consents that let a bot read as a person are revoked early, as a credential is. The
     # namespaces' new incarnations come first, before any of their rows is erased.
-    assert names[:13] == [
+    assert names[:14] == [
         "namespace_incarnations.bump",
+        "label_reached.erase",
         "memory.refusals",
         "pg_knowledge_sources.retire",
         "knowledge_sources.retire",

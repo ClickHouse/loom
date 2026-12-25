@@ -80,11 +80,12 @@ The head is read under the caller's label scope, as `memory.get` reads it
 ([labels](labels.md#reading-labelled-rows)). A target whose head the scope hides is no
 item to that caller: a memory stored in the namespace's derived shadow under a label set
 the caller does not read, one whose row carries a removal the caller does not hold, or a
-document whose newest row the condition leaves out (`documents.label_hidden`). The list
-leaves such an item out of its items and of every count, and reads nothing more of it,
-its marks and drafts included; `stewardship.get` answers `found: false`, and an assign
-or a review answers as for a key nobody holds and nobody assigned, ignoring the stored
-assignment and writing nothing, so no answer confirms the key.
+document whose rows the condition leaves out (`documents.label_split`), one stored in
+the shadow included. The list leaves such an item out of its items and of every count,
+and reads nothing more of it, its marks and drafts included; `stewardship.get` answers
+`found: false`, and an assign or a review answers as for a key nobody holds and nobody
+assigned, ignoring the stored assignment and writing nothing, so no answer confirms the
+key.
 
 Such a target stays hidden once the memory or the document is deleted or renamed, as
 long as a row of it is left to judge: under ClickHouse the memory retention window, when
@@ -96,10 +97,13 @@ namespace and under its shadow, a deleted one included, is judged by the same sc
 (`label_scope.admits`). That read (`label_heads_by_identity_keys`, the authority's heads
 under Postgres) takes the identity, the version, the deletion and the label columns of
 at most two rows a key, never a value, and runs only for the keys `live_revisions`
-served no row for. A key is hidden when it has a live row and none is admitted, or, with
-no live row, when its newest deleted row is not admitted: a tombstone carries the label
-of the row it replaced. This fails closed: after a rollback both names can hold a live
-version of a key, and when a caller who reads only the version under the namespace
+served no row for, except in an assign or a review, which reads it for its target before
+the head (under Postgres after the head read's wait for ClickHouse, inside
+`published_reads`), judges by those rows, and reads them once more for a target whose
+head it reads again. A key is hidden when it has a live row and none is admitted, or,
+with no live row, when its newest deleted row is not admitted: a tombstone carries the
+label of the row it replaced. This fails closed: after a rollback both names can hold a
+live version of a key, and when a caller who reads only the version under the namespace
 deletes the key, the hidden shadow version is tombstoned after it with a later stamp, so
 the newest tombstone is the labelled one and only a reader of the label can end that
 item. Only an admitted live head under the namespace's own name is one ClickHouse
@@ -107,9 +111,38 @@ trails.
 
 Under the Postgres authority `live_revisions` judges each row against the authority's
 head under the namespace's own name, so a memory stored in the shadow reads `missing`
-there even to a reader of its label, and is not read again as trailed. The reminder pass
-has no caller and reads the plain filter, which reads no shadow, so it leaves out an
-item whose memory is stored there.
+there even to a reader of its label, and is not read again as trailed.
+
+A document is judged the same way, by its address under the namespace and under its
+shadow (`documents.label_split`): the newest row under each name, a deleted one
+included, read with its version, deletion and label columns, its entries among them,
+whatever the scope leaves out; its live rows, else its newest deleted one. Under
+ClickHouse that is one statement for each name, sent at once. Under the Postgres
+authority each name's read also reads its committed heads from Postgres, and reads
+ClickHouse a second time, at sequential consistency, for a published head newer than the
+row ClickHouse showed or for a row no head answers for. A labelled write that stores a
+document in the shadow deletes its row under the namespace with a tombstone that carries
+that row's own label, which every reader reads, so the live row in the shadow decides. A
+document's head is read under the namespace alone and served only when the scope admits
+its own row, so a document stored in the shadow reads `missing` to a reader of its
+label, under either authority.
+
+The reminder pass has no caller and reads the plain filter, which reads no shadow, so it
+leaves out an item whose memory or document is stored there; each pass over a namespace
+with document items sends the reads of `documents.label_split` described above, under
+either authority.
+
+The audit row of an assign or a review names the target's key or address, so it carries
+the label of each row the target is judged by that the caller's scope admits, and
+`audit.list` lists it only to the readers of that label
+([labels](labels.md#audit-rows-of-labelled-rows)). The head read of an assign or a
+review notes those rows: a memory's from the label rows it read for the call, and a
+document's from `documents.label_split`, the read that judges it. A row the scope hides
+is not noted: its target answers as one with no item, and the note would drop the
+caller's own audit row from its list. An assign that finds a stored assignment, or that
+changes the item, reads its head and notes it; one that finds nothing stored and changes
+nothing reads no head and notes the target's label rows alone. The list and
+`stewardship.get` write no audit row, so their head read notes nothing.
 
 A document's head comes from `document_heads` in `server/knowledge/store/documents.py`,
 one statement for every document item of the call. It reads the row's version, its
@@ -374,10 +407,10 @@ for a later pass, and the other namespaces go on.
 steward that can. The counts come from the derivation `stewardship.list` serves its
 `counts.by_state` and `counts.nobody_to_act` from. The pass has no caller and reads the
 plain filter, so it counts what a reader of no label who holds every removal would be
-listed: it leaves out an item whose memory is stored in the namespace's derived shadow,
-which a reader of its label is listed, and counts one whose row carries a removal, which
-a caller who lacks the removal is not. A namespace whose only waiting item is stored in
-the shadow gets no reminder.
+listed: it leaves out an item whose memory or document is stored in the namespace's
+derived shadow, which a reader of its label is listed, and counts one whose row carries
+a removal, which a caller who lacks the removal is not. A namespace whose only waiting
+item is stored in the shadow gets no reminder.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
@@ -716,7 +749,8 @@ holds for a build without the `sources_withheld` key and a source with withheld 
   and reads no title or text of a document.
 - A document that belongs to one user is never a target, and answers as a missing one.
 - A target whose head the caller's label scope hides is never named to that caller: no
-  answer tells it from a key nobody holds.
+  answer tells it from a key nobody holds, and `audit.list` does not list to that caller
+  the audit row of an assign or a review of that target that a reader of its label made.
 - Every statement on the table binds its scope and runs with sequential consistency.
 
 ## Related

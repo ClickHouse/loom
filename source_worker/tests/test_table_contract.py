@@ -19,6 +19,7 @@ from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.html_text import Converted
 from loom_source_worker.readers.table import TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS, access_of, iso_time
+from loom_source_worker.readers.table_kit import KitResult
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import ReaderError, SyncAccess
@@ -414,20 +415,51 @@ async def test_an_end_count_that_cannot_be_read_or_differs_leaves_the_listing_pa
 
 
 async def test_rows_listed_twice_or_a_resumed_listing_are_never_complete(password: Path) -> None:
-    """Fails when a snapshot listing that skipped a second row of one key, or one that
-    went on from an earlier call's checkpoint, reports itself complete, or when a
-    resumed listing reads a count."""
+    """Fails when a full listing of a table that holds a key twice starts, when a
+    snapshot listing that skipped a second row of one key, or one that went on from an
+    earlier call's checkpoint, reports itself complete, or when a resumed listing reads
+    a count or checks the ids again."""
     table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    reader = table.reader(profile(password))
+    assert await _refused(_listed(reader)) == "protocol"
+    assert table.kinds() == ["readonly"]
+    assert reader.kit == KitResult(False, "unique_id", "1 of 4 current rows repeats an id")
+    # A row written twice after the check is skipped, and the listing is not complete.
+    table = Table([*_rows(3), Row("row-2", START_MS + 2000)])
+    passed = {"meta": [], "data": [{"n": "3", "u": "3"}], "rows": 1}
+    table.instead[("unique", 1)] = httpx.Response(200, json=passed)
     pages = await _listed(table.reader(profile(password)))
     assert _ids(pages) == ["row-3", "row-2", "row-1"] and not pages[-1].complete
 
     table = Table(_rows(3))
     reader = table.reader(profile(password, page_rows=1), pages_per_call=1)
     (first,) = await _pages(reader)
-    assert not first.complete
+    assert not first.complete and len(table.of("unique")) == 1
     del table.sent[:]
     pages = await _pages(reader, first.checkpoint)
     assert "count" not in table.kinds() and not any(page.complete for page in pages)
+    # A full call that goes on with an open walk runs no id check.
+    assert not table.of("unique")
+
+
+async def test_rows_no_listing_names_may_share_an_id_or_run_ahead_of_the_clock(
+    password: Path,
+) -> None:
+    """Fails when two rows with an empty id, or two sharing an id past the bound, which no
+    listing names, refuse the table at its turn's checks, whether they share an id or
+    run an hour ahead of the table server's clock, or keep its snapshot listing from
+    being complete."""
+    long, ahead = "x" * (table_reader.MAX_ID_BYTES + 1), START_MS + 3_600_000
+    unnamed = [Row("", START_MS + 10_000), Row("", ahead)]
+    unnamed += [Row(long, START_MS + 12_000), Row(long, ahead)]
+    table = Table([*_rows(3), *unnamed])
+    reader = table.reader(profile(password))
+    pages = await _listed(reader)
+    assert _ids(pages) == ["row-3", "row-2", "row-1"] and pages[-1].complete
+    assert reader.kit == KitResult(True)
+    bound = str(table_reader.MAX_ID_BYTES)
+    assert table.of("clock") == [{"skew": "300", "id_bytes": bound}]
+    assert table.of("unique") == [{"id_bytes": bound}]
 
 
 async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> None:
@@ -473,12 +505,14 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
 async def test_a_row_names_its_own_body_format(
     password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an HTML row is sent as HTML, a row's format is not the media type it
-    is sent with, a row without one is not sent in the profile's, a row of a format the
-    contract does not name is sent or ends the turn, or such rows are logged more than
-    once a turn or with their format."""
+    """Fails when an HTML row is sent as HTML or its commit does not count what its
+    conversion left out, a row's format is not the media type it is sent with, a row
+    without one is not sent in the profile's, a row of a format the contract does not
+    name is sent or ends the turn, or such rows are logged more than once a turn or with
+    their format."""
+    plan = "<h1>Plan</h1><p>Ship <b>it</b>.</p><img src='/plan.png'>"
     rows = [
-        Row("html", START_MS + 1, body="<h1>Plan</h1><p>Ship <b>it</b>.</p>", body_format="html"),
+        Row("html", START_MS + 1, body=plan, body_format="html"),
         Row("md", START_MS + 2, body="# Plan", body_format="markdown"),
         Row("text", START_MS + 3, body="Plan.", body_format="text"),
         Row("default", START_MS + 4, body="# Plan"),
@@ -497,12 +531,15 @@ async def test_a_row_names_its_own_body_format(
         "text": ("Plan.", "text/plain"),
         "default": ("# Plan", "text/markdown"),
     }
+    assert loom.sent("commit")[-1]["dropped_elements"] == {"img": 1}
     logged = [r.getMessage() for r in caplog.records if "unknown body format" in r.getMessage()]
     # The newest of the two, which the walk lists first.
     assert logged == ["table source row names an unknown body format: source='team/wiki' length=3"]
 
     # HTML whose Markdown passes the text bound is too large, as any other row's text.
-    monkeypatch.setattr(table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001))
+    monkeypatch.setattr(
+        table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001, ())
+    )
     reader = table.reader(held)
     assert await _refused(reader.fetch("html", deadline=_soon())) == "too_large"
 

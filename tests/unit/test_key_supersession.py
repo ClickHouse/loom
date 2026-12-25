@@ -332,6 +332,13 @@ def test_only_entries_that_wrote_a_live_row_project_graph_facts() -> None:
     ]
     _index(state)
     assert projected() == (["user_city"], ["user_city"])
+    # Nor does a row with a label or removals: no graph read applies them.
+    state.memory_rows = [
+        {"memory_id": "id-user_city", "version": 1, "label_set_id": 7},
+        {"memory_id": "id-user_city", "version": 2, "reach_removed": ["ops#5:everyone"]},
+    ]
+    _index(state)
+    assert projected() == ([], [])
 
 
 async def test_follow_pairs_past_the_cap_or_in_a_failed_follow_go_to_the_repair(

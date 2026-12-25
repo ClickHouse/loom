@@ -11,6 +11,11 @@ error states of the mapping are matched first, against the answer's status of 40
 more as its error flag and its body as its one text: a success read as text decoded in
 the character set it declares, a character set the reader does not decode being
 `protocol`, and every other answer as UTF-8. Bytes that do not decode are replaced.
+
+A mapping's `api_version` is read from the answer header it names on every answer that
+carries it, or from its JSON path in the first success of its binding in a turn whose
+body is JSON, where a version that is missing reads as none; before anything else of the
+answer. A `request_header` asks every request for that version.
 """
 
 from __future__ import annotations
@@ -23,10 +28,10 @@ from typing import Any, Final
 import httpx
 
 from ..mapping import PLACEHOLDER, Call, HttpCall, Mapping, fill
-from ..mapping_read import request_headers, request_target, transport
+from ..mapping_read import found, request_headers, request_target, transport
 from ..sync_types import ReaderError
-from ..upstream_http import PinnedOrigin, Spacing, Token, charset, classify
-from .mapped import MappedSite, Reply
+from ..upstream_http import Answer, PinnedOrigin, Spacing, Token, charset, classify
+from .mapped import MappedSite, Reply, check_version
 
 # One `<target>; parameters` entry of a `Link` header, and its relation types.
 _LINK: Final = re.compile(r"<([^>]*)>([^<]*)")
@@ -44,8 +49,8 @@ def _next_link(headers: httpx.Headers) -> str:
 
 
 class HttpBinder:
-    """`Binder` over `origin`: a call of the mapping is the request it pins, with
-    `token` as its bearer token. A mapping with a tool call is refused with
+    """`Binder` over `origin` for one turn: a call of the mapping is the request it pins,
+    with `token` as its bearer token. A mapping with a tool call is refused with
     `ValueError`."""
 
     # Each call is one request, which the reader spaces and ends.
@@ -55,6 +60,42 @@ class HttpBinder:
         if transport(mapping) != "http":
             raise ValueError("the http_mapped reader makes HTTP requests only")
         self._mapping, self._origin, self._token = mapping, origin, token
+        version = mapping.api_version
+        self._asked = (
+            {version.request_header: version.value}
+            if version is not None and version.request_header
+            else {}
+        )
+        # The call whose first success with a JSON body reports the version, until it
+        # is read this turn.
+        self._reports: Call | None = None
+        if version is not None and version.binding == "fetch":
+            self._reports = mapping.fetch.call()
+        elif version is not None and version.binding == "list" and mapping.listing is not None:
+            self._reports = mapping.listing.call()
+
+    def _check_version(self, call: Call, answer: Answer, structured: Any) -> None:
+        """Refuse an answer that reports another API version than the mapping's."""
+        version = self._mapping.api_version
+        if version is None:
+            return
+        if version.header is not None:
+            reported = answer.headers.get(version.header)
+            if reported is not None:
+                check_version(version.value, reported)
+        elif (
+            self._reports is not None
+            and call == self._reports
+            and 200 <= answer.status < 300
+            and structured is not None
+        ):
+            # An error answer reports no version: a missing document is no other API.
+            self._reports = None
+            try:
+                reported = found(structured, version.path)
+            except ReaderError:
+                reported = None
+            check_version(version.value, reported)
 
     async def verify(self, deadline: float) -> None:
         """Nothing to ask: a request's method and path are pinned in the digest."""
@@ -80,12 +121,14 @@ class HttpBinder:
             target = self._origin.path_of(link) or ""
             if not target:
                 raise ReaderError("protocol")
+        headers = request_headers(call)
+        headers.update(self._asked)
         answer = await self._origin.request(
             call.method,
             target,
             limit=self._mapping.limits.max_result_bytes,
             deadline=deadline,
-            headers=request_headers(call),
+            headers=headers,
             json_body=None if call.body is None else fill(call.body, values, marker),
             token=self._token,
             every_status=True,
@@ -104,6 +147,7 @@ class HttpBinder:
                 text = answer.body.decode(charset(answer.headers), "replace")
             except ReaderError as e:
                 refusal = e
+        self._check_version(call, answer, structured)
         return Reply(
             structured,
             [text],
@@ -116,8 +160,8 @@ class HttpBinder:
 
 class HttpSite(MappedSite):
     """The reader class of a mapped profile over HTTP: `origin`, an optional
-    `credential_file` and the `mapping`, each of whose calls is a request to the origin
-    (`MappedSite`)."""
+    `credential_file` or `credential` block, and the `mapping`, each of whose calls is a
+    request to the origin (`MappedSite`)."""
 
     kind = "http"
 

@@ -44,14 +44,24 @@ def holds_graph_facts(row: Mapping[str, Any]) -> bool:
     return holds_edges(row) and row.get("sensitivity") != "high"
 
 
+def derives_graph(row: Mapping[str, Any]) -> bool:
+    """Whether the entity graph may take what `row` names: no label set names it and no
+    removal drops it. No graph read applies a row's label, so an entity, an edge or a fact
+    comes only from a row every reader of its namespace reads (docs/architecture/labels.md,
+    "Derived rows")."""
+    return not int(row.get("label_set_id") or 0) and not row.get("reach_removed")
+
+
 def states_graph_facts(row: Mapping[str, Any]) -> bool:
     """Whether a point write states its `relations` into the fact graph: live, unexpired,
-    not deleted and not 'high'. Unlike `holds_graph_facts`, a `valid_to` in the past is
-    kept so historical backfills match `memory.bulk_set`."""
+    not deleted, not 'high', and with no label or removal (`derives_graph`). Unlike
+    `holds_graph_facts`, a `valid_to` in the past is kept so historical backfills match
+    `memory.bulk_set`."""
     if (
         row.get("status") not in LIVE_STATUSES
         or row.get("tombstoned_at") is not None
         or row.get("sensitivity") == "high"
+        or not derives_graph(row)
     ):
         return False
     expires = parse_iso_dt(row.get("expires_at"))

@@ -2116,6 +2116,8 @@ export interface CodeEditContextInput {
   flow_to?: string;
   clues?: string[];
   names?: string[];
+  /** Return bodies by default or locations for a required local read. */
+  source_mode?: "inline" | "local_read";
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
@@ -7709,6 +7711,16 @@ export interface AddedOutcome {
   source?: string;
 }
 
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  reason?: string;
+  documents?: number | null;
+  raw_copy?: "owner_managed";
+}
+
 export interface ErasureStatusOutput {
   found: boolean;
   erasure_id: string;
@@ -7771,6 +7783,8 @@ export interface ErasureStatusOutput {
   outside_left?: number | null;
   outside_line?: string | null;
   user_erasure_sentence?: string | null;
+  owner_notices?: OwnerNotice[];
+  owner_notices_cut?: number;
 }
 
 export interface ErasureSuppressionsListInput {
@@ -13845,8 +13859,12 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: the elements the HTML conversion of the documents its last sync pass fetched left out, by kind, such as `script` */
+  dropped_elements?: Record<string, number>;
   /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
   profile_changed?: boolean;
+  /** Only for a source assigned to a worker subject: the last sync pass ended `api_version_changed`, because the upstream reported another API version than the profi */
+  api_version_held?: KnowledgeSourceApiVersionHeld | null;
   /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
   fields?: KnowledgeSourceSyncFields | null;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
@@ -13936,7 +13954,7 @@ export interface KnowledgeSourceSync {
   links_retracted?: number;
   /** The links the last sync pass did not store because an attribute, an address or the validity was not of its type, or their asserter was outside the writer's clas */
   links_invalid?: number;
-  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. */
+  /** The links the last sync pass did not store because their item already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. For a source  */
   links_capped?: number;
   /** The links the last sync pass did not store because the namespace's relation registry refused them, by reason: relation_unknown, relation_retired, derived_relati */
   links_refused?: Record<string, number>;
@@ -13986,6 +14004,15 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
+}
+
+export interface KnowledgeSourceApiVersionHeld {
+  /** The API version the profile's qualification report names: the one its mapping was reviewed against. Empty when no report of the profile is stored. */
+  approved?: string;
+  /** The API version the upstream reported, at most 64 visible ASCII characters; `unprintable` for one with any other character, empty for none. */
+  reported?: string;
+  /** When the sync pass that saw it ended, ISO UTC. */
+  at?: string;
 }
 
 export interface KnowledgeSourceSyncFields {
@@ -14334,6 +14361,18 @@ export interface SourceDecisions {
   frozen?: number;
 }
 
+export interface KnowledgeSourceTableContract {
+  contract: number;
+  kind: string;
+  access: string;
+  deletion_mode: string;
+  permission_lag_s?: number | null;
+  checked_at?: string;
+  kit_passed?: boolean | null;
+  kit_check?: string;
+  kit_detail?: string;
+}
+
 export interface KnowledgeSourceDerivation {
   profile_version?: number;
   state?: "current" | "backfill" | "catch_up" | "cancelled";
@@ -14452,6 +14491,8 @@ export interface KnowledgeSourceInspectOutput {
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualificati */
   contract?: ContractView | null;
+  /** The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its  */
+  table_contract?: KnowledgeSourceTableContract | null;
   /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
   rate_budget?: KnowledgeSourceRateBudget | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
@@ -14464,7 +14505,7 @@ export interface KnowledgeSourceInspectOutput {
   access_stale?: number | null;
   /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
   withheld_n1?: number | null;
-  /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a wor */
+  /** The source's stored link profile, every key of this server's profile with its defaults, in the form `profile` on knowledge.source.update takes; absent for a sou */
   profile?: SourceProfile | null;
   /** The stored link profile's version, 0 while none is stored; absent with `profile`. */
   profile_version?: number | null;
@@ -14582,6 +14623,8 @@ export interface KnowledgeSourceEntry {
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its qualificati */
   contract?: ContractView | null;
+  /** The table contract a table or push source's reader declares, and what its last turn's contract checks found, to a namespace admin with the failed check and its  */
+  table_contract?: KnowledgeSourceTableContract | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
@@ -14944,6 +14987,10 @@ export interface KnowledgeSourceSetRetentionInput {
   follow_store?: boolean | null;
   /** Recording sources: start a store check, or answer the one running; writes nothing else; default false. */
   start_store_check?: boolean;
+  /** Worker, mapped, table, push and feed sources: how many days before the source was added its items are also read on the first run, 0-36,500; 0 reads only items f */
+  backfill_days?: number | null;
+  /** Worker, mapped, table, push and feed sources: true reads every item on the first run, clearing a stored backfill_days; the default for a source never given a wi */
+  backfill_all?: boolean;
 }
 
 export interface WouldDelete {
@@ -14981,6 +15028,7 @@ export interface RetentionValues {
   retention_days: number;
   retention_scope: string;
   follow_store?: boolean;
+  backfill_days?: number | null;
 }
 
 export interface KnowledgeSourceSetRetentionOutput {
@@ -14998,7 +15046,7 @@ export interface KnowledgeSourceSetRetentionOutput {
   would_delete?: WouldDelete | null;
   /** The source's pending retention change; null: none. */
   pending_change?: PendingChange | null;
-  /** The values in force before a call that changed them at once; null otherwise. */
+  /** The values in force before a call that changed them at once, a first-run window included; null otherwise. */
   previous?: RetentionValues | null;
   /** What a cancel kept, as a sentence. */
   restored?: string;
@@ -15008,6 +15056,8 @@ export interface KnowledgeSourceSetRetentionOutput {
   follow_store?: boolean;
   /** The source's Zoom check, answered to a call that starts one or turns follow_store on; null otherwise. */
   store_check?: StoreCheck | null;
+  /** Worker, mapped, table, push and feed sources: how many days before the source was added its first run also reads items, 0 for none; null when it reads every ite */
+  backfill_days?: number | null;
 }
 
 export interface KnowledgeSourceSetRulesInput {
@@ -15479,6 +15529,7 @@ export interface KnowledgeSourceWorkerTurn {
   qualify?: KnowledgeSourceWorkerQualify | null;
   proven?: Array<"listing" | "search" | "revisions" | "removal_evidence" | "subscriptions" | "list_changes" | "complete_enumeration" | "document_permissions" | "identities" | "service_auth" | "live_ops" | "relations" | "facets">;
   cursor_hold_left?: number;
+  item_floor?: string;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -15559,6 +15610,16 @@ export interface KnowledgeSourceWorkerCounts {
   redactions_drop?: number;
   /** Documents not sent: their record does not have the shape the reader's field profile needs. */
   profile_refused?: number;
+  /** Declared links of the turn's uploads not kept with their copy, which the worker could not read or the put found malformed, and links of its copies their derive  */
+  links_invalid?: number;
+  /** Declared facet values of the turn's uploads not kept with their copy: the worker could not read them, or the put found them malformed. */
+  facets_invalid?: number;
+  /** Links of the turn's copies the relation registry refused, by reason, as the puts answered them. */
+  links_refused?: Record<string, number>;
+  /** Links of the turn's copies not stored because their copy already states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links, as the puts answered them. */
+  links_capped?: number;
+  /** Facet values of the turn's copies their derive did not store, as the puts answered them: a value its rule's type could not read or past a bound, or one declared */
+  facets_dropped?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -15630,6 +15691,30 @@ export interface KnowledgeSourceWorkerLinkPatternCheck {
   fixture?: string;
 }
 
+export interface KnowledgeSourceWorkerTableContract {
+  /** The contract's version. */
+  contract: 1;
+  /** The reader's kind. */
+  kind?: "table" | "push";
+  /** Who reads the copies: every reader of the namespace, or each copy's own access list. */
+  access: "namespace" | "per_document";
+  /** How a document goes: a row marked deleted, a row no longer in the table, or a document a complete listing no longer names. */
+  deletion_mode: "column" | "snapshot" | "listing";
+  /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
+  permission_lag_s?: number | null;
+  /** What the turn's contract checks found; none before they ran. */
+  kit?: KnowledgeSourceWorkerTableKit | null;
+}
+
+export interface KnowledgeSourceWorkerTableKit {
+  /** Every check passed. */
+  passed: boolean;
+  /** The check that failed, such as `grants`; '' for none. */
+  check?: string;
+  /** What the failed check found, naming a column, a type or a grant and never a value; '' for none. */
+  detail?: string;
+}
+
 export interface KnowledgeSourceWorkerRateLimitAnswer {
   /** The upstream answer's HTTP status. */
   status: number;
@@ -15655,10 +15740,12 @@ export interface KnowledgeSourceWorkerCommitInput {
   done?: boolean;
   /** With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. */
   listing?: "complete" | "partial";
-  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
+  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, api_version_changed, rate_limited, upstream_unavaila */
   error?: string;
   /** With `error: upstream_disabled` (the upstream's admin turned its API off, so no turn is offered until a person asks for a sync): what an admin of the upstream d */
   disabled_action?: string;
+  /** With the error `api_version_changed`: the API version the upstream reported, at most 64 visible ASCII characters, `unprintable` for one with any other character */
+  observed_api_version?: string;
   /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
@@ -15685,10 +15772,14 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
+  /** With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this profi */
+  table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
   held?: boolean;
   /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
   failed_reasons?: Record<string, number>;
+  /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
+  dropped_elements?: Record<string, number>;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15744,6 +15835,12 @@ export interface KnowledgeSourceWorkerPutInput {
   labels?: string[] | null;
   /** A run whose recorded reads the document derives from; they join its label. Default none. */
   derived_from_run?: string;
+  /** Links the document declares, at most 200: each `{relation, target, attributes}`, with string attributes. A malformed one is not kept and is counted in `links_in */
+  links?: Array<Record<string, unknown>>;
+  /** The document's facet values by field, at most 32 fields of string lists. A malformed value is not kept and is counted in `facets_invalid`. Default none. */
+  facets?: Record<string, unknown>;
+  /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
+  moved_from?: string;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -15754,6 +15851,11 @@ export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
   reason?: string;
+  links_invalid?: number;
+  facets_invalid?: number;
+  links_refused?: Record<string, number>;
+  links_capped?: number;
+  facets_dropped?: number;
   budget?: KnowledgeSourceWorkerBudget | null;
 }
 
@@ -15788,6 +15890,12 @@ export interface KnowledgeSourceWorkerBatchEntry {
   labels?: string[] | null;
   /** A run whose recorded reads the document derives from; they join its label. Default none. */
   derived_from_run?: string;
+  /** Links the document declares, at most 200: each `{relation, target, attributes}`, with string attributes. A malformed one is not kept and is counted in `links_in */
+  links?: Array<Record<string, unknown>>;
+  /** The document's facet values by field, at most 32 fields of string lists. A malformed value is not kept and is counted in `facets_invalid`. Default none. */
+  facets?: Record<string, unknown>;
+  /** The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does  */
+  moved_from?: string;
 }
 
 export interface KnowledgeSourceWorkerPutBatchInput {
@@ -15809,6 +15917,11 @@ export interface KnowledgeSourceWorkerBatchResult {
   reason?: string;
   error_code?: string;
   retry_after_s?: number;
+  links_invalid?: number;
+  facets_invalid?: number;
+  links_refused?: Record<string, number>;
+  links_capped?: number;
+  facets_dropped?: number;
 }
 
 export interface KnowledgeSourceWorkerPutBatchOutput {
@@ -16143,6 +16256,28 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   deletion_lag_action?: "flag" | "withhold" | null;
 }
 
+export interface WorkerSpecSummary {
+  /** The upstream API version the spec's mapping was reviewed against, as the report names it; empty for none. */
+  api_version?: string;
+  /** How the profile's reader asks the upstream: HTTP requests, or the tools of a protocol server. */
+  transport: "http" | "mcp";
+  /** The highest ceiling of the spec's data sets. */
+  ceiling: string;
+  /** The spec's data sets. */
+  data_sets: WorkerSpecDataSet[];
+  /** When the report's qualification ran, ISO UTC. */
+  qualified_at?: string | null;
+}
+
+export interface WorkerSpecDataSet {
+  /** The data set's name; `documents` for a document source. */
+  name: string;
+  /** The capability words the spec claims for the data set. */
+  declared_words: string[];
+  /** The highest mode the proven words allow: none, live, cache, rolling or index; `none` when nothing is proven. */
+  ceiling: string;
+}
+
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
   name: string;
   source_id?: string;
@@ -16165,6 +16300,8 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   readers?: number;
   /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
   preview_sha256?: string;
+  /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
+  spec?: WorkerSpecSummary | null;
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {
@@ -16362,6 +16499,8 @@ export interface WorkerProfileChoice {
   approval_generation: string;
   /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
   fields?: WorkerProfileFields | null;
+  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection, its ceiling judged for that source.  */
+  spec?: WorkerSpecSummary | null;
 }
 
 export interface WorkerProfileFields {
@@ -23597,6 +23736,7 @@ export interface NamespaceRegisterInput {
 
 export interface NamespaceRegisterOutput {
   registered: boolean;
+  created?: boolean;
   namespace: string;
   updated_at: string; // date-time
   visibility?: "private" | "public";
@@ -23785,6 +23925,8 @@ export interface SnapshotMemoryRow {
   expire_reason?: string;
   files?: string[];
   concepts?: string[];
+  input_namespaces?: string[];
+  reach_removed?: string[];
 }
 
 export interface SnapshotTypeRow {
@@ -29025,6 +29167,7 @@ export interface WebhookInfo {
   url: string;
   secret_ref: string;
   events: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
+  require_tag?: string;
   created_at: string; // date-time
   secret_present?: boolean;
 }
@@ -29033,12 +29176,18 @@ export interface WebhookListOutput {
   webhooks?: WebhookInfo[];
 }
 
+export interface TaggedEvents {
+  types: Array<"memory.written" | "memory.revised">;
+  require_tag: string;
+}
+
 export interface WebhookRegisterInput {
   org: string;
   namespace: string;
   url: string;
   secret_ref: string;
-  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice">;
+  /** List events (all memory events by default), or send types and require_tag to filter writes and revisions. Only a list can request source.erasure_notice. */
+  events?: Array<"memory.written" | "memory.revised" | "memory.tombstoned" | "memory.restored" | "memory.redacted" | "memory.erased" | "source.erasure_notice"> | TaggedEvents;
 }
 
 export interface WebhookRegisterOutput {
@@ -31282,7 +31431,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_source_sync_now": "knowledge.source.sync_now",
   "loom_knowledge_source_update": "knowledge.source.update",
   "loom_knowledge_source_worker_accounts": "knowledge.source.worker_accounts",
-  "loom_knowledge_source_worker_approve": "knowledge.source.worker_approve",
   "loom_knowledge_source_worker_assign": "knowledge.source.worker_assign",
   "loom_knowledge_source_worker_assign_preview": "knowledge.source.worker_assign_preview",
   "loom_knowledge_source_worker_capabilities": "knowledge.source.worker_capabilities",

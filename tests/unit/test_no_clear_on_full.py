@@ -192,6 +192,8 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/namespace_classification.py::_code_join": _PER_ORG,
     "server/identity/app/namespace_classification.py::_noted": _IN_FLIGHT,
     "server/identity/app/namespace_classification.py::_read_began": _PER_ORG,
+    "server/identity/app/namespace_classification.py::_reading": _IN_FLIGHT,
+    "server/identity/app/namespace_classification.py::_started": _IN_FLIGHT,
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,

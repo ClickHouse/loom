@@ -3713,7 +3713,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 846). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 855). Under
 the ClickHouse memory authority:
 
 ```sql
@@ -3776,14 +3776,16 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Three releases are named by their migrations: the release that reads labels (migration
-350), the release that writes them (migration 394) and the release that reads a
-working-memory block in a shadow (migration 408). A build below the block release reads a
-block under its namespace alone; a build below the writing release stores a bot's write
-without the label its reads call for; a build below the reading release serves labelled
-rows to every reader of the namespace. Before any rollback, run the check on the build you
-roll back from, with the target build's schema version (its `loom doctor --json` prints
-`schema_version`):
+Four releases are named by their migrations: the release that reads labels (migration
+350), the release that writes them (migration 394), the release that reads a
+working-memory block in a shadow (migration 408) and the release whose derived rows carry
+removals (migration 420). A build below the derived release serves a thread title, a
+link, a facet or a derivation record that carries removals to every reader of its
+namespace; a build below the block release reads a block under its namespace alone; a
+build below the writing release stores a bot's write without the label its reads call
+for; a build below the reading release serves labelled rows to every reader of the
+namespace. Before any rollback, run the check on the build you roll back from, with the
+target build's schema version (its `loom doctor --json` prints `schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -3821,6 +3823,11 @@ Follow its lines:
   drops the block's earlier text. Roll forward instead, or delete those blocks
   (`working_memory.delete`) first. On ClickHouse it waits up to
   `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `rollback_derived_state`, below the derived release, fails while a derived row in
+  ClickHouse, or a thread head in Postgres under its authority, carries removals. Title
+  those threads again with `conversation.update`, which stores a title with no removals,
+  declassify or erase the documents the other rows came from, or roll forward instead. Its
+  ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
@@ -3829,6 +3836,12 @@ Ledger rows for private namespaces may be absent; the audit rows of `memory.set`
 `knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
 could still write. On a build at or above the reading release, labelled rows stay hidden
 from every read until the roll-forward.
+
+A `namespace.snapshot` payload taken once every live process ran migration 420 holds each
+labelled memory with its label fields. A build below the derived release ignores them: its
+`namespace.restore` writes every row of the payload into the target unlabelled, readable
+by every reader of the target. No check sees a payload a client keeps, so restore such a
+snapshot only on a build at or above the derived release.
 
 ### Downgrading an installer install
 

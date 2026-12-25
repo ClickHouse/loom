@@ -823,6 +823,16 @@ restores one and rolls back.
 | `namespace.restore`  | `VIEWER` on a fresh target, `ADMIN` on an existing one | writes a snapshot payload into `target_namespace` (optionally `rebind_agent`); idempotent by `snapshot_id`. Rows keep `version`, `content_sha256` and the attestation columns, so `verified_by` stays; a payload value its column cannot hold (a memory id that is not a UUID) is refused with 422, and so is a memory value nested more than 100 arrays and objects deep, which `memory.set` refuses too: that 422 names the memory. A collection is refused: its snapshot restores into a plain namespace |
 | `namespace.rollback` | `ADMIN`                                                | returns every memory head (or `memory_keys`) to the version it had at `as_of`: reinstates the older version as the new head, tombstones keys created after it. Dry run by default (`dry_run=false` applies); at most `max_keys` per call (`truncated` says when to call again)                                                                                                                                                                                                                              |
 
+A snapshot holds the labelled rows of the namespace's derived shadow its caller may
+read, each with its label entries and removals, and a restore stores such a row in the
+target's shadow under the same label, with its label set and removal entries stored first
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)). A restored key
+keeps one current version: its live version under the other name, target or shadow, is
+tombstoned. A restore of a labelled row answers 503 `rollout_incomplete` until every
+replica runs a build that stores labelled rows. A build before that one restores every
+row into the target unlabelled, so until then a snapshot holds the namespace's own rows
+alone, without their labels, as that build's snapshot does.
+
 A snapshot row keeps the namespace and id a copy was made from only when the caller
 reads that namespace, and its audit tail names a copy's source to the same callers; for
 any other caller the row carries no lineage, and a restore stores it as an uncopied row.
@@ -961,7 +971,13 @@ says; then:
    Over the typed records written since the point, it then sends again each Postgres head
    ClickHouse lacks and closes each active ClickHouse record no head holds, after running
    the first boot's record copies if the restore predates them ([storage
-   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
+   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both. After a
+   Postgres restore, `--apply` also stores in the label removal summary each removal entry
+   a ClickHouse row carries, since ClickHouse keeps the rows published after the point and
+   a row whose entry the restored summary lacks would be read by every reader its removal
+   leaves out ([labels](../architecture/labels.md#snapshots-restores-and-transfers)). That
+   read scans every table whose rows carry removals, so an applied reconcile of either store
+   runs under the deadline of the republish's bulk statements, not the read timeout.
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or

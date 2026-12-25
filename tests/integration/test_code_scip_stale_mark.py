@@ -441,6 +441,34 @@ async def test_a_seed_in_a_skipped_file_with_no_edges_is_not_exact(
 
 
 @pytest.mark.asyncio
+async def test_dependency_repairs_lower_an_empty_graph_until_the_queue_drains(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.api.models_symbol import CodeCallersInput, CodeImpactInput
+    from server.code.app.index import dependents
+    from server.code.app.symbol import handle_code_callers, handle_code_impact
+    from server.settings import settings
+
+    org, ns = unique_org("graph-repair"), "code-repair"
+    monkeypatch.setattr(settings, "code_org", org)
+    monkeypatch.setattr(settings, "code_namespace", ns)
+    repo = await _repo(ch_client, org, ns, [OTHER, BAD])
+    file = ScipFile(path=OTHER, symbols=[ScipSymbol(qualified_name="callee", line_start=1)])
+    await apply_delta(repo, org, ns, ScipDelta(commit="a" * 40, files=[file]), tier="clang")
+    await repo.set_state(org, ns, "scip_commit", "a" * 40)
+    await dependents.write_pending(repo, org, "other", [BAD], head="a" * 40)
+    for queue, expected in (([BAD], ("lower_bound", ["repair_pending"])), ([], ("exact", []))):
+        await dependents.write_pending(repo, org, ns, queue, head="a" * 40)
+        callers = await handle_code_callers(
+            CodeCallersInput(org=org, namespace=ns, name="callee", include_ambiguous=False)
+        )
+        impact = await handle_code_impact(CodeImpactInput(org=org, namespace=ns, name="callee"))
+        assert not callers.edges and not impact.impacted_symbols
+        assert (callers.epistemic, callers.causes) == expected
+        assert (impact.epistemic, impact.causes) == expected
+
+
+@pytest.mark.asyncio
 async def test_a_first_caller_in_another_skipped_file_is_not_exact(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -672,3 +700,27 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     assert await repo.get_state(org, ns, "scip_commit_py") == third
 
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
+
+
+@pytest.mark.asyncio
+async def test_a_compiler_refresh_changes_confidence_at_an_unchanged_call(ch_client: Any) -> None:
+    from server.code.domain.extract.treesitter import symbol_id
+
+    org, ns = unique_org("scip-confidence"), "code-confidence"
+    repo = await _repo(ch_client, org, ns, [BAD])
+    caller, target = symbol_id("make", ""), symbol_id("Widget", "")
+    for sha, confidence in (("a", 1.0), ("b", 0.8), ("c", 1.0)):
+        file = _retry()
+        file.edges[0].confidence = confidence
+        file.edges[0].site_ranges = [(21, 29)]
+        delta = ScipDelta(commit=sha * 40, files=[file])
+        assert (await apply_delta(repo, org, ns, delta, tier="clang")).edges_new == 1
+        (row,) = await repo.live_edges_for_path(org, ns, BAD, "scip")
+        assert row["confidence"] == pytest.approx(confidence)
+        assert row["site_ranges"] == [(21, 29)]
+        assert row["from_symbol_id"] == caller
+        assert row["to_symbol_id"] == target
+        assert row["indexed_commit"] == delta.commit.encode()
+        assert (await apply_delta(repo, org, ns, delta, tier="clang")).edges_new == 0
+        sites = await repo.callee_site_counts(org, ns, [caller], min_confidence=1.0, limit=1)
+        assert sites == ({target: 1} if confidence == 1.0 else {})

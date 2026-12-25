@@ -20020,7 +20020,7 @@
         "retention": {
          "prog": "loom sources retention",
          "usage": null,
-         "description": "Change one source's retention: how many days after its own time (a meeting's start, a\ndocument's last change) each document is deleted for good, and what that reaches\n(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the\nsummary). Only what is given changes. A change that deletes stored documents is previewed\nfirst: at a terminal without --preview-sha256 the command previews, prints the counts and\nasks for the source's name; elsewhere --dry-run prints the counts and the exact command that\napplies them, with the full hash. A confirmed deletion waits one hour; stop it with\n--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has\ndeleted, once a Zoom check (--check-store) has finished. Needs a namespace admin. Exit 0\nwhen the change was applied, made pending, cancelled or previewed, or the check started; 1\nwhen the server refused it (the counts changed since the preview, a change already waits, a\nmissing confirm, no finished check), does not support it yet, or did not answer; 2 for flags\nthat do not go together.\n\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --retention-days 30 \\\n      --confirm board-calls --preview-sha256 <hash>\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --no-retention\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources retention --namespace legal --name board-calls --follow-store --dry-run\n",
+         "description": "Change one source's retention: how many days after its own time (a meeting's start, a\ndocument's last change) each document is deleted for good, and what that reaches\n(knowledge.source.set_retention; knowledge.source.inspect reads the source's kind for the\nsummary). Only what is given changes. A change that deletes stored documents is previewed\nfirst: at a terminal without --preview-sha256 the command previews, prints the counts and\nasks for the source's name; elsewhere --dry-run prints the counts and the exact command that\napplies them, with the full hash. A confirmed deletion waits one hour; stop it with\n--cancel-pending and the id it printed. --follow-store deletes the transcripts Zoom has\ndeleted, once a Zoom check (--check-store) has finished. On a source assigned to a worker,\n--backfill-days and --backfill-all set how far back its first run reads, at once: the\nwindow deletes nothing stored. Needs a namespace admin. Exit 0\nwhen the change was applied, made pending, cancelled or previewed, or the check started; 1\nwhen the server refused it (the counts changed since the preview, a change already waits, a\nmissing confirm, no finished check), does not support it yet, or did not answer; 2 for flags\nthat do not go together.\n\n  loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run\n  loom sources retention --namespace legal --name board-calls --retention-days 30 \\\n      --confirm board-calls --preview-sha256 <hash>\n  loom sources retention --namespace legal --name board-calls --cancel-pending pc_31\n  loom sources retention --namespace legal --name board-calls --no-retention\n  loom sources retention --namespace legal --name board-calls --check-store\n  loom sources retention --namespace legal --name board-calls --follow-store --dry-run\n  loom sources retention --namespace eng --name tickets --backfill-days 730\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -20052,7 +20052,9 @@
             "cancel_pending",
             "follow_store",
             "follow_store",
-            "check_store"
+            "check_store",
+            "backfill_days",
+            "backfill_all"
            ]
           }
          ],
@@ -20069,6 +20071,13 @@
            "dests": [
             "follow_store",
             "follow_store"
+           ]
+          },
+          {
+           "required": false,
+           "dests": [
+            "backfill_days",
+            "backfill_all"
            ]
           }
          ],
@@ -20330,6 +20339,36 @@
            "type": null,
            "required": false,
            "help": "Zoom sources: start a Zoom check of every stored transcript; send it alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--backfill-days"
+           ],
+           "dest": "backfill_days",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": false,
+           "help": "on the first run, also read items from up to M days before the source was added; 0 reads only items from after it was added; deletes nothing stored",
+           "metavar": "M"
+          },
+          {
+           "option_strings": [
+            "--backfill-all"
+           ],
+           "dest": "backfill_all",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "read every item on the first run, the default for a source never given a window",
            "metavar": null
           }
          ]

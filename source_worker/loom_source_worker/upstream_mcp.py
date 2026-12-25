@@ -4,14 +4,15 @@ the worker loads no HTTP server.
 
 A session lists the server's tools and calls them, nothing else. It opens with
 `initialize` and the `initialized` notice, then sends each request with the protocol
-version the server answered and the session id it gave, if any. An answer is one JSON
-body, or an event stream read up to the event that answers the request. Every request
-waits for its start by the session's `Spacing`, so the requests that open the session
-and list its tools keep the upstream's rate as its tool calls do, and then ends by its
-own deadline, which starts once that wait is over, and is read to a bound. A request
-whose wait would reach the deadline of the listing or call it serves is not sent
-(`sync_types.StepSpent`). A failure raises `ReaderError` with the reader's code; no
-text of the server leaves the session.
+version the server answered and the session id it gave, if any. It keeps the version the
+server names in `serverInfo` (`server_version`). An answer is one JSON body, or an event
+stream read up to the event that answers the request. Every request waits for its start
+by the session's `Spacing`, so the requests that open the session and list its tools
+keep the upstream's rate as its tool calls do, and then ends by its own deadline, which
+starts once that wait is over, and is read to a bound. A request whose wait would reach
+the deadline of the listing or call it serves is not sent (`sync_types.StepSpent`). A
+failure raises `ReaderError` with the reader's code; no text of the server leaves the
+session.
 """
 
 from __future__ import annotations
@@ -144,6 +145,14 @@ class McpSession:
         self._version: str | None = None
         self._session = ""
         self._sent = 0
+        self._server_version = ""
+
+    async def server_version(self, deadline: float) -> str:
+        """`sync_types.ServesVersion`: the version `serverInfo` named when the session
+        opened, the session opened first; '' when it named none."""
+        if self._version is None:
+            await self._open(deadline)
+        return self._server_version
 
     async def list_tools(self, *, deadline: float) -> list[ToolDefinition]:
         tools: list[ToolDefinition] = []
@@ -200,6 +209,9 @@ class McpSession:
         version = answer.get("protocolVersion")
         if version not in PROTOCOL_VERSIONS:
             raise ReaderError("protocol")
+        info = answer.get("serverInfo")
+        named = info.get("version") if isinstance(info, dict) else None
+        self._server_version = named if isinstance(named, str) else ""
         self._version = version
         async with self._spacing.slot(deadline) as ends:
             sent = await self._origin.request(

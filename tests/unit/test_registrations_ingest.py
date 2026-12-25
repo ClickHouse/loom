@@ -80,10 +80,12 @@ def _broken_parse(path: str, source: bytes) -> Any:
     raise RuntimeError("the parse ended")
 
 
-def _ingest(repo: Any, source: bytes, commit: str = A, error: str = "") -> None:
+def _ingest(
+    repo: Any, source: bytes, commit: str = A, error: str = "", *, path: str = PATH
+) -> None:
     stats = asyncio.run(
         ingest.ingest_file(
-            repo, ORG, NS, path=PATH, source=source, commit_sha=commit, embedding_model="m"
+            repo, ORG, NS, path=path, source=source, commit_sha=commit, embedding_model="m"
         )
     )
     assert stats.error.startswith(error) and bool(stats.error) == bool(error)
@@ -422,3 +424,20 @@ def test_a_spent_budget_or_a_failure_leaves_the_rest_to_the_next_pass(
     result = _fill(store)
     assert len(result.errors) == 1 and "registrations: RuntimeError" in result.errors[0]
     assert store.state == {} and store.written(TABLE) == []
+
+
+def test_an_edit_to_a_guard_replaces_the_registration_at_the_same_line() -> None:
+    store = _Store()
+    path = "src/pay.py"
+    top = b"from .bus import bus\ndef bill(): pass\n"
+    call = b"bus.on('paid', bill)\n"
+    for guard, expected in (
+        (b"", "module:src/bus#bus"),
+        (b"if enabled: ", "conditional:module:src/bus#bus"),
+        (b"", "module:src/bus#bus"),
+    ):
+        source = top + guard + call
+        _ingest(store, source, path=path)
+        [fact] = store.live(TABLE, ORG, NS, path=path, role="on")
+        assert (fact["key"], fact["line"], fact["receiver"]) == ("paid", 3, expected)
+        assert store.markers() == {path: (blob_sha(source), FACTS_VERSION)}

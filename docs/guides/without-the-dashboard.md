@@ -701,6 +701,32 @@ before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
 your role, review policy and required tests. No pass accepts a proposal on its own.
 
+A saved merge preview names the first original it cannot verify. Check for an
+edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
+or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
+an experiment or a record with reserved tags also needs separate review.
+Examples include a decision with a named owner and a fact someone set aside. The server
+checks the whole group on apply. If a source changed, run `--weekly` again and
+review the new group. If time ran out before a group, select just that group in
+the saved plan and retry with `--plan`.
+
+A merge can save a summary under an original key before it retires all the other
+originals. If the preview finds that summary, compare it with the active originals.
+A receipt lists the keys retired in that call. To finish an interrupted merge,
+[submit the same reviewed cluster](#merge-chosen-near-duplicates) with
+`memory.consolidate_apply`. The server checks the saved summary and the remaining
+originals again.
+
+A recovery preview checks the saved version of each rejected or expiring memory.
+A changed version or an expiry set for a different reason shows as `check`.
+Review that memory directly. Run one review at a time. A change after the version
+check can race with clearing the timer or reopening a proposal. Read the current
+version again after recovery.
+
+The expiry count is the number of timers, not a count of deletions. At expiry,
+the worker lowers confidence and clears the timer. The next preview skips the
+result of that completed review. A new edit can need review again.
+
 | Finding                 | What to check                                                                                                                                                                                                                                                                      |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Accept, reject or trial | Check that a fact that passed its graded runs belongs in the guide's scope. A preference, sensitive entry, repeated text or failed proposal may warrant rejection. A trial stays open. Use **Proposals** for a different decision.                                                 |
@@ -731,8 +757,12 @@ For nightly reporting, schedule the first command in a local job at the desired
 hour. Use a weekly job for the model step. Give the job a session scoped to that
 team. Keep `--apply` out of both jobs. To send counts on either run, set
 `LOOM_CURATOR_WEBHOOK_URL` in the job's secret store and add `--post`. This sends
-one HTTPS request with a `text` field even on a preview. No question text, memory
-keys or values leave through that report. A failed delivery returns a nonzero
+one HTTPS request with a `text` field even on a preview. Expiry counts separate
+episodic memories, preferences and direct writes without a proposal. An apply
+receipt counts proposals on trial at preview, pin replacements and additions
+to Gotchas. Items marked `check` do not count as successful actions. A confirmed
+guide edit counts even if the following unpin needs attention. No question text,
+memory keys or values leave through that report. A failed delivery returns a nonzero
 exit code and leaves the receipt available.
 
 ## What a namespace needs from a person

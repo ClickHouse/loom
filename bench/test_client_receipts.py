@@ -427,7 +427,9 @@ def test_only_search_lines_can_drop_indentation(tmp_path: Path, context: Row) ->
             *call("2", "Read", "1→    w = 1", file_path="indent.py"),
             END,
         )
-        return collect(rows, context, tmp_path, codex=False)["rereads"]
+        rereads = collect(rows, context, tmp_path, codex=False)["rereads"]
+        assert rereads is None or type(rereads) is int
+        return rereads
 
     assert read_after(lines=["1: w = 1"]) == 1
     assert read_after(body="w = 1") is None
@@ -467,3 +469,107 @@ def test_optional_file_pin_uses_empty_string_for_no_pin(tmp_path: Path, context:
             END,
         )
         assert collect(rows, context, tmp_path, codex=False)["rereads"] == expected
+
+
+def _turns(tmp_path: Path, context: Row, *groups: list[Row], codex: bool = False) -> Row:
+    from bench.client_receipts import collect_turns
+
+    lines = stream(*(event for group in groups for event in group))
+    return collect_turns(lines, context, tmp_path, codex=codex)
+
+
+def test_prior_turn_delivery_is_distinct_from_repeats_inside_one_turn(
+    tmp_path: Path, context: Row
+) -> None:
+    previous = [INIT, *call("1", READ, answer(context)), END]
+    again = [
+        INIT,
+        *call("2", "Read", "2→δ-private", file_path=PATH),
+        *call("3", "Read", "1→one", file_path="twin.py"),
+        *call("4", READ, answer(context)),
+        *call("5", "Read", "1→one", file_path=PATH),
+        END,
+    ]
+    result = _turns(tmp_path, context, previous, again)
+    assert result["coverage_complete"] and len(result["turns"]) == 2
+    follow = result["turns"][1]
+    assert follow["prior_turn_rereads"] == 2 and follow["same_turn_rereads"] == 1
+    assert follow["rereads"] == 2
+    assert follow["cache_read_input_tokens"] == 100
+    assert follow["reported_dollars"] == 0.2 and "dollars" not in result
+    assert "private" not in json.dumps(result)
+    with pytest.raises(MixedSessions):
+        collect(stream(*previous, *again), context, tmp_path, codex=False)
+
+
+@pytest.mark.parametrize(
+    "reset", ["compact_boundary", "permission_revoked", "context_reset", "edit"]
+)
+def test_next_turn_obeys_visibility_boundary(tmp_path: Path, context: Row, reset: str) -> None:
+    events = (
+        call("2", "Edit", "private") if reset == "edit" else [{"type": "system", "subtype": reset}]
+    )
+    result = _turns(
+        tmp_path,
+        context,
+        [INIT, *call("1", READ, answer(context)), END],
+        [INIT, *events, *call("3", "Read", "1→one", file_path=PATH), END],
+    )
+    assert result["turns"][1]["rereads"] == 0
+    assert result["turns"][1]["prior_turn_rereads"] == 0
+
+
+@pytest.mark.parametrize("second", [dict(INIT, session_id="alien"), dict(INIT, session_id=None)])
+def test_turns_cannot_borrow_another_identity(tmp_path: Path, context: Row, second: Row) -> None:
+    with pytest.raises(MixedSessions):
+        _turns(tmp_path, context, [INIT, MESSAGE, END], [second, MESSAGE, END])
+
+
+def test_missing_and_unfinished_turns_preserve_unknowns(tmp_path: Path, context: Row) -> None:
+    result = _turns(
+        tmp_path,
+        context,
+        [INIT, *call("1", "Bash", "private", command="private"), END],
+        [INIT, MESSAGE, END],
+        [INIT, MESSAGE],
+    )
+    assert not result["coverage_complete"]
+    assert [turn["rereads"] for turn in result["turns"]] == [None, None, None]
+    assert result["turns"][0]["reported_dollars"] == 0.2
+    assert result["turns"][2]["reported_dollars"] is None
+    assert not result["turns"][2]["stream_complete"]
+
+
+def test_resumed_exec_turns_keep_cache_and_listing_unknowns(tmp_path: Path, context: Row) -> None:
+    item = {
+        "type": "mcp_tool_call",
+        "server": "loom",
+        "tool": "loom_code_read",
+        "id": "1",
+        "result": {"content": [{"type": "text", "text": answer(context)}]},
+    }
+    read = {
+        "id": "2",
+        "type": "command_execution",
+        "exit_code": 0,
+        "command": f"sed -n 2,3p {PATH}",
+        "aggregated_output": "δ-private\nthree\n",
+    }
+    result = _turns(
+        tmp_path,
+        context,
+        [*START, {"type": "item.completed", "item": item}, DONE],
+        [*START, {"type": "item.completed", "item": read}, DONE],
+        [
+            *START,
+            {"type": "item.completed", "item": {"type": "context_compaction"}},
+            {"type": "item.completed", "item": dict(read, id="3")},
+            DONE,
+        ],
+        codex=True,
+    )
+    assert [turn["prior_turn_rereads"] for turn in result["turns"]] == [0, 1, 0]
+    for turn in result["turns"]:
+        assert turn["input_tokens"] == 13 and turn["cache_read_input_tokens"] == 77
+        assert turn["listed"] is None and turn["reported_dollars"] is None
+        assert turn["cache_creation_input_tokens"] is None
