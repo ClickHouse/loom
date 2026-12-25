@@ -113,6 +113,7 @@ from server.knowledge.api.models_facets import (
 )
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_links import (
+    EntityLive,
     ExpandRequest,
     Graph,
     LinkedItem,
@@ -1502,8 +1503,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     namespace: str
     # The document to fetch; `catalog://<namespace>/<card>` reads a source's catalogue
     # card as Markdown, and `catalog://<namespace>/<type>/<card>` a provider's, such as
-    # `registration/<live source>`. Leave it unset with `items`: a call names one of the
-    # two (reason `source_uri_required`).
+    # `registration/<live source>`; `entity:<kind>/<key>` reads an entity record in
+    # `entity` and the items that mention it in `graph`. Leave it unset with `items`: a
+    # call names one of the two (reason `source_uri_required`).
     source_uri: str = ""
     # Several documents in one call, answered in `items` in this order, each read as
     # current and whole or by its own `lines` or `chars`, at most
@@ -1916,6 +1918,38 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     hidden_omitted: int = 0
 
 
+class EntityOut(BaseModel):
+    """The entity record an `entity:<kind>/<key>` address reads: its identity alone, as
+    its catalogue or identity stream recorded it."""
+
+    # Its address, `entity:<kind>/<key>`.
+    address: str
+    kind: str
+    key: str
+    # The namespace that holds the record.
+    namespace: str
+    # Its display names.
+    names: Annotated[list[str], CONTENT]
+    # Its identity attributes, by name, as its kind declares them.
+    attributes: Annotated[dict[str, str], CONTENT]
+    # live, or retired: its writer stopped recording it.
+    state: Literal["live", "retired"]
+    # When it was retired; null while live.
+    retired_at: datetime | None = None
+    # When a write first and last recorded it.
+    first_seen: datetime
+    last_seen: datetime
+    # The catalogue or identity stream that writes it: `catalog:<source>/<operation>` or
+    # `stream:<source>`.
+    origin: str
+    # The other records of its namespace and kind joined to it by a verified key or a
+    # decision, at most 8.
+    joined: list[str]
+    # Its kind's live binding as the call that reads its current state, never run by the
+    # read; null when the kind binds none.
+    live: EntityLive | None = None
+
+
 class DocumentAnswer(FetchEvidence):
     """One document as `knowledge.get` answers it: the answer of a read of one, and each
     item of a read of several."""
@@ -1938,11 +1972,19 @@ class DocumentAnswer(FetchEvidence):
         if not self.machine_omitted:
             data.pop("machine_omitted", None)
         # The hold fields ride only on an answer to a namespace admin, the fresh ones only
-        # on an answer to a request that sent `fresh`, and the facet ones only on an
-        # answer about an item that has facets.
+        # on an answer to a request that sent `fresh`, the facet ones only on an answer
+        # about an item that has facets, and `entity` only on an entity address's.
         omitted = omit_none(
             data,
-            ("on_hold", "hold_ids", "fresh", "fresh_unavailable", "facets", "facet_explain"),
+            (
+                "on_hold",
+                "hold_ids",
+                "fresh",
+                "fresh_unavailable",
+                "facets",
+                "facet_explain",
+                "entity",
+            ),
         )
         return self._shaped(project(omitted, self._projection))
 
@@ -2169,6 +2211,10 @@ class DocumentAnswer(FetchEvidence):
     # With `explain: "facets"`: one entry per facet value, naming its rule and where it
     # came from. Absent otherwise.
     facet_explain: list[KnowledgeFacetExplain] | None = None
+
+    # For an `entity:<kind>/<key>` address: the entity record you read there, which has no
+    # text, revision or draft. Absent for a document.
+    entity: EntityOut | None = None
 
     # The audience the namespace that stores the document's row declares, read from its
     # reach settings: `public`, `internal`, `members`, `personal`,

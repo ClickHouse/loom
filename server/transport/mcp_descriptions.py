@@ -201,7 +201,7 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
     (
         "loom_fetch",
         "source_uri",
-    ): "The document's address, as a search hit names it; not with items.",
+    ): "The document's address, as a search hit names it, or entity:<kind>/<key>; not with items.",
     ("loom_fetch", "namespace"): (
         "The namespace that holds the document, as a search hit names it; unset is your default."
     ),

@@ -119,6 +119,37 @@ def test_a_linked_copied_item_and_every_edge_s_attributes_are_fenced() -> None:
     assert count == 2
 
 
+def test_an_entity_record_s_names_and_attributes_are_fenced() -> None:
+    """A fetch of an entity address serves the record's display names and identity
+    attributes as its catalogue read them from an upstream, with no class: both are
+    fenced, the attributes' names, which its kind declares, and the record's address,
+    key and live call are not."""
+    entity = {
+        "address": "entity:instance/abc",
+        "kind": "instance",
+        "key": "abc",
+        "namespace": "cat",
+        "names": [_SAID],
+        "attributes": {"region": _SAID},
+        "state": "live",
+        "origin": "catalog:inventory/instances",
+        "joined": [],
+        "live": {"registration": "inventory", "operation": "by_id", "params": {"id": "abc"}},
+    }
+    answer = {"found": True, "source_uri": "entity:instance/abc", "entity": entity}
+
+    fenced, count = fence_untrusted(answer, NONCE)
+
+    assert fenced == answer | {
+        "entity": entity
+        | {
+            "names": [_fenced("names", _SAID)],
+            "attributes": {"region": _fenced("attributes", _SAID)},
+        }
+    }
+    assert count == 2
+
+
 @pytest.mark.parametrize("source_class", ["imported", "external"])
 def test_a_derived_edge_s_projected_values_in_a_copied_item_s_graph_are_fenced(
     source_class: str,

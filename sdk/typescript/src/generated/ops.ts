@@ -10602,6 +10602,28 @@ export interface KnowledgeFacetExplain {
   snapshot?: string | null;
 }
 
+export interface EntityOut {
+  address: string;
+  kind: string;
+  key: string;
+  namespace: string;
+  names: string[];
+  attributes: Record<string, string>;
+  state: "live" | "retired";
+  retired_at?: string | null;
+  first_seen: string; // date-time
+  last_seen: string; // date-time
+  origin: string;
+  joined: string[];
+  live?: EntityLive | null;
+}
+
+export interface EntityLive {
+  registration: string;
+  operation: string;
+  params: Record<string, string>;
+}
+
 export interface ItemMeta {
   ifc: IfcLabel;
 }
@@ -10683,6 +10705,7 @@ export interface FetchItemOut {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  entity?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;
@@ -10711,6 +10734,7 @@ export interface GraphNode {
   degree_bounded?: boolean | null;
   truncated?: boolean | null;
   cut?: NodeCut | null;
+  live?: EntityLive | null;
 }
 
 export interface NodeCut {
@@ -10824,6 +10848,7 @@ export interface KnowledgeGetOutput {
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
   facet_explain?: KnowledgeFacetExplain[] | null;
+  entity?: EntityOut | null;
   audience_label?: string;
   machine_authored?: boolean;
   _meta?: ItemMeta | null;

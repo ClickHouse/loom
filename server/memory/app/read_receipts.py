@@ -1346,11 +1346,16 @@ def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
     """knowledge.get: the source's copy the answer serves (`_source_copy`); None for a
     namespace's own document or a card, which the handler notes. A read of several
     documents (`items`): each item it serves, as such a read names it, its own document at
-    its revision; never a deferred item, which the call may have read and noted."""
+    its revision; never a deferred item, which the call may have read and noted, nor an
+    entity record, which is no document."""
     if input.items is None:
         copy = out._source_copy
         return None if copy is None else [source_copy_item(copy)]
-    return [_fetched_item(item) for item in out.items or () if item.found and not item.deferred]
+    return [
+        _fetched_item(item)
+        for item in out.items or ()
+        if item.found and not item.deferred and item.entity is None
+    ]
 
 
 def _fetched_item(item: Any) -> Item:
