@@ -181,7 +181,11 @@ def _flag(p: argparse.ArgumentParser, *names: str, **kwargs: Any) -> None:
 
 
 def _common(p: argparse.ArgumentParser, *, required: bool = True) -> None:
-    said = "the namespace of the holds" + ("" if required else " (--all-namespaces needs none)")
+    said = "the namespace of the holds" + (
+        ""
+        if required
+        else "; with --all-namespaces, the one your admin role is checked on (default: the token's)"
+    )
     _flag(p, "--namespace", required=required, help=said)
     p.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(p)

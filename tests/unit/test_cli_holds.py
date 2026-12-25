@@ -550,7 +550,7 @@ def test_list_every_namespace_needs_no_namespace(
     )
 
 
-@pytest.mark.parametrize("org", [(), ("--org", "acme")])
+@pytest.mark.parametrize("org", [(), ("--org", "acme"), ("--org", "globex")])
 def test_list_every_namespace_with_no_default_namespace_asks_for_one(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

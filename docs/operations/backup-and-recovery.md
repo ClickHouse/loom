@@ -1033,9 +1033,12 @@ before any worker or deleting request runs, start the server with its workers of
 (`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, and list the
 holds of each org, as its org admin or a platform admin:
 `loom holds list --org <org> --namespace <ns> --all-namespaces --include-released` lists
-every namespace of `<org>`, and the server checks the admin role on `<ns>`, a namespace of
-`<org>`. Place again each hold placed since the backup and release again each one released
-since.
+the namespaces of `<org>` the caller may read, and the server checks the admin role on
+`<ns>`, a namespace of `<org>`. A listing that ends with "Restricted namespaces and
+collections you aren't a member of are not listed." left some out: an admin of each one
+left out lists its holds with
+`loom holds list --org <org> --namespace <ns> --include-released`. Place again each hold
+placed since the backup and release again each one released since.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy

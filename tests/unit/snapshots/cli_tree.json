@@ -17368,7 +17368,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "the namespace of the holds (--all-namespaces needs none)",
+           "help": "the namespace of the holds; with --all-namespaces, the one your admin role is checked on (default: the token's)",
            "metavar": null
           },
           {

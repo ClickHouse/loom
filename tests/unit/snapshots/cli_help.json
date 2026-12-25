@@ -1447,7 +1447,7 @@
  ],
  "loom holds list": [
   "usage: loom holds list [-h] [--namespace NAMESPACE] [--json] [--org ORG] [--server SERVER] [--profile PROFILE] [--all-namespaces] [--include-released] [--limit N] [--cursor C]",
-  "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace of the holds (--all-namespaces needs none) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --all-namespaces every namespace of the org (org admins) --include-released list released holds too --limit N holds per page (1-200) --cursor C the next page, as the last one printed it"
+  "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace of the holds; with --all-namespaces, the one your admin role is checked on (default: the token's) --json print the operation's answer --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --all-namespaces every namespace of the org (org admins) --include-released list released holds too --limit N holds per page (1-200) --cursor C the next page, as the last one printed it"
  ],
  "loom audit": [
   "usage: loom audit [-h] {document,term} ...",
