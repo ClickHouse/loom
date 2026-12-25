@@ -533,13 +533,15 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the namespace",
     ),
     "knowledge.suites.decision_label": person_decision(
-        "over HTTP or an SDK, where a writer of the namespace claims sampled items of its "
-        "decision sample and labels them with their own credential",
+        "on the dashboard's Regression suites page, the Decision labelling tab, or the "
+        "Review queue's Meetings and chat tab in Sample mode, where a writer of the namespace "
+        "labels sampled items of its decision sample with their own credential",
         "`loom suites decisions label --namespace <namespace> --list` (the SDK CLI)",
     ),
     "knowledge.suites.decision_sample": operator_read(
-        "over HTTP or an SDK, where a namespace admin draws, reads, reports on and closes a "
-        "decision sample of the namespace",
+        "on the dashboard's Regression suites page, the Decision labelling tab, where a "
+        "namespace admin draws, reports on and closes a decision sample of the namespace, "
+        "and on its Health page, which shows the latest report",
         "`loom suites decisions sample --namespace <namespace> --status` (the SDK CLI)",
     ),
     "cost.summary": operator_read(

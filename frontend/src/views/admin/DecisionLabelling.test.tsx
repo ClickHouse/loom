@@ -1,0 +1,711 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, listCollections, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { decisionLabel, decisionSample, type GoldDecision, type LabelItem } from "../../api/decisionStrata";
+import { getKnowledge, type KnowledgeDocument } from "../../api/knowledge";
+import { listReviewQueue } from "../../api/reviewQueue";
+import { listSuites } from "../../api/suites";
+import { ConfirmViewport } from "../../components/ConfirmDialog";
+import { ToastViewport } from "../../components/Toast";
+import { invalidateSharedCollections } from "../../lib/collectionPlaces";
+import { ROLLOUT_LINE } from "../../lib/errorWords";
+import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
+import { useStore } from "../../lib/state";
+import { axeViolations } from "../../test/axe";
+import {
+  labelItem,
+  labels,
+  NO_SAMPLE_DRAWN,
+  NO_TASK,
+  originFigures,
+  REPORTED,
+  sample,
+  figure,
+} from "../../test/decisionStrata";
+import { CHANGED, CLOSED, LABELLING_ABSENT, LOST, SELECT_FIRST, STALE } from "./DecisionLabelForm";
+import { NONE_LEFT } from "./DecisionLabelling";
+import { TASK_OPEN } from "./DecisionSample";
+import { Suites } from "./Suites";
+
+// Regression suites' Decision labelling tab. These fail when a writer below admin reads a
+// suite or reaches the admin's controls, when the tab reads the header's namespace on a
+// collection or drops it on the way to Sample mode, when a span is sent in UTF-16 units,
+// relative to the wrong text or with the document's words, when a pointer, a give back
+// or an adjudication goes astray, when a refusal clears the draft or lands nowhere, when
+// a navigation drops unsaved edits without asking, or when the admin's draw, report and
+// close say or send the wrong thing. The tab never reads a mined decision.
+
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listCollections: vi.fn(),
+}));
+vi.mock("../../api/suites", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/suites")>()),
+  listSuites: vi.fn(),
+  getSuite: vi.fn(),
+}));
+vi.mock("../../api/decisionStrata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/decisionStrata")>()),
+  decisionSample: vi.fn(),
+  decisionLabel: vi.fn(),
+}));
+vi.mock("../../api/knowledge", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/knowledge")>()),
+  getKnowledge: vi.fn(),
+}));
+vi.mock("../../api/reviewQueue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
+  listReviewQueue: vi.fn(),
+}));
+
+const HOME = "/admin/suites?suites_tab=decision_labelling";
+const ADMIN_REASON = "Needs admin on team. An admin of it can grant that.";
+
+const person: WhoAmI = {
+  authenticated: true,
+  subject: "o@example.com",
+  org: "acme",
+  roles: ["USER"],
+  namespaces: ["team"],
+};
+
+const member = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
+  namespace: "team",
+  role,
+  status: "active",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+});
+
+function seed(role: MyNamespaceEntry["role"]) {
+  act(() => {
+    useStore.setState({
+      authed: true,
+      identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+      whoami: person,
+      myNamespaces: [member(role)],
+      deniedNamespace: null,
+      view: "admin:suites",
+    });
+  });
+}
+
+const at = (address: string) => window.history.replaceState(null, "", address);
+
+const page = () =>
+  render(
+    <>
+      <Suites />
+      <ConfirmViewport />
+      <ToastViewport />
+    </>,
+  );
+
+// The meeting's two turns; the second starts with an emoji, one code point and two UTF-16
+// units. Its stored turns come in two pages.
+const TURNS = [
+  { speaker: "Ana", text: "We pick the blue plan." },
+  { speaker: "Ben", text: "🎉 We ship on Friday." },
+];
+const NOTES_TEXT = "Intro line.\n\nWe ship on Friday.";
+
+function meetingPage(cursor: string | undefined): KnowledgeDocument {
+  let start = 0;
+  const turns = TURNS.map((t) => {
+    const end = start + Array.from(t.text).length;
+    const turn = { speaker: t.speaker, char_start: start, char_end: end };
+    start = end;
+    return turn;
+  });
+  return {
+    found: true,
+    source_uri: "meet://weekly-planning",
+    content: TURNS.map((t) => t.text).join(""),
+    revision: 3,
+    discussion: {
+      turns: cursor ? turns.slice(1) : turns.slice(0, 1),
+      next_turns_cursor: cursor ? null : "c2",
+    },
+  } as unknown as KnowledgeDocument;
+}
+
+const NOTES_DOC = {
+  found: true,
+  source_uri: "doc://launch-notes",
+  content: NOTES_TEXT,
+  revision: 1,
+  discussion: null,
+} as unknown as KnowledgeDocument;
+
+const MEETING = labelItem();
+const NOTES = labelItem({
+  item_id: "i-2",
+  origin: "document",
+  source_uri: "doc://launch-notes",
+  revision: 1,
+  turns: 0,
+});
+
+const refusal = (status: number, reason: string, detail: Record<string, unknown> = {}) =>
+  new ApiError({ status, code: status === 503 ? "OVERLOADED" : "CONFLICT", detail: { reason, ...detail } });
+
+/** A server of the writer's labels: what the writer holds, and what each action does to it. */
+let held: LabelItem[] = [];
+function serve() {
+  vi.mocked(decisionLabel).mockImplementation(async (_scope, action, opts = {}) => {
+    if (action === "list") return labels(held);
+    if (action === "claim") {
+      held = [MEETING, NOTES];
+      return labels(held);
+    }
+    if (action === "release") {
+      held = [];
+      return labels([]);
+    }
+    const item = held.find((i) => i.item_id === opts.itemId) ?? MEETING;
+    if (action === "get") return labels([item]);
+    const saved: LabelItem = {
+      ...item,
+      label: opts.decisions ?? [],
+      label_version: item.label_version + 1,
+      state: "labelled",
+    };
+    held = held.map((i) => (i.item_id === saved.item_id ? saved : i));
+    return labels([saved]);
+  });
+}
+
+const calls = (action: string) => vi.mocked(decisionLabel).mock.calls.filter((c) => c[1] === action);
+const lastCall = (action: string) => calls(action).at(-1);
+
+type User = ReturnType<typeof userEvent.setup>;
+
+/** The label form of `uri`, opened from its set's row with the keyboard. */
+async function openForm(user: User, uri = "meet://weekly-planning") {
+  const button = await screen.findByRole("button", { name: `Label ${uri}` });
+  button.focus();
+  await user.keyboard("{Enter}");
+  return screen.findByRole("region", { name: uri });
+}
+
+const passage = (name: string) => screen.findByRole("group", { name });
+
+/** `control` pressed from the keyboard. */
+async function press(user: User, control: HTMLElement) {
+  control.focus();
+  await user.keyboard("{Enter}");
+}
+
+/** Characters [from, to) of the text area selected, as Shift and the arrow keys leave it. */
+function select(area: HTMLElement, from: number, to: number) {
+  (area as HTMLTextAreaElement).setSelectionRange(from, to);
+  fireEvent.select(area);
+}
+
+/** A draft of one decision: turn 1 supports it. */
+async function draft(user: User) {
+  await openForm(user);
+  await press(user, within(await passage("Turn 1 · Ana")).getByRole("button", { name: "Supports" }));
+  expect(screen.getByRole("button", { name: "Remove Turn 1" })).toBeInTheDocument();
+}
+
+const saveButton = () => screen.getByRole("button", { name: /^(Save|Adjudicate)$/ });
+const draftKept = () => expect(screen.getByRole("button", { name: "Remove Turn 1" })).toBeInTheDocument();
+
+beforeEach(() => {
+  resetNamespaceRoleCache();
+  invalidateSharedCollections();
+  held = [];
+  vi.mocked(decisionLabel).mockReset();
+  vi.mocked(decisionSample).mockReset();
+  vi.mocked(listSuites).mockReset();
+  vi.mocked(listReviewQueue).mockReset();
+  vi.mocked(listCollections).mockResolvedValue({
+    collections: [{ namespace: "col-handbook", parent: "", personal: false, role: "viewer", title: "Handbook" }],
+    next_cursor: null,
+  });
+  vi.mocked(getKnowledge).mockReset();
+  vi.mocked(getKnowledge).mockImplementation(async (_at, uri, opts = {}) =>
+    uri === "doc://launch-notes" ? NOTES_DOC : meetingPage(opts.turnsCursor),
+  );
+  serve();
+  seed("writer");
+  at(HOME);
+});
+afterEach(() => {
+  cleanup();
+  at("/");
+});
+
+describe("Decision labelling, writer", () => {
+  it("a writer arriving on the tab reads only its own part, with Suites, Report and Close unavailable", async () => {
+    const { container } = page();
+    expect(await screen.findByRole("button", { name: "Take sets" })).toBeInTheDocument();
+    const suites = screen.getByRole("tab", { name: "Suites" });
+    expect(suites).toHaveAttribute("aria-disabled", "true");
+    expect(suites).toHaveAccessibleDescription(ADMIN_REASON);
+    for (const name of ["Report", "Close task"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(ADMIN_REASON);
+    }
+    expect(listSuites).not.toHaveBeenCalled();
+    expect(decisionSample).not.toHaveBeenCalled();
+    expect(vi.mocked(decisionLabel).mock.calls).toEqual([
+      [expect.objectContaining({ namespace: "team" }), "list", expect.objectContaining({ itemKind: "labelling" })],
+    ]);
+    expect(lastCall("list")?.[2]?.taskId).toBeUndefined();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("with no open sample says who draws one and offers no Take", async () => {
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    page();
+    expect(await screen.findByText("No sample is open. An admin of team draws one.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Take sets" })).toBeNull();
+    const draw = screen.getByRole("button", { name: "Draw a sample" });
+    expect(draw).toHaveAccessibleDescription(ADMIN_REASON);
+  });
+
+  it("says once that the server lacks the op, and offers nothing", async () => {
+    vi.mocked(decisionLabel).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such op" }));
+    page();
+    expect(await screen.findByText(LABELLING_ABSENT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Take sets" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("a claimed set lists all its documents, and Give back asks, then releases the whole set", async () => {
+    const user = userEvent.setup();
+    page();
+    await user.click(await screen.findByRole("button", { name: "Take sets" }));
+    expect(lastCall("claim")?.[2]).toMatchObject({ itemKind: "labelling", count: 1, taskId: "t-1" });
+    const sets = await screen.findByRole("list", { name: "Your sets" });
+    expect(within(sets).getByRole("heading", { name: "Set 1" })).toBeInTheDocument();
+    expect(within(sets).getByText("meet://weekly-planning")).toBeInTheDocument();
+    expect(within(sets).getByText("doc://launch-notes")).toBeInTheDocument();
+
+    await user.click(within(sets).getByRole("button", { name: "Give back" }));
+    const ask = await screen.findByRole("dialog", { name: "Give back this set?" });
+    expect(ask).toHaveTextContent("Your labels in it stop counting.");
+    await user.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(calls("release")).toHaveLength(0);
+    await user.click(within(sets).getByRole("button", { name: "Give back" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Give back" }));
+    await screen.findByText("You hold no set to label.");
+    expect(lastCall("release")?.[2]).toMatchObject({ itemId: "i-1", taskId: "t-1" });
+  });
+
+  it("says when nothing is left to take", async () => {
+    vi.mocked(decisionLabel).mockImplementation(async (_s, action) =>
+      action === "claim" ? labels([], { none_left: true }) : labels([]),
+    );
+    const user = userEvent.setup();
+    page();
+    await user.clear(await screen.findByRole("spinbutton", { name: "Sets" }));
+    await user.type(screen.getByRole("spinbutton", { name: "Sets" }), "3");
+    await user.click(screen.getByRole("button", { name: "Take sets" }));
+    expect(await screen.findByText(NONE_LEFT)).toBeInTheDocument();
+    expect(lastCall("claim")?.[2]).toMatchObject({ count: 3 });
+  });
+
+  it("one decision built with the keyboard alone sends turn-relative spans in code points, and no words", async () => {
+    held = [MEETING, NOTES];
+    const user = userEvent.setup();
+    const { container } = page();
+    await openForm(user);
+    // Both pages of the stored turns were read, of the current document.
+    expect(vi.mocked(getKnowledge).mock.calls.map((c) => c[2]?.turnsCursor)).toEqual([undefined, "c2"]);
+    expect(vi.mocked(getKnowledge).mock.calls[0][2]).toMatchObject({ includeTurns: true });
+    const ana = await passage("Turn 1 · Ana");
+    await press(user, within(ana).getByRole("button", { name: "Supports" }));
+    await press(user, within(ana).getByRole("button", { name: "Decided by this speaker" }));
+
+    const ben = screen.getByRole("group", { name: "Turn 2 · Ben" });
+    const mark = within(ben).getByRole("button", { name: "Mark text" });
+    await press(user, mark);
+    expect(mark).toHaveAttribute("aria-expanded", "true");
+    const add = within(ben).getByRole("button", { name: "Add as support" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(add).toHaveAccessibleDescription(SELECT_FIRST);
+    const area = within(ben).getByRole("textbox", { name: "Text of turn 2 · Ben" });
+    area.focus();
+    // "ship" after the emoji: UTF-16 units 6 to 10, code points 5 to 9.
+    select(area, 6, 10);
+    expect(add).not.toHaveAttribute("aria-disabled");
+    await press(user, add);
+    expect(screen.getByText("Turn 2, characters 5–9")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await press(user, saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(1));
+    const [scope, , opts] = lastCall("label")!;
+    expect(scope).toMatchObject({ namespace: "team" });
+    expect(opts).toMatchObject({ taskId: "t-1", itemId: "i-1", ifVersion: 0 });
+    expect(opts?.decisions).toEqual([
+      {
+        ref: "d1",
+        support: [
+          { turn: 1, start: -1, end: -1 },
+          { turn: 2, start: 5, end: 9 },
+        ],
+        maker: { turn: 1, start: -1, end: -1 },
+        same_as: [],
+      },
+    ]);
+    expect(JSON.stringify(opts?.decisions)).not.toMatch(/ship|blue/);
+    // Labellers label blind: no decision read.
+    expect(listReviewQueue).not.toHaveBeenCalled();
+    expect(await screen.findByText("Label saved.")).toBeInTheDocument();
+  });
+
+  it("a same-decision pointer to an unlabelled document of the set is sent, with a due date", async () => {
+    held = [MEETING, NOTES];
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    fireEvent.click(screen.getByLabelText("Same decision as…"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("doc://launch-notes"));
+    const other = await screen.findByRole("list", { name: "Passages of doc://launch-notes" });
+    const second = await within(other).findByRole("group", { name: "Paragraph 2" });
+    await user.click(within(second).getByRole("button", { name: "Mark text" }));
+    // "ship" in the second paragraph, which starts at code point 13 of the document.
+    select(within(second).getByRole("textbox", { name: "Text of paragraph 2" }), 3, 7);
+    await user.click(within(second).getByRole("button", { name: "Same decision here" }));
+    fireEvent.change(screen.getByLabelText("Due date"), { target: { value: "2026-12-04" } });
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(1));
+    expect(lastCall("label")?.[2]?.decisions).toEqual([
+      {
+        ref: "d1",
+        support: [{ turn: 1, start: -1, end: -1 }],
+        due: "2026-12-04",
+        same_as: [{ item_id: "i-2", span: { turn: 0, start: 16, end: 20 } }],
+      },
+    ]);
+  });
+
+  it("two decisions are sent as d1 and d2 in row order, each with its own marks", async () => {
+    held = [MEETING];
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(screen.getByRole("button", { name: "Add decision" }));
+    const second = screen.getByRole("group", { name: "Decision 2" });
+    expect(within(second).getByRole("button", { name: "Marks go here" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(await passage("Turn 2 · Ben")).getByRole("button", { name: "Owner is this speaker" }));
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(1));
+    expect(lastCall("label")?.[2]?.decisions).toEqual([
+      { ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] },
+      { ref: "d2", support: [], owner: { turn: 2, start: -1, end: -1 }, same_as: [] },
+    ]);
+  });
+
+  it("the adjudication view shows both labels and sends the final list", async () => {
+    const first: GoldDecision[] = [{ ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] }];
+    const second: GoldDecision[] = [
+      { ref: "d1", support: [{ turn: 2, start: 5, end: 9 }], maker: { turn: 2, start: -1, end: -1 }, same_as: [] },
+    ];
+    held = [labelItem({ state: "needs_adjudication", other_labels: [first, second] })];
+    const user = userEvent.setup();
+    page();
+    await openForm(user);
+    expect(screen.getByRole("region", { name: "Label 1" })).toHaveTextContent("Supported by Turn 1.");
+    expect(screen.getByRole("region", { name: "Label 2" })).toHaveTextContent(
+      "Supported by Turn 2, characters 5–9. Decided by Turn 2's speaker.",
+    );
+    await user.click(within(await passage("Turn 1 · Ana")).getByRole("button", { name: "Supports" }));
+    await user.click(screen.getByRole("button", { name: "Adjudicate" }));
+    await waitFor(() => expect(calls("adjudicate")).toHaveLength(1));
+    expect(calls("label")).toHaveLength(0);
+    expect(lastCall("adjudicate")?.[2]).toMatchObject({
+      itemId: "i-1",
+      decisions: [{ ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] }],
+    });
+  });
+});
+
+describe("Decision labelling, refusals keep the draft", () => {
+  beforeEach(() => {
+    held = [MEETING, NOTES];
+  });
+
+  const refuseLabel = (e: ApiError) => {
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "label") throw e;
+      return base(scope, action, opts);
+    });
+  };
+
+  it("invalid_labels puts each line on its decision's row, and the rest above the rows", async () => {
+    refuseLabel(
+      refusal(422, "invalid_labels", {
+        lines: ["gold d1: characters 40-90 are outside turn 7", "the label holds too many decisions"],
+      }),
+    );
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    const row = screen.getByRole("group", { name: "Decision 1" });
+    expect(await within(row).findByText("Decision 1: characters 40-90 are outside turn 7")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("the label holds too many decisions");
+    draftKept();
+  });
+
+  it("stale offers Reload, which shows the saved label and takes its version for the next Save", async () => {
+    let refused = false;
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    const savedElsewhere: GoldDecision[] = [{ ref: "d1", support: [{ turn: 2, start: -1, end: -1 }], same_as: [] }];
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "label" && !refused) {
+        refused = true;
+        throw refusal(409, "stale");
+      }
+      if (action === "get" && refused) return labels([{ ...MEETING, label: savedElsewhere, label_version: 4 }]);
+      return base(scope, action, opts);
+    });
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(await screen.findByRole("region", { name: "Your saved label" })).toHaveTextContent("Supported by Turn 2.");
+    draftKept();
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(2));
+    expect(lastCall("label")?.[2]).toMatchObject({
+      ifVersion: 4,
+      decisions: [{ ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] }],
+    });
+  });
+
+  it("item_changed turns Save unavailable with its line, and Give back stays", async () => {
+    refuseLabel(refusal(409, "item_changed"));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(CHANGED, { selector: "[role=alert] *" })).toBeInTheDocument();
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton()).toHaveAccessibleDescription(CHANGED);
+    const form = screen.getByRole("region", { name: "meet://weekly-planning" });
+    expect(within(form).getByRole("button", { name: "Give back" })).not.toHaveAttribute("aria-disabled");
+    draftKept();
+  });
+
+  it("task_closed turns every write unavailable with its line", async () => {
+    refuseLabel(refusal(409, "task_closed"));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(CLOSED, { selector: "[role=alert] *" })).toBeInTheDocument();
+    const form = screen.getByRole("region", { name: "meet://weekly-planning" });
+    for (const control of [saveButton(), within(form).getByRole("button", { name: "Give back" })]) {
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      expect(control).toHaveAccessibleDescription(CLOSED);
+    }
+    draftKept();
+  });
+
+  it("not_assigned says the item is no longer yours and reads the list again", async () => {
+    refuseLabel(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", detail: { reason: "not_assigned" } }));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    const lists = calls("list").length;
+    await user.click(saveButton());
+    expect(await screen.findByText(LOST, { selector: "[role=alert] *" })).toBeInTheDocument();
+    await waitFor(() => expect(calls("list").length).toBeGreaterThan(lists));
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    draftKept();
+  });
+
+  it("rollout_incomplete says the servers are upgrading", async () => {
+    refuseLabel(refusal(503, "rollout_incomplete"));
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    await user.click(saveButton());
+    expect(await screen.findByText(ROLLOUT_LINE)).toBeInTheDocument();
+    draftKept();
+  });
+
+  it("a navigation with unsaved edits asks first, and Close does too", async () => {
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    act(() => useStore.getState().navigate("memories"));
+    const ask = await screen.findByRole("dialog", { name: "Leave without saving?" });
+    expect(ask).toHaveTextContent("Your edits to this label are lost.");
+    await user.click(within(ask).getByRole("button", { name: "Keep editing" }));
+    expect(useStore.getState().view).toBe("admin:suites");
+    draftKept();
+    const form = screen.getByRole("region", { name: "meet://weekly-planning" });
+    await user.click(within(form).getByRole("button", { name: "Close" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Leave" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "meet://weekly-planning" })).toBeNull());
+  });
+});
+
+describe("Decision labelling on a shared collection", () => {
+  it("reads the collection though the header's namespace gives a viewer, and links to Sample mode with it", async () => {
+    seed("viewer");
+    at("/admin/suites?suites_of=col-handbook&suites_tab=decision_labelling");
+    vi.mocked(decisionSample).mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT" }));
+    vi.mocked(listSuites).mockResolvedValue({ suites: [] });
+    const user = userEvent.setup();
+    page();
+    expect(await screen.findByRole("button", { name: "Take sets" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Suites" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("tab", { name: "Decision labelling" })).toHaveAttribute("aria-selected", "true");
+    expect(vi.mocked(decisionSample).mock.calls[0][0]).toMatchObject({ namespace: "col-handbook" });
+    expect(vi.mocked(decisionLabel).mock.calls[0][0]).toMatchObject({ namespace: "col-handbook" });
+    // A refused `get` leaves the writer's part, with the admin's controls unavailable.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Report" })).toHaveAccessibleDescription(
+        "Needs admin on Handbook. An admin of it can grant that.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Close task" })).toHaveAttribute("aria-disabled", "true");
+
+    await user.click(screen.getByRole("button", { name: "Review sampled decisions" }));
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    const address = new URLSearchParams(window.location.search);
+    expect(address.get("sample_of")).toBe("col-handbook");
+    expect(address.get("tab")).toBe("meetings_chat");
+    expect(address.get("decisions_mode")).toBe("sample");
+    expect(address.get("suites_of")).toBeNull();
+    expect(address.get("suites_tab")).toBeNull();
+  });
+});
+
+describe("Decision labelling, admin", () => {
+  beforeEach(() => seed("admin"));
+
+  it("with no sample offers Draw, whose dialog starts at the defaults and shows the rule after the draw", async () => {
+    vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
+      action === "draw"
+        ? sample({ rule_text: "Per origin (meeting), the first 100 mined decisions." })
+        : NO_SAMPLE_DRAWN,
+    );
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    const user = userEvent.setup();
+    const { container } = page();
+    expect(await screen.findByText("No sample is open.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Draw a sample" }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+    for (const name of ["Meetings", "Chat", "Email", "Issues", "Documents"])
+      expect(within(dialog).getByRole("checkbox", { name })).toBeChecked();
+    expect(within(dialog).getByLabelText("Decisions per origin")).toHaveValue(100);
+    expect(within(dialog).getByLabelText("Documents per origin")).toHaveValue(30);
+    expect(within(dialog).getByRole("switch", { name: /linked documents/ })).toBeChecked();
+    expect(within(dialog).getByText("Empty: the last 90 days.")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+    const reads = vi.mocked(decisionSample).mock.calls.length;
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    expect(await within(dialog).findByText("Per origin (meeting), the first 100 mined decisions.")).toBeInTheDocument();
+    expect(vi.mocked(decisionSample).mock.calls.at(-1)?.slice(1)).toEqual([
+      "draw",
+      {
+        rule: {
+          origins: ["meeting", "chat", "email", "issue", "document"],
+          precision_per_origin: 100,
+          documents_per_origin: 30,
+          linked: true,
+          sources: [],
+        },
+      },
+    ]);
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(vi.mocked(decisionSample).mock.calls.length).toBe(reads + 2));
+    expect(vi.mocked(decisionSample).mock.calls.at(-1)?.[1]).toBe("get");
+  });
+
+  it("a draw beside an open sample says so and reads the page again", async () => {
+    vi.mocked(decisionSample).mockImplementation(async (_s, action) => {
+      if (action === "draw") throw refusal(409, "task_open");
+      return NO_SAMPLE_DRAWN;
+    });
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    const user = userEvent.setup();
+    page();
+    await user.click(await screen.findByRole("button", { name: "Draw a sample" }));
+    const dialog = await screen.findByRole("dialog", { name: "Draw a sample" });
+    await user.click(within(dialog).getByRole("button", { name: "Draw" }));
+    expect(await within(dialog).findByText(TASK_OPEN)).toBeInTheDocument();
+    const reads = vi.mocked(decisionSample).mock.calls.length;
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(vi.mocked(decisionSample).mock.calls.length).toBe(reads + 1));
+  });
+
+  it("shows each origin's progress and the stored report, and Report computes a fresh one", async () => {
+    vi.mocked(decisionSample).mockImplementation(async (_s, action) =>
+      action === "report"
+        ? {
+            ...REPORTED,
+            figures: { meeting: originFigures({ decision_recall: figure({ value: 0.7, ci_low: 0.6, ci_high: 0.8 }) }) },
+          }
+        : REPORTED,
+    );
+    vi.mocked(decisionLabel).mockResolvedValue(labels([]));
+    const user = userEvent.setup();
+    const { container } = page();
+    const progress = await screen.findByRole("table", { name: "Progress by origin" });
+    const meetings = within(progress).getByText("Meetings").closest("[role=row], tr") as HTMLElement;
+    for (const n of ["100", "12", "37", "3", "1"]) expect(within(meetings).getByText(n)).toBeInTheDocument();
+    expect(screen.getByText(/^Reported/)).toBeInTheDocument();
+    const figures = screen.getByRole("table", { name: "Meetings figures" });
+    const recall = within(figures).getByText("Decision recall").closest("[role=row], tr") as HTMLElement;
+    expect(within(recall).getByText("50%")).toBeInTheDocument();
+    expect(within(recall).getByText("35%–65%")).toBeInTheDocument();
+    expect(within(recall).getByText("20 of 40")).toBeInTheDocument();
+    expect(within(recall).getByText("Below the gate")).toBeInTheDocument();
+    expect(within(figures).getAllByText("Not measured").length).toBeGreaterThan(0);
+    expect(within(figures).getAllByText("Too few").length).toBeGreaterThan(0);
+    expect(screen.getByRole("table", { name: "Figures by source" })).toHaveTextContent("acme-meetings");
+    expect(screen.getByText("Loom's public stratum passed: Meetings.")).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Report" }));
+    await waitFor(() =>
+      expect(within(screen.getByRole("table", { name: "Meetings figures" })).getByText("60%–80%")).toBeInTheDocument(),
+    );
+    expect(vi.mocked(decisionSample).mock.calls.at(-1)?.slice(1)).toEqual(["report", { taskId: "t-1" }]);
+  });
+
+  it("Close task asks first, then closes the task", async () => {
+    vi.mocked(decisionSample).mockResolvedValue(sample());
+    vi.mocked(decisionLabel).mockResolvedValue(labels([]));
+    const user = userEvent.setup();
+    page();
+    expect(await screen.findByText("No report yet.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Close task" }));
+    const ask = await screen.findByRole("dialog", { name: "Close this sample?" });
+    expect(ask).toHaveTextContent("Labellers can no longer claim or label; its report stays readable.");
+    await user.click(within(ask).getByRole("button", { name: "Cancel" }));
+    expect(vi.mocked(decisionSample).mock.calls.some((c) => c[1] === "close")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Close task" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close task" }));
+    expect(await screen.findByText("Sample closed.")).toBeInTheDocument();
+    expect(vi.mocked(decisionSample).mock.calls.find((c) => c[1] === "close")?.[2]).toMatchObject({ taskId: "t-1" });
+  });
+
+  it("a closed task keeps its stored report and offers Draw", async () => {
+    vi.mocked(decisionSample).mockResolvedValue({ ...REPORTED, state: "closed" });
+    vi.mocked(decisionLabel).mockResolvedValue(NO_TASK);
+    page();
+    expect(await screen.findByText("The latest sample is closed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Draw a sample" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("table", { name: "Meetings figures" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Close task" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Take sets" })).toBeNull();
+  });
+});

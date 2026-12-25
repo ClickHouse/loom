@@ -814,7 +814,8 @@ export function ReviewQueue() {
     setMoved("");
     setAutoOpened(false);
     setAnswersFirst(null);
-    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor"]) setViewParam(key, null);
+    for (const key of ["tab", "check_state", "upstream", "audit_source", "audit_extractor", "decisions_mode"])
+      setViewParam(key, null);
   }, [scopeKey]);
 
   // Whether a decision was marked wrong, which Meetings and chat lists: read once nothing
@@ -948,8 +949,9 @@ export function ReviewQueue() {
     // proposal under it and Reports lists the reports about it. On Meetings and chat the key
     // names one decision, so it moves with no other tab.
     if (tab === "meetings_chat" || (t !== "proposals" && t !== "reports")) setViewParam("key", null);
-    // The meeting or conversation the Meetings and chat tab is filtered to belongs to it.
-    if (t !== "meetings_chat") setViewParam("source_uri", null);
+    // The meeting or conversation the Meetings and chat tab is filtered to belongs to it, as
+    // do its Decisions mode and the shared collection whose sample that mode reads.
+    if (t !== "meetings_chat") for (const key of ["source_uri", "decisions_mode", "sample_of"]) setViewParam(key, null);
     if (t !== "reports") setViewParam("report", null);
     // The item a link marked on the Stewardship tab: a later return marks nothing.
     if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);

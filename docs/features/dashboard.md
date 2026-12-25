@@ -2460,7 +2460,9 @@ adding a member as a viewer unless another role is picked, with who else can see
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
 who**, the same dialog with its controls unavailable. Besides **Take it up**, the
 collection's menu holds **Budget…** and **Regression suites**, both unavailable below
-admin, the second opening [the collection's suites](#regression-suites), and for its admins
+admin, the second opening [the collection's suites](#regression-suites), **Decision
+labelling**, unavailable below writer, which opens the same page on the collection's
+[decision labelling](#decision-labelling), and for its admins
 **Move…** and **Delete collection**: they move it under another collection or to the top
 (`collection.move`; beside the tree, dragging it onto a collection it may go inside, or
 onto **Drop here for the top level**, opens that move set to it) and delete it, which
@@ -3582,7 +3584,7 @@ and Policies while the deployment checks history policies (`LOOM_POLICY_MODE` is
 | Rules      | **Guardrails**          | `/admin/guardrails`  | For an org admin: the org's and the namespace's extraction rules, the org's model-call switch and its [outbound screen terms](memory/conflicts-and-refusal.md#outbound-screen) (read when the panel is opened: add one or a pasted list, search, remove, and each detector's action), and with no namespace selected all but the namespace's rules. The namespace's never-save patterns are on **Settings** › **Memory**, which the page links to.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Rules      | **Policies**            | `/admin/policies`    | History policy rules, a dry run of a hypothetical call, and the decision ledger. With policies off, the page says so and how an operator turns them on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Rules      | **Holds and erasures**  | `/admin/legal-holds` | Two tabs. **Legal holds**: the namespace's [legal holds](memory/retention-and-erasure.md#legal-holds), and for an org admin every namespace's, each with its matter and how many documents it covers; a hold's panel lists its targets and documents, edits its matter, removes a target and releases it, after a preview of what the change lets run. A held document or source shows a namespace admin a **Legal hold** badge that opens its hold, as its row menu's **Open legal hold** does. On a release that places holds, **New legal hold…**, the panel's **Add targets…** and a document's or a source's **Place legal hold…** place one; this release hides them. **Erasures** (`?tab=erasures`): erasures with each one's details and, by role, erases or exports one namespace or what is filed under one user id; with no namespace selected only the org-wide scope is offered.                                                                                                                                                                                                                                                                                                                                                                            |
-| Rules      | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Rules      | **Regression suites**   | `/admin/suites`      | On a memory namespace: its [regression suites](regression-suites.md), each with what it covers, its cases by kind and its revision. New suite creates one; a suite's page edits its keys, prefixes, documents and cases and publishes the changes as one revision; Retire leaves a suite covering nothing. The **Decision labelling** tab, which a writer also opens, labels the namespace's decision sample. See [Regression suites](#regression-suites).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | Observe    | **Health**              | `/admin/health`      | Three tabs. **Is it working**: a platform admin's worker status, with what the retirement of source copies counted in its newest pass and over 28 days; an org admin's projection failures, retried or dismissed; an admin's repairs (apply expiry, re-embed, remove an extractor's facts, roll back, snapshot and restore). **Is it good**: extraction quality by namespace; for an org admin, how agents in the namespace spend their calls; the namespace's memory report over 7, 30, 90 or 365 days (it counts memories older than the window that were not served in it), search gates and recent extractions; the [user corrections](memory/user-corrections.md#the-weekly-rate) by ISO week and your own, which you dismiss; the namespace's consolidation runs. **Sources**, for an org, platform or namespace admin: each document source's state, last sync, success age against its bound, last error, rate, failed items and last probe, with the totals of the sources the admin may see, and each live source with its breaker and outcomes; for an org or platform admin also a State filter ([every source's health](knowledge.md#every-sources-health)). `?tab=` names a tab or a section.                                                              |
 | Observe    | **Audit log**           | `/admin/activity`    | The audit feed, one readable line per event; the Exposure tab shows which readers read the namespace's memories and one user's owner report, and the Reads tab lists the read receipts of the namespaces the reader administers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Observe    | **Usage**               | `/admin/usage`       | Two tabs. **Spend**: LLM and embedding cost by day, operation, agent, user or model (by model, each row is that model's own cost, and an op of two models counts in both rows), or by turn, run or session (its **Cache read** column counts the prompt tokens read from the provider's cache; an assistant answer's run counts the answer's own model turns, the figure its completion reports, and not its tool calls'), the namespace's daily cap, and on **Coding agents** the coding agents' own model spend. **Clients** (`?tab=clients`): which clients connected in a window (`agents.connected`), with the namespaces each wrote to, its primary namespace and when it was last seen; confirms a new MCP connection works. A namespace admin can forget every memory one client holds there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -3682,6 +3684,11 @@ workers**. **Details** opens a row's last pass:
 and the model. The section lists the newest 50 runs and says so when it holds that many.
 Under **This namespace's memory**, each row of **Recent extractions** says its status, and
 a failed or pending one that was tried also says the attempt, as in "failed · attempt 2".
+For an admin of the namespace, **Decision quality** shows the stored latest report of its
+[decision sample](memory/decision-strata.md#the-report): decision precision and recall per
+origin, each as its value and interval with its gate state, and when it was computed,
+with **Open Decision labelling**. It never computes a report. With no sample it says so
+and names the origins Loom's public stratum passed; with no report yet it says that.
 
 **Audit log** sends five filters to the server: the window (7, 30 or 90 days, a group of
 buttons named **Time window**),
@@ -3992,7 +3999,14 @@ The To decide tabs, in order:
   It opens on the decisions from conversations the caller took part in when any wait.
   While nothing waits, it is under **Browse** only once a decision is marked wrong, and
   opens there on **Marked wrong**. While a replica still runs a build without the list,
-  the tab says so.
+  the tab says so. Its **Queue** and **Sample** switch, in `decisions_mode`, opens
+  **Sample** mode, unavailable below writer: the namespace's
+  [decision sample](memory/decision-strata.md#in-the-dashboard), or that of the shared
+  collection `sample_of` names, which a link from Decision labelling sets and the line
+  "Decision sample of" and the collection's title states. An admin draws a sample there,
+  follows each origin's progress and closes it. A writer takes 5 sampled decisions at a
+  time, reviews each with the tab's own decision row, gives one back, and goes on to
+  **Label documents**. Switching to **Queue** reads the header's namespace again.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Labelled outputs**: the rows an agent derived from namespaces that some readers of
   their target cannot read, which stay hidden from those readers until they are
@@ -4881,13 +4895,30 @@ lists, the page says that the suite still covers its documents and is to be reti
 again once the server is upgraded. A retired suite covers again once a key, a prefix or
 a document address is added on its page and published.
 
-The page needs `admin` on the namespace. Below admin it reads nothing, names the role it
-needs and shows no control that sends. A namespace with no suite offers **New suite** and
+The **Suites** tab and a suite's own page need `admin` on the namespace. Below admin they
+read nothing and name the role they need, and the page opens on **Decision labelling**
+with **Suites** unavailable. On a shared collection the page holds no role, so the tab
+stays available and the server decides. A namespace with no suite offers **New suite** and
 links to the guide for publishing one
 [from a file](regression-suites.md#maintain-a-suite-from-a-file). A server that does not
 serve the suite operations, as a replica of the
 earlier build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows one
 line saying regression suites are not available, with no action.
+
+#### Decision labelling
+
+The page's **Decision labelling** tab (`suites_tab=decision_labelling`) labels the
+namespace's [decision sample](memory/decision-strata.md#in-the-dashboard), or that of the
+shared collection `suites_of` names. A writer opens it from **Decision labelling** in a
+shared collection's menu on the Documents page and from Sample mode's **Label
+documents**; below writer the tab is unavailable with the role it needs. A writer takes
+whole sets with **Take sets**, labels each document of a set in a form that shows its
+turns and never a mined decision, and gives a set back after a confirmation. **Review
+sampled decisions** opens the Review queue's Sample mode on the same namespace or
+collection. An admin draws a sample, follows each origin's progress, computes the report
+with **Report** and closes the task; a closed task keeps its stored report. Below admin
+**Report** and **Close task** are unavailable with the role they need. A server that does
+not serve the decision sample says so in one line, with no action.
 
 ## Where to use it
 
