@@ -7858,6 +7858,20 @@
           "type": "integer",
           "description": "Lifetime of an OAuth access token, in seconds; at most a day, which bounds access after the IdP deactivates someone (only a refresh asks it)."
         },
+        "oauth_client_metadata_fetch_timeout_s": {
+          "default": 5.0,
+          "maximum": 30.0,
+          "minimum": 1.0,
+          "type": "number",
+          "description": "Seconds a fetch of a public client's metadata document may take, its whole answer read included; past it the registration or the authorization is refused."
+        },
+        "oauth_client_metadata_max_age_s": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Longest a fetched public client's metadata document is kept, in seconds: its Cache-Control max-age is cut to this, and an answer with none is kept a minute."
+        },
         "oauth_device_starts_per_window": {
           "default": 500000,
           "minimum": 1,

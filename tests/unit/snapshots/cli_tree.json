@@ -71223,6 +71223,8 @@
             "require_audience",
             "delegation",
             "redirect_uri",
+            "public_client",
+            "client_id_url",
             "reads_as",
             "audience_groups",
             "dry_run",
@@ -71569,6 +71571,36 @@
           },
           {
            "option_strings": [
+            "--public-client"
+           ],
+           "dest": "public_client",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "A client on a person's device that holds no key: it reads as each person who signs in and approves it; needs --client-id-url, and takes no key or CI trust",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--client-id-url"
+           ],
+           "dest": "client_id_url",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "With --public-client: the https URL of its client ID metadata document, fetched only from a host in outbound_hosts_allowlist and compared as given",
+           "metavar": "URL"
+          },
+          {
+           "option_strings": [
             "--reads-as"
            ],
            "dest": "reads_as",
@@ -71789,7 +71821,7 @@
        "choices_help": [
         {
          "dest": "create",
-         "help": "Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). Its tokens are for sa:<name>; with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and its own namespace <name>-<agent>. Exits 2 when it is refused, with nothing saved, and 3 when it failed once the save may have begun: the key file stays, and the message names the run that finishes it.",
+         "help": "Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim), or a public client that holds neither (--public-client, --client-id-url). Its tokens are for sa:<name>; with --agent-claim, each agent the trust's tokens name gets sa:<name>:<agent> and its own namespace <name>-<agent>. Exits 2 when it is refused, with nothing saved, and 3 when it failed once the save may have begun: the key file stays, and the message names the run that finishes it.",
          "metavar": "create"
         },
         {

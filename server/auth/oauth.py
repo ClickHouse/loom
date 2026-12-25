@@ -35,6 +35,7 @@ from server.auth import (
     attempts,
     bot_flags,
     claims,
+    client_metadata,
     dpop,
     machines,
     org_connections,
@@ -442,17 +443,58 @@ async def register(request: Request) -> JSONResponse:
 # Authorization endpoint
 # --------------------------------------------------------------------------
 async def _validate_authorize_params(
-    client_id: str, redirect_uri: str, code_challenge: str, code_challenge_method: str
+    client_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    code_challenge_method: str,
+    *,
+    iss: str,
 ) -> dict[str, Any]:
-    client: dict[str, Any] | None = await store.get_client(client_id)
-    if client is None:
-        raise OAuthError("invalid_client")
-    if redirect_uri not in client["redirect_uris"]:
-        raise OAuthError("invalid_redirect_uri")
+    """The client an authorization names, for `redirect_uri`, with a PKCE S256 challenge: one
+    that registered dynamically, or a public client named by its client ID URL
+    (`_public_client`). `iss`: the issuer this host's discovery names."""
+    if client_metadata.is_url_client(client_id):
+        client = await _public_client(client_id, redirect_uri, iss=iss)
+    else:
+        found: dict[str, Any] | None = await store.get_client(client_id)
+        if found is None:
+            raise OAuthError("invalid_client")
+        if redirect_uri not in found["redirect_uris"]:
+            raise OAuthError("invalid_redirect_uri")
+        client = found
     if code_challenge_method != "S256" or not code_challenge:
         # PKCE S256 is mandatory — no plaintext / no missing challenge.
         raise OAuthError("invalid_request", description="S256 PKCE required")
     return client
+
+
+async def _public_client(client_id: str, redirect_uri: str, *, iss: str) -> dict[str, Any]:
+    """The public client whose client ID URL is `client_id`, as its metadata document names
+    it, for an authorization that sends the person back to `redirect_uri`: delegation
+    admitted (`_delegation_admitted`), an active registration of the URL in some org, since
+    no document is fetched for a URL none registers, the document resolved
+    (`client_metadata.resolve`, its refusal answered `invalid_client` with the reason), and
+    `redirect_uri` one it names, or a loopback one that differs only by its port. The bot
+    is picked from the person's own org once they sign in (`delegation_page`), never
+    here."""
+    await _delegation_admitted()
+    try:
+        registered = await machines.client_id_url_registered(client_id)
+    except LoomServerError as e:
+        raise _unavailable() from e
+    if not registered:
+        raise OAuthError("invalid_client")
+    try:
+        document = await client_metadata.resolve(client_id, issuer=iss)
+    except client_metadata.ClientMetadataRefused as e:
+        raise OAuthError("invalid_client", description=e.message) from None
+    if not client_metadata.redirect_allowed(document, redirect_uri):
+        raise OAuthError("invalid_redirect_uri")
+    return {
+        "client_id": client_id,
+        "redirect_uris": list(document.redirect_uris),
+        "client_name": document.client_name or urlsplit(client_id).hostname or client_id,
+    }
 
 
 @connect_router.get("/oauth/authorize", response_class=HTMLResponse)
@@ -470,7 +512,7 @@ async def authorize_form(
     if response_type != "code":
         raise OAuthError("unsupported_response_type")
     client = await _validate_authorize_params(
-        client_id, redirect_uri, code_challenge, code_challenge_method
+        client_id, redirect_uri, code_challenge, code_challenge_method, iss=issuer(request)
     )
     # Delegate the human sign-in to an external IdP when configured; loom still
     # mints the token after the callback maps the verified email to an account.
@@ -536,7 +578,9 @@ async def authorize_submit(request: Request) -> Response:
     code_challenge = f.get("code_challenge", "")
     code_challenge_method = f.get("code_challenge_method", "S256")
     state = f.get("state", "")
-    await _validate_authorize_params(client_id, redirect_uri, code_challenge, code_challenge_method)
+    await _validate_authorize_params(
+        client_id, redirect_uri, code_challenge, code_challenge_method, iss=issuer(request)
+    )
     from server.auth.login import (
         LoginThrottled,
         password_org,
@@ -567,6 +611,16 @@ async def authorize_submit(request: Request) -> Response:
         await refuse_unadmitted_org(resolved[1])
     except (OrgSuspendedError, OrgNotFoundError) as e:
         raise OAuthError("access_denied", 403, description=e.message) from None
+    if client_metadata.is_url_client(client_id):
+        # A public client reads as the person: they approve what it reads before any code.
+        pending = {
+            "kind": "mcp",
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "code_challenge": code_challenge,
+            "mcp_state": state,
+        }
+        return await _connect_consent(pending, resolved, "")
     return await _redirect_with_code(
         {"client_id": client_id, "redirect_uri": redirect_uri, "code_challenge": code_challenge},
         resolved,
@@ -746,6 +800,8 @@ def refreshes(kind: str, data: dict[str, str]) -> bool:
     trip asks as its org host's sign-in does."""
     if kind == "org_host":
         return data.get("offline") == "1"
+    if kind == "mcp" and client_metadata.is_url_client(data.get("client_id", "")):
+        return False  # a public client's approval keeps no session to refresh
     return kind not in ("dashboard", "org_claim", "alias_confirm", "delegation")
 
 
@@ -1653,11 +1709,17 @@ async def _connect_consent(
 ) -> Response:
     """Under OIDC the IdP may sign the user in without a single click, so the
     MCP client gets its code only after the user approves here, on a page that
-    names the client and where the authorization goes."""
+    names the client and where the authorization goes. A public client's page, after
+    either sign-in, shows what it would read as the person (`delegation_page`)."""
     if refused := await _refused_sign_in(
         identity[0], pending, upstream_refresh, org=identity[1], verified_email=verified_email
     ):
         return refused
+    if client_metadata.is_url_client(pending["client_id"]):
+        from server.auth import delegation_page
+
+        await revoke_at(pending, upstream_refresh)  # its approval keeps no IdP token
+        return await delegation_page.public_client_page(pending, identity, verified_email)
     client = await store.get_client(pending["client_id"])
     if client is None:
         raise OAuthError("invalid_client")
@@ -1721,9 +1783,14 @@ async def connect_approve(request: Request) -> Response:
 
 
 async def _decide_connect(f: dict[str, str], *, iss: str) -> Response:
+    from server.auth import delegation_page
+
     ticket = token_id(f.get("ticket", ""))
     expired = html_page("Connect Loom", "<h2>This approval has expired</h2>", 400)
     pending = await store.pending(ticket)
+    if pending is not None and pending.get("kind") == delegation_page.PUBLIC_CLIENT:
+        decision = f.get("decision", "")
+        return await delegation_page.decide_public_client(ticket, pending, decision, iss=iss)
     if pending is None or pending.get("kind") != "connect":
         return expired
     subject, org, namespaces, roles = pending["identity"]
@@ -2177,6 +2244,8 @@ async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
 
 async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
     client_id = f.get("client_id", "")
+    if client_metadata.is_url_client(client_id):
+        return await _public_client_code_grant(f)
     code, verifier = f.get("code", ""), f.get("code_verifier", "")
 
     def presented_right(g: Grant) -> bool:
@@ -2631,6 +2700,28 @@ async def _delegation_code_grant(
             since=since,
             jkt=jkt,
             audience=_aud_principal(f),
+        )
+    except machines.Refused as e:
+        raise _refused(e) from None
+    except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
+        raise _unavailable() from None
+
+
+async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
+    """A public client redeems the code a person's approval sent it, with its PKCE verifier
+    and no key, for an access token that reads as the person (`consent.redeem_public_code`).
+    No refresh token: the client authorizes again for the next token."""
+    from server.auth import consent
+
+    since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
+    await _delegation_admitted()
+    try:
+        return await consent.redeem_public_code(
+            client_id=f.get("client_id", ""),
+            code=f.get("code", ""),
+            redirect_uri=f.get("redirect_uri", ""),
+            code_verifier=f.get("code_verifier", ""),
+            since=since,
         )
     except machines.Refused as e:
         raise _refused(e) from None

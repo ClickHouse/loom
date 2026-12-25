@@ -886,6 +886,15 @@ settings:
   # after the IdP deactivates someone (only a refresh asks it). [restart]
   # oauth_access_token_ttl_seconds: 3600
 
+  # Longest a fetched public client's metadata document is kept, in seconds: its
+  # Cache-Control max-age is cut to this, and an answer with none is kept a minute.
+  # [live]
+  # oauth_client_metadata_max_age_s: 3600
+
+  # Seconds a fetch of a public client's metadata document may take, its whole answer
+  # read included; past it the registration or the authorization is refused. [live]
+  # oauth_client_metadata_fetch_timeout_s: 5.0
+
   # Seconds a password set-up link stays valid, at most a week (it sets a password
   # once). [restart]
   # password_link_ttl_seconds: 86400

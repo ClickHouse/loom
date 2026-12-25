@@ -123,6 +123,34 @@ async def of_issuer(issuer: str) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+async def by_client_id_url(org: str, url: str) -> list[dict[str, Any]]:
+    """The active public clients of `org` registered under the client ID URL `url`, by name,
+    two at most."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable([org, url]):
+        return []
+    rows = await pg.fetch(
+        f"{_SELECT} WHERE org = $1 AND client_id_url = $2 AND active AND public_client "
+        "ORDER BY name LIMIT 2",
+        org,
+        url,
+    )
+    return [dict(r) for r in rows]
+
+
+async def client_id_url_registered(url: str) -> bool:
+    """Whether an active public client of any org is registered under `url`."""
+    await mode_steps.ready(STEP)
+    if pg.unstorable(url):
+        return False
+    found = await pg.fetchrow(
+        "SELECT 1 FROM loom.machine_identities "
+        "WHERE client_id_url = $1 AND active AND public_client LIMIT 1",
+        url,
+    )
+    return found is not None
+
+
 async def agent_trusts() -> list[dict[str, Any]]:
     """Every active trust that tells agents apart: its org, name and --max-agents."""
     await mode_steps.ready(STEP)

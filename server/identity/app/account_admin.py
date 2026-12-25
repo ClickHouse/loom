@@ -14,10 +14,19 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
-from server.auth import agents, bot_flags, machines, namespace_rows, revocation, sso_links
+from server.auth import (
+    agents,
+    bot_flags,
+    client_metadata,
+    machines,
+    namespace_rows,
+    revocation,
+    sso_links,
+)
 from server.auth.grant_claims import (
     account_change,
     bot_change,
+    public_client_change,
     to_its_end_within_claims,
     trusts_change,
 )
@@ -554,6 +563,8 @@ def bot_from(
     audience_groups: list[str] | None = None,
     companion_writer: str = "",
     declares_derivation: bool = False,
+    public_client: bool = False,
+    client_id_url: str = "",
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -573,7 +584,10 @@ def bot_from(
     may check (identity.members_in); they never enter a token. `companion_writer` names
     the bot that writes what this one reads, so a read-only bot's reads are recorded for
     its writes; `declares_derivation` says the bot declares what each write derives
-    from."""
+    from. A `public_client` is a client on a person's device that holds no key: it is
+    named by its `client_id_url`, the https URL of its client ID metadata document
+    (server/auth/client_metadata.py), and reads as each person who signs in and approves
+    it, never as itself."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -619,8 +633,13 @@ def bot_from(
         raise ValueError(
             f"max_access_token_s is {machines.MIN_TOKEN_TTL} to {machines.MAX_TOKEN_TTL} seconds"
         )
-    if not (trust or public_key_pem):
-        raise ValueError("give the bot a public key or a CI trust")
+    _proof_checked(
+        public_client,
+        client_id_url,
+        proof=bool(public_key_pem or trust),
+        reads_as_itself=bool(agent_claim or platform_admin),
+        grants_only=grants_only,
+    )
     _check_flags(
         platform_admin=platform_admin,
         read_only=read_only,
@@ -681,6 +700,8 @@ def bot_from(
                 companion_writer=companion_writer,
                 declares_derivation=declares_derivation,
                 delegation=delegation,
+                public_client=public_client,
+                client_id_url=client_id_url,
                 redirect_uris=tuple(uris),
                 reads_as=tuple(labels_checked(reads_as or [])),
                 audience_groups=tuple(groups),
@@ -772,6 +793,34 @@ def _delegation_checked(
     if grants_only:
         raise ValueError("a grants-only bot reads no content, so it cannot read as a person")
     return uris
+
+
+def _proof_checked(
+    public_client: bool,
+    client_id_url: str,
+    *,
+    proof: bool,
+    reads_as_itself: bool,
+    grants_only: bool,
+) -> None:
+    """A bot proves itself with a key or a CI trust (`proof`), or is a public client that
+    holds neither: one named by a client ID URL (`client_metadata.check_url`), with no agent
+    claim or platform role either, which only a bot that reads as itself has
+    (`reads_as_itself`). A client ID URL is a public client's. ValueError otherwise."""
+    if not public_client:
+        if client_id_url:
+            raise ValueError("a client ID URL names a public client: give it with public_client")
+        if not proof:
+            raise ValueError("give the bot a public key or a CI trust")
+        return
+    if not client_id_url:
+        raise ValueError("a public client needs the https URL of its metadata document")
+    if client_metadata.check_url(client_id_url, issuer="") is not None:
+        raise ValueError(f"client_id_url: {client_metadata.URL_RULE}")
+    if proof or reads_as_itself:
+        raise ValueError("a public client holds no key and no trust")
+    if grants_only:
+        raise ValueError("a grants-only bot reads no content, so it cannot read as a person")
 
 
 def _refuse_dropping_flags(existing: machines.Machine, bot: machines.Machine) -> None:
@@ -937,7 +986,12 @@ async def create_bot(
     for `require_audience` every replica past `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). A
     replace is the one way a flag or attribute changes: one that would leave unset a
     flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
-    as `loom bot create` takes it (`bot_flags.dropped`)."""
+    as `loom bot create` takes it (`bot_flags.dropped`).
+
+    A public client is saved once its client ID metadata document is fetched and verified
+    (`client_metadata.resolve`, ClientMetadataRefused otherwise), and while no other active
+    bot of its org registers its client ID URL (ClientIdUrlTaken, naming that bot); another
+    org may register the same URL."""
     from server.core.ch import get_client
 
     name = bot["name"]
@@ -972,6 +1026,12 @@ async def create_bot(
         )
     if await revocation.revoked_outright(machines.subject(name)):
         raise ValueError(f"{machines.subject(name)} is revoked outright; it could never sign in")
+    if bot["public_client"]:
+        # Read before any claim is held, and refused (ClientMetadataRefused) with nothing
+        # saved: a document Loom cannot fetch or verify registers no client.
+        await client_metadata.resolve(
+            bot["client_id_url"], issuer=client_metadata.deployment_issuer()
+        )
     with drain_waits_for(f"bot-create {name}"):  # its cutoff starts once its claims are released
         existing = await _save_checked(
             bot,
@@ -1031,6 +1091,11 @@ async def _save_checked(
                 )
             if bot["issuer"]:  # its checks against the other trusts and its save, at once
                 await held.enter_async_context(trusts_change())
+            if bot["public_client"]:  # one bot of the org registers a client ID URL
+                await held.enter_async_context(public_client_change(org, bot["client_id_url"]))
+                registered = await machines.by_client_id_url(org, bot["client_id_url"])
+                if registered is not None and registered["name"] != name:
+                    raise client_metadata.ClientIdUrlTaken(registered["name"])
             await held.enter_async_context(bot_change(name))
             live = await machines.get(name)
             if live is not None and not replace:
@@ -1407,6 +1472,8 @@ def _registry_bot(
         "label": bot_flags.label(flags),
         "audience_groups": list(flags.audience_groups),
         "redirect_uris": list(flags.redirect_uris),
+        "public_client": flags.public_client,
+        "client_id_url": flags.client_id_url,
         "quota": _quota_out(r["org"], r["name"]),
         "updated_by": r["updated_by"],
     }

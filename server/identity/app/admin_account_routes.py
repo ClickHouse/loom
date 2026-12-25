@@ -12,7 +12,15 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import Field
 
-from server.auth import agents, bot_flags, machines, oauth, revocation, subject_revocation
+from server.auth import (
+    agents,
+    bot_flags,
+    client_metadata,
+    machines,
+    oauth,
+    revocation,
+    subject_revocation,
+)
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
@@ -281,6 +289,11 @@ class BotInput(_Input):
     delegation: bot_flags.Delegation = ""
     # Where a person who answers its consent link is sent back; https, matched exactly.
     redirect_uris: list[str] = Field([], max_length=oauth.MAX_REDIRECT_URIS)
+    # A client on a person's device that holds no key and reads as each person who signs in
+    # and approves it; it needs client_id_url.
+    public_client: bool = False
+    # The public client's client ID: the https URL of its metadata document, compared as given.
+    client_id_url: str = Field("", max_length=client_metadata.URL_MAX)
     # Identity labels a namespace admin may map, on a mirrored source, to principals its
     # lists name; read from the bot's row, never its token.
     reads_as: list[str] = Field([], max_length=READS_AS_MAX_LABELS)
@@ -334,6 +347,13 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     disable or saves without delegation, and the org it turns delegation on in. A
     disable there revokes them.
 
+    `public_client` with `client_id_url` registers a client on a person's device that
+    holds no key: a key, a CI trust, an agent claim, platform_admin or grants-only answers
+    422. Its client ID metadata document is fetched, only from a host in
+    `outbound_hosts_allowlist`, and verified first: a refusal answers 422
+    `CLIENT_METADATA_REFUSED` with its `reason`, and another active bot of the org that
+    registers the URL answers 409 `CLIENT_ID_URL_TAKEN` naming it; nothing is saved.
+
     A bot with `companion_writer` or `declares_derivation` is registered once every
     replica records a run's reads, and answers 503 `OVERLOADED`, reason
     `rollout_incomplete`, before; a `companion_writer` that names no other active bot of
@@ -379,6 +399,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
             audience_groups=input.audience_groups,
             companion_writer=input.companion_writer,
             declares_derivation=input.declares_derivation,
+            public_client=input.public_client,
+            client_id_url=input.client_id_url,
         )
     except ValueError as e:
         raise _invalid(e) from None
@@ -463,7 +485,8 @@ async def bots_list(
     roles, key or issuer, limits, flags (`flags`, worded once in `label`), audience
     groups, redirect URIs, quota, the sources that map its identity labels (`reads_as`),
     its use over the last day (`use`) and whether it answered people it could not match to
-    a Loom account over the last 30 days (`answers_unmapped`).
+    a Loom account over the last 30 days (`answers_unmapped`). A public client also says so
+    (`public_client`) and names its `client_id_url`.
 
     Org admins list their own org's bots, platform admins every org they are admitted
     in, or the one org the body names (403 `AUTH_INSUFFICIENT` for an org admin naming

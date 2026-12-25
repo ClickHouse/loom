@@ -67,6 +67,8 @@ STORE_READS = frozenset(
         "listed",
         "of_issuer",
         "agent_trusts",
+        "by_client_id_url",
+        "client_id_url_registered",
         "export_rows",
         "STEP",
         "refuse",  # a check that sends nothing, run before the governance journal

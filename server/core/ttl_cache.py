@@ -78,6 +78,7 @@ CACHE_NAMES = frozenset(
         "auth.account_active",
         "auth.aliases",
         "auth.attempts_over",
+        "auth.client_metadata",
         "auth.device_polls",
         "auth.ended",
         "auth.fleet_at",

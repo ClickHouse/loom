@@ -4,7 +4,8 @@ compare-and-set in Keeper and the copy's drop of its keys, the signing keyring's
 copy and its delete, the JIT registry reads, SCIM's user, subject and
 revocation reads, the ClickHouse statements of the Postgres authority's paths for the
 tokens and bots, the bots listing's read of each bot's use on the ledger, and the label
-state of the namespaces a request names (their settings and incarnations). The OAuth
+state of the namespaces a request names (their settings and incarnations), and the bot a
+public client's URL is registered to. The OAuth
 exchange and grant change claims are leases (`server.core.leases`), whose statements are
 recorded with the leases."""
 
@@ -122,6 +123,16 @@ async def _label_facts(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await namespace_labels.facts(ORG, [NS, "n2"])
 
 
+async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The public client reads: the bot of an org registered under a client ID URL, and
+    whether any org registers the URL, which the authorization endpoint reads first."""
+    from server.auth import machines
+
+    url = "https://app.example.com/oauth/client.json"
+    await machines.by_client_id_url(ORG, url)
+    await machines.client_id_url_registered(url)
+
+
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     # The one-row answers a count and `next_version` read, and one live token
     # the person made, so its name's re-read under the claim runs too.
@@ -147,4 +158,5 @@ def cases() -> list[Case]:
         Case("postgres_mode_token_reads", "server.auth", _postgres_mode, {}),
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
         Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
+        Case("public_client_reads", "server.auth.machines", _public_clients, {}),
     ]

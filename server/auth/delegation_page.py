@@ -31,6 +31,14 @@ roles the person's view reaches and the later expiry, and Approve extends it
 so when the link carries no return URL; Deny changes nothing. Either spends the link. A
 consent that ended records nothing.
 
+A public client (`server.auth.client_metadata`) sends no link: after either sign-in at
+`/oauth/authorize` (`oauth._connect_consent`), `public_client_page` shows the same page for
+the bot the person's own org registers the client's URL to, never another org's, with the
+client's host, and keeps what it shows in a single-use ticket of kind `PUBLIC_CLIENT`.
+Approve and Deny post it to `/oauth/authorize/approve`, which `decide_public_client`
+answers: Approve records exactly what the page showed (`consent.approve_public`) and sends
+the browser to the client with a code; Deny records nothing.
+
 Every page after the sign-in says who is signed in. A page that refuses records nothing. The
 link's state is never logged: it names the person's address.
 """
@@ -42,6 +50,7 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse, Response
@@ -55,7 +64,7 @@ from server.auth.oauth_store import token_id
 from server.core import write_deadline
 from server.core.errors import LoomServerError, OrgNotFoundError, OrgSuspendedError, WrongCellError
 from server.core.request_ids import bind_request, request_id_from
-from server.observability import metrics
+from server.observability import audit, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -68,6 +77,9 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 KIND = "delegation"
+# The ticket a public client's page keeps, which `oauth._decide_connect` hands to
+# `decide_public_client`; a build that reads only `connect` tickets answers it as expired.
+PUBLIC_CLIENT = "public_client"
 PATH = consent.PAGE_PATH
 _TITLE = "Approve a bot"
 _UNRECORDED = "Loom could not record this now. Ask the bot for a new link and approve again."
@@ -209,6 +221,43 @@ def _revoked(shown: str) -> Response:
         403,
         shown=shown,
     )
+
+
+def _not_registered(shown: str) -> Response:
+    """A public client no bot of the person's org registers: the page names no other org, and
+    whether one registered the client."""
+    return _said(
+        "This client is not registered in your org",
+        "Ask an org admin to register it with loom bot create --public-client.",
+        403,
+        shown=shown,
+    )
+
+
+def _client_not_now(request_id: str, shown: str = "") -> Response:
+    """A store failure before the person answered a public client's page: nothing was kept."""
+    return _page(
+        "<h2>Not available right now</h2><p>Loom could not show this approval now. Start "
+        "again from the client in a minute.</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _client_unrecorded(request_id: str, shown: str = "") -> Response:
+    """A store failure on a public client's Approve: its ticket is not spent."""
+    return _page(
+        "<h2>Not recorded</h2><p>Loom could not record this now. Go back and submit your "
+        "choice again.</p>"
+        f"<p>Request id: <code>{html.escape(request_id)}</code></p>",
+        503,
+        shown=shown,
+    )
+
+
+def _client_expired(shown: str = "") -> Response:
+    return _said("This approval has expired", "Start again from the client.", 400, shown=shown)
 
 
 def _nothing(shown: str) -> Response:
@@ -449,27 +498,55 @@ async def consent_page(
         )
     except claims.Busy:
         return _not_now(rid, shown)
-    until = now + timedelta(days=settings.auth_delegation_max_days)
+    form = _consent_form(
+        link.bot,
+        link.org,
+        roles,
+        audiences=audiences,
+        until=now + timedelta(days=settings.auth_delegation_max_days),
+        sent_to=oauth.destination(link.return_url),
+        action=f"{PATH}/decide",
+        ticket=ticket,
+    )
+    return _page(form, shown=shown)
+
+
+def _consent_form(
+    bot: str,
+    org: str,
+    roles: Sequence[tuple[str, str]],
+    *,
+    audiences: str,
+    until: datetime,
+    sent_to: str,
+    action: str,
+    ticket: str,
+    client_host: str = "",
+) -> str:
+    """The body of the authorization page: bot `bot` of `org` asks to read or act as the
+    person with `roles`, whom for (`audiences`, `_audience_lines`), until when, through the
+    public client at `client_host` when there is one, and where the answer goes; Approve and
+    Deny post `ticket` to `action`."""
     rows = "".join(
         f"<tr><td>{html.escape(ns)}</td><td>{html.escape(role)}</td></tr>" for ns, role in roles
     )
-    bot = html.escape(link.bot)
+    name = html.escape(bot)
     # Read, while every role it lists is viewer; a writer or admin role acts.
     verb = "read" if all(role == "viewer" for _, role in roles) else "act"
-    return _page(
-        f"""<h2>Let <b>{bot}</b> {verb} as you?</h2>
-<p><b>{bot}</b> of {html.escape(link.org)} asks to {verb} as you in Loom, with these roles:</p>
+    client = f"<p>Through the client at <b>{html.escape(client_host)}</b>.</p>\n" * bool(
+        client_host
+    )
+    return f"""<h2>Let <b>{name}</b> {verb} as you?</h2>
+<p><b>{name}</b> of {html.escape(org)} asks to {verb} as you in Loom, with these roles:</p>
 <table><tr><th>Namespace</th><th>Role</th></tr>{rows}</table>
 {audiences}
 <p>Until: {until.strftime("%Y-%m-%d")}</p>
-<p>Loom sends your answer to <b>{html.escape(oauth.destination(link.return_url))}</b>.</p>
-<form method="post" action="{PATH}/decide">
+{client}<p>Loom sends your answer to <b>{html.escape(sent_to)}</b>.</p>
+<form method="post" action="{action}">
 <input type="hidden" name="ticket" value="{ticket}">
 <button type="submit" name="decision" value="approve">Approve</button>
 <button type="submit" name="decision" value="deny" class="secondary">Deny</button>
-</form>""",
-        shown=shown,
-    )
+</form>"""
 
 
 async def _renewal_page(
@@ -709,3 +786,146 @@ async def decide(request: Request) -> Response:
     await _take(tid)
     metrics.record_delegation(outcome="approved")
     return RedirectResponse(url, 303)
+
+
+async def public_client_page(
+    pending: Mapping[str, Any], identity: Identity, email: str
+) -> Response:
+    """The authorization page of the public client `pending` names, for the person
+    `identity` signed in as (with the verified `email` of an identity provider sign-in, ''
+    for a password one): the bot the person's own org registers the client's URL to
+    (`_not_registered` for none), and the namespaces it would read as them with a role on
+    each (`consent.offered`), with the client's host and where the answer goes. What it
+    shows is kept in a single-use ticket of kind `PUBLIC_CLIENT` for Approve and Deny.
+    Records nothing."""
+    rid = _request_id()
+    subject, org = identity[0], identity[1]
+    shown = email or subject
+    client_id = str(pending["client_id"])
+    now = datetime.now(UTC)
+    signed_in_at = int(now.timestamp())  # the sign-in that brought the person here
+    if not settings.auth_delegation_enabled:
+        return _turned_off(shown)
+    try:
+        with consent.unavailable("read the client's registration"):
+            bot = await machines.by_client_id_url(org, client_id)
+        if bot is None:
+            return _not_registered(shown)
+        await consent.refuse_revoked(subject, org=org, signed_in_at=signed_in_at)
+        person = _person(identity, now)
+        set_current_auth(person)  # the page is no registry op: no transport binds the caller
+        roles = await consent.offered(bot, person)
+    except consent.SignInRevoked:
+        return _revoked(shown)
+    except LoomServerError as e:
+        return _failed(e, rid, shown, _client_not_now)
+    if not roles:
+        return _nothing(shown)
+    ticket = secrets.token_urlsafe(32)
+    try:
+        await oauth.store.save_pending(
+            token_id(ticket),
+            {
+                "kind": PUBLIC_CLIENT,
+                "client_id": client_id,
+                "redirect_uri": pending["redirect_uri"],
+                "code_challenge": pending["code_challenge"],
+                "mcp_state": pending["mcp_state"],
+                "identity": list(identity),
+                "email": email,
+                "bot": bot["name"],
+                "roles": [list(pair) for pair in roles],
+                "signed_in_at": signed_in_at,
+                # The connection the sign-in came through, at its version then; {} for none.
+                "sign_in": org_connections.Via.from_pending(pending).pending_fields(),
+            },
+        )
+    except claims.Busy:
+        return _client_not_now(rid, shown)
+    form = _consent_form(
+        bot["name"],
+        org,
+        roles,
+        audiences=await _audience_lines(org, ()),
+        until=now + timedelta(days=settings.auth_delegation_max_days),
+        sent_to=oauth.destination(str(pending["redirect_uri"])),
+        action="/oauth/authorize/approve",
+        ticket=ticket,
+        client_host=urlsplit(client_id).hostname or client_id,
+    )
+    return _page(form, shown=shown)
+
+
+async def decide_public_client(
+    tid: str, ticket: Mapping[str, Any], decision: str, *, iss: str
+) -> Response:
+    """Approve or deny the public client the ticket's page showed. Approve records the
+    consent on the ticket's namespaces and roles, less any the bot no longer holds, while the
+    person's org still registers the client's URL to the ticket's bot
+    (`consent.approve_public`; else the expired page and nothing recorded), then spends the
+    ticket and sends the browser to the client with a code and `iss`. Deny spends it and
+    sends the browser back with `access_denied`, recording nothing. A failure before the
+    ticket is spent leaves the same choice to be sent again; of two submits, the one that
+    spends the ticket answers."""
+    rid = _request_id()
+    identity = ticket["identity"]
+    subject, org = str(identity[0]), str(identity[1])
+    shown = str(ticket.get("email") or subject)
+    client_id, redirect_uri = str(ticket["client_id"]), str(ticket["redirect_uri"])
+    state = str(ticket["mcp_state"])
+    approved = decision == "approve"
+    sign_in = ticket.get("sign_in") or {}
+    code, recorded = "", []
+    if approved:
+        try:
+            changed = bool(org_connections.Via.from_pending(sign_in).connection_id) and (
+                await oauth.pending_connection(sign_in) is None
+            )
+        except LoomServerError as e:
+            return _failed(e, rid, shown, _client_unrecorded)
+        if changed:  # the org connection changed since the sign-in: nothing is recorded
+            await _take(tid)
+            return _client_expired(shown)
+        # The consent's journal records name the writing principal: the person.
+        set_current_auth(_person(identity, datetime.now(UTC)))
+        try:
+            granted, code = await consent.approve_public(
+                org,
+                str(ticket["bot"]),
+                subject,
+                client_id=client_id,
+                roles=[(str(ns), str(role)) for ns, role in ticket["roles"]],
+                redirect_uri=redirect_uri,
+                code_challenge=str(ticket["code_challenge"]),
+                signed_in_at=int(ticket["signed_in_at"]),
+            )
+        except consent.ClientNotRegistered:
+            await _take(tid)
+            return _client_expired(shown)
+        except consent.NothingOffered:
+            await _take(tid)
+            return _nothing(shown)
+        except consent.DelegationDisabled:
+            return _turned_off(shown)
+        except consent.SignInRevoked:
+            return _revoked(shown)
+        except LoomServerError as e:
+            return _failed(e, rid, shown, _client_unrecorded)
+        recorded = [list(pair) for pair in granted.roles]
+    if await oauth.store.take_pending(tid) is None:
+        return _client_expired(shown)  # the other submit answered
+    await audit.emit(
+        "auth.connect_approved" if approved else "auth.connect_denied",
+        org=org,
+        namespace="-",
+        actor=subject,
+        subject={
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "bot": str(ticket["bot"]),
+            **({"roles": recorded} if approved else {}),  # what the consent recorded
+        },
+    )
+    metrics.record_delegation(outcome="approved" if approved else "denied")
+    answer = {"code": code} if approved else {"error": "access_denied"}
+    return oauth.back_to_client(redirect_uri, answer, state, iss=iss)

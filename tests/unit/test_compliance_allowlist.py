@@ -410,6 +410,8 @@ _REGISTRY_BOT_KEYS = (
     "label",
     "audience_groups",
     "redirect_uris",
+    "public_client",
+    "client_id_url",
     "quota",
     "updated_by",
 )

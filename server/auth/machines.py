@@ -253,6 +253,38 @@ async def _stored(name: str, *, active_only: bool, ch: Any = None) -> dict[str, 
     return row
 
 
+async def by_client_id_url(org: str, url: str) -> Machine | None:
+    """The active bot of `org` registered as the public client whose client ID URL is
+    exactly `url`, read as of every write that landed; None for none, and for two, which
+    no create leaves (`account_admin.create_bot`), so a person is refused rather than bound
+    to either. Another org's registration of the same URL is never read."""
+    if pg.enabled():
+        rows = await pg_machines.by_client_id_url(org, url)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                f"SELECT * FROM {TABLE} FINAL WHERE org = {{org:String}} "
+                "AND client_id_url = {url:String} AND active = 1 AND public_client "
+                "ORDER BY name LIMIT 2",
+                params={"org": org, "url": url},
+            )
+    return _machine(rows[0]) if len(rows) == 1 else None
+
+
+async def client_id_url_registered(url: str) -> bool:
+    """Whether an active public client of any org is registered under the client ID URL
+    `url`: the authorization endpoint fetches no document for a URL no org registered."""
+    if pg.enabled():
+        return await pg_machines.client_id_url_registered(url)
+    with own_write_reads():
+        row = await get_client().query_one(
+            f"SELECT 1 AS found FROM {TABLE} FINAL WHERE client_id_url = {{url:String}} "
+            "AND active = 1 AND public_client LIMIT 1",
+            params={"url": url},
+        )
+    return row is not None
+
+
 def _machine(row: dict[str, Any]) -> Machine:
     return {
         "name": row["name"],

@@ -356,6 +356,12 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   `/.well-known/oauth-protected-resource`.
 - Dynamic client registration at `/oauth/register`: public clients, PKCE
   `S256` required.
+- A client may instead present the https URL of its client ID metadata document as
+  its `client_id`, once an org admin registers that URL as a bot with
+  `loom bot create --public-client` ([public clients](../operations/sso.md#public-clients)).
+  A URL that no org registers is answered `invalid_client` and never fetched.
+  After sign-in, the person approves what the bot reads as them, and the token
+  issued for the code carries no refresh token.
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.

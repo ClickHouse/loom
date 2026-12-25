@@ -300,6 +300,16 @@ module ClickHouse
       CODE = "CLIENT_DISCONNECTED"
     end
 
+    # `CLIENT_ID_URL_TAKEN`: HTTP 409. 409 — another active bot of the org registers the public client's client ID URL: the message names that bot, and nothing was saved.
+    class ClientIdUrlTaken < Error
+      CODE = "CLIENT_ID_URL_TAKEN"
+    end
+
+    # `CLIENT_METADATA_REFUSED`: HTTP 422. 422 — a public client's metadata document was refused, and a registration saves nothing: `reason` names why and the message how to fix it.
+    class ClientMetadataRefused < Error
+      CODE = "CLIENT_METADATA_REFUSED"
+    end
+
     # `CODED_WIDTH_MISMATCH`: HTTP 503. 503 — a vector in the write is not the width its `Quantized` column was created at, so ClickHouse would refuse the insert.
     class CodedWidthMismatch < Error
       CODE = "CODED_WIDTH_MISMATCH"
@@ -1711,6 +1721,8 @@ module ClickHouse
       "CHECKS_REQUIRED" => ChecksRequired,
       "CLAIM_LOST" => ClaimLost,
       "CLIENT_DISCONNECTED" => ClientDisconnected,
+      "CLIENT_ID_URL_TAKEN" => ClientIdUrlTaken,
+      "CLIENT_METADATA_REFUSED" => ClientMetadataRefused,
       "CODED_WIDTH_MISMATCH" => CodedWidthMismatch,
       "COLLECTION_NAME_TAKEN" => CollectionNameTaken,
       "CONFIG_DRIFT" => ConfigDrift,

@@ -181,6 +181,13 @@ def bot_change(name: str) -> AbstractAsyncContextManager[None]:
     return _claimed("bot:" + json.dumps(name), f"the bot {name}")
 
 
+def public_client_change(org: str, url: str) -> AbstractAsyncContextManager[None]:
+    """Hold the client ID URL `url` in `org` from the check that no other bot of the org
+    registers it to the save of the bot that does: two creates at once must not both find
+    it free."""
+    return _claimed("public_client:" + json.dumps([org, url]), "the public client's URL")
+
+
 def source_change(org: str, name: str) -> AbstractAsyncContextManager[None]:
     """Hold the registry row of the tracker source `name` of `org` from the read that
     takes it as stored to the write of its next version. Every op that writes the row

@@ -637,7 +637,7 @@ def test_every_other_flag_a_replace_would_drop_is_named() -> None:
     assert bot_flags.dropped(old, NO_FLAGS) == (
         "--read-only",
         "--require-audience",
-        f"--public-client --client-id-url https://bot.example.com/client.json {_LATER}",
+        "--public-client --client-id-url https://bot.example.com/client.json",
         f"acting_for {_LATER}",
     )
     assert bot_flags.dropped(NO_FLAGS, old) == ()

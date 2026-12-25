@@ -1150,6 +1150,108 @@ def test_a_grants_only_bot_cannot_read_as_a_person() -> None:
         )
 
 
+_CLIENT_URL = "https://notes.example.com/oauth/client.json"
+
+
+def _public_client(name: str = "notes", *, org: str = "acme", **kw: Any) -> machines.Machine:
+    given: dict[str, Any] = {"public_client": True, "client_id_url": _CLIENT_URL}
+    given |= {"namespace_roles": ["triage=writer"], **kw}
+    return account_admin.bot_from(name=name, org=org, **given)
+
+
+@pytest.mark.parametrize(
+    ("given", "said"),
+    [
+        ({"public_client": False}, "a client ID URL names a public client"),
+        ({"client_id_url": ""}, "needs the https URL of its metadata document"),
+        ({"client_id_url": "https://notes.example.com/"}, "client_id_url: a client ID URL"),
+        ({"client_id_url": "https://notes.example.com/c.json?v=1"}, "client_id_url:"),
+        ({"public_key_pem": _KEY}, "holds no key and no trust"),
+        (
+            {"issuer": "https://ci.example", "audience": "loom", "claims": ["repo=acme/x"]},
+            "holds no key and no trust",
+        ),
+        ({"platform_admin": True, "namespace_roles": []}, "holds no key and no trust"),
+        ({"grants_only": True}, "grants-only bot reads no content"),
+    ],
+)
+def test_a_public_client_names_its_url_and_holds_nothing_else(
+    given: dict[str, Any], said: str
+) -> None:
+    with pytest.raises(ValueError, match=said):
+        _public_client(**given)
+
+
+def test_a_public_client_holds_no_key() -> None:
+    bot = _public_client()
+    assert (bot["public_client"], bot["client_id_url"], bot["public_keys"]) == (
+        True,
+        _CLIENT_URL,
+        "",
+    )
+
+
+@pytest.fixture
+def documents(world, monkeypatch) -> list[str]:
+    """Each client ID URL a create resolved, every one fetched and verified; the active
+    public clients of the world's bots read as `machines.by_client_id_url` reads them."""
+    from server.auth import client_metadata
+
+    asked: list[str] = []
+
+    async def resolve(url: str, *, issuer: str) -> Any:
+        asked.append(url)
+        return None
+
+    async def by_client_id_url(org: str, url: str) -> machines.Machine | None:
+        held = [
+            b
+            for b in world["bots"].values()
+            if (b["org"], b["client_id_url"]) == (org, url) and b["active"] and b["public_client"]
+        ]
+        return held[0] if len(held) == 1 else None
+
+    monkeypatch.setattr(client_metadata, "resolve", resolve)
+    monkeypatch.setattr(machines, "by_client_id_url", by_client_id_url)
+    return asked
+
+
+def test_a_public_client_is_saved_once_its_document_is_verified(world, documents) -> None:
+    _create(_public_client())
+    assert documents == [_CLIENT_URL]
+    saved = world["bots"]["notes"]
+    assert (saved["public_client"], saved["client_id_url"]) == (True, _CLIENT_URL)
+
+
+def test_a_refused_document_saves_no_public_client(world, documents, monkeypatch) -> None:
+    from server.auth import client_metadata
+
+    async def refused(url: str, *, issuer: str) -> Any:
+        raise client_metadata.ClientMetadataRefused("host_not_public", "resolves to 10.0.0.5")
+
+    monkeypatch.setattr(client_metadata, "resolve", refused)
+    with pytest.raises(client_metadata.ClientMetadataRefused):
+        _create(_public_client())
+    assert world["bots"] == {} and world["audited"] == []
+
+
+def test_one_bot_of_an_org_registers_a_client_id_url(world, documents) -> None:
+    """Fails when two bots of one org hold the same URL: a person signing in through the
+    client could not be told which of them reads as them. Another org's registration of
+    the URL is neither refused nor named."""
+    from server.auth import client_metadata
+
+    _create(_public_client("notes"))
+    with pytest.raises(client_metadata.ClientIdUrlTaken, match="bot notes of this org") as e:
+        _create(_public_client("notes2"))
+    assert e.value.status_code == 409 and "notes2" not in world["bots"]
+    world["bots"]["notes"]["org"] = "globex"  # the same URL in another org
+    _create(_public_client("notes3"))
+    assert world["bots"]["notes3"]["client_id_url"] == _CLIENT_URL
+    # A replace of the bot that holds the URL is no second registration.
+    _create(_public_client("notes3"), replace=True)
+
+
 def test_adopting_waits_for_sso_to_be_on(world, monkeypatch) -> None:
     # Before, the password still signs in and mints a token past the cutoff.
     monkeypatch.setattr(account_admin.settings, "oauth_login_provider", "password")

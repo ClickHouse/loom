@@ -562,6 +562,8 @@
  "namespace_taxonomy_ttl_s",
  "namespace_tune_document_sample",
  "namespace_tune_types_timeout_s",
+ "oauth_client_metadata_fetch_timeout_s",
+ "oauth_client_metadata_max_age_s",
  "oauth_device_starts_per_window",
  "oauth_registrations_per_window",
  "oauth_unused_client_seconds",
