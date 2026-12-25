@@ -19703,8 +19703,34 @@ in ClickHouse as before.
      `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
      `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
      does not check this rule.
+818. **Entity types take a parent type** (`409_ontology_types.sql`: `parent_type` and
+     `source` on `loom.namespace_ontology`, both `DEFAULT ''`). N-1 writes every column it
+     knows, so its register over a row resets both to `''`. N stores a non-empty
+     `parent_type` only once `machines.fleet_at` says every live process runs the
+     migration (503 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until
+     then); `parent_type: ""` and every other write are not gated, since N-1 stores the
+     same row. No build writes `source` yet: N keeps the stored value. While both serve:
+     - N-1 ignores a register's `parent_type` and names it in `ignored_args`; the SDKs
+       raise `NotAppliedError`, the term dialog says the rest was saved, and
+       `loom ontology` says the server stored the call without it.
+     - N-1's closed `namespace.try_ontology` model refuses `entry.parent_type` (422); the
+       term dialog and `loom ontology set` ask again without it and say the line leaves
+       the parent type out.
+     - N's `parent_type` on each listed entity type, its `parent_type_chain_broken`
+       warning and the `ontology_warnings` check of `namespace.validate` are absent from
+       N-1's answers, which the dashboard and the SDKs read at their defaults.
+     - N's delivered lines name an entity type's parent type while the type tree links
+       it, so not one N-1 retired, and a relation's inverse; a relation that follows the
+       seed is shown and matched with the seed's aliases, and
+       N's full startup index drops notes before names; N-1's lines, matches and index
+       read as before, so a session started on one build and served by the other sees
+       both forms.
+       A rollback to N-1 keeps the stored parent types, which N-1 neither reads nor serves,
+       until one of its registers rewrites the row. `tests/unit/test_namespace_ontology_types.py`
+       checks N's gate and that its writes keep `source`, `tests/unit/test_type_tree.py` its
+       checks, and `tests/unit/test_vocabulary_cache.py` the parent types its lines name.
 
-818. **`loom_search` fences the check lines on every page, and a reply measured as MCP
+819. **`loom_search` fences the check lines on every page, and a reply measured as MCP
      writes it counts the line on the markers whenever its text holds one** (no
      migration; no stored form, wire field or setting differs). N's `loom_search` fences
      the words a decision's check line quotes and the term it suggests on its plain hit
