@@ -71,3 +71,25 @@ async def test_a_field_name_with_a_final_newline_is_refused_before_any_sql(
     assert exc.value.status_code == 400
     assert exc.value.detail["code"] == "INVALID_IDENTIFIER"
     assert ch.calls == []
+
+
+@pytest.mark.parametrize(
+    ("classes", "served"),
+    [
+        (["asserted", "derived"], ""),
+        (["asserted", "external"], "external"),
+        (["external", "imported"], "imported"),
+        (["asserted", ""], "imported"),
+    ],
+)
+async def test_a_group_names_the_strictest_class_of_its_rows(
+    monkeypatch: pytest.MonkeyPatch, classes: list[str], served: str
+) -> None:
+    # A row that names no class counts as copied.
+    ch = RecordingCH().install(monkeypatch, "server.memory.app.query")
+    ch.on("FROM loom.memory", [{"category_g": "food", "metric": 2, "source_classes": classes}])
+    out = await query.handle_memory_aggregate(
+        MemoryAggregateInput(org="o", namespace="n", agent="a", group_by=["category"])
+    )
+    assert "groupUniqArray(source_class) AS source_classes" in ch.calls[0].sql
+    assert [(r.group, r.source_class) for r in out.rows] == [({"category": "food"}, served)]

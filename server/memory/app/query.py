@@ -54,7 +54,7 @@ from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
-from server.memory.domain import memory_stage, usage_score
+from server.memory.domain import memory_stage, provenance, usage_score
 from server.memory.domain import trust as _trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
@@ -993,6 +993,8 @@ async def handle_memory_aggregate(
         select_parts.append("count() AS metric")
     else:
         select_parts.append(f"{input.agg_func}({_json_float(input.agg_field)})::Float64 AS metric")
+    # The classes of a group's rows, for the class its values are served under.
+    select_parts.append("groupUniqArray(source_class) AS source_classes")
 
     select_clause = ", ".join(select_parts)
     group_clause = "GROUP BY " + ", ".join(group_aliases) if group_aliases else ""
@@ -1042,6 +1044,7 @@ async def handle_memory_aggregate(
             _AggregateRow(
                 group=group,
                 metric=float(metric_raw),
+                source_class=provenance.copied_of(*(r.get("source_classes") or ())),
             )
         )
 

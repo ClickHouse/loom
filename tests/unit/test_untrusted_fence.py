@@ -781,6 +781,153 @@ def test_a_brief_s_anchor_and_an_inspection_s_newest_row_fence_a_copied_memory_s
     assert count == 4
 
 
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_an_answer_built_from_a_copied_record_is_fenced_on_ask_and_brief(source_class: str) -> None:
+    """A `memory.ask` answer that names the copied class of a record it was built from
+    fences its answer, the notes of its consistency and premise checks and the entities it
+    followed; the caller's query, the questions split from it and a key are not, and a hit
+    keeps its own class. `memory.brief` fences its answer the same way. An answer built
+    from records written in Loom names no class, and nothing of it is fenced."""
+    from server.memory.api.models_ask import MemoryAskOutput
+    from server.memory.api.models_brief import MemoryBriefOutput
+    from server.memory.api.models_search import _MemorySearchHit
+
+    hit = _MemorySearchHit(
+        memory_key="deploy/order",
+        memory_type="semantic",
+        content_excerpt="Deploy on Fridays.",
+        distance=0.2,
+        similarity=0.8,
+        source_class="asserted",
+    )
+    answer = MemoryAskOutput(
+        answer=_SAID,
+        source_class=source_class,
+        consistency_note=f"contradicts [deploy/order]: {_SAID}",
+        premise_note=f"question presupposes: {_SAID}",
+        premise_conflict="deploy/order",
+        entity_followed=["Acme"],
+        retrieval_query="when do we deploy",
+        decomposed=["when do we deploy"],
+        # words cut from the retrieved memories' keys, fenced by name as a document's
+        # facet values are, so with the answer
+        facets=["deploy"],
+        results=[hit],
+    ).model_dump(mode="json")
+    fenced, count = fence_untrusted(answer, NONCE)
+    assert {k: v for k, v in fenced.items() if v != answer[k]} == {
+        "answer": _fenced("answer", _SAID),
+        "consistency_note": _fenced("consistency_note", answer["consistency_note"]),
+        "premise_note": _fenced("premise_note", answer["premise_note"]),
+        "entity_followed": [_fenced("entity_followed", "Acme")],
+        "facets": [_fenced("facets", "deploy")],
+    }
+    assert count == 5
+    ours = answer | {"source_class": ""}
+    assert fence_untrusted(ours, NONCE) == (ours, 0)
+    brief = MemoryBriefOutput(
+        query="q", answer=_SAID, source_class=source_class, unknowns=["x"], next_reads=["y"]
+    ).model_dump(mode="json")
+    fenced, count = fence_untrusted(brief, NONCE)
+    assert (fenced, count) == (brief | {"answer": _fenced("answer", _SAID)}, 1)
+    ours = brief | {"source_class": ""}
+    assert fence_untrusted(ours, NONCE) == (ours, 0)
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_an_aggregate_s_group_of_a_copied_row_is_fenced(source_class: str) -> None:
+    """A `memory.aggregate` group names the copied class of its rows, so the values it
+    read from their text (`group`) are fenced under `rows`; the caller's field names, the
+    metric and the statement Loom built are not, nor is a group of rows written in Loom."""
+    from server.memory.api.models_search import MemoryAggregateOutput, _AggregateRow
+
+    sent = MemoryAggregateOutput(
+        rows=[
+            _AggregateRow(group={"category": _SAID}, metric=3, source_class=source_class),
+            _AggregateRow(group={"category": "travel"}, metric=2),
+        ],
+        sql_executed="SELECT 1",
+    ).model_dump(mode="json")
+    fenced, count = fence_untrusted(sent, NONCE)
+    copied, ours = fenced["rows"]
+    assert copied == sent["rows"][0] | {"group": {"category": _fenced("group", _SAID)}}
+    assert (ours, fenced["sql_executed"], count) == (sent["rows"][1], "SELECT 1", 1)
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_a_search_s_derived_aggregate_fences_the_items_of_copied_facts(source_class: str) -> None:
+    """A search's computed aggregate names the copied class of the memories whose derived
+    facts it counts under its own `source_class` key (`CLASSED_BY_KEY`), so each item's
+    object and unit are fenced under `items`; its numbers, dates and the terms read from
+    the caller's query are not, nor is an aggregate of facts written in Loom."""
+    item = {"object": _SAID, "numeric_value": 3.0, "unit": "usd", "occurred_at": None}
+    aggregate = {
+        "source_class": source_class,
+        "op": "sum",
+        "count": 1,
+        "sum": 3.0,
+        "subject": "user",
+        "predicate": "bought",
+        "category": "gear",
+        "items": [item],
+    }
+    fenced, count = fence_untrusted({"derived_aggregate": aggregate}, NONCE)
+    shown = fenced["derived_aggregate"]
+    assert shown == aggregate | {
+        "items": [item | {"object": _fenced("object", _SAID), "unit": _fenced("unit", "usd")}]
+    }
+    assert count == 2
+    ours = {"derived_aggregate": aggregate | {"source_class": ""}}
+    assert fence_untrusted(ours, NONCE) == (ours, 0)
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_a_merge_of_a_copied_memory_is_fenced_and_read_back_as_previewed(
+    source_class: str,
+) -> None:
+    """A `memory.consolidate` result names the copied class of its members, so its summary
+    is fenced, exactly as written since `memory.consolidate_apply` takes it back, and that
+    call reads the summary out of the fence; each member's value is fenced by the member's
+    own class. A merge of memories written in Loom is left as it is."""
+    from server.memory.api.models_admin import (
+        ConsolidateMember,
+        MemoryConsolidateOutput,
+        MemoryConsolidateResult,
+    )
+
+    summary = f"See [the runbook](https://x.test/run). {_SAID}"
+
+    def member(key: str, cls: str) -> ConsolidateMember:
+        return ConsolidateMember(
+            memory_key=key, memory_id=key, content_sha256="a" * 64, value=_SAID, source_class=cls
+        )
+
+    merged = MemoryConsolidateResult(
+        canonical_key="deploy",
+        canonical_value=summary,
+        source_class=source_class,
+        merged_keys=["a", "b"],
+        cluster_size=2,
+        members=[member("a", source_class), member("b", "")],
+    )
+    sent = MemoryConsolidateOutput(consolidated=[merged]).model_dump(mode="json")
+    fenced, count = fence_untrusted(sent, NONCE)
+    (shown,) = fenced["consolidated"]
+    exact = prompt_fence.fence_block("data", "canonical_value", summary, NONCE)
+    assert shown["canonical_value"] == exact
+    assert prompt_fence.unfenced_exact(exact, "canonical_value") == summary
+    # a member written in Loom inside a copied merge is fenced as the merge is
+    assert [m["value"] for m in shown["members"]] == [_fenced("value", _SAID)] * 2
+    assert (shown["canonical_key"], shown["merged_keys"], count) == ("deploy", ["a", "b"], 3)
+    ours = MemoryConsolidateOutput(
+        consolidated=[merged.model_copy(update={"source_class": "", "members": []})]
+    ).model_dump(mode="json")
+    assert fence_untrusted(ours, NONCE) == (ours, 0)
+    assert prompt_fence.unfenced_exact(summary, "canonical_value") == summary
+    other = prompt_fence.fence_block("data", "value", summary, NONCE)
+    assert prompt_fence.unfenced_exact(other, "canonical_value") == other
+
+
 _SCOPE: Final = {"team": "billing", "note": _SAID}
 _FENCED_SCOPE: Final = {
     "team": _fenced("applies_to", "billing"),
@@ -2236,6 +2383,25 @@ FENCE_EXEMPT: dict[str, str] = {
         "`accepted`, or Loom's code for why an extractor's match asserted nothing "
         "(`extraction.MatchNote`), not a decision's outcome"
     ),
+    "server.memory.api.models_ask:MemoryAskOutput.retrieval_query": (
+        "the caller's query with its option, format and date lines removed"
+    ),
+    "server.memory.api.models_ask:MemoryAskOutput.decomposed": (
+        "the questions a model split the caller's question into, from that question alone "
+        "(`retrieval_legs.decompose_question`)"
+    ),
+    "server.memory.api.models_ask:MemoryAskOutput.premise_conflict": (
+        "the key of a pinned or attested memory, which a read sends back to address it"
+    ),
+    "server.memory.api.models_brief:MemoryBriefOutput.unknowns": (
+        "`memory.ask`'s reason to abstain, Loom's word, with an identifier from the caller's query"
+    ),
+    "server.memory.api.models_brief:MemoryBriefOutput.next_reads": (
+        "Loom's pointers: the session a cited memory names and the reason to abstain"
+    ),
+    "server.memory.api.models_brief:MemoryBriefOutput.grounding": (
+        "`memory.ask`'s grounding of the answer, one of Loom's words (`memory`, `mixed`)"
+    ),
 }
 
 
@@ -2601,31 +2767,11 @@ NO_CLASS: dict[str, str] = {
         "the statement Loom built, the caller's field names checked as identifiers and every "
         "value bound as a parameter (`query.handle_memory_aggregate`)"
     ),
-    f"{_M}.models_ask:MemoryAskOutput.retrieval_query": (
-        "the caller's query with its option, format and date lines removed"
-    ),
-    f"{_M}.models_ask:MemoryAskOutput.decomposed": (
-        "the questions a model split the caller's question into, from that question alone "
-        "(`retrieval_legs.decompose_question`)"
-    ),
-    f"{_M}.models_ask:MemoryAskOutput.facets": (
-        "a word of three letters or more cut from a retrieved memory's key, which no answer "
-        "fences, or one of Loom's cue names (`completion.derive_key_facets`)"
-    ),
-    f"{_M}.models_ask:MemoryAskOutput.premise_conflict": (
-        "the key of a pinned or attested memory, which no answer fences"
-    ),
     f"{_M}.models_crud:MemoryAutoRetirement.judge_verdict": (
         "one of the judge's fixed verdicts; `conflict_resolution.parse_verdicts` drops any other"
     ),
     f"{_M}.models_crud:MemoryAutoRetirement.detail": (
         "Loom's sentence of counts and dates (`clean_up.reason_of`)"
-    ),
-    f"{_M}.models_brief:MemoryBriefOutput.unknowns": (
-        "`memory.ask`'s reason to abstain, Loom's word, with an identifier from the caller's query"
-    ),
-    f"{_M}.models_brief:MemoryBriefOutput.next_reads": (
-        "Loom's pointers: the session a cited memory names and the reason to abstain"
     ),
     f"{_M}.models_bulk:_BulkSetResult.ontology_notes": (
         f"{_WRITE_NOTE}: the verbs and types its entries sent, against the namespace's "
@@ -2719,7 +2865,6 @@ NO_CLASS: dict[str, str] = {
         "(`query_spelling.pick_spellings`)"
     ),
 }
-_JUDGED = "a judge model's words on the answer's cited memories, which its prompt sends unfenced"
 _SENT_BACK = (
     "a copied definition's term and aliases folded, which `memory.definitions.disputes` "
     "takes back as `term` to address a dispute, so a fence would break the address; a "
@@ -2730,32 +2875,6 @@ _RECORD = "a record as its writer stored it; the record tables keep no class"
 # hold copied text the fence does not reach, by its census key, and why or how it is served.
 # `docs/features/provenance.md` names each op.
 UNFENCED_COPIED: dict[str, str] = {
-    f"{_M}.models_search:_AggregateRow.group": (
-        "values the group-by reads from the stored memories' JSON, a group summed over rows "
-        "of any class"
-    ),
-    **dict.fromkeys(
-        (
-            f"{_M}.models_ask:MemoryAskOutput.answer",
-            f"{_M}.models_brief:MemoryBriefOutput.answer",
-        ),
-        "an answer over many records: a model's words on memories its prompt fences, or on "
-        "the record route Loom's sentences quoting the titles of tracker items",
-    ),
-    f"{_M}.models_ask:MemoryAskOutput.consistency_note": _JUDGED,
-    f"{_M}.models_ask:MemoryAskOutput.premise_note": _JUDGED,
-    f"{_M}.models_ask:MemoryAskOutput.entity_followed": (
-        "entity names read from the top hits' entities and text, of any class "
-        "(`completion.bridge_entities`)"
-    ),
-    f"{_M}.models_admin:MemoryConsolidateResult.canonical_value": (
-        "the merge model's text over member values its prompt sends unfenced "
-        "(`consolidate._ask_merge`)"
-    ),
-    f"{_M}.models_admin:ConsolidateMember.value": (
-        "the start of a member's stored value on a dry run, read without its class "
-        "(`consolidate._previewed`)"
-    ),
     f"{_M}.models_lifecycle:DefinitionDispute.names": _SENT_BACK,
     f"{_M}.models_lifecycle:MemoryDefinitionsDisputesOutput.unread_names": (
         f"{_SENT_BACK}, on the next call that reads the disputes this one left unread"
@@ -2775,9 +2894,19 @@ UNFENCED_COPIED: dict[str, str] = {
     f"{_M}.models_records:MemoryRecordWriteOutput.fold": (
         f"the caller's write folded onto the key's active record: {_RECORD}"
     ),
+}
+
+
+# Each content field of a `memory.*` answer typed as an open object whose builder names the
+# class of the records its text was read from under the object's own `source_class` key,
+# which the census, reading the declared fields of an answer's models, cannot see. The fence
+# reads that key as it reads any record's; each reason names the case of this file that
+# holds the fence of its text, which the census checks is here.
+CLASSED_BY_KEY: dict[str, str] = {
     f"{_M}.models_search:MemorySearchOutput.derived_aggregate": (
-        "objects and units read from the derived facts `memory.bulk_set` entries of any class "
-        "wrote (`retrieval.derived.fetch_derived_aggregate`)"
+        "the copied class of the memories whose derived facts it counts "
+        "(`retrieval.derived.fetch_derived_aggregate`), its items' objects and units fenced "
+        "under `items` (`test_a_search_s_derived_aggregate_fences_the_items_of_copied_facts`)"
     ),
 }
 _DOCUMENTS_PART = (
@@ -2876,16 +3005,21 @@ def _unclassed_content() -> dict[str, list[str]]:
 def test_every_record_of_a_read_that_serves_copied_text_names_its_class() -> None:
     """Fails when a content field of a `CLASSED_READS` or `memory.*` answer sits on a
     record that names no class, so the fence cannot reach it, and is in none of
-    `NO_CLASS`, `FENCED_IN_TEXT` and `UNFENCED_COPIED` with its reason, or is in two, or
-    when an entry of one is held by a record that names its class now, is fenced whatever
-    the class, or is gone."""
+    `NO_CLASS`, `FENCED_IN_TEXT`, `UNFENCED_COPIED` and `CLASSED_BY_KEY` with its reason,
+    or is in two, or when an entry of one is held by a record that names its class now, is
+    fenced whatever the class, or is gone, or an entry of `CLASSED_BY_KEY` names no case
+    of this file."""
     unclassed = _unclassed_content()
-    lists = (NO_CLASS, FENCED_IN_TEXT, UNFENCED_COPIED)
+    lists = (NO_CLASS, FENCED_IN_TEXT, UNFENCED_COPIED, CLASSED_BY_KEY)
     named = set().union(*lists)
     assert {k: where for k, where in unclassed.items() if k not in named} == {}
     assert sorted(named - unclassed.keys()) == []
     assert sum(map(len, lists)) == len(named)
     assert all(all(reasons.values()) for reasons in lists)
+    cases = {k: re.findall(r"`(test_\w+)`", why) for k, why in CLASSED_BY_KEY.items()}
+    assert [
+        k for k, tests in cases.items() if not tests or not all(n in globals() for n in tests)
+    ] == []
 
 
 # The provenance page's item that names each read serving copied text unfenced.
