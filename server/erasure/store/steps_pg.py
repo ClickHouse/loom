@@ -4719,7 +4719,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "each scope's fingerprint at its last pre-copy (counts and hashes, no content); "
         "truncated at the authority switch."
     ),
-    "loom.authority_mover_copy": "the id of the pre-copy this Postgres holds; no tenant data.",
+    "loom.authority_mover_copy": (
+        "the id of the pre-copy this Postgres holds, the epoch of its freeze, and the "
+        "fence on Loom's ClickHouse user (its name, host lists and lock time); no tenant "
+        "data."
+    ),
     "loom.absorb_copies": (
         "the orgs an absorb's Postgres copy brought, the bot names other orgs held here, "
         "and per table the count and hash sum of the source's rows of them; no content."

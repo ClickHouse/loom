@@ -217,14 +217,15 @@ async def test_a_batch_repeat_of_a_merged_entry_meets_what_applies_everywhere(
     await _ok(client, "memory.pin", _body(me, memory_key="indent", value=rule), {})
     await _recalled(client, me, {}, rule)
     theirs = {"agent": "codex", "memory_key": "indent_on_x", "value": close}
-    await _set(client, me, ON_X, **theirs, only_for="branch")
+    await _set(client, me, ON_X, **theirs, only_for="branch", wait_for_verdict=True)
     await _recalled(client, me, ON_X, close)
     entry = {"memory_key": KEY, "value": close}
     batch = [{**entry, "only_for": "branch"}, {**entry, "sensitivity": "medium"}]
     out = await _ok(client, "memory.bulk_set", _body(me, entries=batch), ON_X)
     assert [r["conflict_verdict"] for r in out["written"]] == ["merge", "rejected"]
     assert (out["merged"], out["rejected_pinned"]) == ([KEY], [KEY])
-    r = await client.post("/v1/memory.set", json=_body(me, **entry), headers=ON_X)
+    body = _body(me, **entry, wait_for_verdict=True)
+    r = await client.post("/v1/memory.set", json=body, headers=ON_X)
     assert r.status_code == 409 and "PINNED_CONFLICT" in r.text, r.text[:400]
     assert (await _ok(client, "memory.get", _body(me, memory_key=KEY), {}))["found"] is False
 
@@ -245,7 +246,9 @@ async def test_a_decided_save_merged_into_an_idea_says_how_to_decide_it(client, 
     again; what the advisory names decides it, and says nothing of a person."""
     await _set(client, me, {}, stage="undecided", session_id="earlier", tags=["ci"])
     await _hit(client, me, {}, stage="undecided")
-    out = await _set(client, me, {}, memory_key="broker_rule", stage="decided")
+    out = await _set(
+        client, me, {}, memory_key="broker_rule", stage="decided", wait_for_verdict=True
+    )
     assert (out["conflict_verdict"], out["merged_into_key"]) == ("merge", KEY)
     assert [a.split(":")[0] for a in out["advisories"]] == ["still_undecided"]
     idea = _body(me, memory_key=KEY, session_id="earlier")

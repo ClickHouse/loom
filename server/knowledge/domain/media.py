@@ -444,7 +444,10 @@ WAIT_TEXT: Mapping[Waits, str] = {
     Waits.EXTRACTOR_BUSY: "the transcriber is busy with other jobs; the job runs when a slot frees",
     Waits.OPTOUT_UNREADABLE: "the attribution opt-out list could not be read; the job waits",
     Waits.RATE_LIMITED: "the store asked Loom to slow down; the job waits",
-    Waits.SOURCE_BUSY: "the source cannot take the transcript yet; it is written later",
+    Waits.SOURCE_BUSY: (
+        "the source is not taking new work yet (busy, paused or held by its environment"
+        " tier); the job runs later"
+    ),
 }
 
 

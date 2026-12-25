@@ -198,7 +198,8 @@ shows the items (`item` holds a key or field name, never used as a metric label)
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
 `chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered) and `conflict.deferred`.
+write answered), `set.verdict` (a new key's step after its answer that failed,
+`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -252,8 +253,9 @@ if the checkpoint lists it as done, and so do a user erasure's rewrite of the us
 on other writers' documents (`document_people.scrub`) and the record of the documents the
 steps skipped under a legal hold (`erasure_hold_waits.record`).
 Under the Postgres authority a run again of an abandoned saga also runs each Postgres
-step the erasure's Postgres ledger row does not record, and `idempotency.delete` and a
-user erasure's `namespaces.forget_optout_adder`, which mark nothing.
+step the erasure's Postgres ledger row does not record, and `idempotency.delete`, a user
+erasure's `namespaces.forget_optout_adder` and a namespace erasure's
+`label_reached.erase`, which mark nothing.
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose

@@ -68,10 +68,16 @@ async def test_ten_sessions_of_one_key_serve_the_newest_row(
                     "value": _value(day),
                     "session_id": f"s{day:02d}",
                     "valid_at": f"2025-03-{day:02d}T09:00:00Z",
+                    "wait_for_verdict": True,  # the search below reads it
                 },
             )
         await a.call(
-            "memory.set", {"memory_key": "standup_time", "value": "The team standup is at ten."}
+            "memory.set",
+            {
+                "memory_key": "standup_time",
+                "value": "The team standup is at ten.",
+                "wait_for_verdict": True,
+            },
         )
 
         first = await a.call(

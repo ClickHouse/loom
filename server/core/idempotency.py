@@ -212,9 +212,11 @@ def request_hash(
     """The hash an idempotency row keys a request's body on: the op's
     validated input, every field as the handler receives it. Both transports
     hash it, so a key sent over HTTP replays over MCP and back. `unset` names
-    fields a transport filled on the caller's behalf (MCP's session run) that
-    reset to the model default first — they say which connection carried
-    the call, not what was asked. `audience` is the audience a content read was
+    fields a transport filled on the caller's behalf (MCP's session run and its
+    argument defaults) that reset to the model default first — they say which
+    connection carried the call, not what was asked. `memory.set`'s `wait_for_verdict`
+    is hashed only when it is true, so a call without it hashes as on a build that has
+    no such field. `audience` is the audience a content read was
     resolved for (`server.auth.reach`), which a header or a token's claim names outside
     the input: it stands in the input's `AudienceInput.audience` field, so a retry for
     another audience is another request and never replays an answer narrowed for the
@@ -231,6 +233,8 @@ def request_hash(
         for name in unset:
             if name in fields:
                 body[name] = fields[name].get_default(call_default_factory=True)
+    if isinstance(body, dict) and body.get("wait_for_verdict") is False:
+        del body["wait_for_verdict"]
     if isinstance(payload, AudienceInput) and isinstance(body, dict):
         body.pop("audience", None)
         if audience:

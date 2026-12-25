@@ -72,11 +72,9 @@ async def _set(
     session_id: str = "-",
     op: str = "memory.set",
 ) -> dict[str, Any]:
-    written = await _ok(
-        client,
-        op,
-        _here(me, memory_key=key, value=value, tags=tags, session_id=session_id),
-    )
+    # A test reads the write's verdict, or searches for its row, once it answers.
+    body = _here(me, memory_key=key, value=value, tags=tags, session_id=session_id)
+    written = await _ok(client, op, {**body, "wait_for_verdict": True})
     assert written["memory_id"], written
     return written
 
@@ -451,7 +449,9 @@ async def test_everywhere_write_merges_past_scoped_neighbours(client, me) -> Non
     assert standing["conflict_verdict"] == "clear", standing
     await _searchable(client, me, text, {"migrate_first"})
     again = await _ok(
-        client, "memory.set", _here(me, memory_key="migrate_first_again", value=text, tags=[])
+        client,
+        "memory.set",
+        _here(me, memory_key="migrate_first_again", value=text, tags=[], wait_for_verdict=True),
     )
     assert (again["conflict_verdict"], again["merged_into_key"]) == ("merge", "migrate_first")
 
@@ -477,7 +477,8 @@ async def test_scoped_write_beside_pinned_everywhere_is_stored(client, me, mint_
     await _searchable(client, me, rule, {"indent"})
     close = "Always use 2-space indentation throughout the project"
     refused = await client.post(
-        "/v1/memory.set", json=_here(me, memory_key="indent_here", value=close, tags=[])
+        "/v1/memory.set",
+        json=_here(me, memory_key="indent_here", value=close, tags=[], wait_for_verdict=True),
     )
     assert refused.status_code == 409 and "PINNED_CONFLICT" in refused.text, refused.text[:400]
 

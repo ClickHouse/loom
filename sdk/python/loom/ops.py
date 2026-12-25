@@ -368,6 +368,7 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.catalogue.confirm",
     "live.query",
     "live.source.add",
     "live.source.approve",
@@ -983,6 +984,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.catalogue.confirm",
     "live.query",
     "live.source.add",
     "live.source.approve",
@@ -5038,6 +5040,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         150,
         True,
+        False,
+    ),
+    "live.catalogue.confirm": OpSpec(
+        "live.catalogue.confirm",
+        "LiveCatalogueConfirmInput",
+        "LiveCatalogueConfirmBody",
+        "LiveCatalogueConfirmOutput",
+        False,
+        "admin",
+        "experimental",
+        300,
+        False,
         False,
     ),
     "live.query": OpSpec(
@@ -17045,6 +17059,7 @@ class ContextPackInput(TypedDict, total=False):
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
+    startup_pins_only: NotRequired[bool]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
     history_cue: NotRequired[bool]
@@ -17106,6 +17121,7 @@ class ContextPackBody(TypedDict, total=False):
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     namespace_scope: NotRequired[Optional[Literal["taken_up"]]]
     mode: NotRequired[Literal["startup", "task", "debug", "handoff"]]
+    startup_pins_only: NotRequired[bool]
     include_knowledge: NotRequired[bool]
     include_conversations: NotRequired[bool]
     history_cue: NotRequired[bool]
@@ -29416,6 +29432,10 @@ class OrgSourceRow(TypedDict, total=False):
     dependency_hold: NotRequired[Optional["DependencyHoldOut"]]
     probe: NotRequired[Optional["ProbeOut"]]
     last_success_age_s: NotRequired[Optional[int]]
+    first_full_at: NotRequired[str]
+    last_full_at: NotRequired[str]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -32316,6 +32336,40 @@ class LearningsReviewOutput(TypedDict, total=False):
     report_id: NotRequired[str]
 
 
+class LiveCatalogueConfirmInput(TypedDict, total=False):
+    "Confirm a held partition of a live source's entity catalogue."
+
+    org: Required[str]
+    namespace: Required[str]
+    source_name: Required[str]
+    operation: Required[str]
+    partition: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class LiveCatalogueConfirmBody(TypedDict, total=False):
+    "Confirm a held partition of a live source's entity catalogue."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    source_name: Required[str]
+    operation: Required[str]
+    partition: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class LiveCatalogueConfirmOutput(TypedDict, total=False):
+    source_name: Required[str]
+    operation: Required[str]
+    partition: Required[str]
+    accepted_rows: Required[int]
+    proposed_rows: Required[int]
+    would_retire: Required[int]
+    preview_sha256: Required[str]
+    confirmed: Required[bool]
+    refresh_requested: Required[bool]
+
+
 class LiveQueryInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -32782,6 +32836,16 @@ class LiveCataloguePartition(TypedDict, total=False):
     name: Required[str]
     rows: Required[int]
     accepted_at: Required[str]
+    held: NotRequired[Optional["HeldView"]]
+
+
+class HeldView(TypedDict, total=False):
+    "A partition the removal guard holds: a refresh returned fewer of its rows than"
+
+    accepted: Required[int]
+    proposed: Required[int]
+    first_held_at: Required[str]
+    agreeing_runs: Required[int]
 
 
 class CatalogueColumns(TypedDict, total=False):
@@ -37734,6 +37798,7 @@ class MemorySetInput(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
+    wait_for_verdict: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
     derived_from: NotRequired[Optional[list[str]]]
@@ -37778,6 +37843,7 @@ class MemorySetBody(TypedDict, total=False):
     char_limit: NotRequired[Optional[int]]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
     dry_run: NotRequired[bool]
+    wait_for_verdict: NotRequired[bool]
     proposed: NotRequired[bool]
     citations: NotRequired[list["Citation"]]
     derived_from: NotRequired[Optional[list[str]]]
@@ -43085,6 +43151,8 @@ class OpsIncidentSources(TypedDict, total=False):
     sample: NotRequired[list["OpsFailingSource"]]
     notice_waiting: NotRequired[int]
     notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
+    catalogues_held: NotRequired[int]
+    catalogues_held_sample: NotRequired[list["OpsHeldCatalogue"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -43104,6 +43172,18 @@ class OpsNoticeWaiting(TypedDict, total=False):
     channel_name: Required[str]
     waiting_since: Required[str]
     status: NotRequired[Literal["source_notice_waiting"]]
+
+
+class OpsHeldCatalogue(TypedDict, total=False):
+    "An entity catalogue partition the removal guard holds: a refresh returned fewer of"
+
+    namespace: Required[str]
+    source_name: Required[str]
+    operation: Required[str]
+    accepted_rows: Required[int]
+    proposed_rows: Required[int]
+    held_since: Required[str]
+    status: NotRequired[Literal["catalogue_held"]]
 
 
 class OpsObjective(TypedDict, total=False):

@@ -245,6 +245,7 @@ async def test_an_alert_run_reaches_first_evidence_in_two_calls(
         "memory_key": PRECEDENT_KEY,
         "memory_type": "semantic",
         "value": PRECEDENT,
+        "wait_for_verdict": True,  # searched right after
     }
     written = await post(scene.served, admin, "memory.set", precedent)
     assert written.status_code == 200, written.text[:800]

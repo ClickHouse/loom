@@ -22,8 +22,8 @@ import math
 import re
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence, Set
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence, Set
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,8 +41,9 @@ from server.core import (
     usage_counters,
 )
 from server.core.cell_ch import WHOLE_SETTINGS
-from server.core.ch import as_analyst, set_query_tag, statement_timeout
+from server.core.ch import as_analyst, current_query_tag, set_query_tag, statement_timeout
 from server.core.ch_errors import error_line
+from server.core.ch_writes import QuorumUnseen, quorum_insert_settings
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -152,9 +153,10 @@ Scope = tuple[str, str]
 # ---- preconditions ----------------------------------------------------------------------
 
 
-async def ch_record(ch: Any) -> dict[str, Any]:
-    """ClickHouse's recorded authority, which must be `clickhouse` for a pre-copy, its
-    status and an abort."""
+async def ch_record(ch: Any, *, migrating: bool = False) -> dict[str, Any]:
+    """ClickHouse's recorded authority, which must be `clickhouse` for a pre-copy and its
+    status, and may be `migrating` too with `migrating` (`--abort`, which undoes the
+    freeze)."""
     from server.core import pg_profile
 
     ch_authority = await pg_profile.ch_record_if_migrated(ch, warn=False)
@@ -163,12 +165,12 @@ async def ch_record(ch: Any) -> dict[str, Any]:
             "this ClickHouse records no authority: boot the deployment once with "
             "LOOM_BOOT_MIGRATE on before moving it"
         )
-    if ch_authority["authority"] == "migrating":
+    if ch_authority["authority"] == "migrating" and not migrating:
         raise Refused(
             "ClickHouse records `migrating`: the switch has begun; finish it with "
             "`loom authority switch --apply`, or undo it with `loom authority switch --abort`"
         )
-    if ch_authority["authority"] != "clickhouse":
+    if ch_authority["authority"] not in ("clickhouse", "migrating"):
         raise Refused(f"this deployment's memory authority is already {ch_authority['authority']}")
     return ch_authority
 
@@ -251,52 +253,152 @@ def _top_level_items(text: str) -> list[str]:
     return items
 
 
-# Global privileges that let a user grant privileges or roles, itself included.
-_GRANTS_ACCESS = ("ALL", "ACCESS MANAGEMENT", "ROLE ADMIN")
+# What lets a user change a user, its own host list included, or run as another user.
+_CHANGES_USERS = (
+    "ALL",
+    "ACCESS MANAGEMENT",
+    "ROLE ADMIN",
+    "ALTER USER",
+    "CREATE USER",
+    "DROP USER",
+    "IMPERSONATE",
+)
+# The storages whose users ALTER USER changes: an LDAP or a read-only one it cannot.
+_LOCKABLE = ("local_directory", "replicated")
+# Each server's view of a user, one row a server: whether it has the user and where it
+# stores it; whether it may write memory (INSERT, or ALL, on Loom's database `d` or every
+# database, held directly, and no partial revoke of either there) and change users; its
+# roles.
+_FENCEABLE = (
+    "SELECT hostName() AS h, count() AS users, any(storage) AS storage "
+    "FROM system.users WHERE name = {u:String}",
+    "SELECT hostName() AS h, countIf(NOT is_partial_revoke AND table IS NULL "
+    "AND access_type IN ('INSERT', 'ALL') AND (database IS NULL OR database = {d:String})) "
+    "AS writes, countIf(is_partial_revoke AND access_type IN ('INSERT', 'ALL') "
+    "AND (database IS NULL OR database = {d:String})) AS revoked, "
+    f"countIf(NOT is_partial_revoke AND database IS NULL AND access_type IN {_CHANGES_USERS!r}) "
+    "AS changes FROM system.grants WHERE user_name = {u:String}",
+    "SELECT hostName() AS h, count() AS roles FROM system.role_grants WHERE user_name = {u:String}",
+)
+
+
+async def _every_server(ch: Any, cluster: str, sql: str, params: dict[str, str]) -> list[Any]:
+    """`sql`'s rows from every server of `cluster` (`replica_cluster`), else from the
+    connected server."""
+    if cluster:
+        return list(
+            await ch.query_all(
+                f"SELECT * FROM clusterAllReplicas({{c:String}}, view({sql})) "
+                + cell_ch.CLUSTER_SQL,
+                {**params, "c": cluster},
+            )
+        )
+    return list(await ch.query_all(f"{sql} SETTINGS {WHOLE_SETTINGS}", params))
+
+
+def _check_host_names(rows: Sequence[Mapping[str, Any]], cluster: str) -> None:
+    """Refuse `_every_server`'s rows when two servers answer under one host name: the rows
+    of one would stand for both."""
+    servers = sorted(str(r["h"]) for r in rows)
+    if len(set(servers)) != len(servers):
+        raise Refused(
+            f"two servers of cluster {cluster} answer under one host name ({', '.join(servers)}):"
+            " give each server its own"
+        )
 
 
 async def check_fenceable(ch: Any, loom_user: str) -> None:
-    """Loom's ClickHouse user can be fenced by a revoke: SQL-managed, no access
-    management, its `loom` privileges held directly, and not the mover's own user."""
-    mover = await ch.query_one(f"SELECT currentUser() AS u SETTINGS {WHOLE_SETTINGS}")
-    if mover["u"] == loom_user:
+    """Loom's ClickHouse user can be locked (`ALTER USER … HOST NONE`) on every server: a
+    user ALTER USER can change, which may write memory and holds no privilege that changes a
+    user and no role, which could carry one, so nothing it runs gives it its hosts back; not
+    the mover's own user; and not the one the cluster the mover reads every replica through
+    logs in as. A `Shared` database whose servers no configured cluster lists is refused:
+    the mover could check the user on the connected server alone. A configured cluster that
+    lists one server is that server."""
+    with _answered(f"what {loom_user} may do"):
+        mover = await ch.query_one(f"SELECT currentUser() AS u SETTINGS {WHOLE_SETTINGS}")
+        if mover["u"] == loom_user:
+            raise Refused(
+                f"the mover runs as {loom_user}, the user it locks: give it a ClickHouse user "
+                "of its own"
+            )
+        cluster = await replica_cluster(ch)
+        if not cluster and await _shared(ch) and not await _one_server(ch):
+            raise Refused(
+                "a `Shared` database whose servers no configured cluster lists lets the mover "
+                f"check {loom_user} on the connected server alone: set LOOM_CH_CLUSTER to the "
+                "cluster that lists them, so it reads every replica"
+            )
+        if cluster:
+            await _check_mover_grants(ch, [_REMOTE_GRANT], "--precopy")
+        await _check_cluster_login(ch, cluster, loom_user)
+        params = {"u": loom_user, "d": ch_names.database()}
+        servers: dict[str, dict[str, Any]] = {}
+        for sql in _FENCEABLE:
+            rows = await _every_server(ch, cluster, sql, params)
+            _check_host_names(rows, cluster)
+            for r in rows:
+                servers.setdefault(str(r["h"]), {}).update(r)
+    _check_lockable(loom_user, servers)
+
+
+def _check_lockable(loom_user: str, servers: Mapping[str, Mapping[str, Any]]) -> None:
+    """Refuse `loom_user` when a server, by what `_FENCEABLE` read there, cannot lock it, lets
+    it undo the lock, or does not let it write memory, so it is not the deployment's writer."""
+    for host, row in sorted(servers.items()):
+        on = f" on {host}"
+        if not int(row["users"]):
+            raise Refused(f"ClickHouse has no user {loom_user}{on}")
+        if row["storage"] not in _LOCKABLE:
+            raise Refused(
+                f"{loom_user} is stored in {row['storage']}{on}, where ALTER USER cannot "
+                "lock it: create it with SQL"
+            )
+        if int(row["roles"]):
+            raise Refused(
+                f"{loom_user} holds roles{on}, which could give it the right to change users"
+            )
+        if not int(row["writes"]) or int(row["revoked"]):
+            raise Refused(
+                f"{loom_user} may not insert into {ch_names.database()}{on}: name the user "
+                "the deployment writes memory as"
+            )
+        if int(row["changes"]):
+            raise Refused(
+                f"{loom_user} can change users{on}, so it could give itself its hosts back"
+            )
+
+
+async def _one_server(ch: Any) -> bool:
+    """Whether the configured cluster lists one server, which is then every replica."""
+    topology = await cell_ch.read_topology(ch, tag=current_query_tag())
+    return len(topology.entries) == 1
+
+
+async def _shared(ch: Any) -> bool:
+    row = await ch.query_one(
+        "SELECT engine FROM system.databases WHERE name = currentDatabase() "
+        f"SETTINGS {WHOLE_SETTINGS}"
+    )
+    return bool(row) and row["engine"] == "Shared"
+
+
+async def _check_cluster_login(ch: Any, cluster: str, loom_user: str) -> None:
+    """Refuse a cluster whose servers log in to each other as `loom_user`: once the fence
+    locks it, the reads of every replica that check and undo the lock fail."""
+    if not cluster:
+        return
+    row = await ch.query_one(
+        "SELECT count() AS n FROM system.clusters WHERE cluster = {c:String} "
+        f"AND user = {{u:String}} SETTINGS {WHOLE_SETTINGS}",
+        params={"c": cluster, "u": loom_user},
+    )
+    if row and int(row["n"]):
         raise Refused(
-            f"the mover runs as {loom_user}, the user it fences: give it a ClickHouse user of "
-            "its own"
+            f"the cluster {cluster} logs in to its servers as {loom_user}, the user the fence "
+            "locks, so no read of every replica could undo it: give the cluster an "
+            "interserver secret or a user of its own"
         )
-    user = await ch.query_one(
-        f"SELECT storage FROM system.users WHERE name = {{u:String}} SETTINGS {WHOLE_SETTINGS}",
-        params={"u": loom_user},
-    )
-    if user is None:
-        raise Refused(f"ClickHouse has no user {loom_user}")
-    if user["storage"] == "users_xml":
-        raise Refused(f"{loom_user} is defined in XML, where a REVOKE cannot fence it")
-    grants = await ch.query_all(
-        "SELECT access_type, database, database = currentDatabase() AS own "
-        "FROM system.grants WHERE user_name = {u:String} AND NOT is_partial_revoke "
-        f"SETTINGS {WHOLE_SETTINGS}",
-        params={"u": loom_user},
-    )
-    if any(g["database"] is None and g["access_type"] in _GRANTS_ACCESS for g in grants):
-        raise Refused(f"{loom_user} can manage access, so it could grant itself back")
-    # `ch-setup` grants `CURRENT GRANTS ON loom.*`, which ClickHouse lists as `ALL`
-    # there: a REVOKE of INSERT on one table still fences it (a partial revoke).
-    if not any(
-        g["access_type"] in ("INSERT", "ALL") and (g["database"] is None or g["own"])
-        for g in grants
-    ):
-        raise Refused(
-            f"{loom_user} holds no INSERT directly; a privilege through a role is not fenced"
-        )
-    roles = await ch.query_one(
-        "SELECT count() AS n FROM system.role_grants WHERE user_name = {u:String} "
-        f"SETTINGS {WHOLE_SETTINGS}",
-        params={"u": loom_user},
-    )
-    if roles and int(roles["n"]):
-        # A REVOKE from the user leaves a role's privileges, nested ones included.
-        raise Refused(f"{loom_user} holds roles, whose privileges a REVOKE does not fence")
 
 
 async def check_next_user(ch: Any, loom_user: str, next_user: str, password: str) -> None:
@@ -2197,6 +2299,14 @@ _STILL_HELD = (
 )
 
 
+async def check_quorum(ch: Any, table: str) -> None:
+    """Refuse, before the command changes anything, a later quorum insert into `table` that a
+    sequentially consistent read would not see (`quorum_insert_settings`): the first pass's
+    marker, and `--apply`'s freeze of the record."""
+    with _answered(f"the read of {table}'s replicas and their quorum state"):
+        await quorum_insert_settings(ch, table)
+
+
 async def mark(ch: Any, copy: authority_copy.Marker) -> None:
     """Set the marker of `copy` while this Postgres still holds it bound, with the record
     held `FOR SHARE` until the marker is written: an `--abort` that took the record first
@@ -2204,12 +2314,17 @@ async def mark(ch: Any, copy: authority_copy.Marker) -> None:
     the insert waits for its quorum, every try of it included, without Postgres ending the
     transaction and freeing the record first."""
     async with pg.dedicated() as conn, conn.transaction():
-        # Before the insert, the client reads the schema guard's ledger and the table's
-        # columns (`DESCRIBE TABLE`), each read with its own tries; an insert that fails
-        # after that read runs once more, the driver describing the table inside it.
-        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=2, writes=2)))
+        # Before the insert, the mover reads how many replicas the table has, and on one its
+        # Keeper's quorum state (`quorum_insert_settings`), and the client reads the schema
+        # guard's ledger and the table's columns (`DESCRIBE TABLE`), each read with its own
+        # tries; an insert that fails after those reads runs once more, the driver
+        # describing the table inside it.
+        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=4, writes=2)))
         await _check_held(conn, copy)
-        await authority_copy.mark(ch, copy)
+        try:
+            await authority_copy.mark(ch, copy)
+        except QuorumUnseen as e:
+            raise Refused(f"{e}, then run --precopy again") from e
 
 
 async def _check_held(conn: Any, copy: authority_copy.Marker) -> None:
@@ -2400,6 +2515,328 @@ async def status(
     )
 
 
+# ---- --apply: the freeze and the fence --------------------------------------------------
+
+
+@contextmanager
+def _answered(what: str) -> Iterator[None]:
+    """Refuse, saying to run the command again, when ClickHouse does not answer `what`
+    (`_UNANSWERED`): each step of the freeze, the fence and their undoing repeats."""
+    try:
+        yield
+    except _UNANSWERED as e:
+        raise Refused(
+            f"ClickHouse refused or did not answer {what} ({error_line(e)}): fix what the "
+            "error names, or wait until it answers, then run the command again"
+        ) from e
+    except QuorumUnseen as e:
+        raise Refused(f"{e}, then run the command again") from e
+
+
+async def freeze(ch: Any, copy: authority_copy.Marker) -> dict[str, Any]:
+    """`--apply` step 1 (the model's `freeze`): record `migrating` in ClickHouse at the
+    epoch after the record it reads, so no process of either build boots, and no CLI runs,
+    on the ClickHouse authority. The epoch goes on the copy's row first, so `--abort` thaws
+    only a freeze of this copy, and the write runs while the record is held `FOR SHARE`, as
+    `mark`'s does: an `--abort` that took it first leaves no copy to freeze for, and one
+    that waits for it thaws after it if its first read saw the epoch, and otherwise refuses
+    and thaws when run again. A record of `migrating` at the copy's epoch is kept, so a run
+    after a stop freezes once. The fence's grants and `INSERT` on `loom.storage_authority`
+    are checked first, so a mover that could not lock Loom's user, or write the record back,
+    freezes nothing. It refuses unless ClickHouse marks this copy and no other: another
+    copy's `--abort` undoes its freeze and fence before it deletes its marker, and a freeze
+    beside it could take the epoch that copy's freeze recorded. Answers the record."""
+    from server.core import pg_profile
+
+    deployment = copy.deployment_id
+    with _answered("what the mover may do"):
+        cluster = await replica_cluster(ch)
+        await _check_mover_grants(ch, _user_grants(cluster) + [_RECORD_GRANT], "--apply")
+    with _answered("the read of the marker"):
+        marked = await one_marker(ch)
+    if marked is None:
+        raise Refused(
+            f"ClickHouse marks no pre-copy, and this Postgres holds the pre-copy "
+            f"{copy.copy_id}, which erasures no longer reach: run --abort on this Postgres, "
+            "then --precopy"
+        )
+    if marked != copy:
+        raise Refused(
+            f"ClickHouse marks {marked.copy_id}, not the pre-copy {copy.copy_id} this "
+            "Postgres holds: undo that one with --abort first"
+        )
+    with _answered("the read of its authority record"):
+        recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
+    if recorded is None:
+        raise Refused("this ClickHouse records no authority")
+    if str(recorded["deployment_id"]) != deployment:
+        raise Refused(
+            f"ClickHouse records deployment {recorded['deployment_id']}, not {deployment}"
+        )
+    if recorded["authority"] == "migrating":
+        async with pg.dedicated() as conn:
+            await _check_held(conn, copy)
+            _check_own_freeze((await _copy_row(conn, copy.copy_id)).get("frozen_epoch"), recorded)
+        return dict(recorded)
+    if recorded["authority"] != "clickhouse":
+        raise Refused(f"this deployment's memory authority is already {recorded['authority']}")
+    # Before the copy's row records the epoch: an insert a sequentially consistent read
+    # would not see refuses with nothing recorded, so `--abort` has no freeze to undo.
+    await check_quorum(ch, "loom.storage_authority")
+    epoch = int(recorded["epoch"]) + 1
+    async with pg.dedicated() as conn, conn.transaction():
+        await _check_held(conn, copy)
+        await conn.execute(
+            "UPDATE loom.authority_mover_copy SET frozen_epoch = $2 WHERE copy_id = $1",
+            copy.copy_id,
+            epoch,
+        )
+    async with pg.dedicated() as conn, conn.transaction():
+        # The insert's four reads first and its one retry, as for the marker (`mark`).
+        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=4, writes=2)))
+        await _check_held(conn, copy)
+        with _answered("the write of `migrating`"):
+            await pg_profile.write_ch_record(ch, "migrating", epoch, deployment, quorum=True)
+    with _answered("the read of `migrating`"):
+        frozen = await pg_profile.ch_record_if_migrated(ch, warn=False)
+    if (
+        frozen is None
+        or frozen["authority"] != "migrating"
+        or int(frozen["epoch"]) != epoch
+        or str(frozen["deployment_id"]) != deployment
+    ):
+        raise Refused(
+            "ClickHouse does not read back the `migrating` record just written: run the "
+            "command again"
+        )
+    return dict(frozen)
+
+
+# The columns of `system.users` that say where a user may connect from, each a set
+# ClickHouse lists in an order of its own, and the `HOST` keyword that sets each.
+HOST_LISTS = {
+    "host_ip": "IP",
+    "host_names": "NAME",
+    "host_names_regexp": "REGEXP",
+    "host_names_like": "LIKE",
+}
+Hosts = Mapping[str, tuple[str, ...]]
+NO_HOSTS: Hosts = dict.fromkeys(HOST_LISTS, ())
+
+
+@dataclass(frozen=True)
+class Fence:
+    """Loom's ClickHouse user and where it could connect from before the fence locked it,
+    recorded on the copy's row before the lock: lifting the fence gives back these."""
+
+    user: str
+    hosts: Hosts
+
+
+_USERS = (
+    "SELECT hostName() AS h, count() AS n, "
+    + ", ".join(f"any({c}) AS {c}" for c in HOST_LISTS)
+    + " FROM system.users WHERE name = {u:String}"
+)
+
+
+async def _host_lists(ch: Any, cluster: str, user: str) -> dict[str, Hosts | None]:
+    """Where `user` may connect from on every server, by host name, None on a server without
+    it: through `clusterAllReplicas` on `cluster`, where every server must answer under its
+    own host name, else on the connected server."""
+    with _answered(f"where {user} may connect from"):
+        rows = await _every_server(ch, cluster, _USERS, {"u": user})
+    _check_host_names(rows, cluster)
+    return {
+        str(r["h"]): {c: tuple(sorted(r[c])) for c in HOST_LISTS} if int(r["n"]) else None
+        for r in rows
+    }
+
+
+def _literal(text: str) -> str:
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def hosts_statement(user: str, hosts: Hosts, cluster: str) -> str:
+    """`ALTER USER … HOST …` giving `user` exactly the host lists `hosts`, on every server
+    of `cluster`: none at all when every list is empty."""
+    on = f" ON CLUSTER {cell_ch.quote(cluster)}" if cluster else ""
+    return f"ALTER USER {cell_ch.quote(user)}{on} HOST {_host_clause(hosts)}"
+
+
+def _host_clause(hosts: Hosts) -> str:
+    """The `HOST` clause that sets exactly the host lists `hosts`."""
+    allowed = [f"{kw} {_literal(h)}" for c, kw in HOST_LISTS.items() for h in hosts[c]]
+    return ", ".join(allowed) or "NONE"
+
+
+async def _set_hosts(ch: Any, cluster: str, user: str, hosts: Hosts) -> None:
+    """Give `user` the host lists `hosts` on every server, which must each take it."""
+    sql = hosts_statement(user, hosts, cluster)
+    with _answered(f"`{sql}`"):
+        await ch.execute(
+            sql, settings={"distributed_ddl_output_mode": "throw"} if cluster else None
+        )
+
+
+# The whole row: a copy that a pass of an earlier build bound has no fence columns yet, and
+# no fence or freeze, until a pass or `--apply` of this build runs the Postgres migrations.
+_COPY_ROW = "SELECT to_jsonb(c) AS r FROM loom.authority_mover_copy c WHERE c.copy_id = $1"
+# `--abort` once it gave back the fence and thawed the freeze: a run again leaves alone what
+# another Postgres fences or freezes once the marker is gone.
+_UNDONE = (
+    "UPDATE loom.authority_mover_copy SET frozen_epoch = NULL, fenced_user = NULL, "
+    "fenced_hosts = NULL, fenced_at = NULL WHERE copy_id = $1"
+)
+
+
+async def _copy_row(conn: Any, copy_id: str) -> dict[str, Any]:
+    """The row of the copy `copy_id`, {} when there is none."""
+    row = await conn.fetchrow(_COPY_ROW, copy_id)
+    return dict(row["r"]) if row is not None else {}
+
+
+def _fence_of(row: Mapping[str, Any]) -> Fence | None:
+    """The fence recorded on the copy's row `row`, if any."""
+    if row.get("fenced_user") is None:
+        return None
+    return Fence(str(row["fenced_user"]), {c: tuple(row["fenced_hosts"][c]) for c in HOST_LISTS})
+
+
+async def fence_record(conn: Any, copy_id: str) -> Fence | None:
+    """The fence recorded on the row of the copy `copy_id`, if any."""
+    return _fence_of(await _copy_row(conn, copy_id))
+
+
+def _check_own_freeze(frozen_epoch: int | None, recorded: Mapping[str, Any]) -> None:
+    """Refuse a `migrating` record `recorded` at another epoch than the copy's freeze,
+    `frozen_epoch`: another Postgres's `--apply` wrote it, and only that Postgres undoes it.
+    """
+    if frozen_epoch != int(recorded["epoch"]):
+        raise Refused(
+            f"ClickHouse records `migrating` at epoch {recorded['epoch']}, which this "
+            "Postgres's copy did not write: point LOOM_PG_DSN at the Postgres whose "
+            "`--apply` froze the deployment"
+        )
+
+
+async def fence(ch: Any, copy: authority_copy.Marker, loom_user: str) -> Fence:
+    """`--apply` step 2 (the model's `fence_lock` and `fence_verify`): record on the copy's
+    row where Loom's ClickHouse user can connect from, in a transaction of its own, then
+    lock it (`HOST NONE`) on every server, check as the mover that no server lets it
+    connect, then record ClickHouse's time once the lock held. Its grants stay: a locked
+    user cannot log in, and every Loom client logs in again for each statement over HTTP. A
+    statement already running, or a native-protocol session already open, is for the fence
+    wait and the switch to rule out. The record commits before the lock and is never
+    overwritten, so whatever stops the lock (a timeout, a lost commit, an interrupt),
+    `--abort` gives back the lists the user had before it, and a run again locks with those.
+    The freeze checked the mover's grants. The caller holds `pass_lock`."""
+    with _answered("which servers it runs on"):
+        cluster = await replica_cluster(ch)
+        await _check_cluster_login(ch, cluster, loom_user)
+    recorded = await _record_fence(ch, copy, loom_user, cluster)
+    async with pg.dedicated() as conn, conn.transaction():
+        # The record held `FOR SHARE` until the lock is set, as `mark` holds it for the
+        # marker: an `--abort` that took it first leaves no copy to fence, and one that
+        # waits for it lifts the lock after it if its first read saw the record, and
+        # otherwise refuses and lifts it when run again. The client reads the schema guard's
+        # ledger before the statement.
+        await conn.execute(_IDLE_BOUND.format(ms=pg.idle_across_ch_ms(reads=1, ddls=1)))
+        await _check_held(conn, copy)
+        await _set_hosts(ch, cluster, loom_user, NO_HOSTS)
+    if unlocked := [
+        h for h, hosts in (await _host_lists(ch, cluster, loom_user)).items() if hosts != NO_HOSTS
+    ]:
+        raise Refused(
+            f"the fence on {loom_user} does not hold: {', '.join(unlocked)} still let it "
+            "connect, or have no such user"
+        )
+    with _answered("the time the lock held from"):
+        row = await ch.query_one(
+            f"SELECT toUnixTimestamp64Micro(now64(6)) AS us SETTINGS {WHOLE_SETTINGS}"
+        )
+    assert row is not None  # a constant answers one row
+    async with pg.dedicated() as conn, conn.transaction():
+        await _check_held(conn, copy)
+        await conn.execute(
+            "UPDATE loom.authority_mover_copy SET fenced_at = $2 "
+            "WHERE copy_id = $1 AND fenced_at IS NULL",
+            copy.copy_id,
+            datetime.fromtimestamp(int(row["us"]) / 1e6, UTC),
+        )
+    return recorded
+
+
+async def _record_fence(
+    ch: Any, copy: authority_copy.Marker, loom_user: str, cluster: str
+) -> Fence:
+    """The fence recorded on the copy's row, recording it first when there is none: where
+    `loom_user` can connect from, the same on every server. A record already there, from a
+    run that stopped, is kept."""
+    async with pg.dedicated() as conn, conn.transaction():
+        await _check_held(conn, copy)
+        recorded = await fence_record(conn, copy.copy_id)
+    if recorded is None:
+        hosts = await _lockable_hosts(ch, cluster, loom_user)
+        async with pg.dedicated() as conn, conn.transaction():
+            await _check_held(conn, copy)
+            # Only where none is recorded: the first record stays.
+            await conn.execute(
+                "UPDATE loom.authority_mover_copy SET fenced_user = $2, fenced_hosts = $3 "
+                "WHERE copy_id = $1 AND fenced_user IS NULL",
+                copy.copy_id,
+                loom_user,
+                {c: list(hosts[c]) for c in HOST_LISTS},
+            )
+            recorded = await fence_record(conn, copy.copy_id)
+    assert recorded is not None  # recorded above, and only `--abort` deletes it
+    if recorded.user != loom_user:
+        raise Refused(f"this Postgres records the fence of {recorded.user}, not of {loom_user}")
+    return recorded
+
+
+async def _lockable_hosts(ch: Any, cluster: str, user: str) -> Hosts:
+    """Where `user` can connect from, the same on every server, once ClickHouse took the
+    statement that gives those lists back and left them as they were: a list it prints in a
+    form it does not parse back refuses here, before the lock, not in `--abort`."""
+    servers = await _host_lists(ch, cluster, user)
+    found = {h: hosts for h, hosts in servers.items() if hosts is not None}
+    if missing := sorted(servers.keys() - found.keys()):
+        raise Refused(f"ClickHouse has no user {user} on {', '.join(missing)}")
+    if len({tuple(sorted(hosts.items())) for hosts in found.values()}) > 1:
+        raise Refused(f"{user}'s host list differs between {', '.join(found)}: make them equal")
+    hosts = next(iter(found.values()))
+    if hosts == NO_HOSTS:
+        raise Refused(
+            f"{user} may connect from no host, as the fence leaves it: give it back the host "
+            "lists it had before"
+        )
+    await _set_hosts(ch, cluster, user, hosts)
+    if (again := await _host_lists(ch, cluster, user)) != servers:
+        changed = sorted(h for h in servers if again.get(h) != servers[h])
+        raise Refused(
+            f"giving {user} its own host lists again changed them on {', '.join(changed)}, so "
+            f"the fence could not give them back; ClickHouse listed them as HOST "
+            f"{_host_clause(hosts)}: set them so that ClickHouse lists them as they were set"
+        )
+    return hosts
+
+
+async def lift(ch: Any, fence: Fence, cluster: str) -> None:
+    """Give Loom's ClickHouse user back the host lists `fence` recorded, on every server of
+    `cluster` (`replica_cluster`; the model's `abort_grant_back`), then check them on every
+    server. The record stays; the caller deletes it with the copy's row."""
+    await _set_hosts(ch, cluster, fence.user, fence.hosts)
+    wanted = {c: tuple(sorted(fence.hosts[c])) for c in HOST_LISTS}
+    if wrong := [
+        h for h, hosts in (await _host_lists(ch, cluster, fence.user)).items() if hosts != wanted
+    ]:
+        raise Refused(
+            f"{fence.user}'s host list on {', '.join(wrong)} is not the one the fence "
+            "recorded: run --abort again"
+        )
+
+
 # ---- --abort ----------------------------------------------------------------------------
 
 
@@ -2439,7 +2876,7 @@ UNMARK_WAIT_S = 60.0
 # not a setting: a bound on one command-line run, not on serving
 EMPTY_LOCK_WAIT_S = 5
 
-# What a ClickHouse statement of `--abort` that is not answered raises: ClickHouse's error,
+# What a ClickHouse statement of the mover that is not answered raises: ClickHouse's error,
 # or the client's own when the statement runs past its deadline, the server is gone, or the
 # pool or the server's memory stays busy.
 _UNANSWERED = (DatabaseError, BackendTimeoutError, BackendUnavailableError, OverloadedError)
@@ -2456,15 +2893,32 @@ def _check_abortable(held: Mapping[str, Any] | None, deployment: str) -> None:
         )
 
 
-async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> str | None:
-    """Undo the pre-copy this Postgres holds, and answer its id, None when it holds none:
-    empty the copy and record `aborting` in one transaction, then delete the copy's marker
-    and wait until no replica reads it, then drop the copy's id and the record. The copy
-    goes before the marker, so no erasure, redaction, privacy purge or org deletion skips a
-    copy that holds memory; between the two they fail and are retried. Each step can run
-    again: a run that stopped resumes from what it finds, and the record still names the
-    deployment. Once it reads `aborting`, what is left in ClickHouse is the marker rows
-    naming the copy's id, a random one, which only the copy this Postgres held can have
+@dataclass(frozen=True)
+class Aborted:
+    """What an `--abort` undid: the copy, the user whose fence it lifted, and the epoch at
+    which ClickHouse records `clickhouse` again after `--apply`'s freeze."""
+
+    copy_id: str
+    lifted: str | None = None
+    thawed_at: int | None = None
+
+
+async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> Aborted | None:
+    """Undo the pre-copy this Postgres holds, None when it holds none: empty the copy and
+    record `aborting` in one transaction, then give Loom's ClickHouse user back the host
+    lists the fence recorded, then record `clickhouse` again if `--apply` froze it, and
+    clear both from the copy's row, then delete the copy's marker and wait until no replica
+    reads it, then drop the copy's row, its id with it, and the record, then refuse if
+    another Postgres's `--apply` froze the deployment meanwhile (`_check_unfrozen`). The
+    copy goes before the marker, so no erasure, redaction, privacy purge or org deletion
+    skips a copy that holds memory; between the two they fail and are retried. The fence and
+    the freeze go before the marker too: while it stands, another Postgres's first pass and
+    `freeze` refuse, so no other `--apply` can freeze the deployment at the epoch this copy
+    froze it at, or fence it, before they are undone; a run again after the marker went
+    finds them cleared and leaves alone what another Postgres froze or fenced since. Each
+    step can run again: a run that stopped resumes from what it finds, and the record still
+    names the deployment. Once it reads `aborting`, what is left in ClickHouse is the marker
+    rows naming the copy's id, a random one, which only the copy this Postgres held can have
     written; the run again deletes those whatever else ClickHouse marks by then. The caller
     holds `pass_lock`."""
     import asyncpg
@@ -2477,33 +2931,33 @@ async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> str | None:
             held = await conn.fetchrow(_HELD)
             _check_abortable(held, deployment)
         held_copy = await authority_copy.copy_id(conn)
+        row = await _copy_row(conn, held_copy) if held_copy else {}
+    aborting = held is not None and held["authority"] == authority_copy.ABORTING
+    frozen_epoch, fenced = row.get("frozen_epoch"), _fence_of(row)
     # Not for a run that stopped after the copy emptied: a first pass on another Postgres
     # may have marked its own copy since, and this run deletes only its own.
     try:
-        if held is None or held["authority"] != authority_copy.ABORTING:
+        if not aborting:
             marked = await one_marker(ch, own=held_copy)
             if marked is not None and marked.deployment_id != deployment:
                 raise Refused(f"ClickHouse marks a pre-copy of deployment {marked.deployment_id}")
             _check_copy(held_copy, marked)
         if held_copy is None:
+            if ch_authority["authority"] == "migrating":
+                raise Refused(
+                    "ClickHouse records `migrating`, and this Postgres holds no pre-copy: "
+                    "point LOOM_PG_DSN at the Postgres `--apply` froze the deployment for"
+                )
             return None
-        # Before the copy empties: the wait reads every replica through it.
-        cluster = await replica_cluster(ch)
-        await _check_grants(ch, cluster)
-        # The wait's own read, once: a replica down, or a login the replicas refuse (a
-        # Replicated database's cluster credentials), refuses here, with nothing changed.
-        sql, params = _unmarked_read(held_copy, cluster)
-        await ch.query_all(sql, params=params)
-        # The marker's delete itself, of a copy id no row holds: a profile or a replica that
-        # would refuse it (read-only, without its Keeper session) refuses here, with nothing
-        # changed, not after the copy emptied.
-        await authority_copy.unmark(ch, "")
+        cluster = await _check_undoable(ch, ch_authority, held_copy, frozen_epoch, fenced, aborting)
     except _UNANSWERED as e:
         raise Refused(
             f"ClickHouse refused or did not answer ({error_line(e)}), and nothing was "
             "changed: fix what the error names, or wait until it answers, then run --abort "
             "again"
         ) from e
+    except QuorumUnseen as e:
+        raise Refused(f"{e}, then run --abort again; nothing was changed") from e
     # With no statement timeout: it waits for a removal from the copy (an erasure's, a
     # redaction's, a privacy purge's or an org deletion's) to commit.
     try:
@@ -2521,6 +2975,14 @@ async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> str | None:
                     f"this Postgres holds the pre-copy {now or 'none'} now, not {held_copy}: "
                     "another `loom authority migrate` ran beside this one; run --abort again"
                 )
+            # Under the record's lock: the grant check and the thaw were judged from the
+            # read above, so a freeze or a fence `--apply` recorded since refuses.
+            locked = await _copy_row(conn, held_copy)
+            if (_fence_of(locked), locked.get("frozen_epoch")) != (fenced, frozen_epoch):
+                raise Refused(
+                    f"`--apply` froze or fenced the pre-copy {held_copy} while this run read "
+                    "it, and nothing was changed: run --abort again"
+                )
             # The tables that exist: a Postgres an earlier build bound lacks the later ones,
             # which hold nothing to undo. No migration runs here, which could build an index
             # on a full copy, or fail on a full disk, before the copy empties.
@@ -2536,9 +2998,35 @@ async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> str | None:
             f"{held_copy} past {EMPTY_LOCK_WAIT_S} s ({error_line(e)}), and nothing was changed: "
             "end it and run --abort again"
         ) from e
-    # Whether or not the read above saw it: a pass that lost its lock may have marked the
-    # copy since (`mark` holds the record until it has), and on several replicas a row short
-    # of its quorum is one the wait reads and `marker` does not.
+    thawed_at = await _undo_emptied(ch, held_copy, deployment, fenced, frozen_epoch, cluster)
+    return Aborted(held_copy, fenced.user if fenced else None, thawed_at)
+
+
+async def _undo_emptied(
+    ch: Any,
+    held_copy: str,
+    deployment: str,
+    fenced: Fence | None,
+    frozen_epoch: int | None,
+    cluster: str,
+) -> int | None:
+    """`--abort`'s steps once the copy `held_copy` is empty: lift the fence `fenced`, thaw
+    the freeze at `frozen_epoch` and clear both from the copy's row, delete the marker and
+    wait until no replica of `cluster` reads it, then drop the copy's row and the record,
+    and refuse if another Postgres's `--apply` froze the deployment meanwhile. Answers the
+    epoch the thaw recorded `clickhouse` at, if it did."""
+    # The fence before the record: a deployment that boots on `clickhouse` again must find
+    # its user able to connect. Both before the marker, which keeps another Postgres from
+    # freezing or fencing the deployment until they are undone.
+    if fenced is not None:
+        await lift(ch, fenced, cluster)
+    thawed_at = await _thaw(ch, deployment, frozen_epoch)
+    if fenced is not None or frozen_epoch is not None:
+        async with pg.dedicated() as conn:
+            await conn.execute(_UNDONE, held_copy)
+    # Whether or not `--abort`'s first read saw it: a pass that lost its lock may have
+    # marked the copy since (`mark` holds the record until it has), and on several replicas
+    # a row short of its quorum is one the wait reads and `marker` does not.
     try:
         await authority_copy.unmark(ch, held_copy)
     except _UNANSWERED as e:
@@ -2556,30 +3044,135 @@ async def abort(ch: Any, ch_authority: Mapping[str, Any]) -> str | None:
         await conn.execute(
             f"DELETE FROM loom.authority WHERE authority = '{authority_copy.ABORTING}'"
         )
-    return held_copy
+    await _check_unfrozen(ch, held_copy)
+    return thawed_at
 
 
-# What `--abort` needs that a pass does not: the marker's delete, and when it reads through
-# a cluster (`replica_cluster`) the wait's reads through `clusterAllReplicas`.
+async def _check_undoable(
+    ch: Any,
+    ch_authority: Mapping[str, Any],
+    held_copy: str,
+    frozen_epoch: int | None,
+    fenced: Fence | None,
+    aborting: bool,
+) -> str:
+    """`--abort`'s checks before it changes anything, answering the cluster its lift and
+    its wait read every replica through (`replica_cluster`): a freeze ClickHouse records is
+    this copy's, the mover holds the grants the steps ahead need, a thaw still to write
+    would be seen, and the wait's read and the marker's delete each run once."""
+    # A run again whose copy's row no longer records a freeze thawed it before the marker
+    # went: a `migrating` record now is another Postgres's, which the last read names.
+    if ch_authority["authority"] == "migrating" and not (aborting and frozen_epoch is None):
+        _check_own_freeze(frozen_epoch, ch_authority)
+    # Before the copy empties: the wait reads every replica through it.
+    cluster = await replica_cluster(ch)
+    grants = [_DELETE_GRANT] + ([_REMOTE_GRANT] if cluster else [])
+    if fenced:
+        grants += _user_grants(cluster)
+    if frozen_epoch is not None:
+        grants.append(_RECORD_GRANT)
+    if frozen_epoch is not None and int(ch_authority["epoch"]) <= frozen_epoch:
+        # The thaw's insert, which a run before did not land: one a sequentially consistent
+        # read would not see refuses here, with nothing changed.
+        await quorum_insert_settings(ch, "loom.storage_authority")
+    await _check_mover_grants(ch, grants, "--abort")
+    # The wait's own read, once: a replica down, or a login the replicas refuse (a
+    # Replicated database's cluster credentials), refuses here, with nothing changed.
+    sql, params = _unmarked_read(held_copy, cluster)
+    await ch.query_all(sql, params=params)
+    # The marker's delete itself, of a copy id no row holds: a profile or a replica that
+    # would refuse it (read-only, without its Keeper session) refuses here, with nothing
+    # changed, not after the copy emptied.
+    await authority_copy.unmark(ch, "")
+    return cluster
+
+
+async def _check_unfrozen(ch: Any, held_copy: str) -> None:
+    """Refuse when ClickHouse records `migrating` once `--abort` undid its copy: another
+    Postgres's `--apply` froze the deployment after this run's first read, which saw no
+    freeze, and only that Postgres undoes it. Read last, so a freeze that lands at any point
+    of the run is named instead of an abort reported as done. A read ClickHouse does not
+    answer says the copy is undone: the run again finds no copy and refuses a `migrating`
+    record by its first read."""
+    from server.core import pg_profile
+
+    try:
+        recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
+    except _UNANSWERED as e:
+        raise Refused(
+            f"the pre-copy {held_copy} is undone, and ClickHouse refused or did not answer the "
+            f"last read of its authority record ({error_line(e)}): run --abort again, which "
+            "reads it once more"
+        ) from e
+    if recorded is not None and recorded["authority"] == "migrating":
+        raise Refused(
+            f"the pre-copy {held_copy} is undone, and ClickHouse records `migrating` at epoch "
+            f"{recorded['epoch']}, which another Postgres's `--apply` wrote: point "
+            "LOOM_PG_DSN at that Postgres and run --abort there"
+        )
+
+
+async def _thaw(ch: Any, deployment: str, frozen_epoch: int | None) -> int | None:
+    """Undo the freeze the copy's row records at `frozen_epoch`, if any: record `clickhouse`
+    at the epoch after it, and answer that epoch, so the deployment boots on the ClickHouse
+    authority again. It writes also while ClickHouse still reads the record from before the
+    freeze: a freeze whose write did not answer can land later, and the later epoch outranks
+    it. A record above the freeze is a run before's thaw."""
+    from server.core import pg_profile
+
+    if frozen_epoch is None:
+        return None
+    with _answered("the read of its authority record"):
+        recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
+    if recorded is not None and recorded["authority"] == "migrating":
+        _check_own_freeze(frozen_epoch, recorded)
+    elif recorded is not None and int(recorded["epoch"]) > frozen_epoch:
+        return None
+    epoch = frozen_epoch + 1
+    with _answered("the write of `clickhouse`"):
+        await pg_profile.write_ch_record(ch, "clickhouse", epoch, deployment, quorum=True)
+    with _answered("the read of `clickhouse`"):
+        thawed = await pg_profile.ch_record_if_migrated(ch, warn=False)
+    if thawed is None or thawed["authority"] != "clickhouse" or int(thawed["epoch"]) < epoch:
+        raise Refused(
+            "ClickHouse does not read back the `clickhouse` record just written: run --abort again"
+        )
+    return epoch
+
+
+# The marker's delete, which `--abort` needs, and when it reads through a cluster
+# (`replica_cluster`) the reads through `clusterAllReplicas`, which `--abort`'s wait and
+# `--precopy`'s check of Loom's user need.
 _DELETE_GRANT = f"ALTER DELETE ON {authority_copy.MARKER}"
 _REMOTE_GRANT = "READ ON REMOTE"
+# ClickHouse's authority record, which `--apply`'s freeze and `--abort`'s thaw write.
+_RECORD_GRANT = "INSERT ON loom.storage_authority"
 
 
-async def _check_grants(ch: Any, cluster: str) -> None:
-    """Refuse, before the copy empties, a mover user that could not delete the marker or
-    read every replica, naming each grant it lacks: the copy would be empty and the marker
-    left, and every erasure, redaction, privacy purge and org deletion would fail until the
-    grant and a run again."""
+def _user_grants(cluster: str) -> list[str]:
+    """What locking Loom's user and giving its hosts back needs: ALTER USER, and on a
+    cluster the right to run it ON CLUSTER."""
+    return ["ALTER USER ON *.*"] + (["CLUSTER ON *.*"] if cluster else [])
+
+
+async def _check_mover_grants(ch: Any, grants: list[str], command: str) -> None:
+    """Refuse a mover user that lacks one of `grants`, before `command` changes anything:
+    `--abort` would otherwise empty the copy and stop with the marker left, the user locked
+    or the deployment frozen, and every erasure, redaction, privacy purge and org deletion
+    would fail until the grant and a run again; `--apply` would record on the copy's row a
+    freeze it could not write (`INSERT` on `loom.storage_authority`), or freeze the
+    deployment, then fail to lock Loom's user or lock one it could not give its hosts back;
+    `--precopy` would fail on its first read of another replica."""
     missing = []
-    for grant in [_DELETE_GRANT] + ([_REMOTE_GRANT] if cluster else []):
+    for grant in grants:
         # Its one result column has no name, so it is read as text.
         if (await ch.raw_bytes(f"CHECK GRANT {grant}")).strip() != b"1":
             # As the client sends it: in the configured database.
             missing.append(ch_names.qualify(grant))
     if missing:
         raise Refused(
-            f"the mover's ClickHouse user lacks {' and '.join(missing)}, which --abort needs, "
-            "and nothing was changed: grant what it lacks and run --abort again"
+            f"the mover's ClickHouse user lacks {' and '.join(missing)}, which {command} "
+            f"needs, and nothing was changed: grant what it lacks and run {command} again"
         )
 
 
@@ -2601,7 +3194,7 @@ async def replica_cluster(ch: Any) -> str:
     Refuses when loom.memory has more ReplicatedMergeTree replicas than that reads, as the
     deployment does under the Postgres authority (`server.core.unconfirmed`): a replica the
     reads miss would go unchecked."""
-    topology = await cell_ch.read_topology(ch, tag="authority.migrate.abort")
+    topology = await cell_ch.read_topology(ch, tag=current_query_tag())  # the command's
     if not topology.multi:
         row = await ch.query_one(
             "SELECT name FROM system.databases WHERE name = currentDatabase() "

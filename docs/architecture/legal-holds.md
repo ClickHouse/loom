@@ -163,12 +163,15 @@ When the holds of a namespace can't be read, every document of it is held. The o
 503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it for one document,
 under that document's claims or when the erasures waiting on its address or on the one it
 would take can't be read: that document stays, and the call keeps the other documents it
-moved (`detail.moved`). A source worker's commit is the other exception: it keeps the
-copies past retention it already removed for good, and it answers the same code when a
-hold placed while it ran kept a copy it reports gone
-([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The funnel
-refuses the tombstone the same way; the internal callers keep the document. A namespace
-with more than 200 active holds, which the server never writes, also reads as unreadable.
+moved (`detail.moved`). A source worker's commit is the other exception: it also answers
+the code when a hold placed since its read kept a copy it reports gone, and for either
+cause the copies past retention it already removed for good stay removed
+([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last commit
+that reports revoked access is recorded while the holds are unread: the copies it
+reports gone are retired with the source's other copies, a retirement that keeps every
+copy the holds might cover. The funnel refuses the tombstone the same way; the internal
+callers keep the document. A namespace with more than 200 active holds, which the server
+never writes, also reads as unreadable.
 
 ## What a hold defers
 

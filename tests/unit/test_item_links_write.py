@@ -731,6 +731,54 @@ async def test_alias_address_loses_signature_parameters(links: Store) -> None:
     assert counts[owner].reasons == {"signature_stripped": 1}
 
 
+async def test_a_retraction_tombstones_each_owners_aliases_up_to_its_cut(links: Store) -> None:
+    """An expired entity record's aliases go before its rows. Fails when an alias its owner
+    asserted after the cut (a record written again) is tombstoned, one asserted at or
+    before it stays live, a tombstone loses the row's keys or names another actor than
+    the remover, or an owner without a cut is touched."""
+    owners = [f"entity:service/{name}" for name in ("api", "web", "db")]
+    for owner in owners:
+        await assert_aliases(
+            ORG,
+            NS,
+            {owner: [AliasAssertion(f"{owner}-old", owner, AliasReason.EXTERNAL_KEY)]},
+            writer=PERSON,
+            reasons=frozenset({AliasReason.EXTERNAL_KEY}),
+            source_name="catalog:inventory/services",
+        )
+    before = {r["owner_uri"]: r for r in links.newest_aliases().values()}
+    gone, again, other = owners
+    cuts = {gone: before[gone]["version"], again: before[again]["version"] - 1}
+    mark = links.mark()
+    remover = "process:entity-catalog"
+    assert await item_links_write.retract_aliases(ORG, NS, cuts, actor=remover) == 1
+    assert links.since(mark) == ["aliases"]
+    after = {r["owner_uri"]: r for r in links.newest_aliases().values()}
+    assert (after[gone]["removed"], after[gone]["actor"]) == (1, remover)
+    assert after[gone]["version"] > before[gone]["version"]
+    kept = ("alias_key", "alias_address", "canonical_address", "user_id", "source_name")
+    assert {c: after[gone][c] for c in kept} == {c: before[gone][c] for c in kept}
+    assert after[again] == before[again] and after[other] == before[other]
+    # A second retraction finds nothing live up to the cuts, and writes nothing.
+    mark = links.mark()
+    assert await item_links_write.retract_aliases(ORG, NS, cuts, actor=remover) == 0
+    assert links.since(mark) == []
+
+
+async def test_a_retraction_before_the_link_gate_opens_writes_nothing(
+    links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def closed() -> bool:
+        return False
+
+    monkeypatch.setattr(item_links_write, "links_open", closed)
+    with pytest.raises(OverloadedError):
+        await item_links_write.retract_aliases(ORG, NS, {"entity:service/api": 7}, actor="x")
+    assert links.calls == []
+    # No owner to retract reads nothing, gate or not.
+    assert await item_links_write.retract_aliases(ORG, NS, {}, actor="x") == 0
+
+
 async def test_cap_keeps_room_for_the_other_classes(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

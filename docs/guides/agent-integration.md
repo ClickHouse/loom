@@ -137,6 +137,7 @@ A `memory.set` reply is a receipt. Read it:
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory_id`, `version`, `content_sha256`  | The write persisted. Without them it did not; never tell the user something was saved when it wasn't.                                              |
 | `conflict_verdict: conflict`, `peers`     | The write collides with an existing fact (both rows are marked `conflicted`). Show both values and ask which is current; don't overwrite silently. |
+| `conflict_verdict: pending`               | Over HTTP and the SDKs, a new memory stored before its check. Send `wait_for_verdict: true` to read the verdict here, as a call over MCP does.     |
 | 409 `PINNED_CONFLICT`                     | A person pinned the existing fact. Report it; do not retry under a new key.                                                                        |
 | `duplicate_of`, `merged_into_key`, `noop` | The fact was already known; nothing new was stored.                                                                                                |
 | `advisories`                              | A shape warning: base64, double-encoded JSON, a value over `LOOM_MEMORY_VALUE_ADVISORY_CHARS`.                                                     |

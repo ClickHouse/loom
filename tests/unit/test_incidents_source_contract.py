@@ -126,10 +126,11 @@ async def test_the_read_runs_the_callers_collection_scope(monkeypatch, active) -
 
     await _incidents()
 
-    # The two state reads: the failing sources and the sources waiting for a notice.
+    # The three state reads: the failing sources, the sources waiting for a notice and the
+    # entity catalogues that hold a partition.
     states = ch.statements("loom.code_index_state")
     [read] = ch.statements("loom.knowledge_source_stats")
-    assert len(states) == 2
+    assert len(states) == 3
     for statement in [read, *states]:
         assert statement.params["col_readable"] == ["col-board"]
         assert "startsWith(namespace, {col_prefix:String})" in statement.sql

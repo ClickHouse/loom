@@ -927,7 +927,7 @@ async def _asked(base: str, mint_test_token: Any, org: str) -> list[str]:
 
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     fact = {"agent": "reader", "memory_key": "kiln/shelves", "value": "The kiln cools overnight."}
-    code, stored = _op(base, writer, "memory.set", org, **fact)
+    code, stored = _op(base, writer, "memory.set", org, **fact, wait_for_verdict=True)
     assert code == 200, stored
     handed: list[str] = []
     complete = FakeLLMClient.complete

@@ -113,7 +113,11 @@ from loom import Agent
 
 async def main() -> None:
     async with Agent("acme", "support", "assistant", consumer="support-bot") as bot:
-        await bot.memory.set("deploy_window", "Deploys run Tue and Thu only; never Friday.")
+        await bot.memory.set(  # waits until a search finds the new key
+            "deploy_window",
+            "Deploys run Tue and Thu only; never Friday.",
+            wait_for_verdict=True,
+        )
         hits = await bot.memory.search("when can we deploy?", top_k=5)
         for hit in hits:
             print(hit.memory_key, hit.similarity, hit.content_excerpt)

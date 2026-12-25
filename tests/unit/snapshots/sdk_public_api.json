@@ -1733,6 +1733,10 @@
         "live": {
           "class": "LiveOps",
           "methods": {
+            "catalogue_confirm": [
+              "body",
+              "options"
+            ],
             "query": [
               "body",
               "options"
@@ -3458,6 +3462,7 @@
           "token_budget",
           "top_k",
           "mode",
+          "startup_pins_only",
           "include_knowledge",
           "include_conversations",
           "include_chunks",
@@ -4743,6 +4748,7 @@
           "char_limit",
           "relations",
           "dry_run",
+          "wait_for_verdict",
           "proposed",
           "citations",
           "private",

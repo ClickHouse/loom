@@ -414,9 +414,11 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(set_commit, "get_embedder", lambda: Placed())
-        await _set(org, "s2", "pet_new", "The user also has a cat named Tom")
-        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi")
-        await _set(org, "s2", "car", "The user drives a blue car")
+        # Judged before each answers, so the marks are in when the write returns.
+        judged = {"wait_for_verdict": True}
+        await _set(org, "s2", "pet_new", "The user also has a cat named Tom", **judged)
+        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi", **judged)
+        await _set(org, "s2", "car", "The user drives a blue car", **judged)
     marks = await _marks(ch, org)
     assert marks["pet_new"] == 1 and marks["bird"] is None and marks["car"] is None
 
@@ -1329,8 +1331,9 @@ async def test_the_anonymous_users_two_spellings_are_one_subject(ch, wired, monk
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "s1", "office_city", "The office is in Paris", user="-")
-    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="")
+    waits = {"wait_for_verdict": True}  # `_place` moves the search documents
+    await _set(org, "s1", "office_city", "The office is in Paris", user="-", **waits)
+    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="", **waits)
     await _place(ch, org, "s1", "office_city", _vec((90, 1.0)), owed=False, user="-")
     await _place(ch, org, "s1", "office_location", _vec((90, 0.8), (91, 0.6)), owed=True, user="")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -1345,8 +1348,9 @@ async def test_a_spelling_twin_of_the_row_is_its_peer(ch, wired, monkeypatch) ->
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "-", "office", "The office is in Paris", stored_user="")
-    await _set(org, "-", "office", "The office moved to Rome", user="-")
+    waits = {"wait_for_verdict": True}  # `_place` moves the search documents
+    await _set(org, "-", "office", "The office is in Paris", stored_user="", **waits)
+    await _set(org, "-", "office", "The office moved to Rome", user="-", **waits)
     await _place(ch, org, "-", "office", _vec((92, 1.0)), owed=False, user="")
     await _place(ch, org, "-", "office", _vec((92, 0.8), (93, 0.6)), owed=True, user="-")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -4441,7 +4445,7 @@ async def test_an_undelete_whose_answer_and_reread_were_lost_finishes_on_retry(
 
     org, _ = wired
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
-    await _set(org, "s1", "home3", "Ana lives in Braga")
+    await _set(org, "s1", "home3", "Ana lives in Braga", wait_for_verdict=True)
     await asyncio.sleep(1.0)
     await retire_reversibly(MemoryDeleteInput(**key, memory_key="home3"))
     await asyncio.sleep(1.0)

@@ -145,7 +145,9 @@ lists and fetches on its own host, so retention applies in three places:
   the retention says then, since the upstream reported it gone. Every copy retires as
   reported when the controls, the copies' heads or the holds cannot be read, and holds
   that the reported path cannot read either refuse the commit before its checkpoint
-  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The
+  moves ([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). A last
+  commit that reports revoked access is recorded first: the funnel then removes its
+  reported copies past retention, and its revocation retires the rest. The
   commit reads the controls for this itself, not from the turn's cache: a retention
   cleared or lengthened is in force at once.
 

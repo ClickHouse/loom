@@ -592,16 +592,17 @@ pattern of `org` or `global` scope. The checks that read the token's own role re
 `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search `top_k`
 ceiling, the restricted gate's own-role factor and a collection's claim limit. The
 `/v1/admin` gate judges the identity the op endpoint runs the call as
-(`gateway.effective_auth`), and a call acting for a subject counts as `writer` there
-whatever its token holds, `org_admin` included: an admin route acts and records under its
-caller's own name, so it serves no such call and writes no audit row for one. `/v1/whoami`
-lists the roles as minted in `roles` and the flat roles the checks count in `wielded_roles`
-(a token with `ns_roles` acts by those), which the dashboard's role checks read, so a token
-that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
-says whether the gate admits the token in its own org past its claim and grants
-(`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
-tenant org); the dashboard then opens a link to a namespace its list does not hold, and
-reads an admin claim of a token that is not delegated as admin on every namespace.
+(`gateway.effective_auth`) and refuses a call acting for a subject whatever its token holds,
+`org_admin` included, and whatever `/v1/whoami`'s `wielded_roles` lists for it: an admin
+route acts and records under its caller's own name, so it serves no such call and writes no
+audit row for one; its refusal says so, naming `X-Loom-On-Behalf-Of` and no role.
+`/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count in
+`wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role checks
+read, so a token that holds `platform_admin` without wielding it is offered no platform
+page. Its `reads_org` says whether the gate admits the token in its own org past its claim
+and grants (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*`
+claim in a tenant org); the dashboard then opens a link to a namespace its list does not
+hold, and reads an admin claim of a token that is not delegated as admin on every namespace.
 `wielded_roles` and `reads_org` describe the identity a call sent with the request's
 `X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
 `platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role
@@ -3841,9 +3842,10 @@ information-flow label:
 - `machine_authored`: true when the stored author kind of the passage or document is `bot`
   or `agent`, or a program wrote a turn of the text the read holds;
 - `source_class`: how its writer came by the text (`asserted`, `derived`, `external`,
-  `imported`);
-- `_meta.ifc`: the same three, with `source_class` read `unknown` for a row stored before
-  its class was kept.
+  `imported`), `imported` too for a document that stores no class or one Loom does not
+  know;
+- `_meta.ifc`: the same three, with `source_class` read `unknown` for an item that names
+  none.
 
 `server/auth/audience_label.py` derives `audience_label` from the reach settings the
 namespace already holds, the narrowest rule first:
@@ -4755,11 +4757,11 @@ the deployment's runs only on a namespace admin's recorded override
   a namespace admin, stores the tier it is sent, a mismatch included: the source is then
   held. A reason sent with it records an override for the new pair; a stored override for
   another pair goes.
-- **Holds.** A held source's sync turns, change-notification renewals, worker claims and
-  uploads stop before any upstream call or write ([a source of another environment
-  tier](document-sources.md#a-source-of-another-environment-tier)), and it reads `blocked`
-  with `tier_mismatch`. A change of `LOOM_ENVIRONMENT_TIER` rewrites nothing: every turn and
-  claim checks again.
+- **Holds.** A held source's sync turns, source media jobs, change-notification renewals,
+  worker claims and uploads stop before any upstream call or write ([a source of another
+  environment tier](document-sources.md#a-source-of-another-environment-tier)), and it
+  reads `blocked` with `tier_mismatch`. A change of `LOOM_ENVIRONMENT_TIER` rewrites
+  nothing: every turn and claim checks again.
 - **Who sees the reason.** List and inspect show every reader the check, both tiers and
   the override's actor and time; the reason itself only to an admin of the namespace. The
   source row keeps the reason until the source is retired, which clears it.

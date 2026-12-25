@@ -1864,21 +1864,21 @@ def _busy_for(job: dict[str, Any]) -> timedelta:
 
 
 async def _write_source(job: dict[str, Any]) -> str:
-    """The ingest stage of a source media job: its stored transcript written as the
-    source's copy at the item's address (`media_sources.write_job`), under the source's
-    turn lease and governance, the transcript read only once the source can take it. A
-    source that cannot take it now (its turn lease held, its gate blocked, a governance
-    read failed, its org at its documents limit) leaves it waiting (`_busy_for`), and a
-    store that asks the job to slow down for the time it asks; either refunds the attempt
-    and keeps the transcript. A source or item gone ends it `source_gone`, a refused
-    credential `credential_invalid`, and a copy the source refuses, now or on any run,
-    `write_refused`; a store transcript there first ends it `ready` with code
-    `superseded`, nothing written. A copy whose text a required regression suite holds
-    ends it `checks_required`, the suite's entry kept in its media record: the source's
-    next listing that names the item (for an unchanged item, its next full listing)
-    records it where the source's status serves it, and queues the item again once the
-    suite releases it (`media_sources.queue_item`), which transcribes it again: the
-    ended job's transcript is swept. Any other failure of the store is tried again."""
+    """The ingest stage of a source media job: its stored transcript written as the source's
+    copy at the item's address (`media_sources.write_job`), under the source's turn lease
+    and governance, the transcript read only once the source can take it. A source that
+    cannot take it now (paused, held by its environment tier, its turn lease held, its gate
+    blocked, a governance read failed, its org at its documents limit) leaves it waiting
+    (`_busy_for`), and a store that asks the job to slow down for the time it asks; either
+    refunds the attempt and keeps the transcript. A source or item gone ends it
+    `source_gone`, a refused credential `credential_invalid`, and a copy the source refuses,
+    now or on any run, `write_refused`; a store transcript there first ends it `ready` with
+    code `superseded`, nothing written. A copy whose text a required regression suite holds
+    ends it `checks_required`, the suite's entry kept in its media record: the source's next
+    listing that names the item (for an unchanged item, its next full listing) records it
+    where the source's status serves it, and queues the item again once the suite releases
+    it (`media_sources.queue_item`), which transcribes it again: the ended job's transcript
+    is swept. Any other failure of the store is tried again."""
     busy_for = _busy_for(job)  # from the wait the job was taken after
     job = await _save(
         job, state="processing", stage=ingestions.PUBLISH, attempts=int(job["attempts"]) + 1
@@ -1959,9 +1959,14 @@ def _route_held(job: dict[str, Any]) -> dependency_holds.Hold | None:
 
 
 async def _route_down_wait(job: dict[str, Any], until: datetime) -> app_media.Wait:
-    """The wait of a job whose transcriber is down until `until`: what `admit` asks with
-    no route first (`app_media.held`: its size, its namespace's quota and cost share), so a
-    job those hold keeps their wait through the outage, else the route's own."""
+    """The wait of a job whose transcriber is down until `until`: what holds it with no
+    route first, so a job those hold keeps their wait through the outage, else the route's
+    own. A source media job's source is read again (`media_sources.require_source`): one
+    paused, held by its environment tier or removed stops there, as `_source_stopped`
+    says. Then what `admit` asks with no route (`app_media.held`: its size, its
+    namespace's quota and cost share)."""
+    if (ref := _source_ref(job)) is not None:
+        await media_sources.require_source(job, ref)
     size, _ = await app_media.media_size(job)
     return await app_media.held(job, size=size) or app_media.Wait(
         media.Waits.EXTRACTOR_UNAVAILABLE, until
@@ -2171,10 +2176,10 @@ def _call_outcome(e: Exception) -> str:
     `busy`, every slot taken; `no_extractor`, the route no longer declares the format;
     `unavailable`, any other outage; `source_read`, the store's read of the media;
     `rate_limited`, a source's budget or store asked it to wait; `source_busy`, its
-    credential's checkout did not answer; `source_changed`, the source item changed or
-    went; `lease_lost`, another run took the job; a failure's own
-    code; else `error`. A call whose own run was cancelled raises no Exception, and
-    `_media_call` names it `stopped`."""
+    source is paused or held by its environment tier, or its credential's checkout did not
+    answer; `source_changed`, the source item changed or went; `lease_lost`, another run
+    took the job; a failure's own code; else `error`. A call whose own run was cancelled
+    raises no Exception, and `_media_call` names it `stopped`."""
     if isinstance(e, ExtractionFailed):
         return e.code
     if isinstance(e, JobGone) or (isinstance(e, JobFailed) and e.code == "cancelled"):
@@ -2217,19 +2222,21 @@ def _failure_end(state: str) -> tuple[str, str]:
 async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
     """One run of the transcribe stage: admitted (`app_media.admit`), its media sent to its
     route and the call booked (`_media_call`), the transcript stored before the hand-off
-    (`_hand_on`). A job whose route cannot be read fails what needs no route (`original_gone`,
-    `too_large`) and waits on the route, unless its namespace's quota or cost share holds it
-    (`app_media.held`); one whose route's transcriber a run of this process found down
-    since the worker read it (the queue leaves out a job of a route held before,
-    `ingest_jobs.due`) waits out that hold with no call. A wait goes back to
-    pending, the attempt refunded; a transient failure is retried (`_retry_or_fail`), or
-    held when it is a dependency's (`_after_failure`); anything else ends it. A source
-    media job skips the review before the call (its copy is judged by the source's write
-    path) and reads its media from its store (`app_media.open_stream`), a stop of that
-    read ending as `_source_stopped` says. Answers the
-    job's state, the end `_transcribe` counts and the backend of the route the run read; a
-    run whose job was deleted (`JobGone`, from the run or from the save that ends
-    it) is counted cut here, under that backend."""
+    (`_hand_on`). A job whose route cannot be read, or whose route's transcriber a run of
+    this process found down since the worker read it (the queue leaves out a job of a route
+    held before, `ingest_jobs.due`), sends no call and is judged as `_route_down_wait` says:
+    a source media job whose source is paused or held by its environment tier waits
+    `source_busy`, a removed one ends `source_changed`, and a kind with no adapter fails
+    `unsupported_source`; then what needs no route fails (`original_gone`, `too_large`), a
+    job its namespace's quota or cost share holds keeps that wait (`app_media.held`), and
+    any other waits `extractor_unavailable`. A wait goes back to pending, the attempt
+    refunded; a transient failure is retried (`_retry_or_fail`), or held when it is a
+    dependency's (`_after_failure`); anything else ends it. A source media job skips the
+    review before the call (its copy is judged by the source's write path) and reads its
+    media from its store (`app_media.open_stream`), a stop of that read ending as
+    `_source_stopped` says. Answers the job's state, the end `_transcribe` counts and the
+    backend of the route the run read; a run whose job was deleted (`JobGone`, from the run
+    or from the save that ends it) is counted cut here, under that backend."""
     backend = "none"
     try:
         if int(job["attempts"]) >= settings.knowledge_ingest_max_attempts:
@@ -2303,7 +2310,7 @@ async def _transcribe_once(job: dict[str, Any]) -> tuple[str, str, str]:
         raise
 
 
-# What stops a source media job's read of its media before or during its call.
+# What stops a source media job's read of its source or its media, before or during its call.
 _SOURCE_STOPS = (
     media_sources.Deferred,
     media_sources.SourceBusy,
@@ -2317,11 +2324,12 @@ _SOURCE_STOPS = (
 async def _source_stopped(
     job: dict[str, Any], e: Exception, busy_for: timedelta
 ) -> tuple[str, str]:
-    """The state and end of a source media job whose read of its store stopped on `e`: a
-    budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and a credential
-    checkout that did not answer (`SourceBusy`) `source_busy` for `busy_for`
-    (`_busy_for`), no failure; an item gone, trashed or at another revision cancels it
-    `source_changed`; any other read ends as `_source_failed` says."""
+    """The state and end of a source media job whose read of its source or its store
+    stopped on `e`: a budget refusal or a store 429 (`Deferred`) waits `rate_limited`, and
+    a source paused or held by its environment tier, or a credential checkout that did not
+    answer (`SourceBusy`), `source_busy` for `busy_for` (`_busy_for`), no failure; a source
+    gone, or an item gone, trashed or at another revision, cancels it `source_changed`;
+    any other read ends as `_source_failed` says."""
     if isinstance(e, media_sources.Deferred):
         until = _now() + timedelta(seconds=e.retry_after_s)
         return await _wait(job, app_media.Wait(media.Waits.RATE_LIMITED, until)), "waiting"

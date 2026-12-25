@@ -302,6 +302,7 @@ export class LoomStore extends BaseStore {
           tags: [...this.tags, ...tagsFor(op.namespace)],
           // index: false keeps the row without ranking it, as in LangGraph's contract.
           memory_type: op.index === false ? "episodic" : "semantic",
+          wait_for_verdict: true, // a search right after the put finds the item
           ...(seconds === undefined ? {} : { ttl_seconds: seconds }),
         },
       };

@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 # The days back a source's last good pass is read from (`source_passes.GOOD_WINDOW`).
-GOOD_WINDOW_DAYS = 7
+GOOD_WINDOW_DAYS = 7  # not a setting: `last_good_pass`'s wire description states it
 PROGRESS_DESCRIPTION = (
     "How far the source's current listing has come, as the caller may see it; null from a "
     "build that does not report it."

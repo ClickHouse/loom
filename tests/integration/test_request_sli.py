@@ -36,7 +36,7 @@ async def test_ledger_rows_carry_the_sli_columns(control_plane_url: str, ch_clie
 
     ns = f"sli-{uuid.uuid4().hex[:6]}"
     async with Agent(org=ORG, namespace=ns, agent="a", base_url=control_plane_url) as a:
-        await a.memory.set("k", "the sli path")
+        await a.memory.set("k", "the sli path", wait_for_verdict=True)
         await a.memory.search("sli path")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
         r = await c.post(
