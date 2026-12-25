@@ -22189,17 +22189,19 @@ in ClickHouse as before.
      writes the mining agent as a maker, before or after the people mark: it stores a mined
      decision's people only once `decision_gates.people_ready` holds, and before it stores
      no decision maker either; once it holds, a decision N restates gains the people its
-     quotes state. N-1 writes the mining agent as the maker of what it mines until it stops,
-     and a read serves that value as no one (`read_people`). From the mark, N's lineage
-     worker empties the mining agent from the maker of every record an older build mined
-     (`decision_backfill.maker_leg`); before it the backfill reads nothing, since an N-1
-     replica would mine the agent again behind its cursor. N-1 serves an emptied maker as no
-     one, as N serves the agent, and a decision N-1 mines during a rollback names the agent
-     until the next round, a day after the last. A rollback keeps the column: a list stored
-     stays, and an N-1 `namespace.register` during the rollback resets it; set it again
-     after rolling forward. `tests/unit/test_decision_extract_discussion.py` checks the
-     gate's call and `tests/unit/test_decision_backfill.py` the backfill's, and the
-     mixed-version gate does not check this rule.
+     quotes state. A `decision.record` sent under the mining agent's own name stores no
+     maker in its place either. N-1 writes the mining agent as the maker of what it mines
+     until it stops, and a read serves that value as no one (`read_people`). From the mark,
+     N's lineage worker empties the mining agent from the maker of every record an older
+     build mined (`decision_backfill.maker_leg`); before it the backfill reads nothing,
+     since an N-1 replica would mine the agent again behind its cursor. N-1 serves an
+     emptied maker as no one, as N serves the agent, and a decision N-1 mines during a
+     rollback names the agent until the next round, a day after the last. A rollback keeps
+     the column: a list stored stays, and an N-1 `namespace.register` during the rollback
+     resets it; set it again after rolling forward.
+     `tests/unit/test_decision_extract_discussion.py` checks the gate's call and
+     `tests/unit/test_decision_backfill.py` the backfill's, and the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

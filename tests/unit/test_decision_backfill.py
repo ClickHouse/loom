@@ -3,7 +3,8 @@ build mined with the extractor as their decision maker, found by their maker fie
 page at a time, rewritten under each decision's review lease with an empty maker and no
 basis; and its share of the lineage pass, org after org once the fleet mark holds. Fakes of
 the records store, the record rewrite, the lease and the clock; the statements themselves
-run on clickhouse-local at the end."""
+run on clickhouse-local at the end. The record the rewrite stores is
+`decision_people.without_extractor`'s (tests/unit/test_decision_people.py)."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import org_registry
+from server.core import leases, org_registry
 from server.core.errors import OverloadedError
 from server.memory.app import decision_backfill as backfill
 from server.memory.app import decision_gates, decision_review
@@ -30,10 +31,12 @@ from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.store import records
 from server.memory.store.records import KeyRecord, MakerRecord
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clock_fake import ManualClock
 
 EXTRACTOR = ("loom-decisions", "-", "-")
 AGENT = ("planner", "-", "-")
 T = datetime(2026, 1, 5, 9, 0)
+NOW = 1_800_000_000.0
 
 
 def _rid(n: int) -> str:
@@ -51,22 +54,10 @@ def _record(maker: str = MINING_PROCESS, **over: Any) -> dict[str, Any]:
     }
 
 
-class _Clock:
-    def __init__(self) -> None:
-        self.mono = 0.0
-        self.wall = 1_800_000_000.0
-
-    def monotonic(self) -> float:
-        return self.mono
-
-    def time(self) -> float:
-        return self.wall
-
-
 class _World:
     """Records by (namespace, record id) in ClickHouse's order, each with its key, memory
-    id, writer and stored JSON; the rewrites asked, and the decisions whose lease another
-    review holds."""
+    id, writer and stored JSON; the rewrites asked, the decisions whose lease another
+    review holds, and those whose lease store does not answer."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: list[MakerRecord] = []
@@ -75,11 +66,12 @@ class _World:
         self.reads: list[tuple[str, tuple[str, str], int]] = []  # (org, after, limit)
         self.rewrites: list[tuple[str, str, dict[str, record_writes.RecordChange]]] = []
         self.busy: set[str] = set()
+        self.unavailable: set[str] = set()
         self.leases: list[str] = []
         self.orgs: dict[str, list[str]] = {}  # org -> the namespaces of its pages
         self.org_reads: list[tuple[str, list[str]]] = []
         self.ready = True
-        self.clock = _Clock()
+        self.clock = ManualClock(t=NOW)
 
         async def records_with_maker(
             org: str, value: str, *, after: tuple[str, str], limit: int, ch: Any = None
@@ -112,7 +104,10 @@ class _World:
         async def review_lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> AsyncIterator:
             assert wait_s == 0
             if memory_id in self.busy:
-                raise OverloadedError("busy", retry_after_s=1)
+                raise OverloadedError("busy", retry_after_s=1) from leases.LeaseBusy(memory_id)
+            if memory_id in self.unavailable:
+                down = leases.LeaseUnavailable("lease store down")
+                raise OverloadedError("unavailable", retry_after_s=2) from down
             self.leases.append(memory_id)
             yield
 
@@ -154,22 +149,6 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return _World(monkeypatch)
-
-
-def test_only_the_extractor_as_maker_is_emptied_with_its_basis_and_ref() -> None:
-    held = _record(decision_maker_basis="self", decision_maker_ref='{"name":"loom-decisions"}')
-    assert backfill.cleared(held) == {
-        **held,
-        "decision_maker": "",
-        "decision_maker_basis": None,
-        "decision_maker_ref": None,
-    }
-    # A record an older build wrote holds no basis or ref key, and gains none.
-    assert backfill.cleared(_record()) == {**_record(), "decision_maker": ""}
-    assert backfill.cleared(_record(maker=f" {MINING_PROCESS} ")) is not None
-    for maker in ("planner", "", "Dana Reyes"):
-        assert backfill.cleared(_record(maker=maker)) is None
-    assert backfill.cleared({"category": "deploy"}) is None
 
 
 async def test_a_turn_pages_by_its_cursor_until_a_page_comes_back_short(world: _World) -> None:
@@ -252,6 +231,48 @@ async def test_a_held_first_key_keeps_the_cursor_it_was_given(world: _World) -> 
     assert await backfill.maker_backfill_turn("acme") == backfill.Turn(backfill.START, 1, True)
 
 
+@pytest.mark.parametrize("store", ["lease", "write"])
+async def test_a_store_refusing_a_key_leaves_it_and_every_key_after_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch, store: str
+) -> None:
+    """Fails when a turn goes on past a key a store refused for overload (the lease store,
+    or the write's own store), as it does past a key another review holds."""
+    first = world.add(1, "decision:a")
+    world.add(2, "decision:b")
+    world.add(3, "decision:c")
+    if store == "lease":
+        world.unavailable.add("mid-decision:b")
+    else:
+        rewrite = record_writes.restamp_records
+
+        async def saturated(org: str, ns: str, schema: str, key: str, changes: Any) -> int:
+            if key == "decision:b":
+                raise OverloadedError("pool saturated", retry_after_s=1)
+            return await rewrite(org, ns, schema, key, changes)
+
+        monkeypatch.setattr(record_writes, "restamp_records", saturated)
+    turn = await backfill.maker_backfill_turn("acme", limit=3)
+    assert turn == backfill.Turn(("ns", first), 1, True)
+    assert [key for _, key, _ in world.rewrites] == ["decision:a"]
+
+
+async def test_a_turn_leaves_the_keys_its_time_did_not_reach(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = world.add(1, "decision:a")
+    world.add(2, "decision:b")
+    rewrite = record_writes.restamp_records
+
+    async def slow(org: str, ns: str, schema: str, key: str, changes: Any) -> int:
+        world.clock.advance(10)
+        return await rewrite(org, ns, schema, key, changes)
+
+    monkeypatch.setattr(record_writes, "restamp_records", slow)
+    turn = await backfill.maker_backfill_turn("acme", stop_at=world.clock.t + 5)
+    assert turn == backfill.Turn(("ns", first), 1, True)
+    assert [key for _, key, _ in world.rewrites] == ["decision:a"]
+
+
 async def test_a_refused_rewrite_is_passed_and_the_page_goes_on(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -283,7 +304,7 @@ def test_the_selection_reads_the_maker_field_rows_never_the_record_json() -> Non
 
 def _leg(world: _World, cursor: dict[str, Any], refused: tuple[str, ...] = ()) -> Counter[str]:
     counts: Counter[str] = Counter()
-    asyncio.run(backfill.maker_leg(list(refused), cursor, counts, stop_at=world.clock.mono + 1))
+    asyncio.run(backfill.maker_leg(list(refused), cursor, counts, stop_at=world.clock.t + 1))
     return counts
 
 
@@ -304,12 +325,12 @@ def test_the_leg_walks_every_org_and_stores_when_its_round_ended(world: _World) 
     assert counts == Counter(makers_emptied=2)
     assert [rid for _, _, changes in world.rewrites for rid in changes] == [a, b]
     assert [after for after, _ in world.org_reads] == ["", "acme", "beta"]
-    assert cursor == {"after": ["acme", "a1"], "maker": {"done_at": int(world.clock.wall)}}
+    assert cursor == {"after": ["acme", "a1"], "maker": {"done_at": int(NOW)}}
     # The next round starts a day after the last one ended.
-    world.clock.wall += backfill.RECHECK_S - 1
+    world.clock.advance(backfill.RECHECK_S - 1)
     _leg(world, cursor)
     assert len(world.org_reads) == 3
-    world.clock.wall += 1
+    world.clock.advance(1)
     _leg(world, cursor)
     assert len(world.org_reads) == 6
 
@@ -363,11 +384,26 @@ def test_a_failure_ends_the_share_and_keeps_the_cursor(
     assert cursor == {"maker": {"org": "acme", "after": ["ns", _rid(9)]}}
 
 
+def test_a_shut_cell_gate_holds_the_cursor_on_the_org_it_reached(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cell gate shut since the pass began makes the leg step past the orgs it
+    refuses, ending a round that read none of them."""
+    world.orgs = {"acme": ["a1"], "beta": ["b1"]}
+    world.add(1, "decision:a", ns="b1")
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: False)
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: True)
+    cursor: dict[str, Any] = {"maker": {"org": "acme"}}
+    _leg(world, cursor)
+    assert cursor == {"maker": {"org": "acme"}}
+    assert world.org_reads == [("acme", [])] and world.reads == []
+
+
 def test_the_share_ends_at_its_time(world: _World) -> None:
     world.add(1, "decision:a")
     cursor: dict[str, Any] = {"maker": {"org": "acme", "after": ["ns", _rid(9)]}}
     counts: Counter[str] = Counter()
-    asyncio.run(backfill.maker_leg([], cursor, counts, stop_at=world.clock.mono))
+    asyncio.run(backfill.maker_leg([], cursor, counts, stop_at=world.clock.t))
     assert world.reads == [] and cursor["maker"]["org"] == "acme"
 
 

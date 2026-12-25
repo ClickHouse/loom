@@ -17,8 +17,8 @@ Before the ring, the review leg (`decision_review.review_records_leg`) brings ea
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
 pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
-extractor from the decision maker of the records an older build mined, until MAKER_SHARE
-more of the pass went by."""
+extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it."""
 
 from __future__ import annotations
 
@@ -110,7 +110,7 @@ PUBLIC: Final = frozenset(
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
-MAKER_SHARE: Final = 0.2  # not a setting: the share the decision maker backfill may add
+MAKER_SHARE: Final = 0.2  # not a setting: the share the decision maker backfill may use
 
 Docs = tuple[tuple[str, int, int], ...]  # (doc namespace, newest version, rows), sorted
 
@@ -216,9 +216,11 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
-        await decision_backfill.maker_leg(
-            refused, cursor, counts, started + (REVIEW_SHARE + MAKER_SHARE) * deadline
+        maker_stop = min(
+            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
+            time.monotonic() + MAKER_SHARE * deadline,
         )
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0

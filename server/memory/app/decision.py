@@ -90,6 +90,7 @@ from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
 from server.memory.domain.decision_people import (
+    MINING_PROCESS,
     NAME_CHARS,
     People,
     PeopleAddresses,
@@ -626,7 +627,8 @@ async def handle_decision_record(
     `provenance` it proved. The decision extractor passes the `entities` its model read in
     the decision's quotes (`_write_decision`) and the `people` it checked against them,
     stored as given once every live server keeps them (none before): its decision maker is
-    the one a quote names, never the extractor itself."""
+    the one a quote names, never the extractor itself. A call under the extractor's own
+    name, such as a body the extractor printed, stores no maker in its place."""
     if input.supersedes and input.stage == "proposed":
         # An undecided row retires nothing (`key_supersession.same_key_victims`).
         raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
@@ -651,6 +653,8 @@ async def handle_decision_record(
     maker = ""
     if people is None:
         maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
+        if maker == MINING_PROCESS == input.agent:
+            maker = ""  # the extractor is no person, so it never stands in for one
     made_at = (input.valid_at or _now()).isoformat()
     payload: dict[str, Any] = {
         "category": input.category.strip(),
@@ -790,7 +794,8 @@ async def _people(
     is sent the evidence, the record's fields with the owner pass the blacklist the row
     write applies, so a refused call pays for no model call. A decision maker or owner the
     call sent is stored with the person keys of the person it names verifiably
-    (`decision_people_resolve.identify_sent`), else as a name."""
+    (`decision_people_resolve.identify_sent`), else as a name; a `decision_maker` of ''
+    stores none."""
     maker: str = payload["decision_maker"]
     owner = input.owner.strip()
     if not await decision_gates.people_ready():
@@ -825,8 +830,8 @@ async def _people(
         )
 
     people = People(
-        decision_maker=refs.get(maker) or PersonRef(maker[:NAME_CHARS]),
-        decision_maker_basis=basis("decision_maker"),
+        decision_maker=(refs.get(maker) or PersonRef(maker[:NAME_CHARS])) if maker else None,
+        decision_maker_basis=basis("decision_maker") if maker else None,
         owner=refs[owner] if owner else None,
         owner_basis=basis("owner"),
         due=input.due,

@@ -1,12 +1,12 @@
 """The decision maker backfill (docs/architecture/decision-lineage.md, Versions and their
 sources). An older build stored the decision extractor itself as the decision maker of
-each decision it mined, which every read serves as no one (`decision_people.read_people`).
-Once every live server runs the build that never stores it
-(`decision_gates.maker_backfill_ready`), the lineage worker's pass rewrites each such
-record of the extractor with an empty maker and no basis: org after org in name order, a
-page at a time behind the keyset cursor it keeps in its stored cursor. A round that passed
-the last org starts again a day later, for an org whose work waited while it was
-suspended, or a record an older build wrote during a rollback.
+each decision it mined, which every read serves as no one (`decision_people.read_people`,
+and `served_record` for the record reads). Once every live server runs the build that
+never stores it (`decision_gates.maker_backfill_ready`), the lineage worker's pass
+rewrites each such record of the extractor with an empty maker and no basis: org after org
+in name order, a page at a time behind the keyset cursor it keeps in its stored cursor. A
+round that passed the last org starts again a day later, for an org whose work waited
+while it was suspended, or a record an older build wrote during a rollback.
 
 A record is found by its maker field row (`records.records_with_maker`), never by its
 JSON, read again under its decision's review lease, never waited for, and rewritten
@@ -19,21 +19,22 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import org_registry
+from server.core import leases, org_registry
 from server.core.errors import OverloadedError
 from server.memory.app import decision_gates, decision_review
 from server.memory.app import records as record_writes
 from server.memory.app.decisions import parse_record_json
-from server.memory.domain.decision_people import MINING_PROCESS
+from server.memory.domain.decision_people import MINING_PROCESS, without_extractor
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import ZERO_UUID, records
@@ -47,8 +48,6 @@ RECHECK_S: Final = 86_400  # not a setting: a round starts again a day after the
 START: Final = ("", ZERO_UUID)
 # The identity the extractor writes its decisions under.
 _EXTRACTOR: Final = (EXTRACTOR_AGENT, "-", "-")
-# The record keys a maker emptied keeps no value of.
-_MAKER_KEYS: Final = ("decision_maker_basis", "decision_maker_ref")
 
 Cursor = tuple[str, str]  # (namespace, record id) of the last record a page read
 
@@ -58,36 +57,38 @@ class Turn(NamedTuple):
 
     after: Cursor | None  # where the org's next page starts; None past its last record
     rewritten: int  # the records rewritten
-    left: bool  # a key whose lease another held waits for the next turn
+    left: bool  # a key waits for the next turn: its lease busy, a store refusing, or the time
 
 
-def cleared(record: Mapping[str, Any]) -> dict[str, Any] | None:
-    """`record` with an empty decision maker and no maker basis or ref, when its maker is
-    the extractor; None when it is not. The record's other keys stay as stored."""
-    if str(record.get("decision_maker") or "").strip() != MINING_PROCESS:
-        return None
-    return {**record, "decision_maker": ""} | {k: None for k in _MAKER_KEYS if k in record}
-
-
-async def maker_backfill_turn(org: str, cursor: Cursor = START, limit: int = MAKER_PAGE) -> Turn:
+async def maker_backfill_turn(
+    org: str, cursor: Cursor = START, limit: int = MAKER_PAGE, *, stop_at: float = math.inf
+) -> Turn:
     """One page of the org's records whose maker field holds the extractor, at most
     `limit` after `cursor`; the extractor's among them rewritten key by key, under each
-    decision's review lease. A record of another writer is left as it is. A key whose lease
-    another review holds is left too, and the turn's cursor stops before it, so the next
-    turn reads it again; a key this build refuses to write is logged and passed."""
+    decision's review lease, until `stop_at` (monotonic). A record of another writer is
+    left as it is. A key whose lease another review holds is left too, and so is every key
+    from the one a store refused for overload or the time reached: the turn's cursor stops
+    before the first key left, so the next turn reads it again. A key this build refuses
+    to write is logged and passed."""
     page, found = await records.records_with_maker(org, MINING_PROCESS, after=cursor, limit=limit)
     keys: dict[tuple[str, str, str], list[str]] = {}
     for r in found:
         if r.writer == _EXTRACTOR:
             keys.setdefault((r.namespace, r.memory_key, r.memory_id), []).append(r.record_id)
     at = {pair: i for i, pair in enumerate(page)}
-    rewritten, held = 0, len(page)
+    # first_left: the page index of the first key left's first record; len(page) for none.
+    rewritten, first_left = 0, len(page)
     for (namespace, key, memory_id), ids in keys.items():
         pass_context.check_stop()
+        if time.monotonic() >= stop_at:
+            first_left = min(first_left, at[(namespace, ids[0])])
+            break
         try:
             rewritten += await _rewrite(org, namespace, key, memory_id, ids)
-        except OverloadedError:  # another review holds the decision, or the lease store
-            held = min(held, at[(namespace, ids[0])])
+        except OverloadedError as e:
+            first_left = min(first_left, at[(namespace, ids[0])])
+            if not isinstance(e.__cause__, leases.LeaseBusy):
+                break  # a store refused, not another review: the keys after it wait too
         except HTTPException as e:  # a write this build refuses, left for the next round
             log.warning(
                 "decision maker backfill: key %s in namespace %s refused (%s)",
@@ -95,8 +96,8 @@ async def maker_backfill_turn(org: str, cursor: Cursor = START, limit: int = MAK
                 namespace,
                 e.status_code,
             )
-    if held < len(page):
-        return Turn(page[held - 1] if held else cursor, rewritten, True)
+    if first_left < len(page):
+        return Turn(page[first_left - 1] if first_left else cursor, rewritten, True)
     return Turn(page[-1] if len(page) == limit else None, rewritten, False)
 
 
@@ -104,9 +105,9 @@ async def _rewrite(
     org: str, namespace: str, key: str, memory_id: str, record_ids: Sequence[str]
 ) -> int:
     """The records `record_ids` of the key that still name the extractor as their maker,
-    read again and rewritten under the decision's review lease, never waited for (a held
-    one raises OverloadedError); a record that names no memory row has no review to wait
-    for. Answers the records rewritten."""
+    read again and rewritten under the decision's review lease, never waited for (one
+    held or unavailable raises OverloadedError); a record that names no memory row has no
+    review to wait for. Answers the records rewritten."""
     lease: AbstractAsyncContextManager[None] = (
         decision_review.review_lease(org, memory_id, wait_s=0) if memory_id else nullcontext()
     )
@@ -114,7 +115,7 @@ async def _rewrite(
         changes = {
             r.record_id: record_writes.RecordChange(new, read_version=r.version)
             for r in await records.key_records(org, namespace, key, record_ids)
-            if (new := cleared(parse_record_json(r.record_json))) is not None
+            if (new := without_extractor(parse_record_json(r.record_json))) is not None
         }
         return await record_writes.restamp_records(org, namespace, SCHEMA_NAME, key, changes)
 
@@ -125,9 +126,9 @@ async def maker_leg(
     """The backfill's share of a lineage pass, from the pass cursor's `maker` entry until
     `stop_at` (monotonic), once the fleet mark holds: org after org (`next_maker_org`; a
     refused one waits for a later round), each a page at a time until a page comes back
-    short. A key another review holds, a failure or the time ends the share, and the next
-    pass goes on from the cursor. A round that passes the last org stores when it ended,
-    and the next one starts RECHECK_S after."""
+    short. A key left, a failure, the time or a cell gate shut since the pass began ends
+    the share, and the next pass goes on from the cursor. A round that passes the last org
+    stores when it ended, and the next one starts RECHECK_S after."""
     state = cursor.get("maker")
     state = state if isinstance(state, dict) else {}
     done_at = state.get("done_at")
@@ -146,11 +147,12 @@ async def maker_leg(
                     cursor["maker"] = {"done_at": int(time.time())}
                     break
                 org, after = found, START
-            turn = (
-                await maker_backfill_turn(org, after)
-                if org_registry.takes_work(org, refused)
-                else Turn(None, 0, False)
-            )
+            if org_registry.takes_work(org, refused):
+                turn = await maker_backfill_turn(org, after, stop_at=stop_at)
+            elif org_registry.gate_shut():
+                break  # the cell gate refuses every org: the cursor holds this one
+            else:
+                turn = Turn(None, 0, False)
         except Exception as e:  # noqa: BLE001 — the backfill must not stop the lineage ring
             pass_context.note_failure(e, "maker_backfill")
             break
