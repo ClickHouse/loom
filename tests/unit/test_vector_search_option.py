@@ -50,6 +50,7 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.memory.domain.vector_index import INDEX_SPECS
 from server.settings import settings
 from tests.unit._warm_graphs import every_graph_warm
 
@@ -142,7 +143,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return of
 
     async def refusal(build: budget.BuildRequest, *, specs: Any, ch: Any = None) -> Any:
-        assert {s.index_table for s in specs} == {"loom.chunk_vectors", "loom.memory_vectors"}
+        assert {s.index_table for s in specs} == {s.index_table for s in INDEX_SPECS}
         w.asked.append(build)
         return await value(w.refused)
 

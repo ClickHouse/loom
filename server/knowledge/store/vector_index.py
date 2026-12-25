@@ -31,9 +31,11 @@ from server.core.vectors.index.domain import (
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
     FILTER_COUNT_SECONDS,
+    INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
     SEARCH_READ_MARGIN_SECONDS,
+    graph_read_settings,
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
@@ -58,14 +60,6 @@ class _SearchReader(Protocol):
         settings: dict[str, Any] | None = ...,
     ) -> list[dict[str, Any]]: ...
 
-
-# Every insert into the index table: the write waits for its rows, and the graph is
-# left to a merge.
-INDEX_INSERT_SETTINGS: dict[str, Any] = {
-    "async_insert": 0,
-    "wait_for_async_insert": 1,
-    "materialize_skip_indexes_on_insert": 0,
-}
 
 _INDEX_COLUMNS = f"({', '.join(INDEX_COLUMNS)})"
 # Rows of another model, or of another width than the index's, get no index row: a
@@ -625,20 +619,6 @@ def _distances(rows: list[dict[str, Any]]) -> dict[tuple[str, int, int], float]:
     return {_key(r): float(r["distance"]) for r in rows}
 
 
-def _search_settings(count: int, candidate_list: int, seconds: float) -> dict[str, Any]:
-    """What a read through the index's graph of `count` candidates, its `LIMIT`, is sent
-    with. ClickHouse reads no graph for a `LIMIT` above
-    `max_limit_for_vector_search_queries` and scans instead, without saying so: each
-    read allows its own."""
-    return {
-        "vector_search_with_rescoring": 1,
-        "hnsw_candidate_list_size_for_search": candidate_list,
-        "max_limit_for_vector_search_queries": count,
-        "max_execution_time": seconds,
-        "timeout_overflow_mode": "throw",
-    }
-
-
 def _stored_params(
     org: str, namespace: str, model: str, of: tuple[str, int, int], count: int
 ) -> dict[str, Any]:
@@ -680,7 +660,7 @@ async def candidates(
                 "q": list(vector),
                 "c": count,
             },
-            settings=_search_settings(count, candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 
@@ -725,7 +705,7 @@ async def warm(
             ch or _default_client(),
             WARM_EACH,
             _stored_params(org, namespace, model, of, count),
-            read_settings=_search_settings(count, candidate_list, seconds),
+            read_settings=graph_read_settings(count, candidate_list, seconds),
         )
 
 
@@ -746,7 +726,7 @@ async def staging_load_probe(
         rows = await (ch or _default_client()).query_all(
             LOAD_PROBE_STAGING,
             params=_stored_params(org, namespace, model, of, count),
-            settings=_search_settings(count, candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
     return str(rows[0]["replica"]) if rows else ""
 
@@ -770,7 +750,7 @@ async def staging_nearest_keys(
         rows = await (ch or _default_client()).query_all(
             NEAREST_KEYS_STAGING,
             params={**_stored_params(org, namespace, model, of, count), "k": keys},
-            settings=_search_settings(count, candidate_list, seconds),
+            settings=graph_read_settings(count, candidate_list, seconds),
         )
     return _distances(rows)
 

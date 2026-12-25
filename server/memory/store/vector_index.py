@@ -49,8 +49,10 @@ from server.core.vectors.index.domain import (
     FILL_TIME_LIMIT_SECONDS,
     FILTER_COUNT_SECONDS,
     HNSW,
+    INDEX_INSERT_SETTINGS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
+    SOURCE_SETTINGS,
 )
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_status_sql
@@ -64,17 +66,6 @@ from server.memory.domain.vector_index import (
     index_rows,
     partition,
 )
-
-INDEX_INSERT_SETTINGS: dict[str, Any] = {
-    "async_insert": 0,
-    "wait_for_async_insert": 1,
-    "materialize_skip_indexes_on_insert": 0,
-}
-# Every read of the source under `FINAL`: the row predicate stays after the collapse.
-SOURCE_SETTINGS: dict[str, Any] = {
-    "optimize_move_to_prewhere_if_final": 0,
-    "use_skip_indexes_if_final": 0,
-}
 
 _INDEX = MEMORY_INDEX.index_table
 _STAGING = MEMORY_INDEX.staging_table

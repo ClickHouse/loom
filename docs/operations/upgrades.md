@@ -329,6 +329,34 @@ The migration adds the column `leg` to `loom.memory_vectors` and
 row of its own once every live process runs the migration, and the next audit of each
 ready index copies the key rows written before then.
 
+## Class graph indexes
+
+Migration 407 creates a graph table, a staging table and a state table for each of the
+vector classes `code`, `conversations`, `entities`, `tracker` and `other`
+([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
+start empty, and every search of those classes reads the scan it read before. No
+class build begins while a process below migration 407 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 809).
+
+No operation writes a class's `method` row, and a class default of `hnsw` builds no
+graph. For a namespace's reads of a class to use a graph, an operator writes its `hnsw`
+row in the class's state table, here the code class of `webapp` in the org `acme`; the
+worker `code_vector_index` then builds the graph, and searches read it once the build
+is ready:
+
+```sql
+INSERT INTO loom.code_vector_state
+    (org, namespace, slot, value, detail, actor, written_at)
+SELECT 'acme', 'webapp', 'method', 'hnsw', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.code_vector_state FINAL
+WHERE org = 'acme' AND namespace = 'webapp' AND slot = 'method'
+```
+
+The same row with `codes_first` or `exact` turns the namespace back to the scan, and the
+build then drops its partitions. A conversation's graph serves the reads of one agent;
+a read across agents scans.
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with

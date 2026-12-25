@@ -243,7 +243,7 @@ class _Namespace:
         params.update(first=first, versions=versions, shift=shift)
         await get_client().execute(_INSERT_HOT_CHUNKS, params)
         await get_client().execute(
-            _INSERT_HOT_INDEX_ROWS, params, settings=repo.INDEX_INSERT_SETTINGS
+            _INSERT_HOT_INDEX_ROWS, params, settings=vi.INDEX_INSERT_SETTINGS
         )
 
     async def found_stale(self) -> None:
@@ -412,7 +412,7 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     crowd = await get_client().query_all(
         repo.CANDIDATES_OF_STORED,
         repo._stored_params(ns.org, ns.ns, MODEL, (HOT, 0, 1), count),
-        settings=repo._search_settings(count, width, vi.VERIFY_READ_SECONDS),
+        settings=vi.graph_read_settings(count, width, vi.VERIFY_READ_SECONDS),
     )
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
 

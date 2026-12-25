@@ -83,6 +83,8 @@ CORE_IO = (
     "server.core.vectors.index.budget",
     "server.core.vectors.index.methods",
     "server.core.vectors.index.staging",
+    "server.core.vectors.index.class_store",
+    "server.core.vectors.index.class_index",
 )
 
 
