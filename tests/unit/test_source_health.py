@@ -25,7 +25,7 @@ from typing import Any, get_args
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, context, machines
+from server.auth import authz, context, machines, reach
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
 from server.core import request_work
@@ -221,6 +221,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(authz, "row_in_scope", w.row_in_scope)
     monkeypatch.setattr(context, "resolve_org_scope", w.org_scope)
     monkeypatch.setattr(context, "current_auth", lambda: w.auth)
+    monkeypatch.setattr(sources, "current_auth", lambda: w.auth)
     monkeypatch.setattr(context, "admitted", w.admitted)
     monkeypatch.setattr(store, "inactive_namespaces", w.inactive_namespaces)
     monkeypatch.setattr(broker, "leg_states", w.leg_states)
@@ -1141,7 +1142,8 @@ async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(
 ) -> None:
     """Fails when an org admin who administers a mirrored source's namespace is shown its
     listing or the counts of its last good pass, or loses its full-listing times, or a
-    platform admin is shown less than the mirror's listing, rate and counts."""
+    platform admin is shown less than the mirror's listing, rate and counts, or more when
+    the request is narrowed to an audience."""
     world.sources = [_source("b", "mirrored", access=MIRRORED_ACCESS)]
     world.admins = {"b"}
     world.states[("b", "mirrored")] = _completed(_state("ok", NOW - timedelta(minutes=10)))
@@ -1177,6 +1179,12 @@ async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(
     assert row.progress.rate_per_hour == 30
     [good] = row.last_good_pass
     assert (good.pass_id, good.listed, good.written, good.unchanged) == (f"pass-{MIRROR}", 9, 4, 5)
+    assert mirror_reads == [(MIRROR, {"b/mirrored": "b/mirrored"})]
+
+    monkeypatch.setattr(reach, "narrowed", lambda: True)
+    [row] = (await _list()).sources
+    assert row.progress is not None
+    assert (row.progress.scope, row.progress.documents_done) == ("admitted", None)
     assert mirror_reads == [(MIRROR, {"b/mirrored": "b/mirrored"})]
 
 

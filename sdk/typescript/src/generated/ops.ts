@@ -14766,7 +14766,7 @@ export interface OrgSourceRow {
   last_full_at?: string;
   /** How far the source's current listing has come, as the caller may see it; null from a build that does not report it. */
   progress?: KnowledgeSourceProgress | null;
-  /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
+  /** The source's newest pass that ended ok in the last 7 days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whose co */
   last_good_pass?: KnowledgeSourcePass[];
 }
 

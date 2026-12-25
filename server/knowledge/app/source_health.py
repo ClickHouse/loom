@@ -265,7 +265,7 @@ async def _coverage(
     id, as knowledge.source.list answers them in the row's namespace, the passes only of
     the ids in `synced`, whose sync block the caller is shown: one
     `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
-    platform_admin = authz.is_platform_admin(context.current_auth())
+    figures_shown = sources.mirror_figures_shown()
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
         spaces.setdefault(s.namespace, []).append(s)
@@ -277,7 +277,7 @@ async def _coverage(
                 namespace,
                 srcs,
                 {s.name: details[s.source_id] for s in srcs},
-                platform_admin=platform_admin,
+                mirror_figures_shown=figures_shown,
                 op=_OP,
                 sync_block_shown={s.name for s in srcs if s.source_id in synced},
             )

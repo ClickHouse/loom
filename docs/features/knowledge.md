@@ -4962,8 +4962,9 @@ A document source's row holds:
   ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
   times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
   not show the caller; a source whose counts not every reader of its namespace sees
-  answers `progress` scope `admitted` to anyone but a platform admin. A page reads the pass
-  records of the rows it keeps, once for each of their namespaces.
+  answers `progress` scope `admitted` to anyone but a platform admin whose request is not
+  narrowed to an audience. A page reads the pass records of the rows it keeps, once for
+  each of their namespaces.
 
 Each page also carries `sync_concurrency`, the sync turns each process that runs them
 runs at once (`LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`), as the answering server reads it.
