@@ -407,6 +407,10 @@ NOT_STORING: dict[str, str] = {
     "tracker.source.set_mapping": _TRACKER,
     "ui.vitals": "counts dashboard timings; stores no row of a labelled table",
     "usage.month": _READS,
+    "webhook.register": (
+        "stores a URL, a secret variable name and the events it sends, with the tag a "
+        "write must carry, in loom.memory_webhooks, no labelled table"
+    ),
 }
 
 # Ops that store content in a labelled table with no label computed from the writer's
