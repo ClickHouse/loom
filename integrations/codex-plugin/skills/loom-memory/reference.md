@@ -55,6 +55,10 @@ neither) — both point at `/loom-optimize`.
   write "Inferred from A and B: C" with `confidence` below 1.0 — not C. A
   future session, and the human review queue, must be able to tell the two
   apart. This is the single most common way a memory store rots.
+- **Code names in backticks.** With `files` in an indexed repository, "`record`
+  keeps insertion order" (or record()) links the memory to that function and marks
+  it when the function changes; "record keeps insertion order" links only the file.
+  A name under four letters takes its class or module: `Worker.run`.
 - **Update, don't fork.** A changed value goes to the same key (`memory.set`
   on the key, or `memory.update_by_id`), with `if_match_sha256` set to the
   `content_sha256` you read when another writer may race you; a `409` means

@@ -204,6 +204,17 @@ test("loom-memory names the report op and the fields of the memory a report is a
   }
 });
 
+test("loom-memory rewrites a memory a stated change ends, and only asks about one it infers", () => {
+  // The bullet stands before the report bullet: a memory of the session's own is rewritten,
+  // another person's is reported.
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  const [bullet] = memory.match(/^- The user or a source you read states a change[^]*?(?=^- A fact or passage that is wrong)/m);
+  const said = bullet.replace(/\s+/g, " ");
+  assert.match(said, /ends a memory of yours: rewrite it under its key to what holds now/);
+  assert.match(said, /tell the user which/);
+  assert.match(said, /If you only infer it, ask or leave it\. Only related: leave it\./);
+});
+
 test("loom-memory saves a stated fact without waiting for the word remember", () => {
   // The skill sits near its size cap: a trim must keep this sentence, or the
   // pasted-transcript and off-record cues read as if a save needs "remember".
