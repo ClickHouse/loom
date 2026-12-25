@@ -20744,9 +20744,9 @@ in ClickHouse as before.
      While both builds serve, a put gets the answer of the replica that takes it. A
      worker needs no upgrade: it ends its turn on a code it neither counts nor waits
      for. Nothing is stored in another form, so a rollback needs no step.
-     `tests/unit/test_source_worker_ops.py` and
-     `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_source_worker_ops.py`, `tests/unit/test_source_worker_mirrored.py`
+     and `tests/unit/test_source_worker_put_batch.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
