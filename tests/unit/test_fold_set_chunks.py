@@ -233,7 +233,9 @@ def _writer_chunk(user: str, excerpt: str = "") -> SearchHit:
 def test_a_chunk_folds_onto_the_row_it_was_cut_from() -> None:
     mine = replace(_hit("lesson_a", 0.5), identity=("a", "u1", "s1"))
     theirs = replace(_hit("lesson_a", 0.4), identity=("a", "u2", "s2"))
-    rows = {ChunkId("a", "u2", "lesson_a", 0, _SHA): SetChunkRow(("a", "u2", "s2"), 7, ())}
+    rows = {
+        ChunkId("a", "u2", "lesson_a", 0, _SHA): SetChunkRow(("a", "u2", "s2"), 7, (), "", False)
+    }
     out = fold_set_chunks([mine, theirs, _writer_chunk("u2")], rows)
     by_writer = {h.identity: h for h in out}
     assert len(out) == 2
@@ -244,7 +246,7 @@ def test_a_chunk_folds_onto_the_row_it_was_cut_from() -> None:
 def test_a_chunk_of_a_newer_value_leaves_an_older_session_row_alone() -> None:
     # the chunks hold the writer's newest value (s2); only the s1 row is pooled
     older = replace(_hit("lesson_a", 0.5), identity=("a", "u", "s1"))
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ())}
+    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
     out = fold_set_chunks([older, _writer_chunk("u", "the s2 passage")], rows)
     by_session = {h.identity[2]: h for h in out}
     assert by_session["s1"].content_excerpt == "lesson_a"
@@ -253,14 +255,16 @@ def test_a_chunk_of_a_newer_value_leaves_an_older_session_row_alone() -> None:
 
 
 def test_a_hit_made_from_a_chunk_carries_its_rows_tags() -> None:
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ("t",))}
+    rows = {
+        ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ("t",), "", False)
+    }
     (hit,) = fold_set_chunks([_writer_chunk("u")], rows)
     assert hit.tags == ["t"]
 
 
 def test_a_named_chunk_never_folds_onto_a_fact_that_names_no_row() -> None:
     bare = _hit("lesson_a", 0.5)  # a leg that read no identity
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ())}
+    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
     out = fold_set_chunks([bare, _writer_chunk("u")], rows)
     assert {h.identity for h in out} == {None, ("a", "u", "s2")}
 

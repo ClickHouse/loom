@@ -99,9 +99,8 @@ class PrReads(SourceBase):
         """PR number → the paths its diff touched, across the
         namespace's repositories; a number missing from the result was not a
         PR here."""
-        repos = self.repos()
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:64]
-        if not repos or not nums:
+        if not nums or not (repos := await self.repos()):
             return {}
         rows = await self._rows(
             "pr_files",
@@ -133,9 +132,8 @@ class PrReads(SourceBase):
         touched, and the enclosing declarations its hunks name — the
         `@@ … @@ <context>` lines extracted UPSTREAM so the diff text never
         leaves the QA service. None when the record has no such PR."""
-        repos = self.repos()
         n = int(number)
-        if n <= 0 or not repos:
+        if n <= 0 or not (repos := await self.repos()):
             return None
         refs = [f"{repo}#{n}" for repo in repos]
         sql = f"""
@@ -193,9 +191,8 @@ class PrReads(SourceBase):
         record has no such PR or no diff. The text budget: a scan by bytes."""
         from server.tracker.domain.patch_presence import skip_pattern
 
-        repos = self.repos()
         n = int(number)
-        if n <= 0 or not repos:
+        if n <= 0 or not (repos := await self.repos()):
             return []
         refs = [f"{repo}#{n}" for repo in repos]
         sql = f"""
@@ -230,13 +227,12 @@ class PrReads(SourceBase):
         release, backport flag, and which of `names` its diff text carries —
         the symbol-level touch loom's file-level PR record cannot see.
         Computed upstream on the keyed rows only."""
-        repos = self.repos()
         # 128, not 64: symbol_history's window is 120 PRs and a
         # 64 cap left 28% of its rows `unknown` live; 128 keyed rows with the
         # diff scan read 1.2 GB in 146 ms server-side
         nums = sorted({int(n) for n in numbers if int(n) > 0})[:128]
         want = sorted({str(x) for x in (names or []) if x})[:32]
-        if not repos or not nums:
+        if not nums or not (repos := await self.repos()):
             return {}
         refs = [f"{repo}#{n}" for repo in repos for n in nums]
         sql = f"""
@@ -289,9 +285,8 @@ class PrReads(SourceBase):
         carries the naming PR's number, title, merge time, changed files and
         the numbers it names. [] over Loom's store, where it would scan the body of
         every merged change request."""
-        repos = self.repos()
         wanted = sorted({int(n) for n in numbers if int(n or 0) > 0})[:40]
-        if not repos or not wanted or self.on_loom:
+        if not wanted or await self._bound_on_loom() or not (repos := await self.repos()):
             return []
         needles = [f"#{n}" for n in wanted] + [f"/pull/{n}" for n in wanted]
         refs = "arrayMap(x -> toUInt32OrZero(x), extractAll(body, {re:String}))"
@@ -316,8 +311,7 @@ class PrReads(SourceBase):
         """The PR numbers one PR's own description names as the
         cause of what it fixes ("Caused by #N", the same `CAUSE_RE` as
         `cause_statements`), in the order written. One keyed read."""
-        repos = self.repos()
-        if not repos or int(number or 0) <= 0:
+        if int(number or 0) <= 0 or not (repos := await self.repos()):
             return []
         rows = await self._rows(
             "causes_named_by",
@@ -372,9 +366,8 @@ class PrReads(SourceBase):
         budget, not the 300 ms point-read budget."""
         from server.tracker.domain.namespaces import ref_of
 
-        repos = self.repos()
         n = int(number)
-        if n <= 0 or not repos:
+        if n <= 0 or not (repos := await self.repos()):
             return []
         if self.on_loom:
             by_issue = await self._loom_fix_prs([ref_of(repo, n) for repo in repos])
@@ -441,7 +434,7 @@ class PrReads(SourceBase):
         PR row joins its edge under every form an edge end names it by."""
         from server.tracker.domain.namespaces import ref_of
 
-        repos = set(self.repos())
+        repos = set(await self.repos())
         if not repos:
             return {}
         # an external source has no spec, so `spelled` keeps its repos as given
@@ -525,9 +518,8 @@ class PrReads(SourceBase):
         title is the automation's "Backport #N to X:", with the branch they
         target and whether they merged. The flag and the column lag the
         title upstream, so both forms are read."""
-        repos = self.repos()
         n = int(number)
-        if n <= 0 or not repos:
+        if n <= 0 or not (repos := await self.repos()):
             return []
         sql = f"""
             SELECT source_id, pr_number, title, url, base_branch, minor_version, is_merged,
@@ -579,7 +571,7 @@ class PrReads(SourceBase):
         backport" — `github_prs` carries no labels column, the flag is what
         it has). Backports and cherry-picks never. One narrow scan over the
         window under the text budget (the flag is not in the sort key)."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         sql = f"""
@@ -605,7 +597,7 @@ class PrReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """Merged PRs first released in `version` with a changelog entry,
         narrowed to those whose entry or title carries the term's tokens."""
-        repos = self.repos()
+        repos = await self.repos()
         if not repos:
             return []
         toks = text_tokens(term)
@@ -658,8 +650,7 @@ class PrReads(SourceBase):
         restricted. Each is a part of the answer: one whose column the source
         lacks or defaults, or whose table the audience does not reach, is left out
         and named under `not_provided`."""
-        repos = self.repos()
-        if not repos or not login:
+        if not login or not await self.repos():
             return {}
         assert self.cfg is not None
         lim = max(1, min(int(limit), 100))

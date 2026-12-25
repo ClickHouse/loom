@@ -26,6 +26,7 @@ from server.memory.app.search.sql import (
     key_match_sql,
 )
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date
 from server.memory.domain.search_types import hit_row_key, row_identity, row_key_of
 from server.observability import degradations
@@ -463,6 +464,8 @@ async def _run_key_match_pool(
                     source="anchor",
                     session_id=str(row.get("session_id") or ""),
                     source_resource_id=str(row.get("source_resource_id") or ""),
+                    source_class=fenced_class(str(row.get("source_class") or "")),
+                    verified=bool(int(row.get("verified") or 0)),
                     namespace=ns,
                     score_components={"key_match": strength},
                 )

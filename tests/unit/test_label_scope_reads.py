@@ -365,7 +365,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:chunks_at",
             "server.knowledge.store.source_candidates:recent_statement",
             "server.knowledge.store.source_candidates:statement",
-            "server.memory.app.deep_evidence:_links_of",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_own_sql",
@@ -392,6 +391,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.retrieval.side_legs:_pool_page",
             "server.memory.app.retrieval.side_legs:at_cut",
             "server.memory.app.retrieval.side_legs:at_keys",
+            "server.memory.app.search.named_memories:links_of",
+            "server.memory.app.search.named_memories:memories_sql",
+            "server.memory.app.search.payload:_source_links_sql",
             "server.memory.app.search.payload:_usage_rows_sql",
             "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search.sql:anchor_pool_sql",
@@ -461,6 +463,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.usage_counts:recount",
             "server.insights.store.provider_staging:session_chunks",
             "server.knowledge.app.restore_reconcile:_newest_versions",
+            "server.knowledge.app.restore_reconcile:documents_ahead",
             "server.knowledge.app.state_retention:_visit",
             "server.knowledge.store.blobs:_held_by_clickhouse",
             "server.knowledge.store.blobs:unreferenced",
@@ -780,6 +783,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.knowledge.store.document_text:_published",
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
             "server.memory.store.reads:fetch_holds",
@@ -849,6 +853,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.pg_memory:label_heads_by_identity_keys",
+            "server.memory.store.reads:label_heads_by_identity_keys",
             "server.memory.store.reads:live_heads_of_key",
             "server.memory.store.records:active_records_of_key",
         ),

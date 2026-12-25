@@ -444,8 +444,9 @@ async def start_postgres(ch: Any) -> None:
     """Under the Postgres authority, refuse a Postgres that is not the deployment
     ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
     migrations and check its commit durability (`pg_profile.start`), then ready the memory
-    journal (`pg_journal.start`) before this process's first commit and before its workers
-    start, and drop the scratch table of a reconcile cut off
+    journal (`pg_journal.start`) and the published document copies' partitions before this
+    process's first commit and before its workers start, and drop the scratch table of a
+    reconcile cut off
     (`restore_backlog.drop_leftover`) before an erasure can run. Before the ClickHouse
     migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
     Postgres's own migrations take no lease."""
@@ -453,13 +454,17 @@ async def start_postgres(ch: Any) -> None:
 
     global SKIPPED_PG_MIGRATIONS
     if pg.enabled():
+        from server.core import hourly_partitions
+        from server.knowledge.store import pg_documents
         from server.memory.store import pg_journal, restore_backlog
 
         await pg_profile.check_recorded_deployment(ch)
         SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
-        # Each commit writes its journal row into its hour's partition: the hours ahead
-        # exist before this process's first commit, whether a worker keeps them or not.
+        # Each commit writes its journal row into its hour's partition, and each document
+        # publication its copy: the hours ahead exist before this process's first commit,
+        # whether a worker keeps them or not.
         await pg_journal.start(migrating=settings.boot_migrate)
+        await hourly_partitions.prepare(pg_documents.PUBLISHED)
         await restore_backlog.drop_leftover(ch)
 
 
@@ -467,14 +472,14 @@ def sealed_tables() -> tuple[SealedTable, ...]:
     """The tables whose writers seal what they store, which the boot seals where it finds
     rows stored plain."""
     from server.core import idempotency
-    from server.knowledge.domain import sealed_documents
+    from server.knowledge.domain import document_heads, sealed_documents
     from server.memory.domain import sealed_memory
 
     return (
         sealed_memory.HEADS,
         sealed_memory.JOURNAL,
         sealed_memory.SHARED_HEADS,
-        sealed_documents.HEADS,
+        document_heads.HEADS,
         sealed_documents.DELIVERIES,
         idempotency.ANSWERS,
     )
@@ -728,6 +733,12 @@ def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
     return blobs_boot.catalog_step(ch, unfinished)
+
+
+def _copy_texts(ch: Any, unfinished: Unfinished) -> Step:
+    from server.knowledge.app import texts_boot
+
+    return texts_boot.mode_step(ch, unfinished)
 
 
 def _document_uploaders(ch: Any, unfinished: Unfinished) -> Step:
@@ -1073,6 +1084,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:person_aliases": _copy_person_aliases,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
+    # The text each document head held, kept for the restore horizon, then every head
+    # stored without it.
+    "texts_copied:knowledge_published": _copy_texts,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
     # the unfinished erasures'.
     "queue_carried:memory_projection_failures": _memory_projection_failures,

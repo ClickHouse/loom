@@ -4787,6 +4787,7 @@ export interface ConflictRow {
   memory_type: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean | null;
   version: number;
+  version_text?: string;
   pinned: boolean;
   created_at: string; // date-time
   conflict_with: string[];
@@ -4876,6 +4877,7 @@ export interface ConflictsResolveOutput {
   resolved: boolean;
   decision: "revise" | "contract" | "allow" | "confirm";
   affected_memory_ids: string[];
+  affected_versions?: Record<string, string>;
   resolved_at?: string | null;
   total?: number | null;
   open_conflicts?: number | null;
@@ -8798,6 +8800,12 @@ export interface KnowledgeAddOutput {
 }
 
 export interface KnowledgeBulkEntry {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
   content: string;
   source_uri: string;
   title?: string;
@@ -8865,6 +8873,12 @@ export interface DocumentChecksHeld {
 }
 
 export interface KnowledgeBulkEntryOutcome {
+  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
+  label_unchecked_reason?: string;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
   source_uri: string;
   outcome: "published" | "unchanged" | "conflict" | "refused" | "draft";
   revision: number;
@@ -8886,6 +8900,7 @@ export interface KnowledgeEntryRefusal {
   reason?: string;
   refused_action?: string;
   declared?: string;
+  message?: string;
 }
 
 export interface KnowledgeBulkAddOutput {
@@ -8896,6 +8911,7 @@ export interface KnowledgeBulkAddOutput {
   outcomes?: KnowledgeBulkEntryOutcome[] | null;
   sources_linked?: number | null;
   replaces_linked?: number | null;
+  labels_applied?: number | null;
   embedding_model: string;
   embedding_dim: number;
 }
@@ -15478,6 +15494,10 @@ export interface KnowledgeSourceWorkerPutInput {
   payload_encoding?: "identity" | "gzip";
   /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
   access?: AccessListIn | null;
+  /** Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. Default none, read as []; a source that carries content bu */
+  labels?: string[] | null;
+  /** A run whose recorded reads the document derives from; they join its label. Default none. */
+  derived_from_run?: string;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -17290,6 +17310,12 @@ export interface MemoryAppendBatchInput {
 }
 
 export interface BulkSetResult {
+  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
+  label_unchecked_reason?: string;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
   memory_key: string;
   version: number;
   memory_id?: string;
@@ -17349,6 +17375,7 @@ export interface MemoryBulkSetOutput {
   unchecked?: number;
   retyped?: string[];
   identity_duplicates?: Record<string, string>;
+  labels_applied?: number;
   stage_ms?: Record<string, number>;
 }
 
@@ -18125,6 +18152,12 @@ export interface MemoryBulkGetOutput {
 }
 
 export interface BulkSetEntry {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
   memory_key: string;
   memory_type?: string;
   value: Record<string, unknown> | unknown[] | string | number | boolean;
@@ -18152,6 +18185,8 @@ export interface BulkSetEntry {
   evidence?: string;
   grounding?: string;
   sensitivity?: "" | "low" | "medium" | "high";
+  /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
+  derived_from?: string[] | null;
 }
 
 export interface MemoryBulkSetInput {
@@ -19713,6 +19748,12 @@ export interface MemoryHistoryOutput {
 }
 
 export interface MemoryImportEntry {
+  /** A run whose recorded reads this write derives from; they join its label. Default none. */
+  derived_from_run?: string;
+  /** Source namespaces beyond the run's reads; [] for content from outside Loom. Default none. */
+  labels?: string[] | null;
+  /** From a bot registered to declare derivations: build the label from the write's declarations alone; refused 422 declares_derivation_required from any other write */
+  derived_from_complete?: boolean;
   value: string;
   tags?: string[];
   valid_at?: string | null;
@@ -19720,6 +19761,8 @@ export interface MemoryImportEntry {
   source_trace?: string;
   category?: string;
   sensitivity?: "" | "low" | "medium" | "high";
+  /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
+  derived_from?: string[] | null;
 }
 
 export interface MemoryImportInput {
@@ -19741,12 +19784,19 @@ export interface MemoryImportTotals {
 }
 
 export interface MemoryImportResult {
+  /** True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. */
+  label_checked?: boolean | null;
+  /** Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. */
+  label_unchecked_reason?: string;
+  /** Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). */
+  input_namespaces?: string[];
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "memory_protected" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "valid_to_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "memory_protected" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "valid_to_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines" | "derivation_required" | "derivation_unknown" | "derived_from_mirror" | "label_too_wide" | "label_shadow" | "label_person" | "label_alias" | "declares_derivation_required" | "person_entry_user" | "write_refused";
   held_by?: string;
   content_sha256?: string;
+  message?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
 }
 
@@ -19756,6 +19806,7 @@ export interface MemoryImportOutput {
   dry_run?: boolean;
   valid_to_written?: number | null;
   skipped_protected?: string[];
+  labels_applied?: number;
 }
 
 export interface MemoryImportCuratedInput {
@@ -22973,6 +23024,7 @@ export interface OntologyEntry {
   rejected?: boolean;
   delivered?: boolean;
   entity?: EntitySpec | null;
+  parent_type?: string;
   derived?: OntologyDerivedRule | null;
   sha256?: string;
   reserved?: boolean;
@@ -23250,6 +23302,7 @@ export interface NamespaceRegisterOntologyInput {
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
   entity?: EntitySpec | null;
+  parent_type?: string | null;
   derived?: DerivedIn | null;
   if_match_sha256?: string | null;
   include_per_item?: boolean | "own" | null;
@@ -23572,6 +23625,7 @@ export interface TryEntry {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  parent_type?: string | null;
 }
 
 export interface NamespaceTryOntologyInput {
@@ -28382,14 +28436,16 @@ export interface TrackerSourceSetMappingInput {
   org: string;
   /** The tracker's name. */
   name: string;
-  /** As tracker.source.add's `mapping`. */
+  /** As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. */
   mapping?: Record<string, unknown> | null;
   /** Check and write nothing. */
   dry_run?: boolean;
-  /** The store to switch the tracker to; a build without tracker store switching refuses it. */
+  /** Switch the tracker to this store; omitted keeps the store it reads. */
   store?: "external" | "loom" | null;
-  /** As tracker.source.add's `store_spec`; a build without tracker store switching refuses it. */
+  /** For store loom, as tracker.source.add's `store_spec`; omitted keeps the stored one. */
   store_spec?: StoreSpec | null;
+  /** Switch to store loom although some items have no stable host id yet, so their ids follow their addresses. */
+  allow_address_ids?: boolean;
 }
 
 export interface TrackerSourceSetMappingOutput {
@@ -28397,6 +28453,9 @@ export interface TrackerSourceSetMappingOutput {
   contract?: Record<string, unknown>;
   dry_run?: boolean;
   written?: boolean;
+  store?: "external" | "loom";
+  store_spec?: StoreSpec | null;
+  ids_follow_addresses?: number | null;
 }
 
 export interface TrackerTestSignalInput {
@@ -30189,7 +30248,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false, replays: false },
   { name: "knowledge.access.explain", group: "knowledge", method: "accessExplain", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": "", "audience": "audience"} },
-  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked", "audience": "audience"} },
+  { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].expected_revision": "outcomes", "entries[].labels": "labels_applied", "entries[].replaces": "replaces_linked", "audience": "audience"}, storesContent: true },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"cursor": "", "audience": "audience"} },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": "", "reply_offset": "", "audience": "audience"} },
@@ -30321,7 +30380,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.backlinks", group: "memory", method: "backlinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.brief", group: "memory", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.bulk_get", group: "memory", method: "bulkGet", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "memory.bulk_set", group: "memory", method: "bulkSet", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "audience": "audience"}, storesContent: true },
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30357,7 +30416,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].valid_to": "valid_to_written"} },
+  { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "labels_applied", "entries[].derived_from_complete": "labels_applied", "entries[].derived_from_run": "labels_applied", "entries[].labels": "labels_applied", "entries[].valid_to": "valid_to_written"}, storesContent: true },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.import_evidence", group: "memory", method: "importEvidence", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "memory.inspect", group: "memory", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30443,7 +30502,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
+  { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "namespace.rollback", group: "namespace", method: "rollback", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
   { name: "namespace.search_categories", group: "namespace", method: "searchCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -30589,7 +30648,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "tracker.source.remove", group: "tracker", method: "sourceRemove", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.source.rotate", group: "tracker", method: "sourceRotate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.source.set_audience", group: "tracker", method: "sourceSetAudience", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 10000, audit: true, readOnly: false },
-  { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false, appliedFields: {"allow_address_ids": "store", "store": "store", "store_spec": "store"} },
   { name: "tracker.test_signal", group: "tracker", method: "testSignal", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "ui.vitals", group: "ui", method: "vitals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "usage.month", group: "usage", method: "month", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 10000, audit: false, readOnly: false, replays: false },

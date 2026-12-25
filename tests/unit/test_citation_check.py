@@ -903,7 +903,7 @@ def _postgres(
     """The Postgres authority, holding `heads` by `(namespace, key)`. Returns the reads
     it was sent, in order."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     calls: list[tuple[str, str]] = []
 
@@ -928,9 +928,24 @@ def _postgres(
         calls.append(("heads", namespace))
         return {uri: heads[(namespace, uri)] for uri in uris if (namespace, uri) in heads}
 
+    async def text_at(
+        org: str,
+        namespace: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        # An owed head's text, as its commit's delivery holds it.
+        calls.append(("text", namespace))
+        owed = [u for u, (_, o) in at.items() if o]
+        rows = {u: {c: heads[(namespace, u)].row.get(c, "") for c in columns} for u in owed}
+        return rows
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     return calls
 
 

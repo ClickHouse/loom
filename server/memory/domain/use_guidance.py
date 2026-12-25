@@ -147,8 +147,9 @@ class OtherClaim(BaseModel):
     # the search keeps reviewed rows only and no person other than the writer attested
     # the text.
     body: str | None
-    # How the head's content entered memory, as the row stores it: a reader fences the
-    # body of an `imported` or `external` claim as data.
+    # How the head's content entered memory, as the row stores it: a reader fences as
+    # data the body of a claim it reads as copied (`provenance.copied_of`), which a
+    # claim of no class, or of one Loom does not know, is too.
     source_class: str = ""
 
 

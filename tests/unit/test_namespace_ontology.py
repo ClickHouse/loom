@@ -167,6 +167,7 @@ class Ontology:
                 for r in self._scoped(params)
                 if r["status"] == "accepted"
                 or r["kind"] == "relation_verb"
+                or (r["kind"], r["status"]) == ("entity_type", "pending")
                 or (r["kind"], r["name"]) in keys
             ],
         )
@@ -346,6 +347,8 @@ async def test_a_registration_stores_every_relation_field(
         "ever_accepted": 1,
         "entity_spec": "",
         "derived_json": "",
+        "parent_type": "",
+        "source": "",
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
@@ -3691,7 +3694,8 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
     with pytest.raises(ValidationError) as refused:
         await _register(name="is_a", status="pending")
     assert refused.value.message == (
-        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of."
+        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of, or set a "
+        "parent type on the entity type."
     )
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
         "relation_name_unstorable",
@@ -3719,7 +3723,11 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"name": "is"}, "is would be stored as ''. Use instance_of or kind_of."),
+        (
+            {"name": "is"},
+            "is would be stored as ''. Use instance_of or kind_of, or set a parent type on the "
+            "entity type.",
+        ),
         (
             {"name": "has"},
             "has would be stored as '', and a stored verb needs two characters or more.",

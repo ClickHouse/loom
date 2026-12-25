@@ -1720,7 +1720,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": (
         "admin-registered kinds/names for the ontology, with the usage notes and code refs "
-        "an admin declared, and the entity kinds' specs: patterns and field names, no values."
+        "an admin declared, each entity type's parent type, the label of the file or "
+        "starter that set a term, and the entity kinds' specs: patterns and field names, "
+        "no values."
     ),
     "loom.namespace_snapshots": (
         "counts and the source namespace of each snapshot; the payload is returned "

@@ -2,7 +2,7 @@
 stores each entry under its text key, answers a key it holds `skipped` (`unchanged`),
 replays the answer of an Idempotency-Key sent again with the same body and answers 409
 for another body. As a replica a release behind, it drops each entry's `valid_to` and
-answers no `valid_to_written`.
+label fields and answers no `valid_to_written` or `labels_applied`.
 
 These tests fail when a batch holds more than 200 rows or shares a key, a dry run writes
 a row or a checkpoint, a resume sends a batch the checkpoint recorded, sends the batch in
@@ -12,7 +12,8 @@ checkpoint does not record, a checkpoint of another import (another server, iden
 cut of the file) is taken for this one, or blocks it once finished or with no batch
 recorded, a row is stored twice or without its tags, sensitivity, valid_at and source
 trace, a valid_at is sent in a form the server reads as another time, a time the op
-refuses is sent, a row with a valid_to is written by a server that drops it, a repeat
+refuses is sent, a row with a valid_to or a label field is written by a server that
+drops it, a repeat
 the op reads as the same entry stops the file, a row holding a credential or a row's text
 reaches a request, the checkpoint or the output, a refused file or checkpoint sends a
 request, the command tells the person to delete a file it does not read as its
@@ -42,8 +43,14 @@ from loom.cli_memory_import import (
     BATCH_MAX,
     BATCH_TIMEOUT_S,
     CATEGORY_MAX,
+    DERIVED_FROM_MAX,
+    LABEL_CHARS,
+    LABELS_MAX,
+    PROVED,
+    REF_CHARS,
     ROW_DEFAULTS,
     ROW_KEYS,
+    RUN_CHARS,
     SENSITIVITIES,
     TAG_CHARS,
     TAGS_MAX,
@@ -55,7 +62,8 @@ from loom.retry import DEFAULT_RETRY_POLICY
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
-from server.memory.api import models_import
+from server.core.naming import NAMESPACE_MAX_LEN
+from server.memory.api import models_import, models_labels
 from server.memory.api.models_import import MemoryImportInput, MemoryImportOutput
 from server.memory.domain import delete_marks
 from server.memory.domain.import_keys import import_key
@@ -131,10 +139,11 @@ class _Server:
         dry_run = bool(body.get("dry_run"))
         totals: Counter[str] = Counter()
         results = []
-        ended = 0
+        ended = labelled = 0
         for i, entry in enumerate(body["entries"]):
             if older:
-                entry = {k: v for k, v in entry.items() if k != "valid_to"}
+                entry = {k: v for k, v in entry.items() if k not in PROVED}
+            labelled += "labels" in entry
             key = import_key(entry["value"])
             outcome, reason = "written", ""
             if key in self.rows:
@@ -152,7 +161,9 @@ class _Server:
             "results": results,
             "dry_run": dry_run,
         }
-        return answer if older else {**answer, "valid_to_written": ended}
+        return (
+            answer if older else {**answer, "valid_to_written": ended, "labels_applied": labelled}
+        )
 
     def writes(self) -> list[tuple[dict[str, Any], str]]:
         return [(body, key) for body, key in self.sent if not body.get("dry_run")]
@@ -263,6 +274,18 @@ def test_the_bounds_are_the_server_wire_bounds() -> None:
         models_import.MAX_IMPORT_CATEGORY_CHARS,
     )
     assert SENSITIVITIES == LEVELS
+    assert (LABELS_MAX, LABEL_CHARS, DERIVED_FROM_MAX) == (
+        models_labels.LABELS_MAX,
+        NAMESPACE_MAX_LEN,
+        models_labels.DERIVED_FROM_REFS_MAX,
+    )
+    # A reference and a run name at their bound are taken, and one past it refused.
+    entry = models_import._MemoryImportEntry.model_validate
+    ref = "memory:c/" + "k" * (REF_CHARS - len("memory:c/"))
+    entry({"value": "a", "derived_from": [ref], "derived_from_run": "r" * RUN_CHARS})
+    for past in ({"derived_from": [f"{ref}k"]}, {"derived_from_run": "r" * (RUN_CHARS + 1)}):
+        with pytest.raises(ValidationError):
+            entry({"value": "a", **past})
     fields = models_import._MemoryImportEntry.model_fields
     # An entry field the op gains is one a server a release behind drops without naming
     # it: the command takes it as a row key only with a dry run of the first batch that
@@ -700,7 +723,20 @@ def test_the_next_step_names_min_age_seconds_0(
             ],
             "line 1: valid_to must be after valid_at",
         ),
-        (['{"value": "a", "labels": []}'], "line 1: unknown key 'labels'; a row takes value,"),
+        (['{"value": "a", "owner": "x"}'], "line 1: unknown key 'owner'; a row takes value,"),
+        (
+            ['{"value": "a", "labels": ["c"], "derived_from_complete": "yes"}'],
+            "line 1: derived_from_complete must be true or false",
+        ),
+        (['{"value": "a", "labels": ["c", ""]}'], "line 1: each of labels names a namespace"),
+        (
+            ['{"value": "a", "derived_from": ["notes/k"]}'],
+            "line 1: each of derived_from is memory:<namespace>/<key> or knowledge:",
+        ),
+        (
+            ['{"value": "a", "derived_from": "memory:c/k"}'],
+            "line 1: derived_from must be a list of texts",
+        ),
         (
             ['{"value": "a", "source_trace": "correction:7:x"}'],
             "line 1: source_trace may not start with 'correction:'",
@@ -1049,6 +1085,32 @@ def test_a_valid_to_is_stored_after_a_dry_run_of_its_first_batch(
         assert stored.get("valid_to") == (
             "2030-01-01T00:00:00+00:00" if "valid_to" in row else None
         )
+
+
+def _labelled(n: int) -> list[dict[str, Any]]:
+    """`n` rows with tags, each from the 301st on declaring `labels: []`: the first batch
+    that carries one is the second."""
+    return [{**row, "labels": []} if i >= 300 else row for i, row in enumerate(_plain(n))]
+
+
+def test_a_label_field_is_stored_after_a_dry_run_of_its_first_batch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    assert _import(capsys, _write(tmp_path / "store.jsonl", _labelled(450)))[0] == 0
+    (probe, _), *writes = server.sent
+    assert probe["dry_run"] is True and probe["entries"] == writes[1][0]["entries"]
+    assert [body.get("dry_run") for body, _ in writes] == [None] * 3
+
+
+def test_a_server_that_drops_a_label_field_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    server.older = range(1_000)
+    code, _, err = _import(capsys, _write(tmp_path / "store.jsonl", _labelled(450)))
+    assert code == 1 and "not applied by this server: labels" in err
+    assert all(body["dry_run"] for body, _ in server.sent) and not server.stored
 
 
 @pytest.mark.parametrize("mode", [(), ("--dry-run",)], ids=["run", "dry run"])

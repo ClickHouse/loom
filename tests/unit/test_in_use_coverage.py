@@ -275,6 +275,10 @@ PG_EXEMPT: dict[str, str] = {
         "lack a commit or a late delivery of"
     ),
     "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
+    "loom.knowledge_published": (
+        "a published version's text, kept for the restore horizon and read only by a "
+        "restore's hold beside its head; the namespace erasure deletes it"
+    ),
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.content_keys": "a memory's content key; beside its rows",
     "loom.content_key_retirements": (

@@ -41,9 +41,13 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.search.sql import _read_scope_where
-from server.memory.domain.search_sql import agent_filter
-from server.memory.domain.search_types import RowKey, hit_row_key, names_row
+from server.memory.app.search.named_memories import (
+    MemoryTerm,
+    links_of,
+    memory_terms,
+    names_memory,
+)
+from server.memory.domain.search_types import RowKey, hit_row_key
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
 from server.settings.budgets import llm_max_tokens
@@ -176,86 +180,6 @@ async def select_candidates(
     return [memories[i] for i in picks], False
 
 
-# The versions of one memory, as a `GROUP BY`. A row written again after its delete has a new
-# `memory_id`: named by its identity, it is the memory of its newest version, and the deleted
-# one's links stay closed. A cited memory is the one whose id its record names.
-_BY_IDENTITY = "namespace, agent, user_id, session_id, memory_key"
-_BY_ID = "namespace, memory_id, memory_key"
-
-# One condition on loom.memory and the `GROUP BY` of the memories it reads.
-_Term = tuple[str, str]
-
-
-def _row_terms(
-    hits: Sequence[Any], search_input: MemorySearchInput, params: dict[str, Any]
-) -> tuple[list[_Term], list[_Term], dict[str, list[str]]]:
-    """The rows of loom.memory that `hits` are, as one term for each way a hit names its
-    row, so that each is read by its own index: the terms that name rows by the hit's own
-    key, then the term of the cited memories. A hit names its row by identity and key. A
-    typed record stands for the memory it cites, else for its writer's row of its key. A
-    cited id, and a writer that named no agent, do not say whose row the search could serve,
-    so there its own agent, user and session filters bind the read too. Beside them, each
-    cited memory's id with the keys of the records that cite it."""
-    rows: set[tuple[str, ...]] = set()
-    cited: dict[str, list[str]] = {}
-    agentless: set[tuple[str, ...]] = set()
-    for h in hits:
-        if names_row(h):
-            rows.add(hit_row_key(h)[1:])
-            continue
-        memory_id, agent, *who = h._record_parent
-        if memory_id:
-            cited.setdefault(memory_id, []).append(h.memory_key)
-        elif agent:
-            rows.add((agent, *who, h.memory_key))
-        else:
-            agentless.add((*who, h.memory_key))
-    asked: list[str] = []
-    if cited or agentless:
-        asked = _read_scope_where(search_input, params, alias="")
-        if agent := agent_filter(search_input.agent):
-            params["agent"] = agent
-            asked.append("agent = {agent:String}")
-    by_key: list[_Term] = []
-    by_id: list[_Term] = []
-    if rows:
-        params["rows"] = sorted(rows)
-        named = (
-            "(agent, user_id, session_id, memory_key)"
-            " IN {rows:Array(Tuple(String, String, String, String))}"
-        )
-        by_key.append((named, _BY_IDENTITY))
-    if cited:
-        params["cited"] = sorted(cited)
-        by_id.append((" AND ".join(["memory_id IN {cited:Array(UUID)}", *asked]), _BY_ID))
-    if agentless:
-        params["agentless"] = sorted(agentless)
-        of_writer = (
-            "(user_id, session_id, memory_key) IN {agentless:Array(Tuple(String, String, String))}"
-        )
-        by_key.append((" AND ".join([of_writer, *asked]), _BY_IDENTITY))
-    return by_key, by_id, cited
-
-
-def _links_of(terms: Sequence[_Term], in_scope: str) -> str:
-    """The condition that a link belongs to a memory `terms` read, under that memory's key."""
-    if not terms:
-        return "false"
-    memories = " UNION ALL ".join(
-        f"""
-                    SELECT memory_key, argMax(memory_id, version) AS mid/*newest_label*/
-                    FROM loom.memory
-                    WHERE org = {{org:String}} AND /*key*/ AND {term}{in_scope}
-                    GROUP BY {one_memory}
-                    HAVING /*label*/"""
-        for term, one_memory in terms
-    )
-    return f"""(memory_key, memory_id) IN (
-                SELECT memory_key, mid FROM ({memories}
-                )
-              )"""
-
-
 # The link rows behind a set of memory rows. `memory_belief_sources` is a
 # ReplacingMergeTree(created_at) keyed (org, namespace, memory_key,
 # evidence_id); a link is written once and re-inserted only as a tombstone, so
@@ -263,22 +187,22 @@ def _links_of(terms: Sequence[_Term], in_scope: str) -> str:
 # the granules the primary key already selected. The tombstone filter sits
 # outside so a tombstoned latest version cannot let an older live one through.
 # A key repeats across users, agents and sessions and the link table has no identity or
-# label columns, so the read keeps the links of the memory rows of the terms (`_row_terms`)
+# label columns, so the read keeps the links of the memory rows of the terms (`memory_terms`)
 # whose newest version the request's label condition admits, since a record can cite a memory
 # its reader may not read, and inside a narrowed read's predicates (`in_scope`). A record that
 # cites a memory need not share its key: `own_key` says whether a hit names the memory by it.
-def _links_sql(by_key: Sequence[_Term], by_id: Sequence[_Term], in_scope: str) -> str:
+def _links_sql(by_key: Sequence[MemoryTerm], by_id: Sequence[MemoryTerm], in_scope: str) -> str:
     return f"""
         SELECT memory_key, toString(memory_id) AS memory_id, own_key, support_type,
                char_start, char_end, toString(evidence_id) AS evidence_id
         FROM (
             SELECT memory_key, memory_id, support_type, char_start, char_end, evidence_id,
                    tombstoned_at,
-                   {_links_of(by_key, in_scope)} AS own_key
+                   {links_of(by_key, in_scope)} AS own_key
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
-              AND (own_key OR {_links_of(by_id, in_scope)})
+              AND (own_key OR {links_of(by_id, in_scope)})
             ORDER BY memory_key, evidence_id, created_at DESC
             LIMIT 1 BY memory_key, evidence_id
         )
@@ -379,8 +303,7 @@ async def fetch_raw_evidence(
     hits = [
         h
         for h in hits
-        if (getattr(h, "namespace", "") or namespace) == namespace
-        and (names_row(h) or h._record_parent is not None)
+        if (getattr(h, "namespace", "") or namespace) == namespace and names_memory(h)
     ]
     if not hits:
         return []
@@ -390,7 +313,7 @@ async def fetch_raw_evidence(
     base: dict[str, Any] = {"org": org, "ns": namespace}
     in_scope = scope_and(request_scope(), base)
     linked = dict(base)
-    by_key, by_id, cited = _row_terms(hits, search_input, linked)
+    by_key, by_id, cited = memory_terms(hits, search_input, linked)
     try:
         held = await label_scope.scope(org, [namespace])
         links_sql = label_scope.fill(_links_sql(by_key, by_id, in_scope), held, linked)

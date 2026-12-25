@@ -4,6 +4,8 @@ MCP answer names only the fields MCP lists, and each label field is proven appli
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
 
 from server.core.errors import (
@@ -172,5 +174,41 @@ def test_the_ops_that_take_label_fields_compute_the_label() -> None:
         "working_memory.set": "handle_working_memory_set_op",
         "working_memory.append": "handle_working_memory_append_op",
         "working_memory.replace": "handle_working_memory_replace_op",
+        "knowledge.source.worker.put": "handle_knowledge_source_worker_put",
     }
-    assert set(labelled) == {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content}
+    per_entry = {
+        op.name
+        for op in OPERATIONS_BY_NAME.values()
+        if (entries := op.input_model.model_fields.get("entries")) is not None
+        and any(
+            "labels" in getattr(item, "model_fields", {}) for item in get_args(entries.annotation)
+        )
+    }
+    assert per_entry == {"memory.bulk_set", "memory.import", "knowledge.bulk_add"}
+    marked = {op.name for op in OPERATIONS_BY_NAME.values() if op.stores_content or op.ingest}
+    assert set(labelled) | per_entry == marked
+
+
+_ENTRY_LABELS = ("derived_from", "derived_from_complete", "derived_from_run", "labels")
+
+
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        ("memory.bulk_set", _ENTRY_LABELS),
+        ("memory.import", _ENTRY_LABELS),
+        # An entry's `derived_from` is a link a release behind applies too (`sources_linked`).
+        ("knowledge.bulk_add", _ENTRY_LABELS[1:]),
+    ],
+)
+def test_each_entrys_label_fields_are_proven_by_labels_applied(
+    op: str, fields: tuple[str, ...]
+) -> None:
+    """Fails when a bulk entry's label field names another proof, or none: a server a
+    release behind drops it unnamed and stores the entry unlabelled, so an entry that cites
+    only a run, or only declares itself complete, would raise nothing."""
+    row = APPLIED_FIELDS[op]
+    assert {name: row[f"entries[].{name}"] for name in fields} == dict.fromkeys(
+        fields, "labels_applied"
+    )
+    assert "labels_applied" in OPERATIONS_BY_NAME[op].output_model.model_fields
