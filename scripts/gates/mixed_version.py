@@ -146,6 +146,10 @@ Then it writes from each build and reads from the other, and checks:
   N-1 carries the entity pairs migration); an N-1 that refuses entity addresses refuses
   them with a 422 `entity_address_unsupported` and no retry, and another N-1's answer is
   printed;
+- while N-1 serves, N refuses a `namespace.register_ontology` that sets an entity kind's
+  `live` binding with a 503, a 30-second retry and reason `rollout_incomplete`, and
+  registers the same kind without the binding (skipped where N-1 carries the entity
+  catalogue gate migration, or has no entity records);
 - an N-1 that does not switch a tracker's store refuses `store` on
   `tracker.source.set_mapping` with a 422 `store_switch_unsupported` and no retry, before
   it reads the binding, and N reads the field (another N-1's answer is printed);
@@ -1233,6 +1237,7 @@ class Scenario:
         self.reads_as_across()
         self.run_reads_wait_for_the_fleet()
         self.entity_address_decisions_wait_for_the_fleet()
+        self.live_bindings_wait_for_the_fleet()
         self.tracker_store_switch_across()
         self.grant_field_classes_across()
         self.audience_across()
@@ -3099,6 +3104,41 @@ class Scenario:
                 f"N refuses entity.decide on entity addresses (dry_run {dry_run}) while N-1 "
                 f"serves {refused}",
             )
+
+    def live_bindings_wait_for_the_fleet(self) -> None:
+        """An entity kind's live binding on a mixed fleet, in a namespace of its own. While
+        N-1 serves, N refuses a `namespace.register_ontology` that sets `entity.live` with
+        a 503, a 30-second retry and reason `rollout_incomplete`, before it checks the
+        binding or stores anything: N-1 would rewrite the kind without it. The same kind
+        without the binding is registered, so the refusal is the binding's. A spec's
+        `catalogues` wait on the same migration; the gate's servers reach no live source,
+        so the unit suite checks that refusal. Skipped where N-1 carries the entity
+        catalogue gate, or has no entity records, whose own gate would refuse first."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_entity_catalog_gate.sql")):
+            print("  skip  live bindings: N-1 carries the entity catalogue gate")
+            return
+        if not any(migrations.glob("*_entity_records.sql")):
+            print("  skip  live bindings: N-1 has no entity records")
+            return
+        ns = f"binding-{uuid.uuid4().hex[:6]}"
+        token = mint(self.org, ns)
+        spec = {"key_pattern": "[a-z][a-z0-9-]{1,62}"}
+        body = {"org": self.org, "namespace": ns, "kind": "entity_type", "name": "instance"}
+        live = {"registration": "inventory", "operation": "instance", "key_param": "id"}
+        status, detail = self.answer(
+            "N", "namespace.register_ontology", {**body, "entity": {**spec, "live": live}}, token
+        )
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses an entity kind's live binding with a 503 and a 30-second retry while "
+            f"N-1 serves ({status} {detail.get('reason')})",
+        )
+        plain, _ = self.answer("N", "namespace.register_ontology", {**body, "entity": spec}, token)
+        self.check(
+            plain == 200, f"N registers the kind without a binding while N-1 serves ({plain})"
+        )
 
     def tracker_store_switch_across(self) -> None:
         """An N-1 that does not switch a tracker's store refuses `store` on

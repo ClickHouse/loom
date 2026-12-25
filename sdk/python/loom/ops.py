@@ -32499,6 +32499,7 @@ class LiveSourceRow(TypedDict, total=False):
     outcomes_24h: NotRequired[Optional[dict[str, int]]]
     org_cap: NotRequired[Optional[int]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    catalogues: NotRequired[list["LiveCatalogueState"]]
 
 
 class LiveOperationCard(TypedDict, total=False):
@@ -32585,6 +32586,7 @@ class LiveSpecDiff(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    catalogue_changes: NotRequired[list["LiveCatalogueChange"]]
 
 
 class LiveOpChange(TypedDict, total=False):
@@ -32604,6 +32606,52 @@ class LiveHeaderChange(TypedDict, total=False):
     fields: NotRequired[list[str]]
     before: NotRequired[dict[str, Any]]
     after: NotRequired[dict[str, Any]]
+
+
+class LiveCatalogueChange(TypedDict, total=False):
+    "One catalogue a spec declares differently from the active spec."
+
+    operation: Required[str]
+    change: Required[Literal["added", "changed", "removed"]]
+    fields: NotRequired[list[str]]
+    before: NotRequired[Optional[dict[str, Any]]]
+    after: NotRequired[Optional[dict[str, Any]]]
+
+
+class LiveCatalogueState(TypedDict, total=False):
+    "One entity catalogue of a live source. The fields after `failures` are a namespace"
+
+    operation: Required[str]
+    entity_kind: Required[str]
+    state: NotRequired[str]
+    rows: NotRequired[int]
+    last_accepted_at: NotRequired[str]
+    last_run_at: NotRequired[str]
+    failures: NotRequired[int]
+    partitions: NotRequired[list["LiveCataloguePartition"]]
+    last_error: NotRequired[str]
+    last_error_text: NotRequired[str]
+    dropped: NotRequired[dict[str, int]]
+    columns: NotRequired[Optional["CatalogueColumns"]]
+    partition_column: NotRequired[str]
+
+
+class LiveCataloguePartition(TypedDict, total=False):
+    "One partition's count the last accepted run left."
+
+    name: Required[str]
+    rows: Required[int]
+    accepted_at: Required[str]
+
+
+class CatalogueColumns(TypedDict, total=False):
+    "Which column of the operation's answer holds each part of a record."
+
+    key: Required[str]
+    names: NotRequired[list[str]]
+    aliases: NotRequired[list[str]]
+    match_keys: NotRequired[dict[str, Any]]
+    attributes: NotRequired[dict[str, Any]]
 
 
 class LiveSourceApproveInput(TypedDict, total=False):
@@ -32764,6 +32812,7 @@ class LiveSourceSetSpecOutput(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    catalogue_changes: NotRequired[list["LiveCatalogueChange"]]
     hosts_added: NotRequired[list[str]]
 
 
@@ -41263,6 +41312,7 @@ class EntitySpec(TypedDict, total=False):
     tie_rule: NotRequired["TieRule"]
     suggest_min_score: NotRequired[float]
     person: NotRequired[bool]
+    live: NotRequired[Optional["LiveBinding"]]
 
 
 class MatchKeySpec(TypedDict, total=False):
@@ -41273,6 +41323,14 @@ class MatchKeySpec(TypedDict, total=False):
 class TieRule(TypedDict, total=False):
     context: NotRequired[Optional[str]]
     window_s: NotRequired[int]
+
+
+class LiveBinding(TypedDict, total=False):
+    "The approved live operation that reads a record's current state, called with the"
+
+    registration: Required[str]
+    operation: Required[str]
+    key_param: Required[str]
 
 
 class OntologyDerivedRule(TypedDict, total=False):

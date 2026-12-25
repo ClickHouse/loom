@@ -2773,6 +2773,18 @@ async def test_an_entry_of_a_seed_name_declares_its_cardinality_for_the_seeds_al
     }
 
 
+async def test_a_fresh_snapshot_read_sees_another_replicas_registration(
+    table: Ontology,
+) -> None:
+    # Fails when a check that must see every registration, such as the one that keeps a
+    # spec from giving a bound operation an audience, is served this process's cache.
+    assert "renews_on" not in (await onto.load_snapshot("acme", "eng")).relations.relations
+    # Another replica's register: this process's cached snapshot is not dropped.
+    await table.ch.insert("loom.namespace_ontology", [_stored("renews_on")])
+    assert "renews_on" not in (await onto.load_snapshot("acme", "eng")).relations.relations
+    assert "renews_on" in (await onto.load_snapshot("acme", "eng", fresh=True)).relations.relations
+
+
 async def test_a_stored_form_two_verbs_claim_is_logged_once_per_snapshot_build(
     table: Ontology, fleet: list[int], clock: list[datetime], caplog: pytest.LogCaptureFixture
 ) -> None:

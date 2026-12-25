@@ -90102,6 +90102,30 @@ pub struct LiveHeaderChange {
     pub after: std::collections::HashMap<String, Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveCatalogueChangeChange {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCatalogueChange {
+    pub operation: String,
+    pub change: LiveCatalogueChangeChange,
+    #[serde(default = "default_live_catalogue_change_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_live_catalogue_change_before")]
+    pub before: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_catalogue_change_after")]
+    pub after: Option<std::collections::HashMap<String, Value>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSpecDiff {
@@ -90115,6 +90139,8 @@ pub struct LiveSpecDiff {
     pub changes: Vec<LiveOpChange>,
     #[serde(default = "default_live_spec_diff_header")]
     pub header: Option<LiveHeaderChange>,
+    #[serde(default = "default_live_spec_diff_catalogue_changes")]
+    pub catalogue_changes: Vec<LiveCatalogueChange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90139,6 +90165,57 @@ pub enum LiveSourceRowBreaker {
     Open,
     #[serde(rename = "half_open")]
     HalfOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCataloguePartition {
+    pub name: String,
+    pub rows: Integer,
+    pub accepted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CatalogueColumns {
+    pub key: String,
+    #[serde(default = "default_catalogue_columns_names")]
+    pub names: Vec<String>,
+    #[serde(default = "default_catalogue_columns_aliases")]
+    pub aliases: Vec<String>,
+    #[serde(default = "default_catalogue_columns_match_keys")]
+    pub match_keys: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_catalogue_columns_attributes")]
+    pub attributes: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCatalogueState {
+    pub operation: String,
+    pub entity_kind: String,
+    #[serde(default = "default_live_catalogue_state_state")]
+    pub state: String,
+    #[serde(default = "default_live_catalogue_state_rows")]
+    pub rows: Integer,
+    #[serde(default = "default_live_catalogue_state_last_accepted_at")]
+    pub last_accepted_at: String,
+    #[serde(default = "default_live_catalogue_state_last_run_at")]
+    pub last_run_at: String,
+    #[serde(default = "default_live_catalogue_state_failures")]
+    pub failures: Integer,
+    #[serde(default = "default_live_catalogue_state_partitions")]
+    pub partitions: Vec<LiveCataloguePartition>,
+    #[serde(default = "default_live_catalogue_state_last_error")]
+    pub last_error: String,
+    #[serde(default = "default_live_catalogue_state_last_error_text")]
+    pub last_error_text: String,
+    #[serde(default = "default_live_catalogue_state_dropped")]
+    pub dropped: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_live_catalogue_state_columns")]
+    pub columns: Option<CatalogueColumns>,
+    #[serde(default = "default_live_catalogue_state_partition_column")]
+    pub partition_column: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90402,6 +90479,12 @@ pub struct LiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub rate: Option<Option<KnowledgeSourceRate>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub catalogues: Option<Vec<LiveCatalogueState>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91511,6 +91594,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub rate: Option<Option<KnowledgeSourceRate>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub catalogues: Option<Vec<LiveCatalogueState>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91877,6 +91966,8 @@ pub struct LiveSourceSetSpecOutput {
     pub changes: Vec<LiveOpChange>,
     #[serde(default = "default_live_source_set_spec_output_header")]
     pub header: Option<LiveHeaderChange>,
+    #[serde(default = "default_live_source_set_spec_output_catalogue_changes")]
+    pub catalogue_changes: Vec<LiveCatalogueChange>,
     #[serde(default = "default_live_source_set_spec_output_hosts_added")]
     pub hosts_added: Vec<String>,
 }
@@ -122790,6 +122881,14 @@ pub struct TieRule {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LiveBinding {
+    pub registration: String,
+    pub operation: String,
+    pub key_param: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EntitySpec {
     pub key_pattern: String,
     #[serde(default = "default_entity_spec_names")]
@@ -122806,6 +122905,8 @@ pub struct EntitySpec {
     pub suggest_min_score: f64,
     #[serde(default = "default_entity_spec_person")]
     pub person: bool,
+    #[serde(default = "default_entity_spec_live")]
+    pub live: Option<LiveBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125213,6 +125314,27 @@ impl NamespaceRegisterOntologyInputTieRule {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct NamespaceRegisterOntologyInputLiveBinding {
+    pub registration: String,
+    pub operation: String,
+    pub key_param: String,
+}
+impl NamespaceRegisterOntologyInputLiveBinding {
+    pub fn new(
+        registration: impl Into<String>,
+        operation: impl Into<String>,
+        key_param: impl Into<String>,
+    ) -> Self {
+        Self {
+            registration: registration.into(),
+            operation: operation.into(),
+            key_param: key_param.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceRegisterOntologyInputEntitySpec {
     pub key_pattern: String,
     #[serde(
@@ -125257,6 +125379,12 @@ pub struct NamespaceRegisterOntologyInputEntitySpec {
         deserialize_with = "present_value"
     )]
     pub person: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub live: Option<Option<NamespaceRegisterOntologyInputLiveBinding>>,
 }
 impl NamespaceRegisterOntologyInputEntitySpec {
     pub fn new(key_pattern: impl Into<String>) -> Self {
@@ -125269,6 +125397,7 @@ impl NamespaceRegisterOntologyInputEntitySpec {
             tie_rule: None,
             suggest_min_score: None,
             person: None,
+            live: None,
         }
     }
     pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -125303,6 +125432,14 @@ impl NamespaceRegisterOntologyInputEntitySpec {
     }
     pub fn person(mut self, person: bool) -> Self {
         self.person = Some(person);
+        self
+    }
+    pub fn live(mut self, live: NamespaceRegisterOntologyInputLiveBinding) -> Self {
+        self.live = Some(Some(live));
+        self
+    }
+    pub fn live_null(mut self) -> Self {
+        self.live = Some(None);
         self
     }
 }
@@ -171553,6 +171690,18 @@ fn default_live_header_change_after() -> std::collections::HashMap<String, Value
 fn default_live_spec_diff_header() -> Option<LiveHeaderChange> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_live_catalogue_change_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_catalogue_change_before() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_catalogue_change_after() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_spec_diff_catalogue_changes() -> Vec<LiveCatalogueChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_live_pending_spec_hosts_added() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -171561,6 +171710,51 @@ fn default_live_pending_spec_set_by() -> String {
 }
 fn default_live_pending_spec_set_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_live_catalogue_state_state() -> String {
+    serde_json::from_str("\"first_run\"").expect("schema default")
+}
+fn default_live_catalogue_state_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_live_catalogue_state_last_accepted_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_catalogue_state_last_run_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_catalogue_state_failures() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_live_catalogue_state_partitions() -> Vec<LiveCataloguePartition> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_catalogue_state_last_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_catalogue_state_last_error_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_catalogue_state_dropped() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_catalogue_columns_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalogue_columns_aliases() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalogue_columns_match_keys() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_catalogue_columns_attributes() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_live_catalogue_state_columns() -> Option<CatalogueColumns> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_catalogue_state_partition_column() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_live_source_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -171591,6 +171785,9 @@ fn default_live_source_set_spec_output_changes() -> Vec<LiveOpChange> {
 }
 fn default_live_source_set_spec_output_header() -> Option<LiveHeaderChange> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_live_source_set_spec_output_catalogue_changes() -> Vec<LiveCatalogueChange> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_live_source_set_spec_output_hosts_added() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -176087,6 +176284,9 @@ fn default_entity_spec_suggest_min_score() -> f64 {
 }
 fn default_entity_spec_person() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_entity_spec_live() -> Option<LiveBinding> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_ontology_entry_entity() -> Option<EntitySpec> {
     serde_json::from_str("null").expect("schema default")

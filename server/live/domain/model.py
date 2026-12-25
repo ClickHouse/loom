@@ -321,7 +321,8 @@ class Spec:
     namespace: str
     source_name: str
     operations: Mapping[str, Operation]
-    # The registration card's text and each allowed table's: {"description", "cards"}.
+    # The registration card's text and each allowed table's, {"description", "cards"}, and
+    # the entity catalogues it declares, "catalogues", only when it declares some.
     header: Mapping[str, Any] = field(default_factory=dict)
 
 

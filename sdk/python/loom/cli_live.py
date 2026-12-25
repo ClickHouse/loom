@@ -81,6 +81,11 @@ AUDIENCE_LABELS: Final[Mapping[str, str]] = MappingProxyType(
     {"role:writer": "Writers and admins", "role:admin": "Admins"}
 )
 HOSTS_LINE: Final = "Approving lets this live source reach these hosts: {hosts}"
+# How a spec's diff names an entity catalogue it adds, changes or removes, as the tab does
+# (`catalogueChangeLines`).
+CATALOGUE_ADDED: Final = "New catalogue"
+CATALOGUE_CHANGED: Final = "Changed catalogue"
+CATALOGUE_REMOVED: Final = "Removed catalogue"
 # The tab's sentence for a source a re-add or rotate moved, whose approved spec waits again.
 REAPPROVE_LINE: Final = (
     "The connection changed; approve spec {digest} again to run its check on the new target"
@@ -521,10 +526,57 @@ def _field_lines(field: str, before: object, after: object, change: str) -> list
     return [f"    {field}: {_value(field, before)} -> {_value(field, after)}"]
 
 
+def _catalogue_reads(decl: Mapping[str, Any]) -> str:
+    """What an entity catalogue reads, in the Live tab's words: its key, names, attribute
+    columns and partition column."""
+    held = decl.get("columns")
+    columns: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
+    names = [_line(n) for n in columns.get("names") or []]
+    attrs = columns.get("attributes")
+    pairs = (
+        [f"{_line(a)}={_line(c)}" for a, c in attrs.items()] if isinstance(attrs, Mapping) else []
+    )
+    partition = decl.get("partition_column")
+    return " · ".join(
+        [
+            f"key {_line(columns.get('key', ''))}",
+            f"names {', '.join(names)}" if names else "no names",
+            f"attributes {', '.join(pairs)}" if pairs else "no attributes",
+            f"partition column {_line(partition)}" if partition else "one partition",
+        ]
+    )
+
+
+def catalogue_lines(changes: object) -> list[str]:
+    """The entity catalogues approving a spec adds, changes (each field before and after)
+    or removes, in the Live tab's words."""
+    lines: list[str] = []
+    for change in changes if isinstance(changes, list) else []:
+        if not isinstance(change, Mapping):
+            continue
+        op = _line(change.get("operation", ""))
+        was, now = change.get("before"), change.get("after")
+        before: Mapping[str, Any] = was if isinstance(was, Mapping) else {}
+        after: Mapping[str, Any] = now if isinstance(now, Mapping) else {}
+        kind = change.get("change")
+        if kind == "added":
+            to = _line(after.get("entity_kind", ""))
+            lines.append(f"  {CATALOGUE_ADDED}: {op} -> {to} · {_catalogue_reads(after)}")
+        elif kind == "removed":
+            lines.append(f"  {CATALOGUE_REMOVED}: {op} -> {_line(before.get('entity_kind', ''))}")
+        else:
+            lines.append(f"  {CATALOGUE_CHANGED}: {op}")
+            for field in map(str, change.get("fields") or []):
+                was_v, now_v = _value(field, before.get(field)), _value(field, after.get(field))
+                lines.append(f"    {_line(field)}: {was_v} -> {now_v}")
+    return lines
+
+
 def diff_lines(diff: Mapping[str, Any]) -> list[str]:
     """What approving a spec changes, as the Live tab shows it: each operation added,
     changed (marked when it widens its audience) or removed, then its fields, the audience
-    and the statement first, each value before and after; then a changed card text."""
+    and the statement first, each value before and after; then a changed card text, then
+    each entity catalogue added, changed or removed."""
     lines: list[str] = []
     for change in diff.get("changes") or []:
         if not isinstance(change, Mapping):
@@ -552,7 +604,7 @@ def diff_lines(diff: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"    {field}: {_value(field, old.get(field))} -> {_value(field, new.get(field))}"
             )
-    return lines
+    return lines + catalogue_lines(diff.get("catalogue_changes"))
 
 
 def _hosts_line(hosts: object) -> list[str]:
