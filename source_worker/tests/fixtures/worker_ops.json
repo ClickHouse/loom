@@ -207,6 +207,12 @@
               "default": "",
               "type": "string"
             },
+            "cursor_hold_left": {
+              "default": 0,
+              "maximum": 3,
+              "minimum": 0,
+              "type": "integer"
+            },
             "excluded": {
               "items": {
                 "type": "string"
@@ -250,6 +256,27 @@
             },
             "profile_digest": {
               "type": "string"
+            },
+            "proven": {
+              "items": {
+                "enum": [
+                  "listing",
+                  "search",
+                  "revisions",
+                  "removal_evidence",
+                  "subscriptions",
+                  "list_changes",
+                  "complete_enumeration",
+                  "document_permissions",
+                  "identities",
+                  "service_auth",
+                  "live_ops",
+                  "relations",
+                  "facets"
+                ],
+                "type": "string"
+              },
+              "type": "array"
             },
             "qualify": {
               "anyOf": [
@@ -880,10 +907,32 @@
           "default": false,
           "type": "boolean"
         },
+        "dropped_elements": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
+        },
         "error": {
           "default": "",
           "maxLength": 32,
           "type": "string"
+        },
+        "failed_reasons": {
+          "additionalProperties": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 32
+          },
+          "type": "object"
         },
         "fields_digest": {
           "anyOf": [
@@ -896,6 +945,10 @@
             }
           ],
           "default": null
+        },
+        "held": {
+          "default": false,
+          "type": "boolean"
         },
         "link_pattern": {
           "anyOf": [

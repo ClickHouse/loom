@@ -1447,6 +1447,10 @@ async def revision_plan(
     return await document_purge.revision_plan(org, ns, revisions)
 
 
+# The addresses one `purge_revisions` call takes.
+PURGE_ADDRESSES_MAX = document_purge.MAX_ADDRESSES
+
+
 async def purge_revisions(
     org: str, ns: str, revisions: Mapping[str, Sequence[int]], *, pass_id: str, actor: str
 ) -> document_purge.RevisionPlan:

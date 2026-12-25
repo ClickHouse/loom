@@ -516,7 +516,9 @@ def test_the_journal_files() -> None:
         "416_grant_expiry.sql",
         "417_code_invocation_ranges.sql",
         "418_knowledge_source_card_owner.sql",
-        "419_pr_history_source_gate.sql",
+        "419_document_removal_version.sql",
+        "420_derived_label_columns.sql",
+        "421_pr_history_source_gate.sql",
     ]
 
 

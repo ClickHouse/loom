@@ -37,6 +37,10 @@ def _schema(org: str, ns: str) -> w.ActiveSchema:
     return w.ActiveSchema(org=org, namespace=ns, props=_PROPS, sha256="h" * 64)
 
 
+# A fact's namespace and label columns as `profile_sources.user_facts` reads them: plain.
+_PLAIN = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
+
+
 def _row(org: str, ns: str, schema_json: str = _SCHEMA_JSON) -> dict[str, Any]:
     return {"org": org, "namespace": ns, "schema_json": schema_json, "schema_sha256": "h" * 64}
 
@@ -386,8 +390,8 @@ def _one_user(
 
     async def user_facts(**kw: Any) -> list[dict[str, Any]]:
         return [
-            {"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01"},
-            {"memory_id": "m2", "value": '"I speak en."', "since": "2026-01-02"},
+            {"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01", **_PLAIN},
+            {"memory_id": "m2", "value": '"I speak en."', "since": "2026-01-02", **_PLAIN},
         ]
 
     async def ask(*a: Any) -> dict[str, Any]:
@@ -455,7 +459,7 @@ async def test_a_build_reads_only_the_facts_the_authority_serves(
     asked: list[Any] = []
 
     async def user_facts(**kw: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01"}]
+        return [{"memory_id": "m1", "value": '"My tz is UTC."', "since": "2026-01-01", **_PLAIN}]
 
     async def ask(*a: Any) -> dict[str, Any]:
         asked.append(a)

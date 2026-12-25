@@ -1103,6 +1103,12 @@ written by a build that keeps no census. The receipt's fields:
   no org column). A count is every row of the scope, a tombstoned one too ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   Each `objects.` count is a first listing page, so it reads as "at least".
+- `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other
+  namespaces labelled with an erased name, or carrying a removal of one, that the erasure
+  left in place, read by no one: those in a namespace the requester does not administer or
+  under a label it cannot read, each version its table keeps once merged counted. An org
+  admin's later erasure of the name erases them
+  ([labels](../../architecture/labels.md#erasure)).
 - `purge`: true, as every saga deletes its scope's rows; a lightweight delete's bytes stay
   on disk until a merge or the compaction pass removes them (see "Deleted, never tombstoned"
   above). False on a row an older build wrote, whose saga may have tombstoned them.
@@ -1158,12 +1164,14 @@ namespace erasure, which the recovery pass retries. The caches' `gone_by` is
 any server process, which is a refresh token's life. A process-wide memo of names or text
 from rows or requests (a speaker's or an entity's name, a file's text, a column type a
 live query answers with) answers from no entry older than that either, and the type
-parser keeps no column type it parsed for a live query. A cache or memo that never
-expires holds no content, only ids, counts, flags, times, locks, settings, names from the
-code, configuration an admin stored (a binding's stored spec, a registered pattern or
-rule), single characters of a text, or the dashboard's own files, with one exception the
-record does not bound: an indexing process keeps the text of up to 2,048 Python modules
-it read for re-exports, the least recently read leaving first, until it restarts.
+parser keeps no column type the live plane parsed, for a live query or for a
+registration's value columns, whose Enum labels are a table's data. A cache or memo that
+never expires holds no content, only ids, counts, flags, times, locks, settings, names
+from the code, configuration an admin stored (a binding's stored spec, a registered
+pattern or rule), single characters of a text, or the dashboard's own files, with one
+exception the record does not bound: an indexing process keeps the text of up to 2,048
+Python modules it read for re-exports, the least recently read leaving first, until it
+restarts.
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
@@ -2213,8 +2221,14 @@ asserts to the person's entity records with the rest
 it skipped, and `waiting_on_holds`, per hold the documents not erased yet (`hold_id: null`
 once their hold is released and the release leg has not erased them yet);
 `holds_partial: true` says the scope reaches namespaces whose holds the caller may not
-read, and that both count only the others. A hold's `waiting_erasures`, and a document's `waiting_erasure` in `get`, name
-the erasures waiting on it; a release's `would_run.erasures` names those it lets finish.
+read, and that both count only the others. A namespace erasure counts there too a
+document of another namespace, labelled with an erased name or carrying a removal of one,
+that a hold of that namespace covers, and takes it once the hold is released: the versions
+it would have taken, never a version written during the hold. A labelled document is kept
+by every hold of the namespace it is stored under a label for, and counts under that
+namespace ([labels](../../architecture/labels.md#erasure)). A hold's `waiting_erasures`,
+and a document's `waiting_erasure` in `get`, name the erasures waiting on it; a release's
+`would_run.erasures` names those it lets finish.
 Once no hold keeps a document, the `knowledge_source_governance` worker runs the rest of
 its erasure for it within 15 minutes, and the erasure's `waiting_on_holds` empties. Until
 it has, `knowledge.move` answers `erased` for the document unless a hold refuses the call

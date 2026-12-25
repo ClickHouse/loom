@@ -956,3 +956,64 @@ def test_a_pack_cut_in_a_decisions_check_lines_drops_it_from_the_counts(
     assert "ns/d1" not in out.rendered and "Check the " not in out.rendered
     _assert_no_line_without_its_checks(out.rendered)
     assert served_item_counts(out.rendered, ["decisions"])["decisions"] == 1
+
+
+@pytest.mark.parametrize("flagged", [True, False], ids=["flagged", "unflagged"])
+def test_a_decisions_section_that_prints_a_check_line_is_fenced_whatever_the_class(
+    monkeypatch: pytest.MonkeyPatch, flagged: bool
+) -> None:
+    """Fails when the rendered pack prints a check line outside a fence: the line quotes a
+    meeting's words and may suggest a glossary term that was copied, and the flag keeps no
+    class for either, so the section is fenced as one that prints copied text, though its
+    decisions name no copied class. A section with no check line is not fenced."""
+    _flagged_world(monkeypatch, flagged=flagged)
+    out = _decisions(section_token_budgets={"decisions": 3000}, token_budget=4000)
+    assert bool(out.section_meta["decisions"].get("copied")) is flagged
+    body = out.rendered.split("<decisions>\n", 1)[1].split("\n</decisions>", 1)[0]
+    assert body.startswith("<<data decisions ") is flagged
+    if flagged:
+        assert re.fullmatch(r"<<data decisions (\w+)>>\n.*\n<</data \1>>", body, re.DOTALL)
+        assert _CHECK_NUMBER in body and _CHECK_NAME in body
+    # `sections` keeps the body unfenced, as `copied` in its meta tells a reader.
+    assert "<<data " not in out.sections["decisions"]
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "cls", "fenced"),
+    [(False, "derived", True), (True, "derived", False), (True, "imported", True)],
+    ids=["open", "reviewed", "reviewed-copied"],
+)
+def test_a_memories_section_that_prints_a_check_line_is_fenced_whatever_the_class(
+    monkeypatch: pytest.MonkeyPatch, reviewed: bool, cls: str, fenced: bool
+) -> None:
+    """A decision kept in `memories` prints its open check flag's line under its own, as
+    the decisions section does. Fails when the rendered pack prints that line outside a
+    fence; a decision whose flags were all reviewed prints no check line and leaves the
+    section to its class's verdict."""
+    flag = {
+        "category": "name",
+        "text": "Russia",
+        "suggestion": "Rusk",
+        "reviewed": reviewed,
+        "offset_text": "",
+    }
+    decision = NS(**{**vars(_DECISION), "source_class": cls, "check_flags": [flag]})
+    _dead_other_sections(monkeypatch)
+    monkeypatch.setattr(
+        "server.memory.app.search.handle_memory_search", _search_stub([_FACT, decision])
+    )
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", include_decisions=False)
+        )
+    )
+    memories = out.sections["memories"]
+    assert "we chose clickhouse" in memories
+    assert ("\n  Check the name Russia" in memories) is not reviewed
+    assert bool(out.section_meta["memories"].get("copied")) is fenced
+    body = out.rendered.split("<memories>\n", 1)[1].split("\n</memories>", 1)[0]
+    assert (
+        bool(re.fullmatch(r"<<data memories (\w+)>>\n.*\n<</data \1>>", body, re.DOTALL)) is fenced
+    )
+    # `sections` keeps the body unfenced, as `copied` in its meta tells a reader.
+    assert "<<data " not in memories

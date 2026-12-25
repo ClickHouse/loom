@@ -3017,8 +3017,10 @@ type CodeEditContextInput struct {
 	UserID               *string          `json:"user_id,omitempty"`
 	Consumer             *string          `json:"consumer,omitempty"`
 	Name                 *string          `json:"name,omitempty"`
+	FlowTo               *string          `json:"flow_to,omitempty"`
 	Clues                *[]string        `json:"clues,omitempty"`
 	Names                *[]string        `json:"names,omitempty"`
+	SourceMode           *string          `json:"source_mode,omitempty"`
 	IncludeRelatedSource *bool            `json:"include_related_source,omitempty"`
 	AtCommit             *string          `json:"at_commit,omitempty"`
 	Diff                 *string          `json:"diff,omitempty"`
@@ -4935,6 +4937,7 @@ type CodeSymbolOutput struct {
 	NeighbourTokens     *int64                                   `json:"neighbour_tokens,omitempty"`
 	Presence            *[]map[string]json.RawMessage            `json:"presence,omitempty"`
 	Summary             *map[string][]string                     `json:"summary,omitempty"`
+	Flow                *map[string]json.RawMessage              `json:"flow,omitempty"`
 	EditBudget          *map[string]json.RawMessage              `json:"edit_budget,omitempty"`
 	EditTargets         *[]CodeEditContextTarget                 `json:"edit_targets,omitempty"`
 	AtCommit            *map[string]json.RawMessage              `json:"at_commit,omitempty"`
@@ -14430,6 +14433,7 @@ type KnowledgeSourceSync struct {
 	NextDueAt                     *string                             `json:"next_due_at,omitempty"`
 	PausedUntil                   *string                             `json:"paused_until,omitempty"`
 	ReaderStats                   *map[string]int64                   `json:"reader_stats,omitempty"`
+	DroppedElements               *map[string]int64                   `json:"dropped_elements,omitempty"`
 	ProfileChanged                *bool                               `json:"profile_changed,omitempty"`
 	Fields                        Optional[KnowledgeSourceSyncFields] `json:"fields,omitempty"`
 	SlackChangesReflectedAt       *string                             `json:"slack_changes_reflected_at,omitempty"`
@@ -14465,6 +14469,7 @@ type KnowledgeSourceSync struct {
 	Removed                       *int64                              `json:"removed,omitempty"`
 	Unconverted                   *int64                              `json:"unconverted,omitempty"`
 	UnconvertedReasons            *map[string]int64                   `json:"unconverted_reasons,omitempty"`
+	FailedReasons                 *map[string]int64                   `json:"failed_reasons,omitempty"`
 	TooLarge                      *int64                              `json:"too_large,omitempty"`
 	CommentsCut                   *int64                              `json:"comments_cut,omitempty"`
 	CommentsUnread                *int64                              `json:"comments_unread,omitempty"`
@@ -14953,6 +14958,9 @@ type KnowledgeSourceWorkerCommitInput struct {
 	LinkPattern      Optional[string]                                `json:"link_pattern,omitempty"`
 	LinkPatternCheck Optional[KnowledgeSourceWorkerLinkPatternCheck] `json:"link_pattern_check,omitempty"`
 	RevisionContract Optional[DeclaredContract]                      `json:"revision_contract,omitempty"`
+	Held             *bool                                           `json:"held,omitempty"`
+	FailedReasons    *map[string]int64                               `json:"failed_reasons,omitempty"`
+	DroppedElements  *map[string]int64                               `json:"dropped_elements,omitempty"`
 	BudgetWantRps    Optional[float64]                               `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer         `json:"rate_limit_answers,omitempty"`
 }
@@ -15261,6 +15269,8 @@ type KnowledgeSourceWorkerTurn struct {
 	Access              *string                                `json:"access,omitempty"`
 	PermissionLagBoundS *int64                                 `json:"permission_lag_bound_s,omitempty"`
 	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`
+	Proven              *[]string                              `json:"proven,omitempty"`
+	CursorHoldLeft      *int64                                 `json:"cursor_hold_left,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -28008,6 +28018,8 @@ type SnapshotMemoryRow struct {
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
+	InputNamespaces            *[]string        `json:"input_namespaces,omitempty"`
+	ReachRemoved               *[]string        `json:"reach_removed,omitempty"`
 }
 
 // SnapshotTypeRow is a model used by Loom operations.

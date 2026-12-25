@@ -1265,6 +1265,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Writes each erased namespace's new incarnation (loom.namespace_incarnations, which
     # holds no memory content); erases no table.
     "namespace_incarnations.bump": (),
+    # Erases a label namespace's reached rows in other namespaces, whose own census rows
+    # count them; the residue census counts the scope only.
+    "label_reached.erase": (),
     # Captures again what the removed deliveries landed; erases no table.
     "memory.refusals.delivered": (),
     # Deletes a namespace's vector index state from Postgres, which holds no memory
@@ -1465,7 +1468,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "documents, the version of the head a privacy removal read, with how each "
+        "removal was decided: mechanisms, listing sizes and "
         "digests, profile digests, and the author entries that emptied a chat copy, each "
         "member or bot id as its digest; no title or text. The record a removal or "
         "retirement leaves so the purge and knowledge.restore know why the document went."

@@ -30,6 +30,10 @@ from server.knowledge.domain.session_refs import MAX_SESSION_ID, NO_SESSION
 # of `run.retract_credit` answers that run as not found.
 ERASED = "<erased>"
 
+# The writer an erasure names on the work it asks of other planes: an index rebuild, the
+# kind status written again after a user's experiments go.
+ERASURE_ACTOR = "process:erasure"
+
 # The columns of a document version that name a person other than its writer, each with
 # the column of when it was set: who published the revision from a draft (at its text
 # write), who protected the document, and who chose the hidden passages every reader is

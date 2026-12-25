@@ -62,7 +62,12 @@ _EditName = Annotated[
 class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
     name: str = Field(
         default="",
-        description="Name, path:symbol, path:line or clue file.",
+        description="Name, path:symbol or path:line.",
+    )
+    flow_to: str = Field(
+        default="",
+        max_length=EDIT_NAME_CHARS,
+        description="Trace calls from name.",
     )
     # Literal text fragments or exact declarations.
     clues: list[GrepText] = Field(
@@ -73,6 +78,11 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
     names: list[_EditName] = Field(
         default_factory=list,
         max_length=EDIT_CONTEXT_MAX_NAMES,
+    )
+    source_mode: Literal["inline", "local_read"] = Field(
+        default="inline",
+        description="Return bodies by default or locations for a required local read.",
+        json_schema_extra=MCP_HIDDEN,
     )
     # Set false to omit related bodies.
     include_related_source: bool = Field(
@@ -103,9 +113,7 @@ class CodeEditContextInput(_CodeIdentity, _ResultLessons, ReplyResume, PerItemIn
     # Estimated-token cap on the definitions and candidates of a `diff` or `names`, but
     # the first read is answered whatever its size; 0 (default) is no cap. The names past
     # the cap are listed in names_not_read. A single edit counts its entire answer.
-    token_budget: int = Field(
-        default=0, ge=0, description="Tokens for one reply or batch definitions, 0 uncapped."
-    )
+    token_budget: int = Field(default=0, ge=0, description="Reply or batch token cap.")
 
 
 class RegistrationWire(BaseModel):
@@ -344,6 +352,8 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
         )
         if not data.get("lessons_left_out"):
             data.pop("lessons_left_out", None)
+        if not data.get("flow"):
+            data.pop("flow", None)
         if not data.get("edit_budget"):
             data.pop("edit_budget", None)
         if not data.get("edit_targets"):
@@ -458,6 +468,9 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
     # Presence summary: {present, absent, unknown} lists of namespaces; also filled
     # from the entry's `depends_on` namespaces when the name is not defined here.
     summary: dict[str, list[str]] = Field(default_factory=dict)
+    # With flow_to, the directed static path from name. Includes status, stop, ordered hops,
+    # symbols with numbered source, and any unresolved sites or override signatures.
+    flow: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # File revision, anchor and omitted lines or blocks for a budgeted single edit.
     edit_budget: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # Per-requested-name resolution for batched edit context only. Definitions are shared.

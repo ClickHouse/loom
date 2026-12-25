@@ -55,6 +55,7 @@ def test_a_shadow_names_its_target() -> None:
     assert naming.target_of(SHADOW) == "team"
     assert naming.target_of("team") == "team"
     assert not any(naming.is_shadow(n) for n in NOT_SHADOWS)
+    assert naming.shadow_targets([SHADOW, *NOT_SHADOWS]) == {SHADOW: "team"}
 
 
 @pytest.mark.parametrize("target", OLDER_TARGETS)

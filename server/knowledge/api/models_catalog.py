@@ -597,7 +597,8 @@ class LiveCardView(BaseModel):
     engine: str
     # The approved spec's digest.
     active_spec: str
-    # The approved operations the caller's role and subject admit.
+    # The approved operations the caller's role and subject admit; under an audience that
+    # narrows the read, those the audience may call.
     operations: list[LiveOperationView] = Field(default_factory=list)
     # The addresses of its allowed tables' schema cards (`live-card:<source>:<db.table>`).
     schema_cards: list[str] = Field(default_factory=list)

@@ -260,6 +260,141 @@ async def test_an_event_of_another_emitter_is_not_linked() -> None:
     assert found.facts and not found.sites
 
 
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        (
+            "app/buses.py",
+            """from app.channels import Bus
+orders = Bus()
+returns = Bus()
+def bill(): pass
+def refund(): pass
+orders.on("paid", bill)
+returns.on("paid", refund)
+def pay(): orders.emit("paid")
+def cancel(): returns.emit("paid")
+""",
+        ),
+        (
+            "src/buses.ts",
+            """import { Bus } from "./channels";
+const orders = new Bus();
+const returns = new Bus();
+function bill() {}
+function refund() {}
+orders.on("paid", bill);
+returns.on("paid", refund);
+function pay() { orders.emit("paid"); }
+function cancel() { returns.emit("paid"); }
+""",
+        ),
+    ],
+)
+async def test_named_emitters_of_one_type_keep_their_own_handlers(path: str, source: str) -> None:
+    repo = _Repo({path: source})
+    assert all(r["receiver"].startswith("type:Bus module:") for r in repo.rows)
+    for handler, caller in (("bill", "pay"), ("refund", "cancel")):
+        up = await _of(repo, handler, linked=served.LINKED)
+        assert up.sure and not up.note
+        assert [(s["caller"], s["candidates"]) for s in up.sites] == [
+            (repo.seed(caller)["qualified_name"], 1)
+        ]
+        down = await _of(repo, caller, up=False, linked=served.LINKED)
+        assert [(s["callee_text"], s["candidates"]) for s in down.sites] == [
+            (repo.seed(handler)["qualified_name"], 1)
+        ]
+
+
+async def test_two_type_only_receivers_keep_a_candidate() -> None:
+    source = """function bill() {}
+function start(bus: Bus) { bus.on("paid", bill); }
+class Bus { pay() { this.emit("paid"); } }
+"""
+    repo = _Repo({"src/pay.ts": source})
+    found = await _of(repo, "bill", linked=served.LINKED)
+    assert [r["receiver"] for r in repo.rows] == ["type:Bus", "type:Bus"]
+    assert [(s["caller"], s["disposition"]) for s in found.sites] == [
+        ("src.pay::Bus::pay", "registration")
+    ]
+
+
+async def test_the_whole_import_path_identifies_an_emitter() -> None:
+    repo = _Repo(
+        {
+            "src/billing.ts": BILLING.replace("./bus", "./order events/bus"),
+            "src/checkout.ts": CHECKOUT.replace("./bus", "./return events/bus"),
+        }
+    )
+    assert not (await _of(repo, "bill")).sites
+    assert not (await _of(repo, "pay", up=False)).sites
+
+
+async def test_a_changed_import_alias_moves_an_event_between_named_buses() -> None:
+    buses = """export const orders = new Bus();
+export const returns = new Bus();
+function bill() {}
+function refund() {}
+orders.on("paid", bill);
+returns.on("paid", refund);
+"""
+    emitter = """import { orders as bus } from "./buses";
+export function pay() { bus.emit("paid"); }
+export function other(bus: Bus) { bus.emit("paid"); }
+"""
+    path = "src/pay.ts"
+    repo = _Repo({"src/buses.ts": buses, path: emitter})
+    assert [s["caller"] for s in (await _of(repo, "bill")).sites] == ["src.pay::pay"]
+    assert not (await _of(repo, "refund")).sites
+    moved, _ = _parsed({path: emitter.replace("orders as", "returns as")})[path]
+    assert not (await _of(repo, "bill", sent={path: moved})).sites
+    found = await _of(repo, "refund", sent={path: moved})
+    assert [s["caller"] for s in found.sites] == ["src.pay::pay"]
+    assert not (await _of(repo, "bill", sent={path: ()})).sites
+
+
+async def test_a_shadowed_bus_reports_the_dispatch_site_without_reading_the_key() -> None:
+    source = """from app.bus import bus
+def pay(bus):
+    bus.emit("paid")
+    bus.emit("posted")
+"""
+    repo = _Repo({"app/pay.py": source})
+    down = await _of(repo, "pay", up=False)
+    assert not down.sites and not down.facts
+    assert down.note == "unresolved event receiver at `app/pay.py:3` and 1 more site"
+    assert repo.reads == ["of"]
+
+
+@pytest.mark.parametrize("up", [True, False])
+async def test_a_literal_event_can_end_in_parentheses(up: bool) -> None:
+    source = """import { bus } from "./bus";
+function bill() {}
+bus.on("paid()", bill);
+function pay() { bus.emit("paid()"); }
+"""
+    repo = _Repo({"src/pay.ts": source})
+    found = await _of(repo, "bill" if up else "pay", up=up, linked=served.LINKED)
+    assert [(s["caller"], s["callee_text"], s["reason"]) for s in found.sites] == [
+        ("src.pay::pay", "paid()" if up else "src.pay::bill", "same_event")
+    ]
+    if up:
+        assert _texts(found) == ["handles `'paid()'` on `bus` at `src/pay.ts:3`"]
+
+
+@pytest.mark.parametrize("registration", ["bus.subscribe(bill)", 'bus.on("subscribe()", bill)'])
+async def test_an_observer_key_is_too_ambiguous_to_link(registration: str) -> None:
+    source = f"""import {{ bus }} from "./bus";
+function bill() {{}}
+{registration};
+function pay() {{ bus.emit("subscribe()"); }}
+"""
+    repo = _Repo({"src/pay.ts": source})
+    up = await _of(repo, "bill", linked=served.LINKED)
+    down = await _of(repo, "pay", up=False, linked=served.LINKED)
+    assert up.facts and not up.sites and not down.sites
+
+
 PY_PAY = "from app.bus import bus\n\n\ndef pay():\n    bus.emit('order.created', 1)\n"
 
 

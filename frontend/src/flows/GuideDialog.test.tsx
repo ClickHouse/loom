@@ -88,6 +88,45 @@ beforeEach(() => {
 });
 
 describe("GuideDialog", () => {
+  it.each([true, false])("keeps a slow guide read alive after the settings deadline (editable %s)", async (edit) => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const guide = held<api.NamespaceGuide>();
+    try {
+      vi.mocked(api.getNamespaceGuide).mockReturnValueOnce(guide.promise);
+      const dialog = open(edit);
+      await waitFor(() => expect(api.getNamespaceGuide).toHaveBeenCalled());
+      const signal = vi.mocked(api.getNamespaceGuide).mock.calls[0][2]?.signal;
+      await act(async () => limit.abort());
+      expect(signal?.aborted).toBe(false);
+      await act(async () => guide.answer(GUIDE));
+      expect(screen.getByText(GUIDE.content)).toBeVisible();
+      dialog.unmount();
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("shows a guide even if reading its review settings stalls", async () => {
+    const limit = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    try {
+      vi.mocked(api.getNamespace).mockImplementationOnce(
+        (_id, opts) =>
+          new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener("abort", () => reject(new Error("timeout")));
+          }),
+      );
+      open(true);
+      await waitFor(() => expect(api.getNamespace).toHaveBeenCalled());
+      await act(async () => limit.abort());
+      expect(screen.getByText("Keys: acct/<id>/plan")).toBeVisible();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("shows the guide with its revision and writer, and no Edit to a reader", async () => {
     open(false);
     expect(await screen.findByText("Keys: acct/<id>/plan")).toBeInTheDocument();

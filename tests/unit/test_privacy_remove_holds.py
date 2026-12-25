@@ -96,11 +96,13 @@ def _audited(w: _World, event: str) -> set[str]:
 async def test_a_hold_placed_since_defers_its_documents_and_the_rest_go(
     world: _World, monkeypatch: pytest.MonkeyPatch, refusal: Exception
 ) -> None:
-    world.heads = {U1: _head(DOC_A), U2: _head(DOC_B)}
+    world.heads = {U1: _head(DOC_A, version=5), U2: _head(DOC_B, version=6)}
     deletes = _refuse(monkeypatch, world, [refusal], {U1: (7,)})
     result = await _remove([U1, U2])
     assert (result.removed, result.deferred) == ([U2], [U1])
     assert _state(world, U1) == ("deferred", [7]) and _state(world, U2)[0] == "removed"
+    # The record left deferred holds no version of the head; the removed one holds its.
+    assert [r["removed_version"] for u in (U1, U2) for r in world.records(u)] == [0, 6]
     assert deletes.calls == [[U1, U2], [U2]]
     assert _audited(world, DEFERRED) == {address_sha256(U1)}
     assert _audited(world, REMOVED) == {address_sha256(U2)}

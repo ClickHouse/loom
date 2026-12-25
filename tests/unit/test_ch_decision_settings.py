@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import dataclasses
+import json
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -88,6 +89,7 @@ from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import (
+    label_reach,
     org_delete,
     saga_steps,
     speaker_added,
@@ -222,6 +224,7 @@ from server.memory.app import (
     decision_versions_read,
     derived_erasure,
     entity_person_erasure,
+    labels,
     run_reads,
 )
 from server.memory.store import (
@@ -513,6 +516,24 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
         await access_explain.handle_knowledge_access_explain(body)
     assert any(_MEMBERSHIPS in sql for sql, _ in client.sent)
     assert any("loom.org_admins" in sql for sql, _ in client.sent)
+
+
+async def _label_reached_step(client: _SettingsRecorder) -> None:
+    """A namespace erasure's step over one namespace a label of the erased name reaches:
+    the keys it takes whole, the counts of its deletes, its documents and the rows its plan
+    leaves."""
+    from server.erasure.store.mutations import recorded_scope
+
+    async def reached(org: str, names: Any, *, before: int) -> dict[str, labels.Reached]:
+        return {"team": labels.Reached((), ("ops#5:everyone",))}
+
+    row = {"detail": json.dumps({"label_reach": {"team": [0]}})}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(labels, "label_reached_rows", reached)
+        patch.setattr(label_reach.pg, "enabled", lambda: False)
+        with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
+            await label_reach.erase_label_reached("acme", "ops")
+    assert any("loom.documents" in sql for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -925,6 +946,25 @@ async def _speaker_added_step(client: _SettingsRecorder) -> None:
     assert any(derived_rows._UNREDACTED_BY_IDS == r for r in read), read
 
 
+async def _label_reached_release(client: _SettingsRecorder) -> None:
+    """The release runner of a label namespace erasure's held document, which reads the
+    holds and the versions a release deletes, then runs the document steps (the clustered
+    copies' lease taken)."""
+    doc = "doc://acme/notes"
+    rows = [{"source_uri": doc, "decision_keys": label_reach.version_keys([1])}]
+
+    @asynccontextmanager
+    async def lease(org: str, ns: str, *, wait_s: float = 0.0) -> AsyncIterator[bool]:
+        yield True
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(vector_ivf_maintenance, "clusters_lease", lease)
+        await label_reach.release_reached(
+            "acme", "team~derived", [doc], erasure_id="e-1", rows=rows
+        )
+    assert any("loom.documents" in sql for sql, _ in client.sent)
+
+
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
     """The count of a released document's rows that the release runner reads before
     reporting it erased."""
@@ -1031,7 +1071,8 @@ async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     await _active_namespaces("org-a", [mirror], ch=client)  # type: ignore[arg-type]
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", one_held_namespace)
-        assert await _active_namespaces("org-a", None, ch=client) == {"team"}  # type: ignore[arg-type]
+        held = await _active_namespaces("org-a", None, ch=client)  # type: ignore[arg-type]
+        assert held == {"team", "team~derived"}
     await _waiting_erasure_of("org-a", ["team"], ["doc://a"], ch=client)  # type: ignore[arg-type]
     await legal_holds.held_params_of("org-a", [mirror], ch=client)  # type: ignore[arg-type]
     assert len(client.sent) == 10
@@ -1949,6 +1990,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         held={},
         ch=c,  # type: ignore[arg-type]
     ),
+    # What a namespace erasure of a label namespace reaches and which of it its requester
+    # may erase, then what its step erases and counts.
+    "label reach plan": lambda c: label_reach.plan_detail("acme", ["ops"]),
+    "label reached step": _label_reached_step,
+    "label reached release runner": _label_reached_release,
+    # The removal entries a reconcile stores in the restored summary, which decide whether
+    # the rows carrying them read as written.
+    "labels.carried_removals": lambda c: label_sets.carried_removals(),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
@@ -2224,7 +2273,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
     # unpublished, and which claimed deliveries a publication sends.
-    "purged removal records": lambda c: document_removals.purged_at(
+    "purged removal records": lambda c: document_removals.purges(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
     ),
@@ -2279,8 +2328,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
-    # Whether a derived shadow holds rows an export would leave behind.
-    "export shadow probe": lambda c: instance_export.refuse_labelled_shadows(c, {"acme": ["n"]}),
+    # Whether a derived shadow holds deletion refusals an export would leave behind.
+    "export shadow probe": lambda c: instance_export.refuse_shadow_refusals(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
         "acme",

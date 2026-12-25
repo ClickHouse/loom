@@ -17432,6 +17432,106 @@ def test_a_write_refused_under_an_audience_names_no_legal_hold(
     assert kept.status_code == 200 and kept.json()["source_uri"] == uri, kept.text[:300]
 
 
+def _answered(value: Any, at: str = "") -> set[str]:
+    """The key paths `value` answers: each leaf that is not null, an empty list or map
+    among them, with the items of a list under one path."""
+    if isinstance(value, dict) and value:
+        return {path for key, v in value.items() for path in _answered(v, f"{at}.{key}")}
+    if isinstance(value, list) and value:
+        return {path for v in value for path in _answered(v, f"{at}[]")}
+    return set() if value is None else {at}
+
+
+def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The email addresses of a meeting's participants, and parts of what the source
+    list, a source's inspect and the catalogue answer, go to the admins of a namespace.
+    The person who made a collection reads them for itself (the positive controls): the
+    participant's address, fields of the source and of its card that a reader with no
+    grant of their own is not answered, and the catalogue's lint. The same person's reads
+    narrowed to an audience that reads the collection, named in the body or in the
+    header, answer the meeting and its participant with no address, the source and its
+    card with the fields that reader is answered and no other, and `lint` in the
+    catalogue's `ignored_args`."""
+    from server.knowledge.domain.discussion import Participant
+    from tests.integration import _lineage as lineage
+
+    org = unique_org("leak-admin-view")
+    collection, attendee = f"col-{uuid.uuid4().hex[:8]}", "u1@example.com"
+    maker = person_token(mint_test_token, org, "ci")
+    reader = person_token(mint_test_token, org, "u2")  # reads by the grant to everyone
+
+    def call(
+        op: str, body: dict[str, Any], *, header: str | None = None, token: str = maker
+    ) -> httpx.Response:
+        sent = {"org": org, "namespace": collection, **body}
+        headers = {"Authorization": f"Bearer {token}"}
+        if header is not None:
+            headers["X-Loom-Audience"] = header
+        return past_rate_limit_sync(
+            lambda: httpx.post(
+                f"{control_plane_url}/v1/{op}", json=sent, headers=headers, timeout=60
+            )
+        )
+
+    for op, body in (
+        ("collection.create", {}),
+        ("grants.create", {"subject": "everyone", "role": "viewer"}),
+    ):
+        made = call(op, body)
+        assert made.status_code == 200, f"{op}: {made.text[:300]}"
+        acl_change_adopted()
+    # A meeting of the recording source `calls`, which the write registers.
+    people = [Participant("U One", attendee, "")]
+    uri = _in_process.run(lambda: lineage.add_meeting(org, collection, people))
+
+    def emails(body: dict[str, Any], **how: Any) -> dict[str, str | None]:
+        """Each participant's address by name, as `knowledge.get` answers the meeting,
+        whose answer holds the address nowhere but in a participant's entry."""
+        doc = call("knowledge.get", {"source_uri": uri, **body}, **how)
+        assert doc.status_code == 200, f"{body} {how}: {doc.text[:300]}"
+        found = {p["name"]: p["email"] for p in doc.json()["discussion"]["participants"]}
+        assert (attendee in doc.text) is (attendee in found.values()), doc.text[:900]
+        return found
+
+    views = (
+        ("knowledge.source.list", {}),
+        ("knowledge.source.inspect", {"name": "calls"}),
+        ("knowledge.catalog", {"lint": True}),
+    )
+
+    def read(body: dict[str, Any], **how: Any) -> tuple[dict[str, set[str]], list[str]]:
+        """The key paths the source's entry on the list, its inspect and its card in the
+        catalogue answer, and the arguments the catalogue ignored."""
+        answers = {}
+        for op, asked in views:
+            r = call(op, {**asked, **body}, **how)
+            assert r.status_code == 200, f"{op} {body} {how}: {r.text[:300]}"
+            answers[op] = r.json()
+        ignored = answers["knowledge.catalog"]["ignored_args"] or []
+        for op in ("knowledge.source.list", "knowledge.catalog"):
+            (answers[op],) = [s for s in answers[op]["sources"] if s["name"] == "calls"]
+        # An inspect echoes the audience sent, which is the request's and no view.
+        return {op: _answered(answer) - {".audience"} for op, answer in answers.items()}, ignored
+
+    # The controls: the maker administers the collection and reads more than a reader.
+    assert emails({}) == {"U One": attendee}
+    alone, ignored = read({})
+    as_reader, ignored_for_reader = read({}, token=reader)
+    assert (ignored, ignored_for_reader) == ([], ["lint"])
+    for op, paths in as_reader.items():
+        assert alone[op] > paths, f"{op}: {sorted(alone[op] ^ paths)}"
+
+    for body, header in (({"audience": "everyone"}, None), ({}, "everyone")):
+        how = "the header" if header else "the body"
+        assert emails(body, header=header) == {"U One": None}, how
+        narrowed, ignored = read(body, header=header)
+        assert ignored == ["lint"], how
+        for op, paths in as_reader.items():
+            assert narrowed[op] == paths, f"{how} {op}: {sorted(narrowed[op] ^ paths)}"
+
+
 def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -17544,6 +17644,213 @@ def test_erasure_hold_fields_answer_only_the_admins_of_held_namespaces(
     assert listed.status_code == 200, listed.text[:300]
     (row,) = [r for r in listed.json()["rows"] if r["erasure_id"] == erasures["one"]]
     assert (row["held_skipped"], row["waiting_on_holds"]) == (1, [waits_a]), row
+
+
+def test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A document of namespace C stored in C's derived shadow, labelled with namespace L,
+    is kept by C's hold from an erasure of L. No token names the shadow: an org admin and
+    an admin of C and L read the document on `erasure.status` counted under C by C's hold,
+    and C's hold names the erasure among those waiting on it (the positive control); an
+    admin of L alone reads none of the hold fields, nor a count that confirms C's hold."""
+    from tests.integration.test_erasure_legal_holds import _shadow_document
+    from tests.integration.test_label_lapse_reads import _skip_under_postgres
+
+    _skip_under_postgres(control_plane_url)
+    org = unique_org("leak-erasure-shadow")
+    tag = uuid.uuid4().hex[:6]
+    c, label = f"c-{tag}", f"l-{tag}"
+    uri = f"doc://labelled-{tag}.md"
+    fields = ('"held_skipped"', '"waiting_on_holds"', '"holds_partial"')
+
+    def person(name: str, namespaces: list[str], roles: list[str]) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=f"{name}-{tag}@example.com",
+            is_service_account=False,
+        )
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        # An erasure runs to its end within the call.
+        with httpx.Client(base_url=control_plane_url, timeout=300.0) as client:
+            r = client.post(
+                f"/v1/{op}",
+                json={"org": org, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        assert r.status_code == 200, f"{op}: {r.text[:500]}"
+        return r.json()
+
+    boss = person("boss", ["*"], ["org_admin", "admin", "writer"])
+    ok(boss, "knowledge.add", namespace=c, source_uri=uri, content="Plan text.")
+    _shadow_document(ch_client, org, c, uri, f"{label}#0")
+    ok(boss, "memory.set", namespace=label, agent="a", memory_key="seed", value="A note.")
+    placed = ok(
+        boss,
+        "knowledge.legal_hold.place",
+        namespace=c,
+        reason="Matter 2026-14",
+        targets=[{"kind": "document", "value": uri}],
+    )
+    assert placed["placed"] is True, placed
+    out = ok(
+        boss,
+        "erasure.request",
+        namespace=label,
+        scope_type="namespace",
+        scope_value=label,
+        requester="ops@example.com",
+    )
+    assert out["status"] == "completed", out
+    erasure = out["erasure_id"]
+
+    waits = {"hold_id": "H-1", "namespace": c, "documents": 1, "turns": 0}
+    for token in (boss, person("ada", [c, label], ["admin", "writer"])):
+        status = ok(token, "erasure.status", erasure_id=erasure)
+        assert (status["held_skipped"], status["waiting_on_holds"], status["holds_partial"]) == (
+            1,
+            [waits],
+            False,
+        ), status
+        hold = ok(token, "knowledge.legal_hold.get", namespace=c, hold_id="H-1")["hold"]
+        assert [(w["erasure_id"], w["documents"]) for w in hold["waiting_erasures"]] == [
+            (erasure, 1)
+        ], hold
+
+    lee = person("lee", [label], ["admin", "writer"])
+    with httpx.Client(base_url=control_plane_url, timeout=60.0) as client:
+        r = client.post(
+            "/v1/erasure.status",
+            json={"org": org, "erasure_id": erasure},
+            headers={"Authorization": f"Bearer {lee}"},
+        )
+    assert r.status_code == 200 and r.json()["found"] is True, r.text[:300]
+    assert not any(f in r.text for f in fields), r.text[:500]
+
+
+def test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A namespace whose graph holds a fact and a hub, a community pass, and an entity
+    summary that carries a removal entry which lapsed. A viewer who does not hold the
+    removed namespace reads no fact on `facts.list`, no hub and no community on
+    `memory.outline` and no community on `namespace.taxonomy`, over HTTP and over MCP, and
+    no summary on `memory.search`, which MCP serves only inside `loom_search`; a viewer who
+    holds it reads each of them (the positive control)."""
+    from tests.integration.test_label_lapse_reads import (
+        _ADOPTED_S,
+        _ENTRY,
+        _removals,
+        _skip_under_postgres,
+        _written,
+    )
+
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("leak-graph-withheld"), uuid.uuid4().hex[:6]
+    target, removed = f"t-{tag}", f"r-{tag}"
+    who = {"agent": "bot", "user_id": "u1"}
+    community, summary = _canary(), _canary()
+
+    def read(token: str, transport: str, op: str, **body: Any) -> dict[str, Any]:
+        args = {"org": org, "namespace": target, **body}
+        auth = {"Authorization": f"Bearer {token}"}
+        with httpx.Client(base_url=control_plane_url, timeout=120.0) as client:
+            if transport == "http":
+                r = past_rate_limit_sync(lambda: client.post(f"/v1/{op}", json=args, headers=auth))
+                assert r.status_code == 200, (op, r.text[:300])
+                return dict(r.json())
+            call = {"name": "loom_op", "arguments": {"op": op, "arguments": args}}
+            r = client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+                headers={**auth, "Accept": "application/json"},
+            )
+        assert r.status_code == 200 and "error" not in r.json(), (op, r.text[:300])
+        result = r.json()["result"]
+        assert not result.get("isError"), (op, r.text[:300])
+        return dict(result["structuredContent"])
+
+    def reads(token: str, transport: str) -> dict[str, dict[str, Any]]:
+        out = {
+            "facts": read(token, transport, "facts.list", entity="acme"),
+            "outline": read(token, transport, "memory.outline", **who),
+            "taxonomy": read(token, transport, "namespace.taxonomy"),
+        }
+        if transport == "http":
+            out["search"] = read(token, transport, "memory.search", query="what acme ships", **who)
+        return out
+
+    writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
+    entry = {
+        "memory_key": "plan",
+        "value": "Alice works at Acme on the quarterly release.",
+        "memory_type": "semantic",
+        "entities": ["alice", "acme"],
+        "relations": [["alice", "works_at", "acme"]],
+    }
+    read(writer, "http", "memory.bulk_set", entries=[entry], **who)
+    wait_until(
+        lambda: (
+            _written(ch_client, org, target, "plan")
+            and read(writer, "http", "facts.list", entity="acme")["rows"]
+            and "acme"
+            in {h["entity"] for h in read(writer, "http", "memory.outline", **who)["hubs"]}
+        ),
+        max_wait=60,
+        interval=1.0,
+        description="the vector, the fact and the hub written",
+    )
+
+    # A pass of two entities, which carries no removal: a community is withheld whole.
+    computed = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    ch_client.insert(
+        "loom.entity_communities",
+        [[org, target, 0, e, 1, community, 2, 1, computed] for e in ("acme", "alice")],
+        column_names=["org", "namespace", "level", "entity", "community_id", "label", "size"]
+        + ["degree", "computed_at"],
+    )
+    # A summary of acme built from a row that carries the entry, on the memory's vector.
+    ch_client.command(
+        "INSERT INTO loom.entity_summaries (org, namespace, agent, user_id, entity,"
+        " summary_text, summary_embedding, embedding_model, embedding_dim, reach_removed)"
+        " SELECT org, namespace, '*', user_id, 'acme', {text:String}, embedding,"
+        " embedding_model, embedding_dim, [{entry:String}] FROM loom.memory_embeddings FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = 'plan'",
+        parameters={
+            "org": org,
+            "ns": target,
+            "text": f"Acme ships the release; {summary}.",
+            "entry": _ENTRY.format(removed=removed),
+        },
+    )
+    _removals(ch_client, org, target, removed)
+
+    lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
+    holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
+    wait_until(
+        lambda: not read(lacking, "http", "memory.outline", **who)["communities"],
+        max_wait=_ADOPTED_S,
+        interval=1.0,
+        description="the lapsed entry adopted",
+    )
+    for transport in ("http", "mcp"):
+        got = reads(lacking, transport)
+        assert got["facts"]["rows"] == [], (transport, got["facts"])
+        assert got["outline"]["hubs"] == [] == got["outline"]["communities"], transport
+        assert got["taxonomy"]["communities"] == [], (transport, got["taxonomy"])
+        text = json.dumps(got)
+        assert community not in text and summary not in text, (transport, text[:500])
+
+        got = reads(holding, transport)
+        assert got["facts"]["rows"], (transport, got["facts"])
+        assert "acme" in {h["entity"] for h in got["outline"]["hubs"]}, transport
+        assert community in json.dumps(got["outline"]["communities"]), transport
+        assert community in json.dumps(got["taxonomy"]["communities"]), transport
+        if transport == "http":
+            assert summary in json.dumps(got["search"]), got["search"]
 
 
 def test_a_users_erasure_hides_a_restricted_namespaces_holds_from_an_org_admin(

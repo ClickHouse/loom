@@ -1197,9 +1197,10 @@ working memory, profile, pins or a guide change.
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
   `pack.stable_prefix` and `pack.volatile_suffix`.
-- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`), or
-  another claim of a disputed definition whose row stores no class or one Loom does not know, is fenced in
-  `rendered`: its body sits inside its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>` ([copied
+- A section that prints text copied from outside Loom or read live (`source_class` `imported` or `external`),
+  another claim of a disputed definition whose row stores no class or one Loom does not know, or a decision's
+  `Check …` line, whose quoted words and suggested term keep no class, is fenced in `rendered`: its body sits inside
+  its tags between `<<data SECTION NONCE>>` and `<</data NONCE>>` ([copied
   text](./provenance.md#copied-text-reaching-a-model)). The nonce is drawn from the server's fence secret and the
   section's text, so the same section is the same bytes in every pack and the stable prefix holds. The section's
   budget counts the markers, the pack's own cut never leaves a fence open, and the pack's first line says what the

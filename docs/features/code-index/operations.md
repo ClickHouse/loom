@@ -262,6 +262,57 @@ expression can recover source from its qualified argument. It reports
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
 
+To trace a call between two known definitions in one indexed namespace, send
+`{"name":"src/orders.py:start","flow_to":"src/store.py:write","token_budget":1200}`.
+Both endpoints accept a name, `path:symbol` or `path:line`. Use one `name`
+without `names`, `clues`, `diff` or `at_commit`. This request returns
+`flow` and leaves `definitions` empty. It reads the index without calling a
+model or retrieving history or memory.
+
+- On `status: found`, follow `hops` in order. Each hop links the caller and
+  callee IDs in `symbols` and names the call's path, line, tier and confidence.
+  `shortest: true` means shortest among the eligible static calls. Each call
+  needs a current binding with confidence at least 0.8 and a matching call
+  expression in the caller's current source. If an unchanged parser chunk
+  predates the file revision, Loom checks the range in the indexed Git blob.
+  A `source_unverified` boundary means Loom could not verify the call in
+  current source. A parser match can still name the wrong target. Coverage
+  is a lower bound.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
+  up to eight possible dispatch sites and gaps in the evidence. A literal key
+  can help locate the missing implementation. Neither status proves absence.
+  The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
+  spans. `stop` names a bound that cut the read. A deadline returns
+  `status: deadline`.
+- For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
+  `same_endpoint` indicates a single definition. On `drift` the index has no
+  published head or changed during the read. Retry against a settled index.
+
+`flow.head` names the indexed head. Each symbol gives its own file's
+`indexed_commit`. Its `source` prefixes each physical line with its one-based
+line number and a tab. Use `code.read` with that commit as `expected_commit`
+for raw text or `omitted_lines`. `include_related_source: false` limits
+numbered source to the starting definition. Compiler overrides of a method
+on the path appear separately as `siblings`. Three or more implementations
+of one method get signatures only outside the path. A flow with no positive
+`token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
+the budget, the error gives the minimum.
+
+When your editor must read the working file before editing, pass
+`"source_mode":"local_read"` on a single edit or flow. For example, send
+`{"name":"src/cart.py:80","source_mode":"local_read","token_budget":600}`.
+The reply keeps signatures, sites and available test evidence. It omits
+definition bodies, related bodies and numbered flow previews. Test examples
+and dynamic dispatch sites can still include excerpts.
+
+A verified single target gives an inclusive `edit_budget.read_lines` pair
+centered on the edit with up to three lines of context on either side.
+Check the local file against `edit_budget.indexed_commit` before relying
+on these line numbers. An unverified target has no recommended range.
+A flow keeps the hop lines and file revisions. Use `source_mode: inline`
+(the default) to request the bodies. A batch or diff takes only the default.
+Enable the option on clients once each serving build supports it.
+
 For one `name` or `clues` lookup, a positive `token_budget` counts the entire
 operation result as compact JSON, estimated at four characters per token.
 For example, request `{"name":"src/cart.py:80","token_budget":600}`.
@@ -492,6 +543,14 @@ locations. The same retained-source reader backs `code.enclosing`, including typ
 and document-section fallback. The Python index keeps decorators in their
 owning function's source chunk, so a hit inside a decorator can return the
 complete definition. No token budget is imposed on these grep bodies.
+
+When a matching chunk ends in a recognized continuation note, Loom can read
+the source lines from the verified Git blob at the indexed revision. If the
+read fails or exceeds the scan budget, the response reports partial coverage.
+A literal must still occur inside a candidate chunk. A search can miss text
+across a chunk boundary. A final fragment without a marker can show only
+the retained part of the line. A cursor created with a different line mapping
+can return a partial page. Start a new search for complete results.
 
 `code.grep(context_lines=3)` adds up to three source lines on either side of
 each match in `contexts`. Each window gives its path, inclusive source line
@@ -1031,7 +1090,10 @@ call sites that may call the function: those the resolver declined, and in JavaS
 TypeScript and Python those that send an event or a signal the function handles
 (`reason: "same_event"`). `code.callees` lists there the calls of the function that the
 resolver declined, and the functions that handle an event or a signal it sends.
-`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+For a named emitter, the [event match](../../architecture/code-index-architecture.md#registrations-in-an-answer)
+requires the same module and name. If Loom cannot identify an emitter at the requested
+function, `note` gives the first unresolved site and the count of other such sites.
+`include_ambiguous: false` leaves the block and that note out. Read `epistemic` and `causes` on the answer
 ([overview.md](overview.md#reading-an-answer)).
 
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,

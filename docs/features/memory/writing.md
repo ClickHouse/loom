@@ -1810,7 +1810,8 @@ all pins share. The same report lists the candidates:
   finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
   fact and send its `value` and the fields it should keep back with those arguments. The
-  new version records you as its writer.
+  new version records you as its writer. Both `memory.update` and `memory.update_by_id`
+  refuse `pinned` without writing. Use `memory.unpin` to remove a pin as an admin.
 - `unpin` lists the pinned facts with no `used` label in 30 days, and, while the pins
   are over their budget, the least used of the others first. Its finding names
   `memory.unpin` with every argument it needs; the operation needs the admin role. In a

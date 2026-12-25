@@ -12,6 +12,7 @@ map entry.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -92,6 +93,57 @@ EXPIRED_WEEK_SECONDS = 7 * 86_400  # not a setting: the week the source list cou
 # `qualify`): it waits until a turn claimed after it reports on the assigned digest
 # (`server.knowledge.app.conformance.requested`).
 QUALIFY_REQUESTED_KEY = "qualify_requested_at"
+# The kinds of element a worker's HTML conversion leaves out and counts, which a commit's
+# `dropped_elements` names; a commit that names another is refused. A new kind joins this
+# set a release before the worker's converter counts it, so a server one release behind
+# a worker never refuses its commits, and leaves it a release after the converter stops.
+DROPPED_KINDS = frozenset(
+    {
+        "script",
+        "style",
+        "nav",
+        "header",
+        "footer",
+        "aside",
+        "form",
+        "img",
+        "iframe",
+        "video",
+        "audio",
+        "svg",
+        "canvas",
+        "object",
+        "embed",
+        # A table inside a table cell, read as the cell's text.
+        "table_in_cell",
+    }
+)
+# The turns in a row that may keep the cursor on a page where a document failed for a
+# reason the next pass may not meet (`upstream_unavailable`, `timeout`); the turn after
+# them moves on, the document counted failed.
+CURSOR_HOLD_PASSES = 3  # not a setting: the claim op's wire contract
+# not a setting: how long after a turn that kept its cursor the next one starts, so an
+# upstream that failed for a moment can recover before the page is listed again.
+CURSOR_HOLD_WAIT_SECONDS = 60
+# The turns in a row that kept the stored cursor, until a commit moves it.
+_CURSOR_HELD = "cursor_held"
+# Why a turn counted a document `failed`: its fetch's code, a follow-up of its fetch that
+# failed, a text that is not UTF-8, or the server's refusal of its upload. A commit that
+# names another reason is refused whole, so a worker sends a reason added here only to a
+# server that lists a `server_features` word for it, as a new `error` code is sent
+# (`upstream_disabled`).
+FAILED_REASONS = (
+    "checks_required",
+    "denied",
+    "follow_up_failed",
+    "invalid_text",
+    "not_found",
+    "protocol",
+    "source_address_taken",
+    "timeout",
+    "upstream_unavailable",
+    "validation_failed",
+)
 
 
 def _text(value: Any) -> str:
@@ -409,6 +461,50 @@ def fields_read(
     return after
 
 
+def _held_passes(detail: Mapping[str, Any]) -> int:
+    """The turns in a row that kept the stored cursor, CURSOR_HOLD_PASSES at most; a count
+    that does not read is none."""
+    return min(max(_number(detail.get(_CURSOR_HELD)), 0), CURSOR_HOLD_PASSES)
+
+
+def cursor_hold_left(detail: Mapping[str, Any]) -> int:
+    """The turns that may still keep the stored cursor on a page with a document that
+    failed for a reason the next pass may not meet: CURSOR_HOLD_PASSES, less those that
+    kept it since it last moved."""
+    return CURSOR_HOLD_PASSES - _held_passes(detail)
+
+
+def cursor_noted(detail: dict[str, Any], *, kept: bool, held: bool) -> dict[str, Any]:
+    """The sync state `detail` once a commit landed, `kept` when it carries the cursor the
+    state stored for the same registration, and `held` when the turn it ended kept that
+    cursor: any other cursor drops the count of the turns that kept the stored one, and a
+    turn that kept it adds one, CURSOR_HOLD_PASSES at most."""
+    after = dict(detail)
+    if not kept:
+        after.pop(_CURSOR_HELD, None)
+    if held:
+        after[_CURSOR_HELD] = min(_held_passes(after) + 1, CURSOR_HOLD_PASSES)
+    return after
+
+
+def _whole_counts(detail: dict[str, Any], key: str) -> dict[str, int]:
+    """The counts by name the state holds at `key`; one that is no whole number of 0 or
+    more is left out, never shown as 0."""
+    counts = detail.get(key)
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        name: count
+        for name, count in counts.items()
+        if isinstance(name, str) and type(count) is int and count >= 0
+    }
+
+
+def failed_reasons(detail: dict[str, Any]) -> dict[str, int]:
+    """Why the last turn's documents failed, by reason, as its commits counted them."""
+    return _whole_counts(detail, "failed_reasons")
+
+
 def _mark_read_under(detail: dict[str, Any], claimed_at: datetime) -> dict[str, Any] | None:
     """The profile mark of `detail` when it was set by the time a turn was claimed at
     `claimed_at`, so that turn read under the changed profile; None otherwise."""
@@ -448,23 +544,26 @@ def ended(
     absent_held: bool = False,
     disabled_action: str = "",
     periodic: bool = True,
+    held: bool = False,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
     turn was claimed at `claimed_at` on row version `version` (`periodic`: whether its
     source's turns are full by age, `full`), `absence_cut` says its
     time cut the absence check of its complete listing, `absence_checked` that every
     copy the listing did not name was judged, by an absence check that ran to its end or
-    for a source whose listing names each document it holds, and `absent_held` that the
-    share guard holds the retirement of the copies it found absent. A source's first full
-    listing records when it was claimed (`changes_from`) and its first complete one when it
-    ended (`first_full_at`), each once. A full listing that completes sweeps the record of
-    the puts a required suite holds, and revoked access clears it (`source_worker_held`).
-    One read under a changed field profile clears the mark when none of its turns noted a
-    document unsent (`profile_noted`), every copy it did not name was judged and its
-    absence check retired every copy it found absent, and otherwise clears the note, so
-    the next listing is judged on its own. A turn that ended `upstream_disabled` records
-    what an admin does (`disabled_action`) and when, under the code alone: no upstream
-    text leaves the worker; any other ending clears it."""
+    for a source whose listing names each document it holds, `absent_held` that the
+    share guard holds the retirement of the copies it found absent, and `held` that the
+    turn kept its cursor, so the next one waits CURSOR_HOLD_WAIT_SECONDS. A source's
+    first full listing records when it was claimed (`changes_from`) and its first
+    complete one when it ended (`first_full_at`), each once. A full listing that
+    completes sweeps the record of the puts a required suite holds, and revoked access
+    clears it (`source_worker_held`). One read under a changed field profile clears the
+    mark when none of its turns noted a document unsent (`profile_noted`), every copy it
+    did not name was judged and its absence check retired every copy it found absent,
+    and otherwise clears the note, so the next listing is judged on its own. A turn that
+    ended `upstream_disabled` records what an admin does (`disabled_action`) and when,
+    under the code alone: no upstream text leaves the worker; any other ending clears
+    it."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -496,6 +595,9 @@ def ended(
         after["decided_version"] = version
     if status == FAILED:
         wait = timedelta(seconds=backoff_seconds(interval, after["failures"]))
+        after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
+    elif held:
+        wait = timedelta(seconds=CURSOR_HOLD_WAIT_SECONDS)
         after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
     if not error:
         after.update(_verified(state, now, stamp))
@@ -598,9 +700,10 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     copies were last retired for their age, when a full listing last completed, the
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
-    names them, the counts its reader last reported, whether a changed profile is still
-    to be rewritten, what the turn's field profile did (None for nothing), and with
-    `upstream_disabled` what an admin of the upstream does."""
+    names them, why its failed documents failed, the counts its reader last reported, the
+    elements the HTML conversion of the turn's documents left out, whether a changed
+    profile is still to be rewritten, what the turn's field profile did (None for
+    nothing), and with `upstream_disabled` what an admin of the upstream does."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -631,7 +734,9 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
+        "failed_reasons": failed_reasons(detail),
         "reader_stats": reader_stats(detail),
+        "dropped_elements": _whole_counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
@@ -655,16 +760,8 @@ def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
-    """The counts the source's reader reported with the last turn that sent them; one
-    that is no whole number of 0 or more is left out, never shown as 0."""
-    counts = detail.get("reader_stats")
-    if not isinstance(counts, dict):
-        return {}
-    return {
-        name: count
-        for name, count in counts.items()
-        if isinstance(name, str) and type(count) is int and count >= 0
-    }
+    """The counts the source's reader reported with the last turn that sent them."""
+    return _whole_counts(detail, "reader_stats")
 
 
 # The sync state's key of a source's identity stream (`IdentityState`): a document turn
@@ -981,9 +1078,13 @@ def identities_held(detail: dict[str, Any], *, until: datetime) -> dict[str, Any
 
 __all__ = [
     "BLOCKED",
+    "CURSOR_HOLD_PASSES",
+    "CURSOR_HOLD_WAIT_SECONDS",
+    "DROPPED_KINDS",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
+    "FAILED_REASONS",
     "HEALTHY",
     "IDENTITIES",
     "IDENTITY_OK",
@@ -1005,11 +1106,14 @@ __all__ = [
     "accepts_absent",
     "backoff_seconds",
     "claimed_full",
+    "cursor_hold_left",
+    "cursor_noted",
     "cut_reason_of",
     "due",
     "due_at",
     "ended",
     "expired_within",
+    "failed_reasons",
     "fields_read",
     "full",
     "gap_seconds",
