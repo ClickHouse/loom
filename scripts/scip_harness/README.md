@@ -175,6 +175,10 @@ python3 scripts/scip_harness/scip_to_delta.py \
     --index index.scip --commit $sha --dry-run delta.json
 ```
 
+`python -m loom scip-upload` of the Python SDK runs this converter over a whole index and
+sends the delta, or sends a delta file these scripts wrote with `DELTA_OUT`
+([feed the compiler tier from your build host](../../docs/guides/feed-the-compiler-tier.md)).
+
 ## Failure model
 
 - missing parts → batch stays `pending` (parts TTL 7 days); re-upload the

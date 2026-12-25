@@ -154,6 +154,7 @@ _NO_VIEW = {
     "rename-plan": "its operation has no dashboard control",
     "pr": "its operation has no dashboard control",
     "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
+    "scip-upload": "sends a build host's index to the compiler tier; no page uploads one",
 }
 # The operation of each family whose reason is that it has no dashboard control.
 _NO_VIEW_OPS = {

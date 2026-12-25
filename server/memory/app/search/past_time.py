@@ -74,6 +74,7 @@ from server.memory.domain.query_intent import parse_query_intent
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
+from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
@@ -368,6 +369,9 @@ def _hit(
         version=row.version,
         created_at=_iso(row.created_at),
         source_class=fenced_class(row.source_class),
+        # whether an attestation binds the text of the version served, which memory.ask
+        # at that time reads for its probation
+        verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
         source_resource_id=row.source_resource_id or "",
         tags=list(row.tags) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
