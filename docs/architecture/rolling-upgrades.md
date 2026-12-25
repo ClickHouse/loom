@@ -456,7 +456,7 @@ in ClickHouse as before.
     state notice (`source.state_changed`) is one more such side effect, of a type N-1
     does not know: `webhook.register` refuses a registration that names it, 503
     `OVERLOADED` with reason `rollout_incomplete`, until every live replica runs
-    migration 409 (`SOURCE_NOTICE_MIGRATION`, `machines.fleet_at`), which adds the
+    migration 410 (`SOURCE_NOTICE_MIGRATION`, `machines.fleet_at`), which adds the
     outbox's `source_id`, `source_state` and `previous_state` columns; the memory events
     alone register as before. N-1 inserts memory rows that leave the three columns
     empty, and its delivery worker selects its own columns. Before a rollback to N-1,
