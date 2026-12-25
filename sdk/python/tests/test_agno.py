@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import textwrap
+from abc import ABC
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -222,6 +223,8 @@ _INHERITED_HELPERS = {
 def test_every_other_inherited_default_raises_not_implemented():
     """A BaseDb default that quietly does nothing would hide a missing store, so a method
     a newer Agno adds fails here until the adapter refuses it or it is reviewed."""
+    # The loop reads BaseDb's own methods, so a new base class's defaults would pass unseen.
+    assert BaseDb.__bases__ == (ABC,)
     for name, member in vars(BaseDb).items():
         func = getattr(member, "__func__", member)
         if name.startswith("_") or name in vars(LoomMemoryDb) or not callable(func):
