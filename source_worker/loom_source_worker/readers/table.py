@@ -54,7 +54,7 @@ import logging
 import re
 import socket
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -71,6 +71,7 @@ from .._syntax import ProfileRefused, utf8_size, visible_ascii
 from ..field_profile import FieldCounts, FieldsSpec, NonFinite, TooLarge, Unappliable, render
 from ..sync_binding import SyncBinding
 from ..sync_types import Listed, Page, ReaderError, SourceReader, SyncDocument
+from ..upstream_http import REQUEST_TIMEOUT_S, Address, Resolver, SiteTransport
 from .html_text import to_markdown
 from .table_contract import (
     ACCESS_COLUMNS,
@@ -109,8 +110,6 @@ MAX_ID_BYTES = 2048
 MAX_TAGS = 32
 MAX_TAG_CHARS = 64
 RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
-# How long a statement waits for a connection, and for the next bytes of an answer.
-REQUEST_TIMEOUT_S = 30.0
 # The ids one `still_held` statement names at most, under the 1,000 fields of a URL a
 # ClickHouse server reads by default, and the characters of URL query their parameters
 # take at most, as `_send` encodes them: the HTTP client refuses a query over 65,536,
@@ -121,8 +120,6 @@ HELD_QUERY_CHARS = 32 * 1024
 # The last millisecond a `DateTime64(3)` holds, 2299-12-31 23:59:59.999: a walk starts
 # below it.
 _TOP_MS = 10_413_791_999_999
-_Address = ipaddress.IPv4Address | ipaddress.IPv6Address
-Resolver = Callable[[str], Awaitable[_Address | None]]
 # A database, table or column name: it is written into a statement, so it is a plain
 # identifier and nothing else.
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
@@ -429,7 +426,7 @@ class _Statements:
         return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
 
 
-async def _any_address(host: str) -> _Address | None:
+async def _any_address(host: str) -> Address | None:
     """The first address of `host`, public or not: the resolver of a profile that
     allows a private address."""
     try:
@@ -1184,8 +1181,8 @@ class TableSource:
     the seconds since 1970 a row's list is aged on. The worker passes none, so every
     profile gets a transport that reads no proxy setting, the resolver its
     `allow_private_address` asks for, PAGES_PER_CALL and the system clock; a test
-    passes its own. `sleep` is taken as `ReaderClass` asks and never called: a
-    statement waits for no delay after the one before it."""
+    passes its own. `paced` is taken as `ReaderClass` asks and never read: a statement
+    waits for no delay after the one before it."""
 
     def __init__(
         self,
@@ -1193,7 +1190,7 @@ class TableSource:
         *,
         transport: httpx.AsyncBaseTransport | None = None,
         resolve: Resolver | None = None,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        paced: bool = True,
         pages_per_call: int = PAGES_PER_CALL,
         wall: Callable[[], float] = time.time,
     ) -> None:
@@ -1212,20 +1209,15 @@ class TableSource:
             raise refused from None
         self._statements = _Statements(self._config)
         self._origin = upstream.origin
-        self._transport = transport
+        self._transport = SiteTransport(transport)
         self._resolve = resolve or (
             _any_address if self._config.allow_private_address else resolve_public_address
         )
-        # Whether the transport is this class's to build and to close.
-        self._owns_transport = transport is None
         self._pages_per_call = pages_per_call
         self._wall = wall
 
     async def aclose(self) -> None:
-        """Close the transport this class built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
+        await self._transport.aclose()
 
     def reader(self, binding: SyncBinding) -> SourceReader:
         config = self._config
@@ -1239,10 +1231,7 @@ class TableSource:
             # The profile was approved for other namespaces or other items.
             raise ReaderError("tool_not_allowed")
         lag_s = self._served_lag_s(binding)
-        if self._transport is None:
-            # Built on the first turn: `--check` opens nothing.
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        session = _Session(self._origin, config, self._transport, self._resolve)
+        session = _Session(self._origin, config, self._transport.get(), self._resolve)
         return TableReader(
             config,
             self._statements,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
@@ -22,6 +22,12 @@ ReaderCode = Literal[
     "protocol",
     "too_large",
     "denied",
+    # The upstream answers that the document is not there. It costs that document and
+    # is no evidence of a removal.
+    "not_found",
+    # The upstream answers that an upstream admin turned its API off: a person there
+    # must turn it on again.
+    "upstream_disabled",
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
@@ -32,19 +38,45 @@ ReaderCode = Literal[
 ]
 # The codes that concern one document: the engine counts it and goes on with the turn.
 ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
-    {"protocol", "too_large", "denied", "profile_refused", "access_missing", "acl_stale"}
+    {
+        "protocol",
+        "too_large",
+        "denied",
+        "not_found",
+        "profile_refused",
+        "access_missing",
+        "acl_stale",
+    }
 )
 
 
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server."""
+    headers alone (`budget.observation`), which the turn reports to the server. `detail`
+    is text the approved mapping itself holds, never the upstream's: with
+    `upstream_disabled`, what an upstream admin does to turn the API on again."""
 
-    def __init__(self, code: ReaderCode, *, observation: Observation | None = None) -> None:
+    def __init__(
+        self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
+    ) -> None:
         self.code = code
         self.observation = observation
+        self.detail = detail
         super().__init__(code)
+
+
+class StepSpent(ReaderError):
+    """The reader's own pace lets its next request start only at or past the step's
+    deadline, so it sends none. No request is in flight: the turn reads it as its time
+    spent, as when its share answers `budget.Step.SPENT`, and ends the step at once; the
+    conformance harness reads it as its deadline. `wait_s` is how long until the pace
+    lets that request start, and `timeout_s` how long the request may take from its
+    start. Anything else reads it as a `timeout`."""
+
+    def __init__(self, wait_s: float, timeout_s: float) -> None:
+        super().__init__("timeout")
+        self.wait_s, self.timeout_s = wait_s, timeout_s
 
 
 @dataclass(frozen=True)
@@ -171,9 +203,10 @@ class ToolResult:
 
 
 class ToolCaller(Protocol):
-    """The whole of a reader's reach. A failed listing or call raises `ReaderError`."""
+    """The whole of a reader's reach. A failed listing or call raises `ReaderError`;
+    `deadline` is when one ends at the latest, on the running loop's clock."""
 
-    async def list_tools(self) -> list[ToolDefinition]: ...
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]: ...
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -259,6 +292,31 @@ class IdentityReader(Protocol):
         before any group. A member is a verified email of a user read in this pass; a
         member without one is left out. A failure raises `ReaderError`."""
         ...
+
+
+@runtime_checkable
+class CallsPerStep(Protocol):
+    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
+    more than one call, such as a listing level or a follow-up. The turn sets
+    `before_call` to wait for its share of the upstream budget, and the reader awaits it
+    before each call of a step after the first, which the turn's own step allowed: every
+    call the upstream gets is then one step of the share. A removal check is no step of
+    the turn: the reader awaits `before_call` before its first call too, so a check that
+    calls nothing spends none. `calls` counts the calls it handed on to be sent (a
+    mapped reader's to its binder), which the turn's log line names."""
+
+    before_call: Callable[[], Awaitable[None]]
+    calls: int
+
+
+@runtime_checkable
+class Paced(Protocol):
+    """A reader with a pace of its own, which ends a step whose next request it would
+    start only past the step's deadline (`StepSpent`). `paced_s` grows by the pace's
+    interval with each request the reader starts: over a run of requests, how long
+    after the first of them the pace alone lets the next start at the soonest."""
+
+    def paced_s(self) -> float: ...
 
 
 @runtime_checkable

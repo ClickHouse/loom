@@ -76,7 +76,7 @@ PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
 # webhook takes `source.erasure_notice` and no push source is assigned: an older build
 # would drop both columns on a card write, could not list such a webhook, and would read a
 # push source's incremental turn as a full listing once its last one is old.
-OWNER_WEBHOOK_MIGRATION: Final = 415
+OWNER_WEBHOOK_MIGRATION: Final = 418
 
 
 # The start of every assigned source's addresses.

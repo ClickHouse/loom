@@ -1114,8 +1114,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'examples with memory.set and tags ["example", "label:<value>"].'
     ),
     "facts.traverse": (
-        "Walk the entity co-occurrence graph N hops out from a seed "
-        "entity. Returns connected entities ranked by cumulative "
+        "Walk the fact graph N hops out from a seed entity; relations take "
+        "a name, an alias or an inverse, and node_types include subtypes. "
+        "Returns connected entities ranked by cumulative "
         "co-occurrence weight, frontier by frontier (hop=0 is the "
         "seed, hop=1 is direct neighbors, hop=2 is neighbors-of-"
         "neighbors, etc.). Each node keeps only its top_k_per_hop "
@@ -1127,7 +1128,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: `seed_entity` is required. `max_hops` (default 2, max 4) "
         "controls walk depth. `top_k_per_hop` (default 20) caps the "
         "frontier per step so a hub entity doesn't blow up the walk. "
-        "`as_of` walks only edges valid at that instant. A hub — an entity "
+        "`as_of` walks only edges valid at that instant. `node_types` (at "
+        "most 8 type names or aliases) keeps only nodes of those types and "
+        "their subtypes, each node with its `entity_type`; the seed is "
+        "always kept. A hub — an entity "
         "the walk reports (`hub: true`, listed in `hubs`) but does not walk "
         "on from — is one the reaching edge barely explains: `hub_share` "
         "(default from the server) holds a node when via_co_occur / degree "
@@ -2890,8 +2894,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "The agents active in a window: last seen, operations and cost per agent."
     ),
     "facts.list": (
-        "Subject-relation-object triples from the entity graph, filtered by "
-        "subject / object / relation / entity; optional source keys."
+        "Facts from the entity graph; relation takes a registered name, alias or "
+        "inverse, and a type filter includes subtypes. Filter by subject, object, "
+        "relation, entity, subject_type or object_type; optional source keys."
     ),
     "profile.activity": "Which AI clients read the profile, and when.",
     "observe.record": (
@@ -2930,8 +2935,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the namespace's default for it, outrank them."
     ),
     "facts.related": (
-        "The entities that share a relation with `entity` in the namespace's fact graph, "
-        "ranked by how often the two occur together."
+        "The entities that share a relation with entity, ranked by co-occurrence; "
+        "neighbor_type takes a type name or alias and includes subtypes."
     ),
     "memory.import_curated": (
         "Save each section of a curated markdown document as a memory, with a verdict per "

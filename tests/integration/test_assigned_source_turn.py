@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import httpx
 import pytest
-from loom_source_worker.host import LOOM_REF, HostLimits, RunSummary, run_once
+from loom_source_worker.host import LOOM_REF, HostLimits, HostState, RunSummary, run_once
 from loom_source_worker.host_backend import READER
 from loom_source_worker.mapping import digest, load
 from loom_source_worker.sync import ACCESS_LISTS
@@ -85,6 +85,8 @@ class _Host:
         self.uploads: list[str] = []
         # The calls made on the upstream connection: `list_tools`, and each tool called.
         self.upstream: list[str] = []
+        # What the host's job keeps from one run to the next.
+        self.state = HostState()
         entries = json.loads((_FIXTURES / "tools.json").read_text())
         self._tools = [
             ToolDefinition(
@@ -164,6 +166,7 @@ class _Host:
                 org=self._org,
                 home_namespace=HOME,
                 limits=HostLimits(request_bytes=1_000_000),
+                state=self.state,
             )
 
     def puts(self) -> int:

@@ -1354,7 +1354,7 @@ The card's `derived` flag says the source's documents are produced from Loom rea
 document it stores declares the namespaces it came from (`labels`) or a run whose reads
 it derives from (`derived_from_run`), and one that declares neither is refused
 `derivation_required`. Both columns are written only once every live replica runs
-migration 415, which adds them; until then the assignment that sets either answers
+migration 418, which adds them; until then the assignment that sets either answers
 `OVERLOADED` with `reason: "rollout_incomplete"`, as does `webhook.register` of
 `source.erasure_notice`.
 

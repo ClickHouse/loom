@@ -76,6 +76,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(from_qualified_name, version) AS from_qualified_name,
                 argMax(to_qualified_name, version) AS to_qualified_name,
                 argMax(confidence, version) AS confidence,
+                argMax(site_ranges, version) AS site_ranges,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
                 -- NOT `AS version`: aliasing the aggregate to the source
@@ -114,6 +115,7 @@ class EdgesMixin(CodeRepoBase):
                     argMax(from_qualified_name, version) AS from_qualified_name,
                     argMax(to_qualified_name, version) AS to_qualified_name,
                     argMax(confidence, version) AS confidence,
+                    argMax(site_ranges, version) AS site_ranges,
                     argMax(indexed_commit, version) AS indexed_commit,
                     argMax(created_at, version) AS created_at,
                     max(version) AS max_version,
@@ -188,6 +190,7 @@ class EdgesMixin(CodeRepoBase):
                     argMax(call_text, version) AS call_text,
                     argMax(disposition, version) AS disposition,
                     argMax(candidates, version) AS candidates,
+                    argMax(site_ranges, version) AS site_ranges,
                     argMax(indexed_commit, version) AS indexed_commit,
                     argMax(created_at, version) AS created_at,
                     max(version) AS max_version,
@@ -270,6 +273,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(call_text, version) AS call_text,
                 argMax(disposition, version) AS disposition,
                 argMax(candidates, version) AS candidates,
+                argMax(site_ranges, version) AS site_ranges,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
                 max(version) AS max_version,
@@ -453,6 +457,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(call_text, version) AS call_text,
                 argMax(disposition, version) AS disposition,
                 argMax(candidates, version) AS candidates,
+                argMax(site_ranges, version) AS site_ranges,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
                 max(version) AS max_version,
@@ -827,23 +832,29 @@ class EdgesMixin(CodeRepoBase):
     ) -> dict[str, int]:
         """The call sites of live `calls` edges at `min_confidence` or above, either tier,
         from the first EDGE_READ_IDS_MAX `source_ids`, per target id: the `limit` most
-        called targets, most first. A site both tiers record, at one file and line,
-        counts once. Callees match `from_symbol_id` on the `by_from` projection, as
+        called targets, most first. At one target and line take the largest observed
+        multiplicity across tiers and owners, counting a line-only relation once.
+        Callees match `from_symbol_id` on the `by_from` projection, as
         `edges_for_symbols` reads them: no FINAL and no predicate ahead of the id."""
         if not source_ids:
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT to_symbol_id, uniqExact(path, line) AS sites
+            SELECT to_symbol_id, sum(at_line) AS sites
             FROM (
-                SELECT tier, to_symbol_id, from_symbol_id, path, line,
-                       argMax(tombstoned_at IS NULL, version) AS is_live,
-                       argMax(confidence, version) AS confidence
-                FROM loom.code_edges
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND from_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
-                GROUP BY tier, to_symbol_id, from_symbol_id, path, line
-                HAVING is_live = 1 AND confidence >= {minc:Float32}
+                SELECT to_symbol_id, path, line, greatest(1, max(observed)) AS at_line
+                FROM (
+                    SELECT tier, to_symbol_id, from_symbol_id, path, line,
+                           argMax(tombstoned_at IS NULL, version) AS is_live,
+                           argMax(length(site_ranges), version) AS observed,
+                           argMax(confidence, version) AS confidence
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND from_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
+                    GROUP BY tier, to_symbol_id, from_symbol_id, path, line
+                    HAVING is_live = 1 AND confidence >= {minc:Float32}
+                )
+                GROUP BY to_symbol_id, path, line
             )
             GROUP BY to_symbol_id
             ORDER BY sites DESC, to_symbol_id
