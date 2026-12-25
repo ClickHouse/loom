@@ -130,6 +130,18 @@ function detail(c: ContractView | null | undefined, over: Partial<KnowledgeSourc
   };
 }
 
+/** An approvable revision of a source whose assignment the server answers this caller. */
+function approvable(): KnowledgeSourceDetail {
+  return detail(contract({ revision: revision({ approvable: true, refusal: "" }) }), {
+    assignment: ASSIGNMENT,
+    worker_subject: "ada",
+    reader: "pages",
+    paused: false,
+    max_documents: 500,
+    items: [{ id: "page-1" }, { id: "page-2" }],
+  } as Partial<KnowledgeSourceDetail>);
+}
+
 function show(d: KnowledgeSourceDetail, rolling = false) {
   const onChanged = vi.fn();
   const onReread = vi.fn();
@@ -305,8 +317,8 @@ describe("Contract: Qualify", () => {
 });
 
 describe("Contract: the admin's choices", () => {
-  // Fails when the choice offers a rung above the capability ceiling, or sends a rung in
-  // another shape than the server takes.
+  // Fails when the choice offers a rung above the capability ceiling, takes a cache longer
+  // than the permission lag bound, or sends a rung in another shape than the server takes.
   it("offers rungs up to the ceiling and sends the choice with its amount", async () => {
     const { user, onChanged } = show(detail(contract()));
     const table = screen.getByRole("table", { name: "Mode per data set" });
@@ -323,7 +335,16 @@ describe("Contract: the admin's choices", () => {
     expect(save).toBeDisabled();
     await user.click(within(group).getByRole("radio", { name: "cache" }));
     // Prefilled from the ceiling of the same name.
-    expect(screen.getByRole("spinbutton", { name: "TTL (seconds)" })).toHaveValue(900);
+    const ttl = screen.getByRole("spinbutton", { name: "TTL (seconds)" });
+    expect(ttl).toHaveValue(900);
+    // A cache keeps a result no longer than the permission lag bound, which the server
+    // refuses past.
+    expect(screen.getByText("60 to 3600 seconds")).toBeInTheDocument();
+    await user.clear(ttl);
+    await user.type(ttl, "7200");
+    expect(save).toBeDisabled();
+    await user.clear(ttl);
+    await user.type(ttl, "900");
     await user.click(save);
     expect(api.updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(SCOPE, "tracker", {
       modes: { documents: { name: "cache", days: null, ttl_s: 900 } },
@@ -522,20 +543,14 @@ describe("Contract: the Revision panel", () => {
   });
 
   // Fails when Approve sends a field of the assignment other than the digest changed, the
-  // digest cut short, or skips its confirm step.
+  // digest cut short, or skips its confirm step; or the focus is left on the page when the
+  // step opens or Approve… leaves with the approved revision.
   it("approves an approvable revision with the held assignment and its whole digest", async () => {
     api.assignSource.mockResolvedValue({ name: "tracker", source_id: "s-1", created: false, changed: true });
-    const d = detail(contract({ revision: revision({ approvable: true, refusal: "" }) }), {
-      assignment: ASSIGNMENT,
-      worker_subject: "ada",
-      reader: "pages",
-      paused: false,
-      max_documents: 500,
-      items: [{ id: "page-1" }, { id: "page-2" }],
-    } as Partial<KnowledgeSourceDetail>);
-    const { user, onChanged } = show(d);
+    const { user, onChanged } = show(approvable());
     await user.click(button("Approve…"));
     const step = screen.getByRole("group", { name: "Approve this revision?" });
+    expect(step).toHaveFocus();
     expect(step).toHaveTextContent(REVISION);
     expect(api.assignSource).not.toHaveBeenCalled();
     await user.click(within(step).getByRole("button", { name: "Approve revision" }));
@@ -558,30 +573,49 @@ describe("Contract: the Revision panel", () => {
         `Approved revision ${REVISION.slice(0, 12)}; the source syncs under it from its next claim.`,
       ),
     ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Revision" })).toHaveFocus();
+  });
+
+  // Fails when Cancel sends anything, or leaves the focus on the page instead of Approve….
+  it("cancels the confirm step back to Approve…", async () => {
+    const { user } = show(approvable());
+    await user.click(button("Approve…"));
+    await user.click(button("Cancel"));
+    expect(screen.queryByRole("group", { name: "Approve this revision?" })).toBeNull();
+    expect(button("Approve…")).toHaveFocus();
+    expect(api.assignSource).not.toHaveBeenCalled();
+  });
+
+  // Fails when an approval that assigned again a source removed since the read is
+  // announced as an approval of the source the panel shows.
+  it("says when the source had been removed and was assigned again", async () => {
+    api.assignSource.mockResolvedValue({ name: "tracker", source_id: "s-2", created: true, changed: true });
+    const { user, onChanged } = show(approvable());
+    await user.click(button("Approve…"));
+    await user.click(button("Approve revision"));
+    expect(
+      await screen.findByText(
+        `tracker had been removed since it was read: it is assigned again under revision ${REVISION.slice(0, 12)}, as a new source.`,
+      ),
+    ).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a refused approval hides the server's words or does not read the source
   // again, so the panel's line matches what the server holds.
   it("shows a refused approval and reads the source again", async () => {
     api.assignSource.mockRejectedValue(refused("rung_unproven", "The revision does not prove list_changes."));
-    const d = detail(contract({ revision: revision({ approvable: true, refusal: "" }) }), {
-      assignment: ASSIGNMENT,
-      worker_subject: "ada",
-      reader: "pages",
-      paused: false,
-      max_documents: 500,
-      items: [{ id: "page-1" }],
-    } as Partial<KnowledgeSourceDetail>);
-    const { user, onReread, onChanged } = show(d);
+    const { user, onReread, onChanged } = show(approvable());
     await user.click(button("Approve…"));
     await user.click(button("Approve revision"));
     expect(await screen.findByText(/The revision does not prove list_changes\.$/)).toBeInTheDocument();
+    expect(button("Approve…")).toHaveFocus();
     expect(onReread).toHaveBeenCalledTimes(1);
     expect(onChanged).not.toHaveBeenCalled();
   });
 
   // Fails when a caller the server does not answer the assignment to may press Approve,
-  // or is not told who can.
+  // or is not told who can and the command that approves this digest.
   it("holds Approve for a caller who did not assign the source", async () => {
     const { user } = show(
       detail(contract({ revision: revision({ approvable: true, refusal: "" }) }), { assignment: null }),
@@ -589,6 +623,10 @@ describe("Contract: the Revision panel", () => {
     const approve = button("Approve…");
     expect(approve).toHaveAttribute("aria-disabled", "true");
     expect(approve).toHaveAccessibleDescription(NOT_HELD);
+    await user.hover(approve);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      `${NOT_HELD}loom knowledge source assign --profile-digest ${REVISION}`,
+    );
     await user.click(approve);
     expect(screen.queryByRole("group", { name: "Approve this revision?" })).toBeNull();
   });

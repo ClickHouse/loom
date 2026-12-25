@@ -31,7 +31,7 @@ import { ListPager } from "../components/ui/ListPager";
 import { ListState } from "../components/ui/ListState";
 import { Modal } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
-import { andList } from "../lib/format";
+import { andList, listTimeTitle } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { NotAppliedError, requireApplied } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
@@ -488,7 +488,7 @@ const TRANSPORT_WORDS: Readonly<Record<string, string>> = { http: "HTTP", mcp: "
 
 /** What a profile's spec is proven to do, from the newest qualification report of its
  *  digest on a source of this collection: its computed ceiling, each data set's ceiling and
- *  declared words, and the upstream API version and transport. */
+ *  declared words, the upstream API version and transport, and when the report ran. */
 function SpecLines({ spec }: { spec: WorkerSpecSummary | null | undefined }) {
   if (spec === undefined)
     return <p className="m-0 text-xs text-text-muted">Spec details: not reported by this server.</p>;
@@ -512,6 +512,7 @@ function SpecLines({ spec }: { spec: WorkerSpecSummary | null | undefined }) {
       <p className="m-0 text-text-muted">
         {spec.api_version ? `API version ${spec.api_version} over ${transport}` : `Over ${transport}`}
       </p>
+      {spec.qualified_at && <p className="m-0 text-text-muted">Qualified {listTimeTitle(spec.qualified_at)}</p>}
     </div>
   );
 }

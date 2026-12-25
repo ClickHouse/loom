@@ -2271,11 +2271,12 @@ its tip, and **Link pattern**) and on its Catalogue card.
 
 - **Admin choice**: Use computed, or a rung up to the data set's capability ceiling, in
   the ladder's order. `rolling` takes its days (1 to 3650) and `cache` its time to live
-  (60 to 86400 seconds), and Save stays off until the amount is a whole number in that
-  range. Save sends `knowledge.source.update` with `modes`. A rung the words or the terms
-  do not allow is refused (`rung_unproven`, `mode_not_built`) with the server's words, and
-  the choice returns to the stored one. A source whose rolling window sets its mode offers
-  no choice.
+  (60 to 86400 seconds, and at most the source's permission lag bound), and Save stays off
+  until the amount is a whole number in that range. Save sends `knowledge.source.update`
+  with `modes`. A rung the words do not prove is refused as `rung_unproven`, a rung above
+  what the terms allow as `terms_ceiling`, and a cache kept longer than the permission lag
+  bound as `cache_ttl_over_bound`; the section shows the server's words, and the choice
+  returns to the stored one. A source whose rolling window sets its mode offers no choice.
 - **Deletion action**: Flag or Withhold, beside the field's help, sent as
   `deletion_lag_action`. While a source withholds, each search of its namespace scans
   instead of reading the vector index, which costs more CPU for each search. A mirrored
@@ -2311,8 +2312,10 @@ approved. The source keeps syncing under the approved spec until the revision is
   `profile_digest`. It is offered only while the revision is approvable and to the account
   that assigned the source, the only caller `knowledge.source.inspect` answers the
   assignment to; otherwise it says why: `revision_unqualified`, `link_pattern_failed` or
-  `rung_unproven` in words, or who can approve. A refusal the server answers anyway shows
-  the server's words, and the section reads the source again.
+  `rung_unproven` in words, or who can approve, with the command that approves the
+  revision's digest. A refusal the server answers anyway shows the server's words, and the
+  section reads the source again. When the source was removed since the read, the
+  assignment adds it again under a new id, and the section says so.
 
 From a terminal, `loom knowledge source sync-now --qualify --profile-digest <sha256>`
 qualifies the revision and `loom knowledge source assign` with the source's assignment and
@@ -2323,9 +2326,9 @@ qualifies the revision and `loom knowledge source assign` with the source's assi
 The Worker profiles dialog lists the worker profiles the operator provisions for the
 organization: each one's worker id and digest, whole, what the operator allows and
 states, what the namespace approves, and what its spec is proven to do. That last part is
-the computed ceiling, each data set's ceiling and declared words, and the upstream API
-version and transport, from the newest qualification report of its digest on a source of
-the namespace (`spec`). A server that sends no `spec` says the spec details are not
+the computed ceiling, each data set's ceiling and declared words, the upstream API version
+and transport, and when the report ran, from the newest qualification report of its
+digest on a source of the namespace (`spec`). A server that sends no `spec` says the spec details are not
 reported. An approval holds for that digest only: a spec with another digest needs its own
 approval.
 

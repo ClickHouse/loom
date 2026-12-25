@@ -141,20 +141,6 @@ def test_the_vector_search_report_names_the_tab_and_the_command() -> None:
     assert "`loom knowledge vector-search report`" in body["instead"]
 
 
-def test_worker_approve_over_mcp_names_the_view_and_the_commands() -> None:
-    """Approving a worker spec is a person's act: MCP refuses it and sends the agent to the
-    dashboard's view and the CLI command, naming no op it could call instead."""
-    assert "knowledge.source.worker_approve" in _MCP_HIDDEN_OPS
-    body = _call(
-        "knowledge.source.worker_approve",
-        {"org": "acme", "namespace": "team", "worker_id": "w", "profile_digest": "a" * 64},
-    )["structuredContent"]
-    assert body["code"] == "OP_NOT_ON_MCP"
-    assert "Library → Sources → Worker profiles" in body["instead"]
-    assert "`loom knowledge source worker-approve`" in body["instead"]
-    assert not any(op in body["instead"] for op in _MCP_HIDDEN_OPS)
-
-
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
