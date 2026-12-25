@@ -14,6 +14,7 @@ from server.code.app.index.ingest_chunks import ChunkDiff, chunk_row, diff_chunk
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
 from server.code.store.index import build_row
+from server.core.numbers import float32
 from tests.unit.test_code_ingest_stage_scope import _Repo
 
 ORG, NS, PATH, MODEL = "o", "code-ns", "src/a.cpp", "m"
@@ -106,6 +107,40 @@ async def test_write_edge_diff_inserts_new_keys_and_tombstones_gone_ones() -> No
     assert _columns(tombstone) == _columns(was_gone)
     assert (stats.edges_new, stats.edges_tombstoned) == (1, 1)
     assert stats.callee_symbol_ids == ["id-gone", "id-kept", "id-new"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [False, True])
+@pytest.mark.parametrize("ranges", [[], [(11, 19)]])
+async def test_edge_confidence_changes_at_the_same_site(
+    snapshot: bool, ranges: list[tuple[int, int]]
+) -> None:
+    edge = _edge("read", 2)
+    edge.site_ranges = ranges
+    edge.indexed_commit = _OLD
+    edge.confidence = 0.8
+    first = _Repo()
+    await reconcile.write_edge_diff(first, *FILE, [edge], _OLD, _stats(), snapshot=snapshot)
+    (live,) = _rows(first, "code_edges")
+    live["confidence"] = float32(edge.confidence)
+
+    # A replay of a stored score keeps the row and its original commit.
+    replay = _Repo({"code_edges": [live]})
+    await reconcile.write_edge_diff(replay, *FILE, [edge], _NEW, _stats(), snapshot=snapshot)
+    assert replay.written() == {}
+
+    # Even the small increase changes the stored score. The key and ranges stay put.
+    for confidence in (0.8000001, 1.0, 0.8):
+        edge.confidence = confidence
+        repo, stats = _Repo({"code_edges": [live]}), _stats()
+        await reconcile.write_edge_diff(repo, *FILE, [edge], _NEW, stats, snapshot=snapshot)
+        (updated,) = _rows(repo, "code_edges")
+        change = {"confidence": confidence, "indexed_commit": _OLD if snapshot else _NEW}
+        assert updated["tombstoned_at"] is None
+        assert _columns(updated) == _columns(live | change)
+        assert (stats.edges_new, stats.edges_tombstoned) == (1, 0)
+        assert stats.callee_symbol_ids == ["id-read"]
+        live = updated | {"confidence": float32(confidence)}
 
 
 def _miss(disposition: str, candidates: int) -> SimpleNamespace:
