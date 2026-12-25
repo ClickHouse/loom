@@ -521,10 +521,10 @@ operation.
   its full hash, which reaches the pull request holding that commit, since each pull
   request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
   of it, and an item on a board the source selects to that board, under `member_of`
-  ([boards](#boards)). Backport rules in its profile link a pull request to the original it carries
-  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
-  profile** → **Backport rules**. An issue's links follow its facts at its next change
-  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
+  ([boards](#boards)). Backport rules in its profile link a pull request to the original
+  it carries (`backport_of`): Library → Sources → the source's details → **Content** →
+  **Link profile** → **Backport rules**. An issue's links follow its facts at its next
+  change ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -5867,7 +5867,8 @@ only; its items are never read. Approving one is an update that adds its number 
 item of its owner. A proposal stays while its board is open and its title matches a
 rule; to drop one, narrow the rule, and the next sync turn lists the owners' boards
 again. Proposals take only the room selection leaves under the limit; the rest are
-counted in `proposals_capped`.
+counted in `proposals_capped`, and an owner whose board list a turn could not read keeps
+its share of that count.
 
 Boards and board rules need the App's `organization_projects: read`. An add or update
 that sets either without it is refused with 422 `BAD_CONFIG`, reason

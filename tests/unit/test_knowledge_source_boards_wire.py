@@ -4,21 +4,23 @@ for every build that reads them and needs the installation's organization projec
 an update answers and audits the boards it added and removed, and inspect answers each
 selected board, `pending` before its first listing, and the proposals while the source has
 rules, to a caller shown the source's details alone; a stored source's probe checks its
-rules as an add does, and a removal retracts the source's links and empties its board
-state. Over the in-memory registry of the
-source ops' tests and the GitHub API of `tests.unit.github_issues_fake`; every repository
-and board is made up here.
+rules as an add does, a check and a scheduled probe answer a lost projects read as a
+refused credential, and a removal retracts the source's links and empties its board
+state. Over the in-memory registry of the source ops' tests and the GitHub API of
+`tests.unit.github_issues_fake`; every repository and board is made up here.
 
 A defect these fail on: a source past the bound stored, boards stored while an older build
 runs, boards stored or audited for an installation that cannot read them, an update whose
 answer or audit row misses a board it changed, a board answered that no item selects, a
 board's title or field names answered to a caller not shown the source's details, a
-stored source's rules left unchecked by its probe, and a removed source's board links or
+stored source's rules left unchecked by its probe, a lost projects read that a check or a
+scheduled probe answers as an error of Loom's own, and a removed source's board links or
 board state left behind."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 
 import pydantic
@@ -26,11 +28,12 @@ import pytest
 
 from server.core.errors import AuthInsufficientError, OverloadedError
 from server.knowledge.api.models_sources import (
+    KnowledgeSourceCheckInput,
     KnowledgeSourceInspectInput,
     KnowledgeSourceKindOptions,
     KnowledgeSourceRemoveInput,
 )
-from server.knowledge.app import item_links_write, source_gates, source_probes
+from server.knowledge.app import item_links_write, scheduled_probes, source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import source_boards
@@ -185,6 +188,26 @@ def test_an_update_that_sets_rules_checks_the_permission_and_probes_no_item(
     asyncio.run(app.handle_knowledge_source_update(_update(kind_options={"board_rules": []})))
 
 
+def test_a_stored_sources_check_and_probe_answer_a_lost_projects_read(
+    world: _World, boards: FakeGitHub, key: tuple[str, Any]
+) -> None:
+    """A stored source with board rules whose installation lost the projects read: a check
+    answers it unreachable with its checklist, and a scheduled probe records a refused
+    credential, as each answers a lost pull requests read."""
+    asyncio.run(app.handle_knowledge_source_add(_add(key, kind_options=RULES)))
+    del boards.permissions["organization_projects"]
+    checked = asyncio.run(
+        app.handle_knowledge_source_check(
+            KnowledgeSourceCheckInput(org=ORG, namespace=NS, name="issues")
+        )
+    )
+    assert not checked.reachable and "organization_projects:read" in checked.summary
+    assert (checked.checks[-1].name, checked.checks[-1].outcome) == ("permissions", "refused")
+    candidate = scheduled_probes.Candidate(datetime.now(UTC), _stored(world), {})
+    probed = asyncio.run(scheduled_probes._run_probe(candidate, 5.0))
+    assert probed == ("failed", "credential_refused")
+
+
 def test_an_update_answers_and_audits_the_boards_it_changed(
     world: _World, boards: FakeGitHub, key: tuple[str, Any]
 ) -> None:
@@ -237,7 +260,7 @@ def _held_state() -> source_boards.BoardsState:
             # 10 was approved after the last turn proposed it: it is no longer answered.
             for n in (8, 10)
         ],
-        proposals_capped=2,
+        capped_by_owner={"acme": 2},
         boards={
             "acme/7": {
                 "title": "Roadmap",

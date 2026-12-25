@@ -2,10 +2,11 @@
 under the source's own `(org, namespace)`, keyed `knowledge_source_boards:<name>`. Its
 detail holds the proposals of the source's board rules and each selected board's last
 listing: titles, field names and counts, never an item's content. The sync writes it
-inside the source's turn, whose turn lease serializes those writes. A removal empties it
-(`forget`) under the namespace's sources lease, so a turn still running then may write it
-again after: a state names the source that wrote it by id, and a source added again
-under the name reads none of the removed one's.
+inside the source's turn, whose turn lease serializes those writes, under the namespace's
+sources lease while the source is registered. A removal empties it (`forget`) under that
+lease once it retired the row, so a turn still running then writes none of it back. A
+state names the source that wrote it by id, and a source added again under the name
+reads none of the removed one's, such as a state a failed `forget` left.
 """
 
 from __future__ import annotations
@@ -26,7 +27,8 @@ class BoardsState(TypedDict, total=False):
     source: str  # the id of the source whose state it is
     # each proposal: owner, number, title, rule, first_seen
     proposed: list[dict[str, Any]]
-    proposals_capped: int  # proposals past the room selection leaves
+    # each owner's matching boards past the room selection leaves, by owner
+    capped_by_owner: dict[str, int]
     # when the owners' boards were last asked for, ISO UTC, whether or not the listing ended
     proposals_tried_at: str
     proposal_rules: list[str]  # the board rules the last ended listing matched against
@@ -52,11 +54,14 @@ def _parsed(detail: str, source_id: str) -> BoardsState:
         found = {}
     boards = found.get("boards")
     proposed = found.get("proposed")
+    capped = found.get("capped_by_owner")
     return BoardsState(
         v=VERSION,
         source=source_id,
         proposed=[p for p in proposed if isinstance(p, dict)] if isinstance(proposed, list) else [],
-        proposals_capped=int(found.get("proposals_capped") or 0),
+        capped_by_owner={str(o): n for o, n in capped.items() if type(n) is int and n > 0}
+        if isinstance(capped, dict)
+        else {},
         proposals_tried_at=str(found.get("proposals_tried_at") or ""),
         proposal_rules=[str(r) for r in rules]
         if isinstance(rules := found.get("proposal_rules"), list)

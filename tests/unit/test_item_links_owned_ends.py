@@ -2,19 +2,23 @@
 write of many owners at once (`item_links_write.assert_batch`). The read answers only the
 live rows of the asserter class asked, at their stored authority, in the namespace asked,
 on every replica's writes, and refuses an empty class; its statement, on clickhouse-local,
-keys on the end and leaves another class, another namespace, another relation and a
-tombstone out. The batch writes
-every row as the writer given, one plan and one write per chunk of owners, nothing for an
-unchanged set, and with no assertions tombstones only the class it was given; before the
-write gate it refuses as `assert_links` does.
+leaves another class, another namespace, another relation and a tombstone out, and reads
+by the end table's primary key at most the granules of the end's rows of the relation and
+direction, those of every namespace, plus one. The batch writes every row as the writer
+given, one plan and one write per chunk of owners, nothing for an unchanged set, and with
+no assertions tombstones only the class it was given; before the write gate it refuses as
+`assert_links` does.
 
 A defect these fail on: a read that returns another writer's, another board's or another
-source's rows, a tombstone, or a row of another namespace, or that a replica behind the
-writer's last write answers; a batch that writes as another writer, reads the live rows
-once per owner, or retracts another class's rows."""
+source's rows, a tombstone, or a row of another namespace, that a replica behind the
+writer's last write answers, or that reads past its end's key range; a batch that writes
+as another writer, reads the live rows once per owner, or retracts another class's
+rows."""
 
 from __future__ import annotations
 
+import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +28,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.app.item_links_write import Asserted, assert_batch
+from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (
     Authority,
     Basis,
@@ -173,7 +178,7 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
         ],
     )
 
-    async def read(**kw: Any) -> list[dict[str, Any]]:
+    async def read(*, limit: int = 100, **kw: Any) -> list[dict[str, Any]]:
         return await owned_end_rows(
             ORG,
             NS,
@@ -181,7 +186,7 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
             relation="member_of",
             direction="in",
             prefixes=[SEVEN],
-            limit=100,
+            limit=limit,
             ch=ch,
             **kw,
         )
@@ -194,6 +199,68 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
     )
     assert [r["owner_uri"] for r in await read(authority="strong")] == [_issue(1)]
     assert len(await read(limit=1)) == 1
+
+
+GRANULE = 1024  # the end table's index_granularity
+# Rows at each of three boards in the namespace, and at the first in another namespace.
+OURS, ELSEWHERE = 4 * GRANULE, 2 * GRANULE
+_READ = re.compile(r"ReadFromMergeTree \(loom\.item_link_ends\)(.*?)Ranges:", re.S)
+
+
+class _Statements:
+    """A client that keeps each statement sent, and answers no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
+        self.sent.append((sql, dict(params or {})))
+        return []
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_statement_reads_its_ends_granules_by_the_primary_key(tmp_path: Path) -> None:
+    """A board end holds a row per member in each namespace whose source lists it: the
+    read prunes by `(org, end_key, relation, direction)`, so it reads that end's granules,
+    another namespace's rows on it included, and none of another end's."""
+    ch = item_link_rows.kept(tmp_path)
+    boards = [BOARD, "github://acme/projects/8", "github://acme/projects/9"]
+    keys = ", ".join(str(key(ORG, b)) for b in boards)
+    epoch = "toDateTime64(0, 3, 'UTC')"
+    mine = 3 * OURS
+    # One part: the end's own rows, then another namespace's at the first board.
+    await ch.execute(
+        "INSERT INTO loom.item_link_ends (org, end_key, relation, direction, namespace,"
+        " owner_uri, asserter, other_key, end_address, other_address, basis, authority,"
+        " attributes, valid_from, valid_to, asserted_revision, asserted_at, removed,"
+        " removed_at, actor, source_class, version)"
+        f" SELECT '{ORG}', [{keys}][if(number < {mine}, intDiv(number, {OURS}), 0) + 1],"
+        f" 'member_of', 'in', if(number < {mine}, '{NS}', 'other'),"
+        f" concat('o', toString(number)), '{SEVEN}', number, '{BOARD}', 'b', 'declared',"
+        f" 'strong', map(), {epoch}, {epoch}, 1, toDateTime64('2026-12-01 12:00:00', 3, 'UTC'),"
+        f" 0, {epoch}, 'agent:sync', 'imported', 1 FROM numbers({mine + ELSEWHERE})"
+    )
+    sent = _Statements()
+    await owned_end_rows(
+        ORG,
+        NS,
+        [BOARD],
+        relation="member_of",
+        direction="in",
+        prefixes=[SEVEN],
+        limit=100,
+        ch=sent,  # type: ignore[arg-type]
+    )
+    ((sql, params),) = sent.sent
+    plan = "\n".join(r["explain"] for r in await ch.query_all("EXPLAIN indexes = 1 " + sql, params))
+    (section,) = _READ.findall(plan)
+    primary = section.split("PrimaryKey", 1)[1]
+    listed = primary.split("Keys:", 1)[1].split("Condition:", 1)[0]
+    columns = [name for line in listed.splitlines() if (name := line.strip("│└├─ "))]
+    kept, total = map(int, re.search(r"Granules: (\d+)/(\d+)", primary).groups())  # type: ignore[union-attr]
+    assert columns[:4] == ["org", "end_key", "relation", "direction"], columns
+    assert total == (mine + ELSEWHERE) // GRANULE
+    assert kept <= math.ceil((OURS + ELSEWHERE) / GRANULE) + 1, (kept, total)
 
 
 # ---- the batch write ----

@@ -549,10 +549,10 @@ states it: a declared field (`field:<name>`), the item's text (`stated:text`), a
 reference extractor (`extractor:<source key>/<id>@<version>`) or machine block
 (`block:<source key>/<id>@<version>`), a source's listing of a board
 (`board:<source>/<owner>/<number>`), a person (`person:<folded principal>`) or an agent
-(`agent:<actor>`). The source key is the
-source's name for a namespace source and its id for a mirrored one. A writer owns a
-class of asserters: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
-other entry exactly one, so `board:o/7` never owns `board:o/70` (`owns`).
+(`agent:<actor>`). The source key is the source's name for a namespace source and its id
+for a mirrored one. A writer owns a class of asserters: an entry ending in `:`, `/` or
+`@` owns every asserter it starts, any other entry exactly one, so `board:o/7` never
+owns `board:o/70` (`owns`).
 
 A version is nanoseconds and a removal is a tombstone row (`removed = 1`) of the same
 key, so every version of a key shares the key's columns. Each table is a
@@ -723,39 +723,39 @@ A source's removal retracts what the source's items own before the removal is re
 Then, a page of items at a time in address order, four more tombstone each live link of
 the source classes and of the source's own board listings (`board:<source>/`, which a
 source name, holding no `/`, keeps apart from another source's), then each alias, then
-each facet value, then mark the page's records still `pending` `retracted`. Each statement of a page reads only the page's range of
-addresses and its items' rows. A page holds as many items as three million rows of one
-statement allow (`RETRACT_PAGE_ROWS`): a link's tombstone and its two end rows, a facet
-value's tombstone and its item-keyed copy. The first page of an attempt counts each item
-at the per-item cap's upper bound, 20,000 links, since lowering the cap keeps the links
-an unchanged item holds (`first_page`), so it fits the tightest bound a statement of it
-runs under: the per-statement bound of the turn lease or claim it runs in
-(`leases.statement_bound`: 9 s under a 60 s document claim or sources lease, 18 s under
-the two-minute turn lease), or the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a
-removal's own retraction. Each next page counts each item at the rows per item of the
-page before's largest statement, with at most four times its items and at most 50,000
-(`next_page`), so items with many facet values and few links do not grow a page past
-the bound. A dense run of items after a sparse one can still meet a page too large and
-be cut. A failed statement leaves the records of its page and of the pages after it
-`pending`. The retry starts at that page with a first page again and keeps what the
-failed attempt finished, so retries converge, and a removal that already ran writes no
-row. While the source stays, its syncs derive the items left again
-as they do a failed wave's. A record a wave wrote `current` while a page's statements
-ran stays `current`, since the wave's rows may have landed after the tombstones read, so
-the next pass selects it. The statements go with no deduplication token, and each
-selects again what is left. The link statement also writes again every tombstone at or
-past its item's `pending` record. A cut attempt on the same page wrote such a tombstone,
-or a wave since the record was marked, such as a derive that failed after its link
-statement. Writing it again writes the end rows of one whose view block was lost, and
-only the cut page's tombstones go again. The alias statement reads the view's target,
-where such a tombstone still reads live. These statements and a deletion's reads of the
-rows it tombstones are decision statements: they run with the query condition cache off,
-and each forms its parts at about 100,000 rows rather than the server's million, which
-bounds its memory. When a statement fails in a way a retry may pass (the store down or
-giving no answer, busy or past the deadline, or in a state of ClickHouse's own that
-clears by itself), the removal is refused (`BACKEND_UNAVAILABLE`, 503, retryable) and
-the source stays. Any other error, such as a statement ClickHouse refuses, raises as it
-is.
+each facet value, then mark the page's records still `pending` `retracted`. Each
+statement of a page reads only the page's range of addresses and its items' rows. A page
+holds as many items as three million rows of one statement allow (`RETRACT_PAGE_ROWS`):
+a link's tombstone and its two end rows, a facet value's tombstone and its item-keyed
+copy. The first page of an attempt counts each item at the per-item cap's upper bound,
+20,000 links, since lowering the cap keeps the links an unchanged item holds
+(`first_page`), so it fits the tightest bound a statement of it runs under: the
+per-statement bound of the turn lease or claim it runs in (`leases.statement_bound`: 9 s
+under a 60 s document claim or sources lease, 18 s under the two-minute turn lease), or
+the statement deadline (`LOOM_CH_TIMEOUT_WRITE_S`) on a removal's own retraction. Each
+next page counts each item at the rows per item of the page before's largest statement,
+with at most four times its items and at most 50,000 (`next_page`), so items with many
+facet values and few links do not grow a page past the bound. A dense run of items after
+a sparse one can still meet a page too large and be cut. A failed statement leaves the
+records of its page and of the pages after it `pending`. The retry starts at that page
+with a first page again and keeps what the failed attempt finished, so retries converge,
+and a removal that already ran writes no row. While the source stays, its syncs derive
+the items left again as they do a failed wave's. A record a wave wrote `current` while a
+page's statements ran stays `current`, since the wave's rows may have landed after the
+tombstones read, so the next pass selects it. The statements go with no deduplication
+token, and each selects again what is left. The link statement also writes again every
+tombstone at or past its item's `pending` record. A cut attempt on the same page wrote
+such a tombstone, or a wave since the record was marked, such as a derive that failed
+after its link statement. Writing it again writes the end rows of one whose view block
+was lost, and only the cut page's tombstones go again. The alias statement reads the
+view's target, where such a tombstone still reads live. These statements and a
+deletion's reads of the rows it tombstones are decision statements: they run with the
+query condition cache off, and each forms its parts at about 100,000 rows rather than
+the server's million, which bounds its memory. When a statement fails in a way a retry
+may pass (the store down or giving no answer, busy or past the deadline, or in a state
+of ClickHouse's own that clears by itself), the removal is refused
+(`BACKEND_UNAVAILABLE`, 503, retryable) and the source stays. Any other error, such as a
+statement ClickHouse refuses, raises as it is.
 
 The retraction runs before the removal takes the namespace's sources lease, whose bound
 on one write a large source's retraction outlasts. A removal refused or failed after it,

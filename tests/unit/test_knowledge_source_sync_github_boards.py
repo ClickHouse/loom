@@ -10,10 +10,11 @@ fail the board; a board no item selects any more has its rows retracted, and no 
 board's nor another source's; items the installation may not see are counted, never
 fetched, and a turn that read only part of the installation's list counts a repository
 past it as the last listing did; a rule proposes a board without reading its items, an
-owner whose list fails keeps its proposals and stops no other owner's; without the
-projects permission nothing is read; and the state is read on every replica's writes,
-written only when changed, and none of it is read by a source added again under the
-name. Every board and item is made up here.
+owner whose list fails or that a cut pass leaves unlisted keeps its proposals and its
+count of capped boards and stops no other owner's; without the projects permission
+nothing is read; and the state is read on every replica's writes, written only when
+changed, under the sources lease and never once the source is removed, and none of it is
+read by a source added again under the name. Every board and item is made up here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
@@ -21,15 +22,17 @@ listing; a board whose listing never ends asked for on every turn; every page of
 read only to find it too large; a board shown `ok` while every link was refused; a
 refresh or a deselection that retracts another board's or another source's rows; counts
 that move between turns that read the installation's list whole and turns that do not; a
-proposed board's items read; one owner's failed list dropping every owner's proposals; a
-read without the permission; a stale state read; a state row written on every turn; a
-removed source's state read by its successor."""
+proposed board's items read; one owner's failed list dropping every owner's proposals or
+its capped count; proposals stamped asked by a pass that asked no owner; a read without
+the permission; a stale state read; a state row written on every turn; a removed source's
+state written back by its last turn or read by its successor."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -76,13 +79,17 @@ def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
 
 @dataclasses.dataclass
 class World:
-    """The board state rows by source name, the addresses the sources store, how many
-    state rows were written, and whether each state read saw every replica's writes."""
+    """The board state rows by source name, the addresses the sources store, the ids of
+    the sources removed, how many state rows were written, whether each state read saw
+    every replica's writes, and whether each write held the sources lease."""
 
     states: dict[str, str] = dataclasses.field(default_factory=dict)
     stored: set[str] = dataclasses.field(default_factory=set)
+    removed: set[str] = dataclasses.field(default_factory=set)
     writes: int = 0
     sequential: list[bool] = dataclasses.field(default_factory=list)
+    leased: list[bool] = dataclasses.field(default_factory=list)
+    holding: bool = False
 
 
 @pytest.fixture
@@ -95,7 +102,19 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     async def write(org: str, namespace: str, name: str, state: Any, **_: Any) -> None:
         held.writes += 1
+        held.leased.append(held.holding)
         held.states[name] = source_boards.encoded(state)
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        held.holding = True
+        try:
+            yield
+        finally:
+            held.holding = False
+
+    async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
+        return None if src.source_id in held.removed else src
 
     async def heads(org: str, targets: Any, **_: Any) -> dict[Any, DocumentHead]:
         return {t: DocumentHead(1, "", "-", 2) for t in targets if t[1] in held.stored}
@@ -132,6 +151,8 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
 
     monkeypatch.setattr(source_boards, "read", read)
     monkeypatch.setattr(source_boards, "write", write)
+    monkeypatch.setattr(step_module.source_ops, "sources_lease", lease)
+    monkeypatch.setattr(step_module.source_ops, "current_native_source", registered)
     monkeypatch.setattr(link_targets, "document_heads", heads)
     monkeypatch.setattr(links_store, "owned_end_rows", owned_end_rows)
     yield held
@@ -444,7 +465,7 @@ async def test_a_rule_proposes_a_board_without_reading_its_items(
     assert [(p["number"], p["title"], p["rule"]) for p in state["proposed"]] == [
         (8, "Roadmap 2028", "roadmap 20*")
     ]
-    assert state["proposals_capped"] == 1
+    assert state["capped_by_owner"] == {"acme": 1}
     assert {q.get("number") for q in hub.board_queries()} == {None, 7}
     assert links.calls == []
     first_seen = state["proposed"][0]["first_seen"]
@@ -452,7 +473,7 @@ async def test_a_rule_proposes_a_board_without_reading_its_items(
     await _step(world, _src(_repo(boards=[7, 8]), rules=["roadmap 20*"]))
     assert _link(8) in _live(links, _issue(1))
     # Selection took the room: the other match is counted, not listed.
-    assert (_state(world)["proposed"], _state(world)["proposals_capped"]) == ([], 1)
+    assert (_state(world)["proposed"], _state(world)["capped_by_owner"]) == ([], {"acme": 1})
     assert first_seen
 
 
@@ -493,6 +514,31 @@ async def test_a_cut_proposals_listing_keeps_what_it_did_not_list(
     state = _state(world)
     assert [(p["number"], p["rule"]) for p in state["proposed"]] == [(8, "roadmap *")]
     assert state["proposal_rules"] == rules
+
+
+async def test_an_owner_left_unlisted_keeps_its_count_of_capped_boards(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A listing whose owner's list fails, or that a pass already cut, did not see the
+    owner's capped boards again: their count stays, and a cut pass that asked no owner
+    leaves the proposals due."""
+    for n in (8, 11, 12):
+        hub.board("acme", n, title=f"Roadmap {n}")
+    monkeypatch.setattr(settings, "knowledge_boards_per_source_max", 2)
+    src = _src(_repo(), rules=["roadmap *"])
+
+    def shown() -> tuple[list[int], dict[str, int]]:
+        state = _state(world)
+        return [p["number"] for p in state["proposed"]], state["capped_by_owner"]
+
+    await _step(world, src)
+    assert shown() == ([8, 11], {"acme": 1})
+    hub.queue("/graphql", httpx.Response(502, json={"message": "Bad gateway"}))
+    await _step(world, src)
+    assert shown() == ([8, 11], {"acme": 1})
+    await _step(world, src, cut_after=0)
+    assert shown() == ([8, 11], {"acme": 1})
+    assert _state(world)["proposals_tried_at"] == ""
 
 
 async def test_an_approved_board_leaves_the_proposals_before_their_next_listing(
@@ -574,6 +620,22 @@ async def test_a_source_added_again_under_the_name_reads_none_of_the_removed_one
     await _step(world, again, due=False)
     assert len(hub.board_queries()) == asked + 1
     assert _state(world)["source"] == again.source_id
+
+
+async def test_a_turn_still_running_at_its_sources_removal_writes_no_state(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """The removal emptied the state under the sources lease once it retired the row: a
+    turn that ran past it writes none of its listing back, and a registered source's
+    state is written under that lease."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    world.removed.add(_src().source_id)
+    await _step(world, _src())
+    assert (world.writes, world.states) == (0, {})
+    world.removed.clear()
+    await _step(world, _src())
+    assert world.leased == [True]
 
 
 async def test_a_source_with_no_board_reads_no_state(world: World, hub: FakeGitHub) -> None:

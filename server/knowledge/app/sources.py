@@ -1092,10 +1092,13 @@ def _store_refusals(suffix: str = "", about: Mapping[str, str] | None = None) ->
     """A probe's or a lookup's refusal, as the op answers it; one about an item ends with
     `suffix`, or when `about` is given with what it names for that item, either carrying
     its own separator. An upstream that answered its API is turned off is refused
-    SOURCE_UNREACHABLE with reason `upstream_disabled`, never as a refused credential."""
+    SOURCE_UNREACHABLE with reason `upstream_disabled`, never as a refused credential; a
+    credential that lacks a read an option needs, BAD_CONFIG with what it lacks."""
     with _vendor.watching():
         try:
             yield
+        except source_probes.PermissionMissing as e:
+            raise BadConfigError(str(e), **e.detail) from None
         except source_probes.CredentialRefused as e:
             if (off := _vendor.disabled()) is not None:
                 raise _disabled_refusal(off) from None
@@ -2665,7 +2668,7 @@ async def _boards_shown(src: KnowledgeSource, *, details: bool) -> dict[str, Any
             ProposedBoard.model_validate(p)
             for p in github_boards.open_proposals(state["proposed"], chosen)
         ]
-        shown["proposals_capped"] = state["proposals_capped"]
+        shown["proposals_capped"] = sum(state["capped_by_owner"].values())
     return shown
 
 
@@ -4079,7 +4082,8 @@ async def _require_kind_options_settable(
     if src.kind == "github" and sent.get(github.BOARD_RULES.key):
         # Rules set in this call need the boards read their proposals list; an item's
         # `boards` are checked by its probe.
-        await source_probes.require_boards_readable(_stored_credential(src))
+        with _store_refusals():
+            await source_probes.require_boards_readable(_stored_credential(src))
 
 
 def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:

@@ -236,7 +236,7 @@ async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
         limit=100,
         ch=ch,
     )
-    await source_boards.read(ORG, NS, "widgets", ch=ch)
+    await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
 
 
 def cases() -> list[Case]:

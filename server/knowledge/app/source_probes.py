@@ -214,6 +214,13 @@ class CredentialRefused(Exception):
         self.detail = detail or {}
 
 
+class PermissionMissing(CredentialRefused):
+    """The credential answers but lacks a read an option of the source needs (a github
+    installation's `organization_projects`): an add, update or rotation refuses it
+    BAD_CONFIG with reason `permission_missing`, and a stored source's check and
+    scheduled probe answer it as the refused credential it is for that source."""
+
+
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     """The items a probe checks, of those it samples from (`probed_items`): all of them,
     or the SAMPLE_ITEMS added last. Every channel item of a slack source (at most 50):
@@ -840,7 +847,7 @@ async def _github_installation(
     (an item sets it), an installation that does not read pull requests is refused
     (`permission_refused`, naming that read); with `boards` (an item names one, or the
     source has board rules), one that does not read the owners' boards is refused
-    (BAD_CONFIG, `permission_missing`, naming that read)."""
+    (PermissionMissing, naming that read)."""
     from server.clients import github_issues
 
     answers = f"The App key signs and installation {app.installation_id} answers"
@@ -867,12 +874,14 @@ async def _github_installation(
         )
     if boards and not github.boards_readable(inst.permissions):
         checks.append(CheckLine("permissions", "refused", _BOARDS_LINE))
-        raise BadConfigError(
+        raise PermissionMissing(
             f"the installation lacks {github.BOARDS_PERMISSION}:read, which boards need: grant "
             "the application Organization projects read, or remove the boards and board rules",
-            reason="permission_missing",
-            permissions=[f"{github.BOARDS_PERMISSION}:read"],
-            checks=_wire(checks),
+            detail={
+                "reason": "permission_missing",
+                "permissions": [f"{github.BOARDS_PERMISSION}:read"],
+                "checks": _wire(checks),
+            },
         )
     held = ", ".join(f"{k}: {v}" for k, v in sorted(inst.permissions.items()))
     checks.append(CheckLine("permissions", "passed", _cut(held)))
@@ -1237,6 +1246,7 @@ async def resolve(
 __all__ = [
     "PROBES",
     "CredentialRefused",
+    "PermissionMissing",
     "Probe",
     "SourceTimedOut",
     "SourceUnreachable",

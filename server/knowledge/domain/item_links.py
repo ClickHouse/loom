@@ -12,7 +12,7 @@ writer (`Writer`). An asserter names one rule of one source, or one declarer:
 | `stated:text`                             | an address written in the item's text     |
 | `extractor:<source key>/<id>@<version>`   | a source's reference extractor            |
 | `block:<source key>/<block id>@<version>` | a source's machine block                  |
-| `board:<id>`                              | a board the item is on                    |
+| `board:<source>/<owner>/<number>`         | a source's listing of a board             |
 | `person:<folded principal>`               | a person                                  |
 | `agent:<actor>`                           | an agent                                  |
 | `lineage:decision`                        | Loom, from a decision's lineage           |

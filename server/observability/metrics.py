@@ -713,6 +713,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_source_field_instruments(meter)
     _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
+    _init_board_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
     _init_document_purge_instruments(meter)
@@ -943,15 +944,9 @@ def record_facet_query(kind: str, ms: float) -> None:
 
 
 def _init_revalidation_instruments(meter: Any) -> None:
-    """The instruments of the revalidation pass at the end of a source's sync turn, of
-    the change requests a sync writes, which that pass reads again while they are open,
-    and of the board items a sync's board listing sees."""
-    global _revalidation, _change_requests_written, _board_items
-    _board_items = meter.create_counter(
-        name="loom.board.items",
-        description="Board items seen by a complete board listing, by state: member or withheld",
-        unit="1",
-    )
+    """The instruments of the revalidation pass at the end of a source's sync turn and of
+    the change requests a sync writes, which that pass reads again while they are open."""
+    global _revalidation, _change_requests_written
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
@@ -961,6 +956,16 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _change_requests_written = meter.create_counter(
         name="loom.knowledge.change_requests_written",
         description="Change request documents a source's sync wrote",
+        unit="1",
+    )
+
+
+def _init_board_instruments(meter: Any) -> None:
+    """The instrument of the board items a sync turn's board listing sees."""
+    global _board_items
+    _board_items = meter.create_counter(
+        name="loom.board.items",
+        description="Board items seen by a complete board listing, by state: member or withheld",
         unit="1",
     )
 

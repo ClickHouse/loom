@@ -2153,9 +2153,10 @@ class OverloadedError(LoomServerError):
     30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
-    source rule or control, a source card, a legal hold on a mirrored source or a
-    repository's documents, a repository documents option with a collection, link rules,
-    path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
+    source rule or control, a source card, a `github` source's repository item `boards`
+    or kind option `board_rules`, a legal hold on a mirrored source or a repository's
+    documents, a repository documents option with a collection, link rules, path facets
+    or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
     changes the attribution opt-out list (its dry run too) or changes

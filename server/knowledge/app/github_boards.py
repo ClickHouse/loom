@@ -20,13 +20,16 @@ organization projects read, no board is read, every selected board reads `no_per
 and nothing is removed but the links of a board no item selects any more.
 
 The state of the boards is the source's own row (`store.source_boards`), read on every
-replica's writes and written only when the step changed it; whether it holds anything is
-kept in the sync state (HELD), so a source with no board reads no row.
+replica's writes and written only when the step changed it, under the namespace's sources
+lease while the source is still registered, so a turn still running when its source is
+removed writes nothing back over the emptied state; whether it holds anything is kept in
+the sync state (HELD), so a source with no board reads no row.
 """
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
@@ -38,6 +41,7 @@ from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_read, item_links_write, link_targets
 from server.knowledge.app import source_sync as sync
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import kinds
 from server.knowledge.domain.item_links import (
     INVALIDS,
@@ -103,7 +107,7 @@ async def step(
         if not rules:
             state.update(
                 BoardsState(
-                    proposed=[], proposals_capped=0, proposal_rules=[], proposals_tried_at=""
+                    proposed=[], capped_by_owner={}, proposal_rules=[], proposals_tried_at=""
                 )
             )
         if not github.boards_readable(inst.permissions):
@@ -114,8 +118,24 @@ async def step(
             await _read(src, inst, reads, chosen, rules, state, run, result, complete=complete)
         await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
         if source_boards.encoded(state) != before:
-            await source_boards.write(src.org, src.namespace, src.name, state)
+            await _save(src, state)
     result.kind_state[HELD] = bool(state["boards"] or state["proposed"])
+
+
+async def _save(src: KnowledgeSource, state: BoardsState) -> None:
+    """Write the board state under the namespace's sources lease while the source is still
+    registered: a removal empties the state under that lease once it retired the row
+    (`source_boards.forget`), so a turn still running then writes none of it back. A lease
+    or a store busy past its wait writes nothing: the next turn lists the boards again,
+    and writes their links only where they changed."""
+    try:
+        async with source_ops.sources_lease(src.org, src.namespace):
+            with sequential_reads():
+                if await source_ops.current_native_source(src) is None:
+                    return
+            await source_boards.write(src.org, src.namespace, src.name, state)
+    except OverloadedError:
+        log.info("github boards: %s/%s: state not written, busy", src.namespace, src.name)
 
 
 async def _read(
@@ -163,14 +183,16 @@ async def _propose(
 ) -> bool:
     """Propose each open board of the repositories' owners whose title a rule matches and
     that no item selects, titles only, up to the room selection leaves
-    (`knowledge_boards_per_source_max`); the rest are counted in `proposals_capped`. A
-    board kept proposed keeps its `first_seen`. An owner the installation cannot see
-    proposes nothing, and one with more boards than OWNER_LIST_PAGES pages proposes none
-    past them. An owner whose list fails, or that the pass's time leaves unlisted, keeps
-    the stored proposals the rules still match, and a listing the pass cut short leaves
-    `proposal_rules` as they were, so changed rules list the owners again at the next
-    turn. False when a rate limit ended the step."""
-    state["proposals_tried_at"] = utc_now().isoformat()
+    (`knowledge_boards_per_source_max`); the rest are counted by owner in
+    `capped_by_owner`. A board kept proposed keeps its `first_seen`. An owner the
+    installation cannot see proposes nothing, and one with more boards than
+    OWNER_LIST_PAGES pages proposes none past them. An owner whose list fails, or that the
+    pass's time leaves unlisted, keeps the stored proposals the rules still match and its
+    count of capped boards, and a listing the pass cut short leaves `proposal_rules` as
+    they were, so changed rules list the owners again at the next turn.
+    `proposals_tried_at` is stamped once an owner is asked, so a pass already cut leaves
+    the proposals due. False when a rate limit ended the step."""
+    now = utc_now().isoformat()
     taken = set(chosen)
     found: list[tuple[BoardId, str, str]] = []
     kept: set[str] = set()  # owners whose stored proposals stay
@@ -182,6 +204,7 @@ async def _propose(
             cut = True
             kept.update(owners[i:])
             break
+        state["proposals_tried_at"] = now
         try:
             matched, more = await _owner_proposals(inst, owner, rules, taken)
         except github_issues.NotFound:
@@ -207,8 +230,8 @@ async def _propose(
         if b.owner in kept and (rule := github_boards.matching_rule(rules, p["title"])):
             found.append((b, p["title"], rule))
     seen = {(p["owner"], p["number"]): p["first_seen"] for p in state["proposed"]}
-    now = utc_now().isoformat()
     room = max(0, int(settings.knowledge_boards_per_source_max) - len(chosen))
+    ranked = sorted(found)
     state["proposed"] = [
         {
             "owner": b.owner,
@@ -217,9 +240,12 @@ async def _propose(
             "rule": rule,
             "first_seen": seen.get((b.owner, b.number)) or now,
         }
-        for b, title, rule in sorted(found)[:room]
+        for b, title, rule in ranked[:room]
     ]
-    state["proposals_capped"] = max(0, len(found) - room)
+    # A kept owner's capped matches were not listed again: its stored count stays.
+    capped = Counter(b.owner for b, _, _ in ranked[room:])
+    capped.update({o: n for o, n in state["capped_by_owner"].items() if o in kept})
+    state["capped_by_owner"] = dict(sorted(capped.items()))
     if not cut:
         state["proposal_rules"] = list(rules)
     return True
