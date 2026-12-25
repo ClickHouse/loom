@@ -9,11 +9,13 @@ import { afterEach, test } from "node:test";
 
 import {
   PROTECTION_ENV,
+  UNKEPT_ROOT,
   bindProtectionAlias,
   createProtectionRoot,
+  envProtected,
   flagSession,
-  mirroredAnswer,
   protectionForAlias,
+  protectionName,
   protectSession,
   sessionIsProtected,
   sessionProtection,
@@ -231,10 +233,82 @@ if (process.platform === "win32") {
     assert.deepEqual(sessionProtection("claude-code", "none", { base, env: named }), { root, protected: false });
     protectSession(root);
     assert.equal(sessionProtection("claude-code", "none", { base, env: named }).protected, true);
-    // A value that names no root it can read is damaged state: flagged.
-    const damaged = { [PROTECTION_ENV]: "not-a-root" };
-    assert.equal(sessionProtection("claude-code", "none", { base, env: damaged }).protected, true);
-    assert.deepEqual(startProtection("claude-code", "kid", { base, env: damaged }), { root: null, protected: true });
+    // A value that names no root it can read is damaged state: flagged, and a child
+    // started under it binds a new root, flagged.
+    for (const value of ["not-a-root", UNKEPT_ROOT]) {
+      const damaged = { [PROTECTION_ENV]: value };
+      assert.equal(sessionProtection("claude-code", "none", { base, env: damaged }).protected, true, value);
+      const kid = startProtection("claude-code", `kid-${value}`, { base, env: damaged });
+      assert.equal(kid.protected, true, value);
+      assert.notEqual(kid.root.id, root.id);
+      assert.equal(sessionProtection("claude-code", `kid-${value}`, { base, env: {} }).protected, true, value);
+    }
+  });
+
+  test("the CLI's declaration in the environment names no root: a session started under it is not flagged", () => {
+    const base = directory();
+    const env = { LOOM_SESSION_PROTECTION: "v1" };
+    assert.equal(PROTECTION_ENV, "LOOM_SESSION_PROTECTION_ROOT");
+    assert.deepEqual(sessionProtection("claude-code", "s", { base, env }), { root: null, protected: false });
+    const start = startProtection("claude-code", "s", { base, env });
+    assert.equal(start.protected, false);
+    assert.equal(sessionProtection("claude-code", "s", { base, env }).protected, false);
+  });
+
+  test("a new binding is flagged when a session it descends from is flagged, unreadable or unknown", () => {
+    const base = directory();
+    const shell = startProtection("claude-code", "shell", { base, env: {} }).root;
+    const parent = startProtection("claude-code", "parent", { base, env: {} }).root;
+    protectSession(parent);
+    // A fork of a flagged session started from another session's shell binds the
+    // shell's root, flagged: its output goes to that session.
+    const fork = startProtection("claude-code", "fork", {
+      parents: ["parent"],
+      forked: true,
+      base,
+      env: { [PROTECTION_ENV]: shell.id },
+    });
+    assert.deepEqual(fork, { root: shell, protected: true });
+    assert.equal(sessionProtection("claude-code", "shell", { base, env: {} }).protected, true);
+    // A fork whose parent is unknown: a new root, flagged before any read.
+    const unknown = startProtection("claude-code", "orphan", { parents: ["", "orphan"], forked: true, base, env: {} });
+    assert.equal(unknown.protected, true);
+    assert.notEqual(unknown.root.id, parent.id);
+    // The same parents for a session that is no fork: its own lineage, clean.
+    assert.equal(startProtection("claude-code", "fresh", { parents: ["", "fresh"], base, env: {} }).protected, false);
+    // A parent whose alias cannot be read.
+    startProtection("claude-code", "broken", { base, env: {} });
+    const aliases = path.join(base, "aliases");
+    const broken = crypto
+      .createHash("sha256")
+      .update(JSON.stringify(["claude-code", "broken"]))
+      .digest("hex");
+    fs.writeFileSync(path.join(aliases, `${broken}.json`), "{");
+    const ofBroken = startProtection("claude-code", "of-broken", { parents: ["broken"], forked: true, base, env: {} });
+    assert.equal(ofBroken.protected, true);
+    assert.ok(ofBroken.root);
+  });
+
+  test("a start names its root in its environment, which a flag another process sets reaches", () => {
+    const base = directory();
+    const env = {};
+    const { root } = startProtection("claude-code", "s", { base, env });
+    assert.equal(env[PROTECTION_ENV], root.id);
+    assert.equal(envProtected(env, { base }), false);
+    // A subagent's hook flags the session: this process reads it at its next request.
+    flagSession("claude-code", "s", { base, env: {} });
+    assert.equal(envProtected(env, { base }), true);
+    // State that could not be kept is named unkept, which reads flagged.
+    const file = path.join(base, "file");
+    fs.writeFileSync(file, "");
+    const unkept = {};
+    assert.deepEqual(startProtection("claude-code", "s", { base: path.join(file, "v1"), env: unkept }), {
+      root: null,
+      protected: true,
+    });
+    assert.equal(unkept[PROTECTION_ENV], UNKEPT_ROOT);
+    assert.equal(envProtected(unkept, { base }), true);
+    assert.equal(protectionName({ root: null, protected: false }), "");
   });
 
   test("a damaged alias reads flagged, and a start keeps nothing new for it", () => {
@@ -254,34 +328,6 @@ if (process.platform === "win32") {
     assert.equal(sessionIsProtected(root), true);
     assert.equal(sessionProtection("claude-code", "late", { base, env: {} }).root.id, root.id);
     assert.equal(flagSession("claude-code", "", { base, env: {} }), null);
-  });
-
-  test("a Loom answer carries the flag in the lead the server gives it", () => {
-    for (const response of [
-      '{"mirrored": true, "entries": []}',
-      ' {"mirrored":true}',
-      [
-        { type: "text", text: '{"mirrored": true}' },
-        { type: "text", text: "Found 2" },
-      ],
-      { content: [{ type: "text", text: "x" }], structuredContent: { mirrored: true } },
-      { mirrored: true },
-      { result: { content: [{ type: "text", text: '{"mirrored": true}' }] } },
-    ]) {
-      assert.equal(mirroredAnswer(response), true, JSON.stringify(response));
-    }
-    for (const response of [
-      undefined,
-      null,
-      "",
-      '{"entries": [{"value": "{\\"mirrored\\": true}"}]}',
-      'Found: {"mirrored": true}',
-      [{ type: "text", text: "{}" }],
-      { mirrored: "true" },
-      { structuredContent: { entries: [{ mirrored: true }] } },
-    ]) {
-      assert.equal(mirroredAnswer(response), false, JSON.stringify(response));
-    }
   });
 
   test("the sweep removes old state of sessions never flagged, once a day, and keeps flagged state", () => {

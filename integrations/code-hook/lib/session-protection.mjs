@@ -126,10 +126,12 @@ export function protectSession(root) {
   }
 }
 
+const HOST = /^[a-z][a-z0-9-]{0,63}$/;
+
 function aliasKey(host, identity) {
   if (
     typeof host !== "string" ||
-    !/^[a-z][a-z0-9-]{0,63}$/.test(host) ||
+    !HOST.test(host) ||
     typeof identity !== "string" ||
     !identity ||
     identity.length > 1024
@@ -225,12 +227,18 @@ export function protectionForAlias(host, identity, options) {
 // subagent's hooks name the session's own id, a resume or a compaction keeps it, a
 // fork binds the root of the session it was forked from, and a child started from
 // the session's shell (`claude -p`) binds the root PROTECTION_ENV names, which the
-// start hook exports to that shell. A platform that keeps no root (Windows) flags
-// nothing: a mirrored answer to a hook is then withheld instead.
+// start hook exports to that shell. A new binding is flagged when a session it
+// descends from is flagged, cannot be read or is unknown. A platform that keeps no
+// root (Windows) flags nothing: a mirrored answer to a hook is then withheld instead.
 
 /** The variable naming a session's root to the processes its hooks start and to
- *  the children started from its shell. */
-export const PROTECTION_ENV = "LOOM_SESSION_PROTECTION";
+ *  the children started from its shell. Not LOOM_SESSION_PROTECTION, the CLI's
+ *  declaration, which a host sets to `v1`. */
+export const PROTECTION_ENV = "LOOM_SESSION_PROTECTION_ROOT";
+
+/** PROTECTION_ENV's value for a session whose state could not be kept: it names
+ *  no root, so a process or child that reads it reads damaged state, flagged. */
+export const UNKEPT_ROOT = "unkept";
 
 /** What a flagged session says once. */
 export const PROTECTED_LINE =
@@ -244,8 +252,6 @@ export const protectedNotice = (session) => ({
   once: true,
   machine: true,
 });
-
-const HOST = /^[a-z][a-z0-9-]{0,63}$/;
 
 /** The host whose session a hook payload names: the code hook's client, else the hook's. */
 export const protectionHost = (payload) => (HOST.test(String(payload?.client ?? "")) ? payload.client : hookClient());
@@ -282,30 +288,66 @@ export function sessionProtection(host, session, { env = process.env, base = def
   return root ? { root, protected: sessionIsProtected(root) } : { root: null, protected: false };
 }
 
-/** At a session's start, bind its alias before any read: to its own root where it
- *  has one (a resume, a compaction), else to the root the environment names (a
- *  child of a session's shell), else to the root of the first of `parents` that has
- *  one (the session a fork was made from, then its lineage), else to a new root.
- *  {root, protected}; root null where none is kept, and flagged when the state
- *  could not be confirmed. */
-export function startProtection(host, session, { parents = [], env = process.env, base = defaultBase() } = {}) {
-  if (!protectionKept() || !session) return { root: null, protected: false };
-  try {
-    const own = findProtectionAlias(host, identityOf(session), { base });
-    if (own) return { root: own, protected: sessionIsProtected(own) };
-    let root = envRoot(env, base);
-    for (const parent of parents) {
-      if (root) break;
-      if (parent && identityOf(parent) !== identityOf(session))
-        root = findProtectionAlias(host, identityOf(parent), { base });
+/** The roots of the sessions a starting one descends from: the one `env` names (a
+ *  child of a session's shell), then those of `parents` (the session a fork was
+ *  made from, then its lineage). `damaged` when one of them cannot be read. */
+function ancestorRoots(host, parents, env, base) {
+  const finds = [() => envRoot(env, base), ...parents.map((p) => () => findProtectionAlias(host, p, { base }))];
+  const roots = [];
+  let damaged = false;
+  for (const find of finds) {
+    try {
+      const root = find();
+      if (root) {
+        location(root);
+        roots.push(root);
+      }
+    } catch {
+      damaged = true;
     }
-    root ??= createProtectionRoot({ base });
-    bindProtectionAlias(root, host, identityOf(session));
+  }
+  return { roots, damaged };
+}
+
+/** At a session's start, bind its alias before any read: to its own root where it
+ *  has one (a resume, a compaction), else to the first of ancestorRoots, else to a
+ *  new root. A new binding is flagged when an ancestor reads flagged or cannot be
+ *  read, and for a fork (`forked`) of an unknown session (`parents` names no other):
+ *  what the session carries may be a flagged one's. The root goes in `env` as
+ *  PROTECTION_ENV (protectionName), for this process's requests and the processes
+ *  it starts. {root, protected}; root null where none is kept, and flagged when the
+ *  state could not be confirmed. */
+export function startProtection(
+  host,
+  session,
+  { parents = [], forked = false, env = process.env, base = defaultBase() } = {},
+) {
+  if (!protectionKept() || !session) return { root: null, protected: false };
+  const protection = bindStart(host, identityOf(session), { parents, forked, env, base });
+  env[PROTECTION_ENV] = protectionName(protection);
+  return protection;
+}
+
+/** startProtection's binding of `session`, an identity. */
+function bindStart(host, session, { parents, forked, env, base }) {
+  try {
+    const own = findProtectionAlias(host, session, { base });
+    if (own) return { root: own, protected: sessionIsProtected(own) };
+    const named = [...new Set(parents.map(identityOf))].filter((p) => p && p !== session);
+    const { roots, damaged } = ancestorRoots(host, named, env, base);
+    const flagged = damaged || (forked && !named.length) || roots.some(sessionIsProtected);
+    const root = roots[0] ?? createProtectionRoot({ base });
+    bindProtectionAlias(root, host, session);
+    if (flagged && !sessionIsProtected(root)) protectSession(root);
     return { root, protected: sessionIsProtected(root) };
   } catch {
     return { root: null, protected: true };
   }
 }
+
+/** PROTECTION_ENV's value for startProtection's answer: its root's id, UNKEPT_ROOT
+ *  where its state could not be kept, "" where none is kept. */
+export const protectionName = ({ root, protected: flagged }) => root?.id ?? (flagged ? UNKEPT_ROOT : "");
 
 /** Flag `session` under `host`: its root (sessionProtection's), else a new root
  *  bound to it. The root, durably flagged before the caller shows a mirrored
@@ -330,20 +372,6 @@ export function flagSession(host, session, { env = process.env, base = defaultBa
 export function envProtected(env = process.env, { base = defaultBase() } = {}) {
   const root = envRoot(env, base);
   return Boolean(root) && sessionIsProtected(root);
-}
-
-/** Whether a Loom tool's answer as a hook payload holds it (`tool_response`: text,
- *  content blocks or an object) carries the flag: the server puts `mirrored: true`
- *  first in a flagged answer, and before its text as a block of its own. */
-export function mirroredAnswer(response, depth = 0) {
-  if (response === null || response === undefined || depth > 4) return false;
-  if (typeof response === "string") return /^\s*\{\s*"mirrored"\s*:\s*true\b/.test(response);
-  if (Array.isArray(response)) return response.some((block) => mirroredAnswer(block?.text ?? block, depth + 1));
-  if (typeof response !== "object") return false;
-  if (response.mirrored === true) return true;
-  return [response.structuredContent, response.content, response.result, response.text].some((part) =>
-    mirroredAnswer(part, depth + 1),
-  );
 }
 
 const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;

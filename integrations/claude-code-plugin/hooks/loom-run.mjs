@@ -289,9 +289,6 @@ function withoutRefused(body, res) {
   return rest;
 }
 
-/** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
- *  added unless the session is off (`view`); false when a later hook has written
- *  the run state meanwhile. */
 /** Whether run.begin refused `parent_run` alone: a parent it does not find (not
  *  begun, out of the caller's run family or past retention), or a link to itself
  *  or past the longest chain. The begin goes again without it. */
@@ -299,6 +296,9 @@ const parentRefused = (res) =>
   res.status === 404 ||
   (res.status === 422 && /parent_is_self|parent_chain_too_long/.test(JSON.stringify(res.body ?? "")));
 
+/** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
+ *  added unless the session is off (`view`); false when a later hook has written
+ *  the run state meanwhile. */
 async function begin(kept, payload, view, opts) {
   // Awaited: the server may answer another id than the derived one, and later hooks use it.
   const sessionId = payload.session_id;

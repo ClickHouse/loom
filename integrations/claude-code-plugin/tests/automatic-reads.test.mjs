@@ -19,9 +19,8 @@ import {
   RENDERED_BLOCKS,
   automaticPerItemSetting,
   automaticRead,
-  automaticRequest,
+  opOfUrl,
   perItemValue,
-  renderedBlock,
 } from "../lib/automatic-reads.mjs";
 import { attributeHook, requestJson } from "../lib/loom-client.mjs";
 import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
@@ -118,12 +117,12 @@ test("an automatic read carries the setting and the mark, a rendered block the m
   assert.deepEqual(automaticRead("memory.get", { include_per_item: false }, true).body, { include_per_item: false });
   for (const op of RENDERED_BLOCKS) {
     assert.deepEqual(automaticRead(op, { a: 1 }, true), { body: { a: 1 }, headers: { ...AUTOMATIC_READ_HEADERS } });
-    assert.deepEqual(renderedBlock(op, { a: 1 }), { body: { a: 1 }, headers: { ...AUTOMATIC_READ_HEADERS } });
   }
   for (const op of NO_FIELD) assert.deepEqual(automaticRead(op, { a: 1 }, true), { body: { a: 1 }, headers: {} });
-  // Not an op: the token exchange, the health probe.
-  assert.deepEqual(automaticRequest("http://h/oauth/token", { a: 1 }, true), { body: { a: 1 }, headers: {} });
-  assert.deepEqual(automaticRequest("http://h/v1/code.search?x=1", { a: 1 }, true).body, {
+  // Not an op: the token exchange.
+  assert.equal(opOfUrl("http://h/oauth/token"), "");
+  assert.deepEqual(automaticRead(opOfUrl("http://h/oauth/token"), { a: 1 }, true), { body: { a: 1 }, headers: {} });
+  assert.deepEqual(automaticRead(opOfUrl("http://h/v1/code.search?x=1"), { a: 1 }, true).body, {
     a: 1,
     include_per_item: true,
   });
@@ -282,6 +281,13 @@ test("a Loom tool's mirrored answer flags the session as its hook reads the payl
     ],
     { content: [{ type: "text", text: "x" }], structuredContent: { mirrored: true, entries: [] } },
     '{"mirrored": true, "entries": []}',
+    // A fetch or an op's text: the lines the server leads its JSON with, then the flag.
+    [
+      {
+        type: "text",
+        text: 'Searched acme/docs.\nCovers 2 of 2 sources.\n{"mirrored": true, "items": [{"source_uri": "doc-1"}]}',
+      },
+    ],
   ]) {
     const payload = hookPayload({
       hook_event_name: "PostToolUse",
@@ -296,6 +302,7 @@ test("a Loom tool's mirrored answer flags the session as its hook reads the payl
   for (const [tool, response] of [
     ["Bash", '{"mirrored": true}'],
     ["mcp__loom__loom_search", [{ type: "text", text: 'a note: "mirrored": true' }]],
+    ["mcp__loom__loom_fetch", [{ type: "text", text: '{"items": [{"text": "{\\"mirrored\\": true}"}]}' }]],
   ]) {
     const payload = hookPayload({ hook_event_name: "PostToolUse", tool_name: tool, tool_response: response });
     startHookFor(payload);
@@ -368,6 +375,13 @@ test(
     }
   },
 );
+
+test("a fork of a session its start cannot name is flagged before any read", POSIX, async () => {
+  // Codex names a fork's source; a transcript that names no other session leaves its parent unknown.
+  const session = await runSession({ codex: true, owned: false, helper: false, source: "fork" });
+  onlyMarks(session.requests, "fork");
+  assert.ok(session.startText.includes(PROTECTED_LINE), session.startText);
+});
 
 test(
   "a primer that serves per-item content flags the session: it says so once and sends nothing more",

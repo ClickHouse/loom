@@ -589,13 +589,16 @@ not deny them. The flag holds for:
 - the session's subagents, whose hooks name the session;
 - a session resumed or compacted from it, which keeps its id, and one forked from it,
   which shares the state of the session it was made from;
-- a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION` from the
-  file Claude Code reads before the session's shell commands (not on Windows).
+- a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION_ROOT` from
+  the file Claude Code reads before the session's shell commands (not on Windows).
 
 A child that sees an answer with the flag flags the session it was started from as well,
-since they share the state. `loom: on-record` does not lift the flag, and `loom: save` and
-`loom: work` answer with the same line. The state is content-free and private to your user,
-in `~/.loom/session-protection/v1`; state that cannot be read counts as flagged. The state
+since they share the state. A session also starts flagged when a session it descends from
+is flagged or its state cannot be read, and when it is a fork of a session the plugin cannot
+name. `loom: on-record` does not lift the flag, and `loom: save` and `loom: work` answer with
+the same line. The state is content-free and private to your user, in
+`~/.loom/session-protection/v1`; state that cannot be read counts as flagged, and so does a
+start that cannot name the state in the session's shell file. The state
 of a session never flagged is removed after 90 days, and a flagged session's is kept. On
 Windows, where the plugin cannot confirm that the state is private, it keeps none: an
 automatic answer that served per-item content is withheld from its hook instead, and a
@@ -605,9 +608,10 @@ A forked session's run begins with the run of the session it was made from as
 `parent_run`, so what that run read counts as this run's. Where the server refuses the link
 (a parent run it does not find, or a chain too long), the begin is sent again without it.
 
-The report of a `loom: save` counts the memories the save kept in your own memories alone
-from the write's answer (`withheld.kept_in`): its list of what the save kept reads
-per-item rows as `automatic_per_item` says.
+The report of a `loom: save` says which of the memories it kept are in your own memories
+alone, as the write's answer names them (`withheld.kept_in`). Its list of what the save kept
+reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
+apart from the ones it lists.
 
 ## Requirements
 

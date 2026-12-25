@@ -217,7 +217,8 @@ function unseal(dir) {
  * the prompt's other hooks, instead of beside them; `transcript` false names
  * no transcript, so the hooks read the turn journal; `seed({home, tmp, sid})`
  * runs before the first hook, to set up the session's client state;
- * `mirrored` names the ops whose answers carry the per-item flag.
+ * `mirrored` names the ops whose answers carry the per-item flag;
+ * `source` is SessionStart's.
  * Resolves to {ops, requests, rounds, startText, promptContext,
  * promptContexts, outputs}: the distinct ops the stub received, sorted,
  * without the health probe; every request as {op, raw, method, auth, read}, its
@@ -245,6 +246,7 @@ export async function runSession({
   transcript = true,
   seed = () => {},
   mirrored = [],
+  source = "startup",
 } = {}) {
   if (codex) plugin = path.join(PLUGIN, "..", "codex-plugin");
   const read = JSON.parse(fs.readFileSync(path.join(plugin, "hooks", "hooks.json"), "utf8"));
@@ -334,7 +336,7 @@ export async function runSession({
             });
           })
         : Promise.resolve();
-    const [start] = await Promise.all([fire("SessionStart", { source: "startup" }), connected]);
+    const [start] = await Promise.all([fire("SessionStart", { source }), connected]);
     const file = path.join(box.cwd, "src", "app.py");
     const contextOf = (done) =>
       done

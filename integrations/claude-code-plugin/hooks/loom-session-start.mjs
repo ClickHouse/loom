@@ -91,9 +91,9 @@ import {
   removeExitedProjects,
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
-import { armSendGate } from "../lib/off-record-gate.mjs";
+import { armSendGate, holdProtected } from "../lib/off-record-gate.mjs";
 import { sessionParent, startSession } from "../lib/session-lineage.mjs";
-import { protectedNotice, startProtection, sweepProtection } from "../lib/session-protection.mjs";
+import { flagSession, protectedNotice, startProtection, sweepProtection } from "../lib/session-protection.mjs";
 import { recordRoot } from "../lib/main-root.mjs";
 import { NO_NATIVE, nativeAttention } from "../lib/native-memory.mjs";
 import {
@@ -251,9 +251,13 @@ async function main() {
   // The session rule's root, bound before any read (lib/session-protection.mjs):
   // a resume or a compaction keeps the session's own, a child of a session's
   // shell takes the one its environment names, a fork the one of the session
-  // it was made from.
+  // it was made from, flagged where that session is or cannot be known. This
+  // process's requests and the ones it starts read it from the environment.
   const sid = String(payload.session_id ?? "");
-  const protection = startProtection(hookClient(), sid, { parents: [sessionParent(sid), view.lineage] });
+  let protection = startProtection(hookClient(), sid, {
+    parents: [sessionParent(sid), view.lineage],
+    forked: view.forked,
+  });
   // The payload armed the gate before a fork or a `/clear` had the off
   // record this start just wrote, or the alias the session rule reads: arm it
   // again from them.
@@ -282,9 +286,14 @@ async function main() {
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
   // The session rule's root in the session's shell, for the children started
-  // there, and the session's run id, which the commit trailer hook reads
+  // there: one that could not be named there is unkept state, which flags the
+  // session. And the session's run id, which the commit trailer hook reads
   // (lib/session-env.mjs); none for a session that starts off the record.
-  exportProtection(protection.root);
+  if (!exportProtection(protection)) {
+    flagSession(hookClient(), sid);
+    holdProtected();
+    protection = { ...protection, protected: true };
+  }
   exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose

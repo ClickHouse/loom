@@ -57,7 +57,7 @@ import {
   REPORT_REQUEST_MS,
   STATUS_POLL_MS,
   appendNotice,
-  asideOf,
+  asideKeys,
   keptOf,
   queuedSince,
   readNoticeFile,
@@ -364,12 +364,14 @@ export async function queueStatus(post, report, queueIds, headers) {
 }
 
 /** One memory.list of the rows a save inserted, the only rows its tag is on:
- *  keptOf's {n, proposed, titles, keys}, or null when the call failed. It
+ *  keptOf's {n, proposed, titles, keys}, with the rows of `aside` (the keys the
+ *  write kept in the person's own memories alone) it did and did not return, or
+ *  null when the call failed. It
  *  reads the window's own identity, never "*": extracted rows carry the
  *  capture's session id, and a user_id the window did not send reads as the
  *  same default on both. Held rows are included, or the review line would
  *  never show. */
-export async function listSaved(post, report, headers) {
+export async function listSaved(post, report, headers, aside = []) {
   const body = {
     org: report.org,
     namespace: report.namespace,
@@ -382,7 +384,7 @@ export async function listSaved(post, report, headers) {
     preview_chars: 120,
   };
   const out = bodyOf(await post("memory.list", body, headers, REPORT_REQUEST_MS).catch(() => null));
-  return Array.isArray(out?.entries) ? keptOf(out.entries) : null;
+  return Array.isArray(out?.entries) ? keptOf(out.entries, aside) : null;
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -437,9 +439,10 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
         return s?.done.length ? "done" : s?.failed.length || s?.unknown.length ? "failed" : undefined;
       }));
     if (status === "done") listed = await listSaved(post, report, headers);
-  } else listed = await listSaved(post, report, headers);
-  // Rows kept in the person's own memories alone are counted from the write's
-  // answer: the list reads per-item rows as the setting says, maybe none.
-  const aside = o === "ok" ? asideOf(result.body) : 0;
-  write(listed ? { e: "done", ...listed, ...(aside && { aside }) } : { e: "unknown" });
+  } else {
+    // Rows kept in the person's own memories alone are named by the write's answer:
+    // the list reads per-item rows as the setting says, so it may leave them out.
+    listed = await listSaved(post, report, headers, asideKeys(result.body));
+  }
+  write(listed ? { e: "done", ...listed } : { e: "unknown" });
 }

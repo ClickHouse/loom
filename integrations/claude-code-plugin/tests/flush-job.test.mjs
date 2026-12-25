@@ -547,12 +547,24 @@ test("an inline ok lists by the save tag and writes done", async () => {
   ]);
 });
 
-test("rows the write kept in the person's own memories are counted from its answer, which the list may not return", async () => {
-  const { job, events } = saveJob();
-  const { post } = fakePost({ "memory.list": () => listed() });
-  const kept = { key: "k9", withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } } };
-  await report(job, answer(200, { written: [kept, { key: "k1" }] }), post);
-  assert.deepEqual(events(), [{ e: "done", id: SAVE_ID, n: 0, proposed: 0, titles: [], keys: [], aside: 1, at: T0 }]);
+test("rows the write kept in the person's own memories are named by its answer, which the list may not return", async () => {
+  const kept = {
+    memory_key: "k9",
+    withheld: { reason: "derived_from_mirror", kept_in: { namespace: "me", user_id: "u" } },
+  };
+  const answer200 = answer(200, { written: [kept, { memory_key: "k1" }] });
+  // The list returned none of them.
+  let { job, events } = saveJob();
+  await report(job, answer200, fakePost({ "memory.list": () => listed() }).post);
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 0, proposed: 0, titles: [], keys: [], unlisted: 1, at: T0 },
+  ]);
+  // The list returned the kept row: it is one of the kept rows, not one more.
+  ({ job, events } = saveJob());
+  await report(job, answer200, fakePost({ "memory.list": () => listed({ memory_key: "k9", value: "A" }) }).post);
+  assert.deepEqual(events(), [
+    { e: "done", id: SAVE_ID, n: 1, proposed: 0, titles: [{ t: "A", scope: "" }], keys: ["k9"], aside: 1, at: T0 },
+  ]);
 });
 
 test("the list body carries the window's identity and finds rows written under the capture's session_id", async () => {

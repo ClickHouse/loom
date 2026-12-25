@@ -755,7 +755,7 @@ test("a session's start adds the option to the session's shell once, and creates
   // What the file held stays, on a line of its own; the session rule's root
   // and the session's run id follow (lib/session-env.mjs).
   const held = fs.readFileSync(envFile, "utf8");
-  const root = /LOOM_SESSION_PROTECTION='([0-9a-f-]{36})'/.exec(held)?.[1];
+  const root = /LOOM_SESSION_PROTECTION_ROOT='([0-9a-f-]{36})'/.exec(held)?.[1];
   assert.equal(
     held,
     `export OTHER=1\n${envLine(box.report)}\n${protectionEnvLine(root)}\n${runIdEnvLine(`cc-${SESSION}`)}\n`,

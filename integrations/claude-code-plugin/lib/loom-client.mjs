@@ -32,28 +32,21 @@ import { fileURLToPath } from "node:url";
 // equals the bound: the unref'd timer only fires when a request is slower
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
-import { automaticPerItemSetting, automaticRequest } from "./automatic-reads.mjs";
+import { automaticPerItemSetting, automaticRead, opOfUrl } from "./automatic-reads.mjs";
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
 import { hostInLogin, identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
 import { escaped, hostAnswer } from "./host-text.mjs";
-import { isLoomTool } from "./mentor-hint.mjs";
+import { isLoomTool, resultObjects } from "./mentor-hint.mjs";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint, parseToolset } from "./mcp-endpoint.mjs";
 import { clientOf, entrypointHeaders, hookNameHeaders, promptHeaders } from "./prompt-context.mjs";
 import { normalizeToolName } from "./shell-command.mjs";
 import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 // The send gate is imported, never looked up, so no request can leave before it exists.
 import { armSendGate, holdProtected, sendBlocked } from "./off-record-gate.mjs";
-import {
-  PROTECTION_ENV,
-  envProtected,
-  flagSession,
-  mirroredAnswer,
-  protectionHost,
-  sessionProtection,
-} from "./session-protection.mjs";
+import { PROTECTION_ENV, envProtected, flagSession, protectionHost, sessionProtection } from "./session-protection.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
 import { typedText } from "./session-switches.mjs";
@@ -1381,7 +1374,7 @@ export async function requestJson(
   if (blocked) return blocked;
   // A read made on the client's own asks for per-item content as its setting says.
   const asked = automatic
-    ? automaticRequest(url, body, automaticPerItemSetting(process.env, loomConfig()).value)
+    ? automaticRead(opOfUrl(url), body, automaticPerItemSetting(process.env, loomConfig()).value)
     : { body, headers: {} };
   // Only past the gate: a blocked request spawns no git for its line.
   const line = hookLineHeaders();
@@ -1410,7 +1403,7 @@ export async function requestJson(
     // An answer that served per-item content flags the session before its caller
     // reads it; one whose flag could not be kept is withheld, as an answer whose
     // outcome is unknown: the server did the work.
-    if (automatic && parsed?.mirrored === true && !keepFlag(hookCall().payload ?? _hookCall.payload))
+    if (automatic && parsed?.mirrored === true && !keepFlag(_hookCall.payload))
       return { status: 0, body: null, error: "the session rule's flag could not be kept", code: "PROTECTION_UNKEPT" };
     return { status: res.status, body: parsed };
   } catch (e) {
@@ -1439,8 +1432,12 @@ function armProtection(payload, env = process.env) {
   const sid = String(payload.session_id ?? "");
   // A host's process serves many sessions: a root another session's hook named is not this one's.
   if (_hostProcess) delete env[PROTECTION_ENV];
+  // The server puts `mirrored: true` in a flagged answer's JSON, which a text block
+  // may lead with the lines resultObjects reads past.
   const flagged =
-    payload.tool_response !== undefined && isLoomTool(payload.tool_name) && mirroredAnswer(payload.tool_response);
+    payload.tool_response !== undefined &&
+    isLoomTool(payload.tool_name) &&
+    resultObjects(payload.tool_response).some((o) => o.mirrored === true);
   const root = flagged ? flagSession(host, sid, { env }) : sessionProtection(host, sid, { env }).root;
   if (root) env[PROTECTION_ENV] = root.id;
   return flagged && !root;

@@ -188,7 +188,7 @@ export function endpointPerItemNotice(env = process.env, config = loomConfig()) 
   if ((endpoint.includePerItem ?? "own") === value) return "";
   return (
     `Loom: automatic_per_item is ${value}, but this install's MCP endpoint asks ${endpoint.includePerItem ?? "own"}; ` +
-    `add include_per_item=${value} to server_url so the MCP connection asks the same.`
+    `set include_per_item=${value} in server_url so the MCP connection asks the same.`
   );
 }
 

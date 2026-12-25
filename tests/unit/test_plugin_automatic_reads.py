@@ -56,10 +56,9 @@ def test_an_op_listed_without_the_field_answers_no_content() -> None:
 def test_every_op_a_hook_posts_is_classified() -> None:
     posted = _posted()
     assert {"context.pack", "memory.for_file", "session.brief_list", "memory.list"} <= set(posted)
+    no_field = _listed("NO_FIELD")
     unclassified = {
-        op: sorted(files)
-        for op, files in posted.items()
-        if op not in CENSUS and op not in _listed("NO_FIELD")
+        op: sorted(files) for op, files in posted.items() if op not in CENSUS and op not in no_field
     }
     assert unclassified == {}, (
         "Ops the hooks post that are neither content ops (which carry include_per_item) nor "

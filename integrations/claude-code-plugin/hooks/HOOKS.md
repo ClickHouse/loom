@@ -411,15 +411,23 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   `LOOM_GATE_OFF=protected` in its process, so every later request leaves as
   it does off the record, the run's mark alone; any other request answers
   `SESSION_PROTECTED` without a send. A PostToolUse payload whose Loom tool
-  answer is mirrored flags the session the same way, in `attributeHook`.
+  answer is mirrored flags the session the same way, in `attributeHook`: any
+  object the answer holds (`resultObjects` in `lib/mentor-hint.mjs`) with
+  `mirrored: true` at its top.
 - **State.** A session's flag lives on a root under
   `~/.loom/session-protection/v1`, private to the user: one alias per
   `(host, session)` names the root. SessionStart binds the session's alias to
-  its own root, else the root in `LOOM_SESSION_PROTECTION`, else its parent's
-  (a fork), else a new one, and under Claude Code writes
-  `LOOM_SESSION_PROTECTION` to `CLAUDE_ENV_FILE`, so a `claude -p` started
-  from the session's shell shares its root. Every hook reads the alias, then
-  that variable; an alias or root that cannot be read is flagged. A flag that
+  its own root, else the root in `LOOM_SESSION_PROTECTION_ROOT`, else its
+  parent's (a fork), else a new one. A new binding is flagged when one of
+  those roots is flagged or cannot be read, and for a fork whose parent the
+  transcript does not name. SessionStart puts the root in its own environment
+  and, under Claude Code, writes `LOOM_SESSION_PROTECTION_ROOT` to
+  `CLAUDE_ENV_FILE`, so a `claude -p` started from the session's shell shares
+  its root; state that could not be kept is named `unkept`, which reads
+  flagged, and a file that cannot be written flags the session. Every hook
+  reads the alias, then that variable; an alias or root that cannot be read is
+  flagged. The variable is not `LOOM_SESSION_PROTECTION`, which the CLI reads
+  as a host's declaration. A flag that
   cannot be kept (on Windows, or a state directory that cannot be written)
   withholds the answer that set it, `PROTECTION_UNKEPT`, and holds the process
   it reached. SessionStart removes, at most once a day, the aliases and roots
