@@ -513,15 +513,51 @@ there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
 resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
 for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
-edge (`entity`).
+edge (`entity`), and the live call of a node one record answers strongly
+([fetching an entity](#fetching-an-entity)).
 
 `describe` serves one record and the records joined to it: the others of its namespace and kind
 that hold one of its match keys or that a `same` decision in force joins it to, less those a
 `different` keeps apart (at most 8, one hop). `joined` answers the same for a list of addresses,
 with one read of the holders and one of the decisions per kind.
 
-`entity.decide` and `entity.history` take entity addresses as well as stored names; the next
-section covers what they do with them.
+`entity.decide` and `entity.history` take entity addresses as well as stored names; the
+[decisions](#decisions-on-entity-addresses) section covers what they do with them.
+
+## Fetching an entity
+
+`knowledge.get` of an entity address answers the record `describe` serves the caller
+(`server/knowledge/app/entity_fetch.py`): of the address's records in the namespaces of its kind the
+caller may read, the one last changed, by namespace on a tie. The answer's `entity` holds the
+record's identity alone, the fields `loom.entity_records` keeps: its address, kind, key and
+namespace, names, identity attributes, state, the times a write first and last recorded it, its
+origin and the records joined to it. Nothing else of an upstream reaches it, since a catalogue
+stores only declared identity columns, and the read writes nothing: no row, no cache entry, and no
+read receipt, since the record is no document.
+
+An address no readable record answers, one of a kind no namespace registers and a key no entity
+address can hold (a contact address, for which nothing is read) answer `found: false` through
+the same constructor a missing document's answer uses, so no answer tells a record the caller
+cannot read from none. The fields of a document's text, past, drafts or turns are refused with 422
+`entity_option` before anything is read. `loom.entity.fetch` counts each read as `found` or
+`missing`, with no kind, so its series stay few.
+
+The answer's `graph` walks from the record as a links read walks from an item, the record's node at
+hop 0. Its seed keys are its address's and those of the aliases its namespace asserts for it, and
+the scope is the call's namespaces with the record's. The default walk is the items that mention
+it, `mentions` read inward at both authorities: the seed relation `mentions` is lead-class, so every
+stored mention is a lead and a strong-only walk would find none. A `links` the caller sends
+replaces that default, with every rule of a links read, and an item the caller cannot read is
+absent and counted nowhere. A read of several items walks from each entity address among them as
+from a document, the records read in one batch (`served_records`).
+
+`live` is the call the record's kind binds ([a live binding](../features/knowledge.md#a-live-binding)):
+the registration, the operation and, as its only parameter, the record's key under the binding's
+`key_param`, so no other value of the record reaches a query log upstream. A links read sets the
+same `live` on an entity node one record answers strongly, from `live_calls`, one batch of at most
+500 records per answer. No read runs it: search, `expand`, a walk and a fetch only carry it as a
+value, and the caller's own `live.query` runs it under the caller's reach. A fetch with `fresh`
+answers the stored record with `fresh_unavailable: "unavailable"`.
 
 ## Decisions on entity addresses
 
@@ -808,7 +844,9 @@ until the item's next write here ([rule 779](rolling-upgrades.md#the-rules)). A 
 entity suggestions list answers `entity.suggestions` as an unknown op, which the dashboard reads as
 the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
 `entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
-nothing; the call succeeds on a replica of this build. What an older build does with decisions, and
+nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
+`knowledge.get` of an entity address as a missing document, which confirms nothing, and serves
+entity nodes without `live`. What an older build does with decisions, and
 what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

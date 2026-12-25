@@ -8140,6 +8140,43 @@ pub struct KnowledgeFacetExplain {
     pub snapshot: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EntityOutState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "retired")]
+    Retired,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntityLive {
+    pub registration: String,
+    pub operation: String,
+    pub params: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EntityOut {
+    pub address: String,
+    pub kind: String,
+    pub key: String,
+    pub namespace: String,
+    pub names: Vec<String>,
+    pub attributes: std::collections::HashMap<String, String>,
+    pub state: EntityOutState,
+    #[serde(default = "default_entity_out_retired_at")]
+    pub retired_at: Option<String>,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub origin: String,
+    pub joined: Vec<String>,
+    #[serde(default = "default_entity_out_live")]
+    pub live: Option<EntityLive>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct IfcLabel {
@@ -8359,6 +8396,8 @@ pub struct FetchItemOut {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_fetch_item_out_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
+    #[serde(default = "default_fetch_item_out_entity")]
+    pub entity: Option<EntityOut>,
     #[serde(default = "default_fetch_item_out_audience_label")]
     pub audience_label: String,
     #[serde(default = "default_fetch_item_out_machine_authored")]
@@ -8427,6 +8466,8 @@ pub struct GraphNode {
     pub truncated: Option<bool>,
     #[serde(default = "default_graph_node_cut")]
     pub cut: Option<NodeCut>,
+    #[serde(default = "default_graph_node_live")]
+    pub live: Option<EntityLive>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -8734,6 +8775,8 @@ pub struct KnowledgeGetOutput {
     pub facets: Option<std::collections::HashMap<String, Vec<String>>>,
     #[serde(default = "default_knowledge_get_output_facet_explain")]
     pub facet_explain: Option<Vec<KnowledgeFacetExplain>>,
+    #[serde(default = "default_knowledge_get_output_entity")]
+    pub entity: Option<EntityOut>,
     #[serde(default = "default_knowledge_get_output_audience_label")]
     pub audience_label: String,
     #[serde(default = "default_knowledge_get_output_machine_authored")]
@@ -158061,6 +158104,15 @@ fn default_knowledge_facet_explain_snapshot() -> Option<String> {
 fn default_knowledge_get_output_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_entity_out_retired_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_entity_out_live() -> Option<EntityLive> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_entity() -> Option<EntityOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_audience_label() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
@@ -158280,6 +158332,9 @@ fn default_fetch_item_out_facets() -> Option<std::collections::HashMap<String, V
 fn default_fetch_item_out_facet_explain() -> Option<Vec<KnowledgeFacetExplain>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fetch_item_out_entity() -> Option<EntityOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_fetch_item_out_audience_label() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
@@ -158323,6 +158378,9 @@ fn default_node_cut_remaining() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_node_cut() -> Option<NodeCut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_graph_node_live() -> Option<EntityLive> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_graph_edge_attributes() -> std::collections::HashMap<String, String> {

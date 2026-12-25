@@ -5886,6 +5886,11 @@ fn knowledge_get() {
         "knowledge.get:facet_explain"
     );
     assert_eq!(
+        encoded["entity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:entity"
+    );
+    assert_eq!(
         encoded["audience_label"],
         serde_json::from_str::<serde_json::Value>("\"unknown\"").unwrap(),
         "knowledge.get:audience_label"

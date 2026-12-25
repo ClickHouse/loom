@@ -161,9 +161,6 @@ class World:
         async def load_entity_kinds(org: str, ns: str) -> dict[str, EntitySpec]:
             return self.specs.get(ns, {"service": SERVICE})
 
-        async def entity_kind(org: str, ns: str, kind: str) -> EntitySpec | None:
-            return (await load_entity_kinds(org, ns)).get(kind)
-
         async def decisions_among(
             org: str, kind: str, groups: Sequence[tuple[str, Sequence[str]]], **kw: Any
         ) -> list[PairRow]:
@@ -227,7 +224,6 @@ class World:
         monkeypatch.setattr(authz, "row_reach", row_reach)
         monkeypatch.setattr(entity_read, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(entity_read, "load_entity_kinds", load_entity_kinds)
-        monkeypatch.setattr(entity_read, "entity_kind", entity_kind)
         monkeypatch.setattr(entity_read, "context_facets", context_facets)
         monkeypatch.setattr(entity_read.entity_key, "ensure", ensure)
         monkeypatch.setattr(pairs_store, "decisions_among", decisions_among)

@@ -1217,14 +1217,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
-    as such a read (`fetch_items`). With `fresh`, each document served is read from its
-    source too (`fresh_reads`)."""
-    from server.knowledge.app import catalog_fetch
+    as such a read (`fetch_items`). An entity address answers the entity record the
+    reader may read there (`entity_fetch`). With `fresh`, each document served is read
+    from its source too (`fresh_reads`)."""
+    from server.knowledge.app import catalog_fetch, entity_fetch
 
     _check_call(input)
     keep = fetch_projection(input)
     if input.items is not None:
         return await _items_answer(input, keep)
+    if entity_fetch.addresses_entity(input):
+        return await entity_fetch.fetch_entity(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1372,7 +1375,7 @@ async def _fit_answer(
 
 async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
     """The served item's links in `output.graph`, as `input.links` asks
-    (`item_links_read.read_links`), cut to what the reply budget leaves (`_graph_room`).
+    (`item_links_read.read_links`), cut to what the reply budget leaves (`graph_room`).
     How the read served the request is noted first, so the graph is measured beside it:
     a depth served otherwise in `applied`, the options this build does not serve in
     `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. With
@@ -1385,7 +1388,7 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
-    output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
+    output.graph = item_links_read.answer_graph(walk, graph_room(output, input))
 
 
 async def _graph_alone(
@@ -1420,7 +1423,7 @@ async def _graph_alone(
     await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
-    room = _graph_room(output, input)
+    room = graph_room(output, input)
     output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
     await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     return output
@@ -1430,9 +1433,7 @@ async def _graph_alone(
 _GRAPH_KEY_CHARS: Final = len(', "graph": ')
 
 
-def _graph_room(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput
-) -> item_links_read.Room | None:
+def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
     is measured as the reply sends it (`_sent_chars`) with the room a page leaves
     (`read_envelope.PAGE_MARGIN_CHARS`), and with text the least page of it
@@ -1707,7 +1708,18 @@ async def _items_answer(
     (`fetch_items`) and projected to `keep`."""
     if input.include_hidden:  # before any item is read
         document_rules.require_person("include_hidden")
-    return await fetch_items.handle_items(input, handle_knowledge_get, keep)
+    return await fetch_items.handle_items(input, _item_answer, keep)
+
+
+async def _item_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+    """One item of a call that names `items`, read as a read of one document is, but an
+    entity address answers its record alone: an item carries no links, which the call's
+    one graph holds, walked from its documents."""
+    from server.knowledge.app import entity_fetch
+
+    if entity_fetch.addresses_entity(input):
+        return await entity_fetch.fetch_entity(input, fetch_projection(input), graph=False)
+    return await handle_knowledge_get(input)
 
 
 def fetch_projection(input: KnowledgeGetInput) -> frozenset[str] | None:
@@ -2122,6 +2134,13 @@ async def readable_heads(
     return list(found.values())
 
 
+def missing_answer(source_uri: str) -> KnowledgeGetOutput:
+    """The answer of an address that holds nothing the reader may read, `source_uri` as
+    sent: a missing document, an unreadable one and an entity address no readable record
+    answers alike."""
+    return KnowledgeGetOutput(found=False, source_uri=source_uri)
+
+
 def _get_output(
     row: DocumentRow | None,
     source_uri: str,
@@ -2138,7 +2157,7 @@ def _get_output(
     whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
     and counts the controls of that page alone."""
     if row is None:
-        return KnowledgeGetOutput(found=False, source_uri=source_uri)
+        return missing_answer(source_uri)
     s = hidden_reads.served(
         row.content, row.hidden_json, row.hidden_visible, op="knowledge.get", include=include_hidden
     )
