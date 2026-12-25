@@ -498,17 +498,68 @@ async def _stores_unchecked(op: Operation, out: Refusal) -> bool:
 
 
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
-    """Whether the writer is a bot registered to declare what each write derives from: by
-    its own token's flags, or for a delegated or acting-for token by its bot's row, read
-    past every write that landed."""
+    """Whether the writer is a bot registered to declare what each write derives from."""
+    return await _bot_flag(ctx, p, "declares_derivation")
+
+
+async def isolates_contexts(ctx: WriteContext, p: Principal) -> bool:
+    """Whether the writer is a bot registered to keep its delegating persons' and
+    audiences' contexts apart."""
+    return await _bot_flag(ctx, p, "isolates_contexts")
+
+
+async def _bot_flag(
+    ctx: WriteContext, p: Principal, flag: Literal["declares_derivation", "isolates_contexts"]
+) -> bool:
+    """A bot writer's registered flag: by its own token's flags, or for a delegated or
+    acting-for token by its bot's row, read past every write that landed; False for a
+    person."""
     if p.rule != "bot":
         return False
     if not (p.act or p.impersonated_by):
-        return ctx.auth is not None and ctx.auth.bot_flags.declares_derivation
+        return ctx.auth is not None and bool(getattr(ctx.auth.bot_flags, flag))
     if not p.bot_name:
         return False
     row = await machines.get(p.bot_name)
-    return row is not None and row["org"] == ctx.org and bool(row.get("declares_derivation"))
+    return row is not None and row["org"] == ctx.org and bool(row.get(flag))
+
+
+async def item_evidence(
+    ctx: WriteContext, run: RunReads, token: RunReads = _NO_READS, cited: RunReads = _NO_READS
+) -> rules.ItemEvidence:
+    """The per-item reads that attribute the write, from the records its label computation
+    loads: `run`, the request run's chain read, which also reads the MCP session's run
+    and, for a writer without a token run, the writer identity key; `token`, a bot's token
+    run read, which reads its writer identity key; and `cited`, the chain read of the run
+    the write cites. Every item entry under a run attributes. One under the writer
+    identity key, which the statements bound to `labels_token_run_window_s`, attributes
+    too, but for a bot that keeps contexts apart only when it was read for the write's
+    delegator and audience (the bot's flags are read only when such an entry is there).
+    The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
+    entry under the same run. A token run's are left out: its namespace rows outlive the
+    window that bounds its writer identity's item entries, so they cannot tell a mirror an
+    older build served from one whose item entries aged out, and a bot's write in no run
+    names none."""
+    p = ctx.principal
+    key = run_reads.writer_key(p, ctx.auth)
+    records = (run, token, cited)
+    items = tuple(e for r in records for e in r.items)
+    context: tuple[str, str] | None = None
+    if (
+        p is not None
+        and key
+        and any(e.key == key for e in items)
+        and await isolates_contexts(ctx, p)
+    ):
+        context = (p.delegator, ctx.audience)
+    return rules.item_evidence(
+        items,
+        run.mirror_reads | cited.mirror_reads,
+        incomplete=any(r.items_incomplete for r in records),
+        truncated=any(r.items_truncated for r in records),
+        writer_key=key,
+        context=context,
+    )
 
 
 async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
@@ -690,20 +741,34 @@ async def _run_reads(
     rid = run_reads.request_run()
     if not rid or (p.rule != "bot" and not person_reads):
         return _NO_READS, False
+    session = run_context.current_session_run()
     b = await run_reads.family_of_run(ctx.org, rid)
-    own = b.family == p.family if b is not None else rid == run_context.current_session_run()
+    own = b.family == p.family if b is not None else rid == session
     if not own:
         return _NO_READS, False
+    # The MCP session's run holds the writer's item reads, and so does the writer identity
+    # key, which rides the token run's statement for a bot that has one; their rows join
+    # the run's first statement, and only the caller's own are recorded there.
+    writer = "" if _reads_token_run(p) else run_reads.writer_key(p, ctx.auth)
+    extra = (rules.run_key(session) if session else "", writer)
     read = run_reads.marked_reads if person_reads else run_reads.label_reads
-    return await read(ctx.org, rules.run_key(rid), chain=True), True
+    return await read(ctx.org, rules.run_key(rid), chain=True, extra_keys=extra), True
 
 
 async def _token_reads(ctx: WriteContext, p: Principal) -> RunReads:
-    """What a bot's token read for the write's delegator and audience."""
-    if p.rule != "bot" or not p.token_id:
+    """What a bot's token read for the write's delegator and audience, and the item reads
+    under its writer identity key, which join the same statement whether or not the write
+    names a run."""
+    if not _reads_token_run(p):
         return _NO_READS
     key = rules.token_run_key(p, ctx.audience)
-    return await run_reads.label_reads(ctx.org, key, chain=False)
+    writer = (run_reads.writer_key(p, ctx.auth),)
+    return await run_reads.label_reads(ctx.org, key, chain=False, extra_keys=writer)
+
+
+def _reads_token_run(p: Principal) -> bool:
+    """Whether a write reads its writer's token run: a bot's, with a token."""
+    return p.rule == "bot" and bool(p.token_id)
 
 
 async def _cited_reads(
