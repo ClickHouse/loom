@@ -845,3 +845,33 @@ def test_unstamped_symbol_only_establishes_localization_overlap(
             **args,
         )
         assert navigation_run(tmp_path, *other, *read, END)["overlap"] is None
+
+
+@pytest.mark.parametrize("flag", ["deferred", "truncated", "isTruncated"])
+def test_parseable_cut_tool_response_never_proves_overlap(
+    tmp_path: Path, context: Row, flag: str
+) -> None:
+    ask, reply = call("r", READ, answer(context))
+    reply["message"]["content"][0][flag] = True
+    report = navigation_run(
+        tmp_path, ask, reply, *call("g", "Grep", f"{PATH}:1:one", output_mode="content"), END
+    )
+    assert report["overlap"] is report["delivered"] is None
+    assert report["dollars"] == 0.2 and report["calls"] == {"Read": 0, "Grep": 1}
+
+    for on_result in (False, True):
+        result = {"content": [{"type": "text", "text": answer(context)}]}
+        item: Row = {
+            "id": "r",
+            "type": "mcp_tool_call",
+            "server": "loom",
+            "tool": "loom_code_read",
+            "status": "completed",
+            "result": result,
+        }
+        (result if on_result else item)[flag] = True
+        rows = stream(*START, {"type": "item.completed", "item": item}, DONE)
+        saved = collect(rows, context, tmp_path, codex=True)
+        assert saved["rereads"] is None and saved["unknown_spans"] == 1
+        assert saved["cache_read_input_tokens"] == 77
+        assert not any(e["kind"] == "delivered" for e in saved["spans"])
