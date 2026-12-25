@@ -12,7 +12,7 @@ import pytest
 from server.cli import knowledge_source_sync as sync
 from server.cli._client import NOT_APPLIED_LINE
 from server.cli.knowledge_source import UNSERVED_LINE
-from tests.unit.cli_notes import REQUEUED, server_answers
+from tests.unit.cli_notes import NOTED, NOTES, REQUEUED, server_answers
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_knowledge_source import _run
 
@@ -191,6 +191,50 @@ def test_qualify_ctrl_c_stops_waiting_with_exit_1(
         f"stopped waiting; the request stays recorded; {INSPECT_COMMAND} shows the report "
         "when it lands"
     )
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_qualify_a_failed_read_stops_waiting_and_keeps_the_request(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    """A read the server refuses mid-wait, such as a 503 while it restarts, ends the wait
+    as Ctrl-C does: its line, then the command that shows the report later."""
+    _clock(monkeypatch)
+    held = _inspected(_contract("2026-11-01T00:00:00Z"))
+    unavailable = {"detail": {"code": "UNAVAILABLE", "message": "restarting"}}
+    seen = _serve(monkeypatch, {INSPECT: [held, held, (503, unavailable)], SYNC: [(200, RECORDED)]})
+    assert _run([*QUALIFY, "--json"] if as_json else QUALIFY) == 1
+    assert _ops(seen) == ["inspect", "sync_now", "inspect", "inspect"]
+    captured = capsys.readouterr()
+    assert captured.err.splitlines()[-2:] == [
+        "knowledge.source.inspect → HTTP 503 UNAVAILABLE: restarting",
+        f"stopped waiting; the request stays recorded; {INSPECT_COMMAND} shows the report "
+        "when it lands",
+    ]
+    if as_json:
+        assert json.loads(captured.out) == {
+            "knowledge.source.sync_now": RECORDED,
+            "knowledge.source.inspect": held[1],
+        }
+
+
+def test_qualify_prints_the_notes_of_the_report_it_words(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The inspect answer whose report the command printed in words, or a native kind's,
+    has its notes printed after it."""
+    _clock(monkeypatch)
+    done = _inspected(_contract("2026-12-01T09:30:00Z"))
+    _serve(
+        monkeypatch,
+        {INSPECT: [_inspected(_contract()), (200, {**done[1], **NOTED})], SYNC: [(200, RECORDED)]},
+    )
+    assert _run(QUALIFY) == 0
+    assert capsys.readouterr().err.endswith(NOTES)
+    native = (200, {**_inspected(_contract(engine="native"))[1], **NOTED})
+    _serve(monkeypatch, {INSPECT: [native]})
+    assert _run(QUALIFY) == 0
+    assert capsys.readouterr().err == NOTES
 
 
 @pytest.mark.parametrize(
@@ -680,8 +724,20 @@ def test_list_prints_contract_and_health_lines_only_when_served(
 def test_an_op_the_server_does_not_route_names_itself_and_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A build that predates an op answers its transport's 404, whose detail is no Loom
-    refusal."""
+    """A server that does not serve an op answers 404 `UNKNOWN_OP`, and an older build its
+    transport's 404, whose detail is no Loom refusal."""
+    unknown = {
+        "detail": {
+            "code": "UNKNOWN_OP",
+            "message": "no operation 'knowledge.source.sync_now'; GET /v1/operations lists them",
+            "did_you_mean": [],
+        }
+    }
+    _serve(monkeypatch, {SYNC: [(404, unknown)]})
+    assert _run(SYNC_NOW) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == UNSERVED_LINE.format(
+        op="knowledge.source.sync_now"
+    )
     _serve(monkeypatch, {SYNC: [(404, {"detail": "Not Found"})]})
     assert _run(SYNC_NOW) == 1
     assert capsys.readouterr().err.splitlines() == [
