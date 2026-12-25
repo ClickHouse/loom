@@ -1334,12 +1334,13 @@ that agents [ask a person to change](memory/conflicts-and-refusal.md#asking-for-
 name something a replaced or set-aside decision was about
 ([below](#names-of-a-replaced-decision-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
-sections, possibly stale terms, reports, stale verifications, rows due for a recheck, reviews,
-meeting and chat decisions, proposals, link suggestions, change requests, duplicates, learnings,
-drafted answers, skill drafts, document drafts, suite drafts, extractor audits, channels waiting
-for their notice, channels a propose item offered, questions, corrections, then memories that
-name something of a replaced decision, so what is served wrong comes first, then what waits
+misleading memories, changed evidence, changed upstreams, entity suggestions, stale
+document sections, possibly stale terms, reports, stale verifications, rows due for a
+recheck, reviews, meeting and chat decisions, proposals, link suggestions, change
+requests, duplicates, learnings, drafted answers, skill drafts, document drafts, suite
+drafts, extractor audits, channels waiting for their notice, channels a propose item
+offered, questions, corrections, then memories that name something of a replaced
+decision, so what is served wrong comes first, then what waits
 unserved, then what may only need a look. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are

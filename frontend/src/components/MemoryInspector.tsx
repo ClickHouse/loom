@@ -1669,16 +1669,9 @@ export function MemoryInspector({
   };
 
   // A tag or expiry change restates the value, which would confirm a recheck time nobody
-  // checked: it sends the row's own time back, which keeps it where it is. The row is read
-  // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
-  // that fails refuses the change with its error, and one that finds another row of the key
-  // or other text than `d` holds refuses it as changed.
-  // The text this drawer's own save wrote over it is not other text: the write restates the
-  // row the read found. The write carries the text's hash, so text changed after that read
-  // refuses it too. A cadence always has a time. A save (`save`) holds the row to the row and
-  // text its editor opened on, counts the drawer's own saved text only from its own form, and
-  // fails with its read. Answers the fields the write keeps, and the row and tags the read
-  // found.
+  // checked, so it sends back the time a fresh read finds. Another row of the key, or other
+  // text than `d` (the drawer's own saved text aside), refuses it as changed. A save (`save`)
+  // holds the row to the one its editor opened on.
   const keptRecheck = async (d: MemoryDetail, save?: { held: EditedRow; session: number }) => {
     const sha = save ? save.held.sha : d.content_sha256;
     const id = save ? save.held.id : d.memory_id;
@@ -1710,12 +1703,8 @@ export function MemoryInspector({
     };
   };
 
-  // The read a tag or expiry change keeps the row's recheck time by (`keptRecheck`). A read
-  // that does not answer the time (`recheck_due`), one a server from before it served during
-  // an upgrade, cannot keep it, and the write without it would confirm the time on a server
-  // that has it: the change is refused. The change restates the row that read found with
-  // its other fields (`rowFields`, as Pin sends them): without its validity a row past its
-  // `valid_to` would be served as current again, and its provenance and level would reset.
+  // A read with no `recheck_due` (a server from before recheck times) cannot keep the time,
+  // so the change is refused. The row is restated with its other fields (`rowFields`).
   const keptTime = async (d: MemoryDetail) => {
     const now = await keptRecheck(d);
     if (now.row.recheck_due === undefined) throw new Error(ROLLOUT_LINE);

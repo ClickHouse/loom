@@ -610,9 +610,10 @@ decision's review records when the two disagree: a `memory.verify` of a decision
 answers an error may have recorded the confirmation before it failed, so send it again
 to move the time. A person's new Confirm of a decision (`decision.review`) moves it, as
 their `memory.verify` does; the repeat of a confirm of theirs that stands moves nothing,
-and their `memory.verify` does. A `read_only` lock refuses a recheck field that would change the row's
-time: `memory.set` and `memory.pin` answer 423 with `refused_action` `expire`, as for an
-expiry, and `memory.update` refuses every revision of such a row.
+while their `memory.verify` still moves it. A `read_only` lock refuses a recheck field
+that would change the row's time: `memory.set` and `memory.pin` answer 423 with
+`refused_action` `expire`, as for an expiry, and `memory.update` refuses every revision
+of such a row.
 
 A recheck time never takes a row out of service. A row past its `valid_to` drops from
 search, and one past its expiry from `memory.get` and search (`memory.list` and
