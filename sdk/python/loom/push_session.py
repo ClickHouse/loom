@@ -140,7 +140,8 @@ class PushError(LoomError):
     `CLAIM_LOST` or `PROVIDER_UNAVAILABLE`); `retry_after_s` is the wait before running the
     session again, 0 for none; `documents` counts the documents the server answered before
     it, which a session run again finds stored. A failure with a wait is a `dependency`
-    one; one with none has the category its code has on a direct call, else `internal`."""
+    one; one with none has the category of a code the SDK never resends, such as
+    `configuration` for `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code."""
 
     code = "PUSH_FAILED"
 

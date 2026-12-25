@@ -152,7 +152,8 @@ export interface PushErrorOptions {
  * or `PROVIDER_UNAVAILABLE`); `retryAfterS` is the wait before running the session again,
  * 0 for none; `documents` counts the documents the server answered before it, which a
  * session run again finds stored. A failure with a wait is a `dependency` one; one with
- * none has the category its code has on a direct call, else `internal`.
+ * none has the category of a code the SDK never resends, such as `configuration` for
+ * `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code.
  */
 export class PushError extends LoomError {
   readonly retryAfterS: number;
