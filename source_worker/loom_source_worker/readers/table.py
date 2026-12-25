@@ -35,11 +35,11 @@ reads the copies (`access`) and how a row's document goes (`deletion_mode`). A
 the profile's `permission_lag_s`: its listing's revision carries the time each row's
 list was read, so a list read again is sent again, and a row whose list is older than
 the shorter of the two, or was never read, is sent to nobody. A `column` table retires
-a copy only for a row it marks deleted, or private where the profile allows no private
-rows. A `snapshot` table also retires the copy of a row no longer in it, after a listing
-that one call read whole while the count of the scope's rows stayed the one it named: a
-row added or removed while it was read leaves the listing incomplete, and the next full
-listing tries again.
+a copy only for a row it marks deleted, or private while the profile does not allow
+private rows. A `snapshot` table also retires the copy of a row no longer in it, after a
+listing that one call read whole while the count of the scope's rows stayed the one it
+named: a row added or removed while it was read leaves the listing incomplete, and the
+next full listing tries again.
 
 A row's `body_format`, when the profile maps one, says what its body is: `text`,
 `markdown` or `html`, which is sent as Markdown. A row that names any other format is
@@ -238,7 +238,7 @@ class _Config(Strict):
     # `per_document`: each row's own access list says who reads its copy.
     access: Literal["namespace", "per_document"]
     # `column`: a row's document goes only when the table marks the row deleted, or
-    # private where the profile allows no private rows.
+    # private while the profile does not allow private rows.
     # `snapshot`: a row no longer in the table loses its copy too.
     deletion_mode: Literal["column", "snapshot"]
     # With `per_document`: the seconds after a row's list was read upstream that the row
@@ -1011,8 +1011,8 @@ class TableReader:
         self._source = f"{binding.namespace}/{binding.name}"
         self._pages_per_call = pages_per_call
         # A column table marks each row it removes, and may drop a row it keeps no
-        # longer: a copy is retired only for a row marked deleted, or private where the
-        # profile allows no private rows (`_hidden`).
+        # longer: a copy is retired only for a row marked deleted, or private while the
+        # profile does not allow private rows (`_hidden`).
         self.absence_retires = config.deletion_mode == "snapshot"
         self._lag_s, self._wall = lag_s, wall
         # A per-document row's revision names when its list was read (`_listed_revision`).

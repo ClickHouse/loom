@@ -2517,8 +2517,9 @@ class KnowledgeSourceTableContract(BaseModel):
     # Who reads the copies: `namespace` (every reader of the namespace) or `per_document`
     # (each copy's own access list).
     access: str
-    # How a document goes: `column` (a row marked deleted), `snapshot` (a row no longer in
-    # the table) or `listing` (a document a complete listing no longer names).
+    # How a document goes: `column` (a row marked deleted, or private under a profile
+    # without `allow_private`), `snapshot` (a row no longer in the table) or `listing` (a
+    # document a complete listing no longer names).
     deletion_mode: str
     # With `per_document`: the seconds after a row's access list was read upstream that
     # it is sent with it.
