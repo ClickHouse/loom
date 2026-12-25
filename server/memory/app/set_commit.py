@@ -1080,9 +1080,12 @@ async def conflict_check(
     # The semantic conflict check, in the row's scope: clear, merge (a canonical-form
     # match), duplicate, refines, conflict (close but different peers) or rejected (a close
     # pinned row of another key). What each does is its caller's.
-    from server.memory.app.conflicts import check_on_commit
+    from server.memory.app.conflicts import check_on_commit, nearest_noted
 
-    with traced("conflicts.check_on_commit", memory_type=input.memory_type):
+    with (
+        traced("conflicts.check_on_commit", memory_type=input.memory_type),
+        nearest_noted(input._near),
+    ):
         _cfg = await cfg_task
         check_kwargs = _cfg.check_kwargs()
         if pg.enabled():
