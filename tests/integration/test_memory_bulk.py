@@ -154,9 +154,9 @@ async def test_bulk_set_with_ttl(control_plane_url: str) -> None:
     assert entry["expires_at"] is not None
 
 
-@pytest.mark.parametrize("bulk", [True, False])
+@pytest.mark.parametrize("method", ["bulk", "point", "merge"])
 async def test_a_restatement_keeps_the_capture_timer(
-    control_plane_url: str, ch_client, bulk: bool
+    control_plane_url: str, ch_client, method: str
 ) -> None:
     from loom import Agent
 
@@ -170,10 +170,17 @@ async def test_a_restatement_keeps_the_capture_timer(
         entry = dict(
             memory_key=key, value=before["value"], memory_type="episodic", sensitivity="low"
         )
-        if bulk:
+        if method == "point":
+            await a.call("memory.set", dict(entry, classify=False))
+        elif method == "bulk":
             await a.memory.bulk_set([entry])
         else:
-            await a.call("memory.set", dict(entry, classify=False))
+            # The first entry merges with a peer. Its expiry must not reach the second.
+            peer = dict(memory_key="peer", value=before["value"], memory_type="semantic")
+            await a.call("memory.set", dict(peer, classify=False))
+            first = dict(peer, memory_key=key, ttl_seconds=60)
+            batch = await a.memory.bulk_set([first, entry])
+            assert batch["written"][0]["conflict_verdict"] == "merge"
         after = await a.call("memory.get", {"memory_key": key})
         assert after["version"] > before["version"]
         assert after["value"] == before["value"]

@@ -146,6 +146,7 @@ class _Held:
     confirmed_at: datetime | None = None
     level: str = ""
     expires_at: datetime | None = None
+    capture_demote_days: int | None = None
     evidence_class: str = ""
     tags: tuple[str, ...] = ()
     # Reads undecided but for its pin: an unpin would leave it so.
@@ -744,6 +745,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         confirmed_at=getattr(live, "confirmed_at", None),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
+        capture_demote_days=getattr(live, "capture_demote_days", None),
         evidence_class=str(getattr(live, "evidence_class", "") or ""),
         tags=tuple(getattr(live, "tags", None) or ()),
         undecided=live is not None and memory_stage.row_stage(live, unpinned=True) == "undecided",
@@ -761,6 +763,7 @@ def _held_by(step: _Step) -> _Held:
         confirmed_at=row.get("confirmed_at"),
         level=str(row.get("sensitivity") or ""),
         expires_at=row.get("expires_at"),
+        capture_demote_days=row.get("capture_demote_days"),
         evidence_class=str(row.get("evidence_class") or ""),
         tags=tuple(row["tags"]),
         undecided=memory_stage.row_stage(row, unpinned=True) == "undecided",
@@ -918,9 +921,17 @@ async def _settle_step(
         row["pinned_by"] = _pin_mark(state, step.entry, held)
     # built over the stored row: the key may hold another text by now
     row["confirmed_at"] = held.confirmed_at if same_bytes else None
-    # A previous write in this batch can retire the stored row's timer.
-    if held.step is not None and held.step.row.get("capture_demote_days") is None:
-        row["capture_demote_days"] = None
+    # An earlier step may have changed the expiry when the batch was built
+    # but merged elsewhere. Only the value and expiry that landed count.
+    row["capture_demote_days"] = (
+        held.capture_demote_days
+        if same_bytes
+        and held.expires_at is None
+        and row.get("expires_at") is None
+        and not row["pinned"]
+        and not row.get("verified_by")
+        else None
+    )
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     pin = bool(row["pinned"]), str(row.get("pinned_by") or "")
