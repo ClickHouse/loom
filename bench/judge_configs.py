@@ -17,11 +17,15 @@ fingerprint, an inline literal (a max_tokens, a label word) does, and a function
 counts only when it is named too. A harness keeps its prompt text in constants or files,
 its budgets in int constants, and its pinned judge model in a literal constant, so the pin
 never depends on the shell that computes it.
+
+A judge whose configuration is a spec file a run names (`SPEC_JUDGES`) builds its own
+configuration from the spec, and its pin is that of the example spec it commits.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import importlib
 import inspect
 import json
@@ -53,6 +57,9 @@ PINNED_VERSION: Final = 1
 # this placeholder model and fixes every other input at the catalogue's defaults.
 ONLINE_JUDGE: Final = "online_answer_judge"
 PLACEHOLDER_MODEL: Final = "-"
+# Judges configured by a spec file each run names, and the module that reads it: its
+# `pinned_config()` is the configuration of the example spec it commits.
+SPEC_JUDGES: Final[Mapping[str, str]] = {"claim_verifier": "bench.claim_verifier"}
 # The request of every judge that goes through bench/judges.py: it fixes the
 # temperature and the JSON-object mode.
 _ACHAT: Final = "bench.judges:achat"
@@ -379,8 +386,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
 
 
 def judge_names() -> tuple[str, ...]:
-    """Every registered judge, the online one included."""
-    return (*sorted(REGISTRY), ONLINE_JUDGE)
+    """Every registered judge, the spec-file and online ones included."""
+    return (*sorted(REGISTRY), *sorted(SPEC_JUDGES), ONLINE_JUDGE)
 
 
 def logic_digest(*functions: Callable[..., Any]) -> str:
@@ -449,6 +456,9 @@ def config_of(name: str, *, models: Sequence[str] | None = None) -> JudgeConfig:
     missing or of the wrong kind."""
     if name == ONLINE_JUDGE:
         return _online_config(models)
+    if name in SPEC_JUDGES:
+        config: JudgeConfig = importlib.import_module(SPEC_JUDGES[name]).pinned_config()
+        return config if models is None else dataclasses.replace(config, models=tuple(models))
     spec = REGISTRY.get(name)
     if spec is None:
         raise ValueError(f"no registered judge {name!r}: one of {', '.join(judge_names())}")

@@ -72,7 +72,7 @@ def test_the_pinned_file_is_current() -> None:
 def test_every_module_that_names_a_judge_is_classified() -> None:
     found = {module: s for module, path in _bench_modules() if (s := _judge_symbols(path))}
     assert "bench.design_rationale.run" in found  # the scan reaches subpackages
-    registered = {spec.module for spec in jc.REGISTRY.values()}
+    registered = {spec.module for spec in jc.REGISTRY.values()} | set(jc.SPEC_JUDGES.values())
     assert not registered & set(jc.NOT_A_JUDGE)
     # In a module no entry is for, such as one an entry reads a helper from, each name
     # counts only when an entry names it or NOT_A_JUDGE gives its reason.
@@ -93,12 +93,14 @@ def test_every_module_that_names_a_judge_is_classified() -> None:
         "or give its reason in NOT_A_JUDGE, in bench/judge_configs.py"
     )
     every_module = set().union(*(spec.modules() for spec in jc.REGISTRY.values()))
+    every_module |= set(jc.SPEC_JUDGES.values())
     for key in sorted(every_module | set(jc.NOT_A_JUDGE)):
         module, _, name = key.partition(":")
         assert _module_path(module).is_file(), key
         assert not name or name in found.get(module, ()), f"{key}: the scan finds no {name}"
     assert all(jc.NOT_A_JUDGE.values())
     assert jc.ONLINE_JUDGE not in jc.REGISTRY
+    assert not set(jc.SPEC_JUDGES) & {*jc.REGISTRY, jc.ONLINE_JUDGE}
 
 
 def test_the_scan_sees_each_way_a_module_names_a_judge(tmp_path: Path) -> None:

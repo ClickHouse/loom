@@ -111,6 +111,12 @@ built from it is right.
   `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
   against people's labels and writes the trust snapshot `--trust-snapshot`
   reads.
+- **`claim_verifier.py`** — judges answers claim by claim: a blind verifier
+  decides each claim with `loom_search`, `loom_fetch` and `loom_query` alone,
+  and each decision stands only on an excerpt of a result it read. `run`
+  (paid) writes the judgments, `gate` compares two arms, `toolset` prints the
+  digest a judge spec pins
+  ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,
