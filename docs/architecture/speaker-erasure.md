@@ -652,11 +652,11 @@ namespace and to the hash of `person_email`, so a cursor pages no other list. Fi
 email filters on `has(email_sha256, person_hash(org, 'email', email))`; the email is
 neither stored nor logged. Per page it reads:
 
-| Read                                  | From                                                    | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Read                                  | From                                                    | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `speaker_suppressions.page`           | the entries, `FINAL`, `state = 'active'`                | the page, one row more than the limit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `speaker_suppressions.dropped_counts` | `loom.audit_log`, prefix `(org, namespace, event_type)` | per entry, the turns of its `speaker.suppressed` rows and the documents they were in, each document once at its largest drop (a Slack thread written again writes a row each time); the change-history comments, each change's `kind` of row once at its largest drop, in no document; and the last drop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `ledger.speaker_requesters`           | `loom.erasure_requests` by `id`, live rows only         | each erasure's requester and scope namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `document_state.stored_at`            | `loom.documents`, prefix `(org, namespace)`             | for the page's `added_sha256` hashes, which a live head stores: the addresses whose sha256 is among them, a statement that hashes every row of the namespace (about 0.6 s for 1.9 million rows), then their heads. An entry counts each of its hashes no live head stores as a document kept out whole (`documents_held_out`); a purged document leaves no row. The namespace's mirror is not read, so a mirror copy counts while the entry holds it, and under the Postgres authority a document stored again counts until its commit is published. The count runs beside the page's other reads, under one 5 s deadline over all its statements, each stopped when it is cut; past it, or on a failed read, the page answers with `documents_held_out` null and `held_out_unread` in `degraded` |
 
 There is no counter table: the audit rows are the record, and an entry's rows sit under
@@ -673,14 +673,17 @@ address or a hash.
 `erasure.suppressions_remove` takes `confirm` equal to the entry id (`CONFIRM_REQUIRED`
 otherwise) and writes the entry's next version with every column copied, `state`
 `removed`, `removed_by` and `removed_at`; an entry already removed answers
-`removed: false`. Every suppressor read takes `state = 'active'`, so the next discussion
-write whose gate opens stores the person's turns. A document already rewritten stays
-rewritten: Loom keeps no copy of the turns it removed, and only the source can send them
-again. The release of a legal hold reads an entry in any state
-(`speaker_suppressions.entry`), so a document that waits for the erasure is still erased
-on release. A removed entry no longer counts toward `erasure_keep_out_max_entries`. The
-op is audited with the entry id, and is hidden from MCP: a namespace admin removes an
-entry on the dashboard or the CLI.
+`removed: false`. Each Remove of an entry, the one-document Remove below included, reads
+and writes it under a deployment-wide claim on the entry, so no two build their versions
+from the same row; another Remove holding the claim past a 5 s wait answers 503
+`OVERLOADED` (`retry_after_s` 1) and writes nothing. Every suppressor read takes
+`state = 'active'`, so the next discussion write whose gate opens stores the person's
+turns. A document already rewritten stays rewritten: Loom keeps no copy of the turns it
+removed, and only the source can send them again. The release of a legal hold reads an
+entry in any state (`speaker_suppressions.entry`), so a document that waits for the
+erasure is still erased on release. A removed entry no longer counts toward
+`erasure_keep_out_max_entries`. The op is audited with the entry id, and is hidden from
+MCP: a namespace admin removes an entry on the dashboard or the CLI.
 
 With `address`, the op lets one document the entry keeps out whole back in instead. The
 confirmation is the address: a build that does not know `address` ignores it and refuses
@@ -699,17 +702,16 @@ handler refuses, each with 422 and in this order:
    each in `addresses`): a page with two copies is let back by the address of one. The
    message quotes the addresses, or counts them when they cannot be listed together, so
    the failed call's ledger row, which drops quoted text, holds none of them;
-4. an address the entry does not hold (`address_not_kept_out`), from
-   `speaker_entries.holding`, which answers 503 past `erasure_keep_out_max_entries`
-   holders. The holders are read, and the hash taken, at the address a write tests
-   (`source_locate.tested_at`), as Check a link reads them: a mirrored worker copy's
-   address without its suffix;
+4. an address the entry does not hold in `added_sha256` or `unit_sha256`
+   (`address_not_kept_out`). The hash is taken at the address a write tests
+   (`source_locate.tested_at`), as Check a link reads the holders: a mirrored worker
+   copy's address without its suffix;
 5. an address the entry holds only in `unit_sha256` (`address_keeps_units`): removing it
    would let the person's words back.
 
-The handler then reads the entry again, so a write that landed during the link's reads
-is carried rather than overwritten: an entry removed meanwhile answers `removed: false`,
-and one that no longer holds the address in `added_sha256` refuses `address_not_kept_out`.
+Refusals 4 and 5 are decided from the entry read again under the entry's claim, so a
+write that landed during the link's reads is carried rather than overwritten, and an
+entry removed meanwhile answers `removed: false`.
 `speaker_suppressions.remove_address` writes the entry's next version from that row,
 every column carried but `added_sha256`, which loses the one hash, through
 `governed_write` against that row: one widening record names the hash. An address the
