@@ -24143,6 +24143,8 @@ export interface ObserveRecordInput {
   action_type?: string;
   metadata?: Record<string, unknown>;
   observed_at?: string;
+  /** Give this observation the run expiry interval from receipt. After that time the expiry sweep lowers its confidence. A run need not be open. */
+  expire_after_capture?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 

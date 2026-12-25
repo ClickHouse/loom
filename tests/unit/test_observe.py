@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -86,10 +87,37 @@ async def test_record_single_insert_no_llm_no_embedding(install_ch, monkeypatch)
     row = rows[0]
     assert row["memory_type"] == "episodic"
     assert row["source_trace"] == "observe.record"
+    assert row["expires_at"] is None
+    assert row["on_expire"] == row["expire_reason"] == ""
     assert settings.get("async_insert") == 0
     assert out.kind == "file_edit"
     assert OBSERVATION_TAG in row["tags"]
     assert "file_edit" in row["tags"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", ["-", "closed-run"])
+async def test_capture_expiry_uses_the_server_interval_at_receipt(install_ch, monkeypatch, run_id):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_run_complete_expire_days", 3)
+    ch = install_ch(StubCH())
+    await handle_observe_record(
+        ObserveRecordInput(
+            org="org",
+            namespace="home",
+            agent="assistant",
+            session_id="tools",
+            run_id=run_id,
+            tool_name="Read",
+            expire_after_capture=True,
+        )
+    )
+    assert len(ch.insert_calls) == 1
+    row = ch.insert_calls[0][1][0]
+    assert row["expires_at"] == row["created_at"] + timedelta(days=3)
+    assert row["on_expire"] == "demote"
+    assert row["expire_reason"]
 
 
 @pytest.mark.asyncio

@@ -22277,24 +22277,25 @@ type ObserveCrystallizeOutput struct {
 
 // ObserveRecordInput is the request to observe.record.
 type ObserveRecordInput struct {
-	Audience        Optional[string]            `json:"audience,omitempty"`
-	Org             string                      `json:"org"`
-	Namespace       string                      `json:"namespace"`
-	Agent           string                      `json:"agent"`
-	UserID          *string                     `json:"user_id,omitempty"`
-	SessionID       *string                     `json:"session_id,omitempty"`
-	RunID           *string                     `json:"run_id,omitempty"`
-	ToolName        string                      `json:"tool_name"`
-	ToolInput       json.RawMessage             `json:"tool_input,omitempty"`
-	ToolOutput      json.RawMessage             `json:"tool_output,omitempty"`
-	FilePaths       *[]string                   `json:"file_paths,omitempty"`
-	Error           Optional[string]            `json:"error,omitempty"`
-	Tags            *[]string                   `json:"tags,omitempty"`
-	ObservationDate *string                     `json:"observation_date,omitempty"`
-	ActionType      *string                     `json:"action_type,omitempty"`
-	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
-	ObservedAt      *string                     `json:"observed_at,omitempty"`
-	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
+	Audience           Optional[string]            `json:"audience,omitempty"`
+	Org                string                      `json:"org"`
+	Namespace          string                      `json:"namespace"`
+	Agent              string                      `json:"agent"`
+	UserID             *string                     `json:"user_id,omitempty"`
+	SessionID          *string                     `json:"session_id,omitempty"`
+	RunID              *string                     `json:"run_id,omitempty"`
+	ToolName           string                      `json:"tool_name"`
+	ToolInput          json.RawMessage             `json:"tool_input,omitempty"`
+	ToolOutput         json.RawMessage             `json:"tool_output,omitempty"`
+	FilePaths          *[]string                   `json:"file_paths,omitempty"`
+	Error              Optional[string]            `json:"error,omitempty"`
+	Tags               *[]string                   `json:"tags,omitempty"`
+	ObservationDate    *string                     `json:"observation_date,omitempty"`
+	ActionType         *string                     `json:"action_type,omitempty"`
+	Metadata           *map[string]json.RawMessage `json:"metadata,omitempty"`
+	ObservedAt         *string                     `json:"observed_at,omitempty"`
+	ExpireAfterCapture *bool                       `json:"expire_after_capture,omitempty"`
+	IncludePerItem     json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // ObserveRecordOutput is the response from observe.record.

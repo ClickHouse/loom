@@ -56,6 +56,34 @@ def _wait_hidden(c: httpx.Client, ns: str, key: str) -> None:
 
 
 @pytest.mark.slow
+def test_detached_observation_expires_only_on_request(admin: httpx.Client, ns: str) -> None:
+    def capture(tool: str, **extra) -> dict:
+        r = _post(admin, "observe.record", _ident(ns, tool_name=tool, **extra))
+        assert r.status_code == 200, r.text
+        return _ident(ns, memory_key=r.json()["memory_key"])
+
+    kept = capture("Read")
+    timed = capture("Bash", expire_after_capture=True)
+    original = _post(admin, "memory.get", timed).json()
+    assert original["found"] and original["expires_at"] and original["on_expire"] == "demote"
+    assert _post(admin, "memory.get", kept).json()["expires_at"] is None
+
+    # Shorten just the timer. The sweep must use the action the capture chose.
+    r = _post(admin, "memory.touch", {**timed, "ttl_seconds": 1})
+    assert r.status_code == 200, r.text
+    _wait_hidden(admin, ns, timed["memory_key"])
+    r = _post(admin, "memory.sweep_expired", {"org": ORG, "namespace": ns})
+    assert r.status_code == 200, r.text
+    assert r.json()["demoted"] == 1 and not r.json()["failures"]
+
+    changed = _post(admin, "memory.get", timed).json()
+    assert changed["found"] and changed["expires_at"] is None
+    assert changed["value"] == original["value"]
+    assert changed["confidence"] < original["confidence"]
+    assert _post(admin, "memory.get", kept).json()["confidence"] == original["confidence"]
+
+
+@pytest.mark.slow
 def test_each_post_action(admin: httpx.Client, ns: str) -> None:
     _set(admin, ns, "gone", "tombstone me", ttl_seconds=1)
     _set(admin, ns, "stale", "demote me", ttl_seconds=1, on_expire="demote", expire_reason="aging")

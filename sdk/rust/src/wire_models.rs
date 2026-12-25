@@ -127501,6 +127501,12 @@ pub struct ObserveRecordInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expire_after_capture: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -127525,6 +127531,7 @@ impl ObserveRecordInput {
             action_type: None,
             metadata: None,
             observed_at: None,
+            expire_after_capture: None,
             include_per_item: None,
         }
     }
@@ -127598,6 +127605,10 @@ impl ObserveRecordInput {
     }
     pub fn observed_at(mut self, observed_at: impl Into<String>) -> Self {
         self.observed_at = Some(observed_at.into());
+        self
+    }
+    pub fn expire_after_capture(mut self, expire_after_capture: bool) -> Self {
+        self.expire_after_capture = Some(expire_after_capture);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

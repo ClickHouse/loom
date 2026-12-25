@@ -62,6 +62,13 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
     observed_at: str = Field(default="", max_length=64)
+    expire_after_capture: bool = Field(
+        default=False,
+        description=(
+            "Give this observation the run expiry interval from receipt. After that time the "
+            "expiry sweep lowers its confidence. A run need not be open."
+        ),
+    )
 
 
 class ObserveRecordOutput(AudienceEcho):

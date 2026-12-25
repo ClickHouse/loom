@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import itertools
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core.ch import get_client
@@ -407,11 +407,11 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     # An observation with no date is dated at the request time.
     from server.core.datetimes import parse_iso_dt
     from server.memory.domain.observation_date import resolve_observation_date
-    from server.settings import settings as _od_settings
+    from server.settings import settings
 
     observation_date, _od_source = resolve_observation_date(
         input.observation_date or input.observed_at,
-        default=str(_od_settings.memory_extract_observation_date_default),
+        default=str(settings.memory_extract_observation_date_default),
     )
     valid_at: datetime | None = parse_iso_dt(observation_date) if observation_date else None
 
@@ -444,6 +444,13 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         capture_origin=capture_origin(),
     )
 
+    # A detached hook can reach us after run.complete, or without a run.
+    if input.expire_after_capture:
+        row.update(
+            expires_at=now_naive + timedelta(days=settings.memory_run_complete_expire_days),
+            on_expire="demote",
+            expire_reason="Observation captured with run retention set to expire",
+        )
     await insert_memory_versions([row], ch=ch)
 
     return ObserveRecordOutput(

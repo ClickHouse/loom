@@ -53,6 +53,7 @@ Record one tool observation (input, output, files, error) into the episodic plan
 | `action_type` | `str` | `''` | The client's own action class (file_read, command_run, …), added as an `action:<type>` tag. |
 | `metadata` | `dict[str, Any]` | *(computed)* | Client context (project, repo, event); only the call's `duration_ms`, `tool_use_id`, `agent_id` and `agent_type` are stored, in the row's value. |
 | `observed_at` | `str` | `''` | The moment the tool ran, so a capture posted later is dated when it happened. |
+| `expire_after_capture` | `bool` | `False` | Give this observation the run expiry interval from receipt. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
