@@ -65,6 +65,30 @@ def copied_of(*stored: str) -> str:
     return "imported" if "imported" in copied else "external" if copied else ""
 
 
+# The memory hits whose `source_class` names only the copied class of the text they
+# repeat, '' for Loom's own text: a chunk and the neighbour served beside it, a session
+# digest, an entity summary and a current-state observation (`chunk_class`,
+# `summary_sources._classed`). Another hit's '' is a row that stores no class.
+COPIED_FORM_SOURCES: Final[frozenset[str]] = frozenset(
+    {"chunk", "summary", "entity_summary", "observation"}
+)
+
+
+def hit_class(hit: Any) -> str | None:
+    """The class a memory hit adds to text built from it, as `copied_of` reads it: the
+    `source_class` it names, or None for a hit of `COPIED_FORM_SOURCES` (by its `source`)
+    that names none, its text being Loom's own."""
+    stored = str(getattr(hit, "source_class", "") or "")
+    copied_form = str(getattr(hit, "source", "") or "") in COPIED_FORM_SOURCES
+    return None if copied_form and not stored else stored
+
+
+def hits_copied_class(hits: Iterable[Any]) -> str:
+    """The copied class of text built from memory `hits` (`copied_of` over `hit_class`):
+    '' when every one is Loom's own text, or there is none."""
+    return copied_of(*(c for h in hits if (c := hit_class(h)) is not None))
+
+
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
 # the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
 # every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,

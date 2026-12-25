@@ -43,7 +43,8 @@ def _fact_identifier_one_trip_sql(where_sql: str, order: str) -> str:
         SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
                content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {where_sql}
           AND (org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)
@@ -90,6 +91,11 @@ async def find_by_identifier(
     NOT recency, when no query vector is supplied — every row already cites the
     identifier, so length beats the one-line status pings a newest-first order
     surfaces.
+
+    Each row carries the class it stores and whether an attestation binds its text
+    (`verified`): the hit memory.ask makes of it names that class
+    (`provenance.fenced_class`), and its probation reads both. The completion reads
+    below select them too.
     """
     _order_mode = str(order or "cosine")
     ch = ch or _default_client()
@@ -156,7 +162,8 @@ async def find_by_identifier(
         SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
                content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {where_sql}
         ORDER BY {order}
@@ -175,10 +182,14 @@ async def with_parent_classes(
 ) -> list[dict[str, Any]]:
     """`rows`, chunk rows that name their `parent_memory_key`, each with `parent_classes`:
     the classes the live rows of its parent key store under any identity in `namespace`
-    (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds.
-    One keyed read over the parent keys `rows` name, after the chunk reads: the parent
-    keys bound as constants let the `memory_key` skip index prune, where a join keyed by a
-    chunk read's subquery would run its scan of the chunks' text a second time."""
+    (`provenance.chunk_class`), `[]` for a chunk with no parent key or none the read finds,
+    and `parent_unattested_external`: whether one of those rows is an `external` row no
+    attestation covers (`verified`), which memory.ask's probation reads for the chunk, as
+    the chunk leg's parent-date join names it; false for a chunk whose parent the read
+    finds no row of. One keyed read over the parent keys `rows` name, after the chunk
+    reads: the parent keys bound as constants let the `memory_key` skip index prune, where
+    a join keyed by a chunk read's subquery would run its scan of the chunks' text a second
+    time."""
     keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
     found: list[dict[str, Any]] = []
     if keys:
@@ -187,7 +198,9 @@ async def with_parent_classes(
         names = await label_scope.where(params, org=org, targets=[namespace])
         found = await ch.query_all(
             f"""
-            SELECT memory_key, groupUniqArray(source_class) AS parent_classes
+            SELECT memory_key, groupUniqArray(source_class) AS parent_classes,
+                   countIf(source_class = 'external' AND verified = 0) > 0
+                       AS parent_unattested_external
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND {names}
@@ -197,11 +210,18 @@ async def with_parent_classes(
             """,
             params=params,
         )
-    parents = {str(p["memory_key"]): list(p["parent_classes"]) for p in found}
-    return [
-        {**r, "parent_classes": parents.get(str(r.get("parent_memory_key") or ""), [])}
-        for r in rows
-    ]
+    parents = {str(p["memory_key"]): p for p in found}
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        parent = parents.get(str(r.get("parent_memory_key") or ""))
+        out.append(
+            {
+                **r,
+                "parent_classes": list(parent["parent_classes"]) if parent else [],
+                "parent_unattested_external": bool(parent and parent["parent_unattested_external"]),
+            }
+        )
+    return out
 
 
 async def find_chunks_by_identifier(
@@ -483,7 +503,8 @@ async def find_by_key_facet(
         SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
                content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY memory_key ASC
@@ -592,13 +613,14 @@ async def find_by_key_prefix(
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
                content_excerpt, created_at, valid_at, version, status,
-               label_set_id, reach_removed
+               source_class, verified, label_set_id, reach_removed
         FROM (
             SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
                    content_excerpt,
                    toString(created_at) AS created_at,
                    toString(valid_at) AS valid_at,
-                   version, toString(status) AS status, label_set_id, reach_removed
+                   version, toString(status) AS status, source_class, verified,
+                   label_set_id, reach_removed
             FROM loom.memory_embeddings FINAL
             WHERE {" AND ".join(where)}
             ORDER BY memory_key ASC, version DESC
@@ -695,7 +717,8 @@ async def find_by_content_terms(
         SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
                content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
+               toString(valid_at) AS valid_at, version, source_class, verified,
+               label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY {order}

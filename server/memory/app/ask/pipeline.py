@@ -37,6 +37,7 @@ from server.memory.app.ask.pool import (
     _complete_facets,
     _complete_options,
     _ground_and_cut,
+    _hold_out_unattested,
     _inject_named_evidence,
     _mark_definitions,
     _omitted_rows,
@@ -322,7 +323,10 @@ async def _fill_pool(
 
         await _complete_facets(run)
 
-    # The hard tag belt and the authority's check, after the last leg that adds a row.
+    # Probation, the hard tag belt and the authority's check, after the last leg that adds
+    # a row: the question's own search met probation before the legs read the pool, and
+    # what every other leg added meets it here.
+    _hold_out_unattested(run)
     run.ranked = await _tag_belt(run.ranked, run.search_input)
     run.ranked = await _served_pool(run.ranked, run.search_input)
     # The reranks and injections above order by recency and identifiers: a governed

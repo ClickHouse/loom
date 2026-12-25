@@ -59,7 +59,7 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import hits_copied_class
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
@@ -255,6 +255,22 @@ def _ask_pool_size(
     )
 
 
+def _hold_out_unattested(run: _AskRun) -> None:
+    """Probation: a hit that is an `external` row nobody attested, or that repeats one,
+    leaves the pool and so the synthesis window and the answer's `results`; the search or
+    read that found it still serves it as a hit (`probation.is_probationary`). It runs on
+    the question's own search before any leg reads the pool, and again once the last leg
+    that adds a row ran (`pipeline._fill_pool`), so a hit every other leg adds meets it
+    too."""
+    if not run.settings.memory_ask_exclude_unverified_external:
+        return
+    from server.memory.domain.probation import exclude_unverified_external
+
+    run.ranked, held = exclude_unverified_external(run.ranked)
+    if held:
+        logger.info("memory.ask held %d unverified external row(s) out of synthesis", held)
+
+
 async def _retrieve(run: _AskRun) -> None:
     """The primary retrieval: one memory.search over the sized input, then
     the rows the synthesis pool must not hold (unverified external rows,
@@ -264,7 +280,7 @@ async def _retrieve(run: _AskRun) -> None:
 
     from server.memory.app.search import handle_memory_search
 
-    search_input, _settings = run.search_input, run.settings
+    search_input = run.search_input
     run.retrieved_at = _dt.now(_UTC)
     run.retrieval = await handle_memory_search(search_input)
     # The searches that widen the pool read the scope this one settled: sent with none,
@@ -275,14 +291,8 @@ async def _retrieve(run: _AskRun) -> None:
             search_input, namespace_scope=settled.namespace_scope
         )
     run.ranked = list(run.retrieval.results or [])
-    # Probation: declared-external rows nobody attested stay
-    # out of the synthesis pool; they still reach the caller as hits.
-    if _settings.memory_ask_exclude_unverified_external:
-        from server.memory.domain.probation import exclude_unverified_external
-
-        run.ranked, _held = exclude_unverified_external(run.ranked)
-        if _held:
-            logger.info("memory.ask held %d unverified external row(s) out of synthesis", _held)
+    # Probation, before any leg reads the pool for what to fetch next.
+    _hold_out_unattested(run)
     # Superseded rows leave the pool; the sentences in chunks
     # and summaries that restate them are masked.
     run.superseded_dropped = 0
@@ -365,7 +375,9 @@ async def _widen_by_question(
         chain_question = True
         pooled = PooledRows(run.ranked, str(search_input.namespace))
         run.followed_from = list(run.ranked)
-        pooled_classes = [str(getattr(h, "source_class", "") or "") for h in run.followed_from]
+        # The names are drawn from the pool's hits: the trace row of a semantic follow
+        # stores their class, copied when any of them is (a chunk's '' is Loom's own text).
+        query_class = hits_copied_class(run.followed_from) or "derived"
         for _bridge in bridge_entities(
             run.ranked,
             question,
@@ -385,9 +397,7 @@ async def _widen_by_question(
                             search_input,
                             query=f"{_bridge}: {question}",
                             top_k=_ftop,
-                            # The name is drawn from the pool's hits: its trace row
-                            # stores their class, copied when any of them is.
-                            _query_class=copied_of(*pooled_classes) or "derived",
+                            _query_class=query_class,
                         )
                     )
                     _sub_hits = list(_sub.results or [])

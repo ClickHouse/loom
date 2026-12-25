@@ -167,6 +167,52 @@ async def test_a_copied_example_names_its_class_and_the_answer_takes_it(
     assert (out.source_class, out.few_shot_block) == ("", "Input: own\nLabel: x")
 
 
+@pytest.mark.asyncio
+async def test_an_example_reads_a_chunk_or_digest_s_empty_class_as_loom_s_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chunk, session digest, entity summary or observation hit names only the copied
+    class of the text it repeats, so an example of one that names '' is Loom's own text and
+    names none, while a memory row's '' names no class and reads as `imported`
+    (`provenance.hit_class`, as memory.ask's answer class reads them). Fails when every
+    '' is read as `imported`: an example of Loom's own chunk is then fenced as copied."""
+    import server.memory.app.search as ms
+    from server.memory.api.models_demonstrate import MemoryDemonstrateInput
+    from server.memory.app import demonstrate as h
+
+    hits = [
+        SimpleNamespace(
+            memory_key=key,
+            content_excerpt=key,
+            similarity=sim,
+            tags=["label:x"],
+            source_class=cls,
+            source=source,
+        )
+        for key, sim, source, cls in (
+            ("chunk:s:0", 0.9, "chunk", ""),
+            ("summary:s", 0.8, "summary", ""),
+            ("chunk:s:1", 0.7, "chunk", "external"),
+            ("old", 0.6, "fact", ""),
+        )
+    ]
+
+    async def _search(inp: Any):
+        return SimpleNamespace(results=list(hits))
+
+    monkeypatch.setattr(ms, "handle_memory_search", _search)
+    out = await h.handle_memory_demonstrate(
+        MemoryDemonstrateInput(org="o", namespace="n", query="q", k=4)
+    )
+    assert [d.source_class for d in out.demonstrations] == ["", "", "external", "imported"]
+    assert out.source_class == "imported"
+    hits[2:] = []
+    out = await h.handle_memory_demonstrate(
+        MemoryDemonstrateInput(org="o", namespace="n", query="q", k=4)
+    )
+    assert out.source_class == "" and "<<data" not in out.few_shot_block
+
+
 def test_registered_as_viewer_op() -> None:
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME

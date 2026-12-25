@@ -11,6 +11,7 @@ from typing import Any
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_sql import hard_tag_where
 from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.observability import degradations
@@ -54,7 +55,9 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     citizen_of`). One FINAL read of the active rows whose key carries the
     bridge's slug beats a second embedding of the same question, which
     returns the first hop's rows again (125 of 165 follows added nothing).
-    Rows come back as wire hits with their label columns; fails open to []."""
+    Rows come back as wire hits with their label columns, each naming the class its row
+    stores and whether an attestation binds its text, which memory.ask's probation reads;
+    fails open to []."""
     slug = key_slug(bridge)
     # The subject is literal text inside the LIKE pattern.
     escaped_slug = slug.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -69,6 +72,7 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     where = [*where, *hard_tag_where(search_input, params, alias="")]
     try:
         from server.core.ch import get_client
+        from server.memory.store.sql import attested_sql
         from server.settings import settings
 
         ch = get_client()
@@ -76,7 +80,8 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
             f"""
             SELECT namespace, agent, user_id, session_id, memory_key, memory_type, value, status,
                    tags, label_set_id, reach_removed,
-                   version, toString(created_at) AS created_at, toString(valid_at) AS valid_at
+                   version, toString(created_at) AS created_at, toString(valid_at) AS valid_at,
+                   source_class, {attested_sql()} AS verified
             FROM loom.memory FINAL
             WHERE {" AND ".join(where)}
               AND status = 'active'
@@ -111,6 +116,8 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
                 version=int(r.get("version") or 0),
                 source="fact",
                 session_id=str(r.get("session_id") or ""),
+                source_class=fenced_class(str(r.get("source_class") or "")),
+                verified=bool(int(r.get("verified") or 0)),
                 explanation=f"bridge:{bridge}",
             )
             hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
@@ -397,7 +404,9 @@ async def _completion_read(read: Any, *, leg: str) -> list[dict[str, Any]] | Non
 
 
 def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation: str) -> list[Any]:
-    """`rows` as wire hits, skipping keys already in `ranked` (and repeats)."""
+    """`rows` as wire hits, skipping keys already in `ranked` (and repeats), each naming the
+    class its row stores and whether an attestation binds its text, which memory.ask's
+    probation reads."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     out: list[Any] = []
     for r in rows:
@@ -419,6 +428,8 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
                 version=int(r.get("version") or 0),
                 status=str(r.get("status") or "active"),
                 source="fact",
+                source_class=fenced_class(str(r.get("source_class") or "")),
+                verified=bool(int(r.get("verified") or 0)),
                 explanation=explanation,
             )
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate

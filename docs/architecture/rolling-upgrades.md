@@ -19905,6 +19905,50 @@ in ClickHouse as before.
      `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
      side; the mixed-version gate does not check this rule.
 
+824. **Every leg of `memory.ask` holds an unattested `external` row out of its answer,
+     and the rows its own legs read name their class** (no migration; no wire field added
+     or removed). While `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` is on, N holds a hit
+     that is an `external` row nobody attested, or that repeats one as rule 823 has it, out
+     of the pool, and so out of synthesis and the answer's `results`, whichever leg added
+     it: the question's own search before another leg reads the pool, and, once the last
+     leg ran, the searches of a compound question's parts and of a multi-hop question's
+     hops, the bridge-entity follow by key and by meaning, the rows and chunks the
+     identifier injection, its chase and the mention-window read add, and option, bridge
+     and facet completion. N's `memory.ask` at another time holds out a hit whose version
+     is `external` and covered by no attestation of that version, and keeps it in
+     `results`. N-1 holds the hits of the question's own search alone. So while both
+     builds serve, the same question can be answered from an unattested `external` row
+     another leg reached on N-1 and without it on N, whose `results` also leave it out.
+     N's identifier injection, its chase, option completion, bridge completion and its
+     text fallback, and facet completion select `source_class` and `verified` of
+     `loom.memory_embeddings`, and its bridge follow by key the class and the attestation
+     of `loom.memory` (`attested_sql`), in the statement each already runs; each fact hit
+     they make names the class its row stores, `imported` for one that stores none or a
+     class N does not know (`provenance.fenced_class`), and whether an attestation binds
+     its text. N-1 names `""` and no attestation on those hits. So over MCP N fences a
+     copied or unclassed row's excerpt and other text in `memory.ask`'s `results`, which
+     N-1 serves unfenced, and N's answer built on such rows names the class they store:
+     `""` for rows of Loom's own text, where N-1 reads their `""` as copied and names
+     `imported`, and `external` for `external` rows alone, where N-1 names `imported`.
+     N's read of the parents of the chunks `memory.ask` injects
+     (`lookups.with_parent_classes`) also reads, in the same keyed statement over
+     `loom.memory_embeddings` under both authorities, whether one of a parent key's live
+     rows is an `external` row nobody attested, and N holds a chunk whose parents that read
+     did not answer. N's `memory.search` at another time names `verified` from the
+     attestation columns of the version it serves (`trust.attests`); N-1 names it false.
+     N reads the `""` of a chunk, session digest, entity summary or observation hit as
+     Loom's own text (`provenance.hit_class`, as `answer_class` reads it) where it names
+     the class of the query a semantic bridge follow embeds and of a `memory.demonstrate`
+     example; N-1 reads it as `imported`. So N serves such an example unfenced, which N-1
+     fences, and the search trace log row of such a follow stores `derived` on N where
+     N-1 stored `imported`; both builds read a stored class as stored. N reads only
+     columns both builds' schema holds and stores nothing else, so a rollback needs no
+     step. `tests/unit/test_ask_pool_holds_out_untrusted_rows.py`,
+     `tests/unit/test_identifier_injection_reads.py`, `tests/unit/test_memory_ask.py`,
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_demonstrate.py` and
+     `tests/unit/test_chunk_hits_resolve_to_parent.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
