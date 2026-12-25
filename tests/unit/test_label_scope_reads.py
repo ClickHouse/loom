@@ -457,6 +457,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
+            "server.knowledge.store.vector_index:filter_matches",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
@@ -801,6 +802,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _UPKEEP,
     ),
     "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.store.reads:shadow_set_rows": (
+        "counts a shadow's rows per label set, less those the request's removal entries "
+        "leave out (`removals_and`), which its caller sums over the sets its request's "
+        "label scope admits"
+    ),
     # An item's links, facets and derivation record, which copy the owner head's label
     # columns: the reads that serve them go through the owner's head, and the rest belong
     # to the writes, the sources and the workers that keep them.

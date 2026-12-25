@@ -15189,14 +15189,15 @@ in ClickHouse as before.
      `public` as the public principal every caller holds, and such a row, the grant of an
      older account whose handle is `public`, would open its collection to every caller.
      N-1 reads such a row as that account's own grant (rule 598); none is live once the
-     statement ran, and neither build writes one. A keyed content write sent with no
-     audience hashes its body without the `audience` key, as N-1 does, so its key replays
-     on either build; one sent with an audience is a different request on N than on N-1,
-     which drops the field, so a resend to the other build answers `IDEMPOTENT_CONFLICT`
-     and never replays an answer served for another audience. A delegation token's
-     principal digest also covers its consent, so the quota key a live read sends its
-     upstream for such a token differs between the builds; every other token's digest is
-     the one N-1 computes. N records a person audience by login handle
+     statement ran, and neither build writes one (rule 867 writes the first). A keyed
+     content write sent with no audience hashes its body without the `audience` key, as
+     N-1 does, so its key replays on either build; one sent with an audience is a
+     different request on N than on N-1, which drops the field, so a resend to the other
+     build answers `IDEMPOTENT_CONFLICT` and never replays an answer served for another
+     audience. A delegation token's principal digest also covers its consent, so the
+     quota key a live read sends its upstream for such a token differs between the
+     builds; every other token's digest is the one N-1 computes. N records a person
+     audience by login handle
      (`user:<handle>`), and its user erasure scrubs a ledger row whose audience names the
      user under any spelling the directory ties to them, where N-1's matches
      `user:<user id>` as given. N therefore writes the audience to the ledger only once
@@ -21030,8 +21031,133 @@ in ClickHouse as before.
      `tests/unit/test_memory_chain_walk.py` and `tests/unit/test_decision_ops.py` check
      N's side; the mixed-version gate does not check this rule.
 
-867. **A github source reads boards once every process runs the build that does**
-     (`430_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
+867. **A collection is granted to `public` only once every process reads public grants**
+     (no migration; `reach.AUDIENCE_MIGRATION`). N writes the first grant rows under
+     `public`: `grants.create` of `public` answers a dry run, and grants on a confirm
+     that sends back the dry run's `preview_sha256`
+     (`server/identity/app/public_grant.py`), both only once `machines.fleet_at` says
+     every live process runs migration 347; until then each answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, a retry after 30 s) and writes nothing. Every build
+     with migration 347 reads such a row on its collection alone, at most as viewer
+     (rule 660), so no replica serves a child of the collection under `public`. N-1 knows
+     neither `dry_run` nor `preview_sha256` on `grants.create`: it refuses a call that
+     sends either with 422 `UNKNOWN_ARGUMENT` before its handler runs
+     (`arg_check.refusal`), and a grant to `public` sent without them with 422
+     `public_reserved` (rule 598), so it stores nothing under `public` however the call is
+     sent, a retry of N's 503 included. No build without both refusals serves beside N:
+     a 1.4 build, which has neither and stores a grant to `public` as asked, stops before
+     the first release after it boots ([the full
+     stop](#the-first-release-after-14-needs-a-full-stop)), and every build after 1.4
+     carries both, so the release order needs no gate. Every build answers the dry runs'
+     `grants.public_preview` audit rows and the confirms' `grants.create` rows as stored
+     to every reader of the collection, N-1 too, as any row of an event it does not know.
+     So they hold what the grant opens in the collection itself and no read scope or
+     removal entry narrows (`PublicGrantOpened`) and the hash only keyed with the root
+     secret (`preview_hmac`), since the hash covers the removal entries of the places the
+     caller reads: never a place or a count the dry run caller's reach, read scope or
+     removal entries decide, which N answers to that caller alone. A rollback to N-1
+     leaves the grant rows written, which N-1 serves as N does, and those audit rows; a
+     rollback to a build before migration 347 first revokes every grant to `public`,
+     which such a build reads as the grant of an account whose login handle is `public`
+     (rule 598). `tests/unit/test_public_grant.py` checks N's refusals, the fleet gate
+     and the stored subjects; the mixed-version gate checks N-1's refusals of a grant to
+     `public` and of its dry run, N's 503 while a base build without migration 347
+     serves, and beside one with it N's grant, which the base build's read for the
+     audience `public` serves on the collection and never on its child, and the base
+     build's `audit.list` of the dry run's record, which holds no field the caller's
+     reach, read scope or removal entries decide and not the hash N answered.
+
+868. **A person erasure shows a per-item row only to a requester every item's list
+     admits, once every process tells such rows apart**
+     (`430_person_erasure_per_item_rows.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`).
+     The migration adds `per_item`, default 0, and `mirror_line`, default '', to
+     `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
+     or whose label carries items with `per_item` and its mirror line, keeps the ones the
+     requester's lists do not admit out of every figure but the line's, and N's saga
+     counts every such row on its line alone and records one it leaves outside its reach
+     with `per_item` = 1 and its line, in the table and in its saga item, which N's
+     preview neither lists nor counts and N's receipt leaves out of `outside_left`. N's
+     preview lists and counts no row stored in a mirror there whatever its flag, and N's
+     saga judges one per-item, on no line when N-1 recorded it. N-1 reads no `per_item`
+     key of the record: its saga would count the row in `derived_erased`,
+     `derived_scrubbed` or `derived_outside_scope` and record it outside its reach with
+     `per_item` = 0, for any admin of the namespace to list. So N answers a confirmation
+     whose preview record holds a per-item row, in any state, with 503 `OVERLOADED`,
+     reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
+     seconds, erasing nothing, until `machines.fleet_at` says every live process runs
+     migration 430 (`handlers.require_per_item_rollout`); the preview is served
+     meanwhile. No write stores a label that carries items yet. A row stored in a mirror
+     can exist while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica
+     counts such a row as any derived row. The new answer and status fields
+     (`mirrors[].derived` on the preview, `mirror_lines[].derived` on `erasure.status`,
+     `mirror_lines` on `erasure.list`) are additions an N-1 client ignores. A
+     rollback keeps the columns, which N-1 writes with their defaults and never reads,
+     and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
+     filter on no `per_item`, so its preview lists and counts the rows N recorded with
+     `per_item` = 1 to any admin of their namespace, as it lists any row left outside;
+     its `status_fields` reads no `per_item:<line>` wait key, so the receipt names a held
+     per-item document in `held_derived` to any admin of its namespace while the
+     document waits and counts its release in `derived_erased`; and a saga it resumes
+     counts per-item rows in `derived_erased`, `derived_scrubbed`,
+     `derived_outside_scope` and `outside_left`, and a replay it runs after a restore
+     writes the rows it left outside again with `per_item` = 0.
+     `tests/unit/test_speaker_derived_step.py` checks the
+     gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
+     the mixed-version gate does not check this rule.
+869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
+     migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
+     candidates its verdict already found and answers them with a `next`; N-1 answers without
+     both. The update that `next` names is one N-1 serves with the same result, so either
+     build can take it. A resend of a keyed call gets the stored answer, with or without the
+     list, from either build. N-1 does not know the setting `memory_set_older_max`. A rollback
+     needs no step. `tests/unit/test_older_notes.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+870. **A Standard Webhooks push setup is written once every process verifies its
+     deliveries** (migration `431_standard_webhooks_gate.sql`, which holds no
+     statement): `knowledge.source.push_configure` with `scheme: standard_webhooks`
+     refuses with `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s: 30`)
+     and writes nothing until every live process runs migration 431
+     (`machines.require_fleet`, `STANDARD_WEBHOOKS_MIGRATION`): N-1 knows no
+     `standard_webhooks` provider and refuses every delivery to such a setup with 403,
+     so a sender's events would be dropped by whichever replica took them. The setup
+     schemes N-1 knows are configured as before. A call with `scheme` that N-1 serves
+     sets up a linear source's provider scheme and names `scheme` in `ignored_args`,
+     which the CLI, the dashboard and every SDK report as not applied
+     (`APPLIED_FIELDS`). The 401 that N answers an unproven Standard Webhooks delivery
+     needs no gate: no sender signs for a setup before it exists. N writes
+     `hint_requested_at` and `hints` in a source's sync state, and N-1 copies keys it
+     does not know when it rewrites a state. `hint_requested_at` holds the stamp of the
+     request a delivery recorded, and N reads a turn as a notification's only while the
+     request it serves has that stamp, so the key a turn N-1 ran leaves behind names no
+     later request. N-1's turns add nothing to `hints`, so while both builds run the
+     hint share counts the turns N runs. A rollback leaves both keys, which nothing
+     reads, and a setup N-1 refuses deliveries to until an admin disables it.
+     `tests/unit/test_source_push.py` checks the gate; the mixed-version gate does not
+     check this rule, since its processes run with source push off and no public HTTPS
+     origin, which every setup and delivery needs.
+
+871. **A document source's unfurl option is stored once every process runs the migration
+     that adds it** (`432_unfurl.sql`; `unfurl.UNFURL_MIGRATION`). The migration adds
+     `unfurl_json` to `loom.documents` and to `loom.knowledge_source_controls`. N's
+     `knowledge.source.update` takes `unfurl`, and its source writes quote the pages an
+     item's links point to and record the sections in the document row. N-1's controls
+     write drops the column, so N answers every update that sends `unfurl` with 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and writes nothing until
+     `machines.fleet_at` says every live process runs migration 432: no source unfurls, and
+     no row holds a section or an external chunk, while an N-1 process runs. N-1 serves
+     `unfurl` as a field it does not know and names it in `ignored_args`. `loom.documents`
+     carries the column through N-1's rewrites (`rmt_carry`): a metadata edit keeps it, and
+     a text write leaves a value over other text, which N's readers ignore because its
+     `content_sha256` is not that of the row's text, and a worker's unchanged check ignores
+     because its `row_sha256` is not the row's. Rolled back to N-1 with options stored: N-1
+     quotes nothing, and its next write of a source's controls (a retention change, a
+     secret policy) resets the option to off; once N is back a namespace admin sets it
+     again. `scripts/gates/mixed_version.py` checks the gate (`unfurl_option_across`) and
+     the carry of the sections (`unfurl_sections_across`).
+
+872. **A github source reads boards once every process runs the build that does**
+     (`433_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
      reads a repository item's `boards` and the kind option `board_rules`, lists the
      selected boards in the source's sync turn, writes `member_of` links as the source's
      asserter of each board, `board:<source>/<owner>/<number>`, and keeps the boards'
@@ -21278,6 +21404,15 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
   rule 777; skipped where the base build has the column);
+- a grant of a collection to `public` is refused by a base build as a grant to the
+  reserved subject, 422 `public_reserved`, and its dry run with a 422; while a base build
+  without the audience gate serves, this build refuses the dry run with a 503
+  `rollout_incomplete` and a 30-second retry, and beside one with the gate it grants the
+  collection after its dry run, which the base build serves, and never its child, to a
+  read for the audience `public`, and the base build's `audit.list` answers the dry run's
+  record with no field the caller's reach, read scope or removal entries decide and not
+  the hash this build answered (`public_grant_across`, rule 867; a base build that
+  answers the dry run itself is printed and not judged);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

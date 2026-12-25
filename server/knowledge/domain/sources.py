@@ -231,7 +231,7 @@ NOTION_UNSHARE_MIGRATION = 384
 # The migration whose build first reads a github repository item's `boards` and the
 # kind's `board_rules` option. Either is written only once every live process runs it: an
 # older build refuses the item field on an update and keeps no proposal or board link.
-GITHUB_BOARDS_MIGRATION = 430
+GITHUB_BOARDS_MIGRATION = 433
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -1563,6 +1563,13 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def takes_unfurl(src: KnowledgeSource) -> bool:
+    """Whether `src` may unfurl links to its listed hosts (`server.knowledge.domain.
+    unfurl`): one this build serves, or one assigned to a worker subject, whose puts
+    unfurl. A sync-written mirrored source unfurls nothing."""
+    return served(src) or is_assigned(src)
+
+
 def governed(src: KnowledgeSource) -> bool:
     """Whether a source takes exclusions and document rules: one this build serves, or a
     mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
@@ -2257,6 +2264,9 @@ SYNC_FIELDS: dict[str, type] = {
     # copies both from its mirror row.
     "last_full_at": str,
     FIRST_FULL_KEY: str,
+    # The links the last turn's writes quoted or skipped, by outcome; absent when they
+    # unfurled none.
+    "unfurl": dict,
 }
 
 
@@ -2312,6 +2322,9 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
     if dependency_hold_of(state) is None:
         shown.pop("dependency_hold", None)
+    if isinstance(stated := shown.pop("unfurl", None), dict):  # outcome -> links, each a count
+        if counts := {str(k): v for k, v in stated.items() if type(v) is int and v > 0}:
+            shown["unfurl"] = counts
     if isinstance(waits := state.get("file_waits"), dict):
         shown["failed_counts"] = failures.failed_counts(waits)
     shown.update(recording_scope.window_shown(state.get("window_cursor")))

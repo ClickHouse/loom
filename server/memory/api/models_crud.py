@@ -35,6 +35,7 @@ from server.memory.api.models_common import (
     IdentityName,
     MemorySetPeer,
     MemoryType,
+    OlderNote,
     PastTimeItem,
     PrivateNoteOptional,
     ReviewedVersion,
@@ -742,8 +743,8 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # call over MCP waits by default (`mcp_defaults`). Not in the MCP listing.
     wait_for_verdict: bool = Field(
         default=False,
-        description="Wait for the conflict verdict and peers; default false: an unpinned new "
-        "key may answer `pending`. A call over MCP waits unless it sends false.",
+        description="Wait for the conflict verdict, `peers` and `older`; default false: an "
+        "unpinned new key may answer `pending`. A call over MCP waits unless it sends false.",
         json_schema_extra=MCP_HIDDEN,
     )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
@@ -804,6 +805,9 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
     # its label is audited as the bulk op.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # Not on the wire: where the verdict's check leaves the identities and similarities of its
+    # nearest candidates, for `older_notes`; None notes nothing.
+    _near: list[Any] | None = PrivateAttr(default=None)
 
     @field_validator("expire_reason")
     @classmethod
@@ -889,11 +893,16 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # the key is the handle for memory.update, the excerpt what the store
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
+    # Earlier notes near this one that it may have made untrue, nearest first, at most
+    # `memory_set_older_max`; most still hold, and `next` says what to do. Only for a caller
+    # that waits for the verdict; left out when empty.
+    older: list[OlderNote] = Field(default_factory=list, exclude_if=operator.not_)
     # A short machine hint naming the op to reach for: memory.update(key) on a
     # conflict, memory.restore of each other key the write replaced, the key to read on
     # a merge into another key, memory.set with pinned=true on a merge the store has seen
-    # before, who decides a row stored as a proposal, who can protect an agent's pin where
-    # only people change protected memories, "" otherwise.
+    # before, what to do with the notes in `older`, who decides a row stored as a proposal,
+    # who can protect an agent's pin where only people change protected memories, ""
+    # otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.

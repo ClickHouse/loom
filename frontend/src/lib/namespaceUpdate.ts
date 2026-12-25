@@ -249,7 +249,8 @@ export function restrictedReason(
 // The flat claims, lowercased: org and platform admin reach no more than admin here.
 export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
 
-/** The ops `canCallOn` answers: the card's namespace-gated verbs and its Check documents. */
+/** The ops `canCallOn` answers: the card's namespace-gated verbs, its Check documents and
+ *  its audience grants. */
 export type RowOp = Extract<
   GatedOp,
   | "knowledge.inspect"
@@ -262,6 +263,7 @@ export type RowOp = Extract<
   | "knowledge.source.sync_now"
   | "knowledge.source.set_rules"
   | "code.repo.set_documents"
+  | "code.repo.set_access"
 >;
 
 /** The fields of a `code.repos` row that `canCallOn` reads. */

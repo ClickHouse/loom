@@ -42,9 +42,9 @@ def test_a_search_with_include_hidden_reads_hidden_chunks_too() -> None:
 
 
 def test_include_hidden_is_scope_not_a_filter() -> None:
-    """A filter sends the request to the scan for the index's sake; the index
-    refuses an `include_hidden` request on its own (`vector_index_read`)."""
-    assert not search.filtered(_q(include_hidden=True))
+    """A filter is counted against an index's rows; the index refuses an
+    `include_hidden` request on its own (`vector_index_read`)."""
+    assert not search._filters(_q(include_hidden=True))[0]
 
 
 def test_a_hit_is_read_with_the_reason_the_original_hid_it() -> None:

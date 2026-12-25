@@ -1368,6 +1368,7 @@ _DOCUMENT_TEXT = (
     "author_kind",
     "evidence_class",
     "derived_from_run",
+    "unfurl_json",
 )
 _DOCUMENT_LISTS = ("tags", "hidden_visible", "hidden_reviewed", "input_namespaces", "reach_removed")
 _DOCUMENT_BYTES = " + ".join(

@@ -1100,14 +1100,16 @@ function derivedText(byKind: Record<string, number> | null | undefined): string 
 }
 
 /** A speaker erasure's derived rows: erased and scrubbed by kind, those out of its reach,
- *  the held documents still waiting where you administer, and the receipt's fixed lines.
- *  Nothing from a server a release behind. */
+ *  the held documents still waiting where you administer, those behind each mirror that
+ *  counts any (a platform admin's receipt alone carries them), and the receipt's fixed
+ *  lines. Nothing from a server a release behind. */
 function DerivedCounts({ status }: { status: ErasureStatus }) {
   if (status.derived_erased == null && !status.derived_line) return null;
   const erased = derivedText(status.derived_erased);
   const scrubbed = derivedText(status.derived_scrubbed);
   const outside = status.derived_outside_scope ?? 0;
   const held = status.held_derived ?? [];
+  const behind = (status.mirror_lines ?? []).filter((m) => (m.derived ?? 0) > 0);
   return (
     <>
       <MetaRow label="Derived records erased">{erased || "None"}</MetaRow>
@@ -1122,6 +1124,11 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
       {held.length > 0 && (
         <MetaRow label="Derived, waiting on holds">
           {held.map((h) => `${h.namespace}/${h.source_uri}`).join(", ")}
+        </MetaRow>
+      )}
+      {behind.length > 0 && (
+        <MetaRow label="Derived rows behind mirrors">
+          {behind.map((m) => `${m.code}: ${(m.derived ?? 0).toLocaleString()}`).join(" · ")}
         </MetaRow>
       )}
       {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}

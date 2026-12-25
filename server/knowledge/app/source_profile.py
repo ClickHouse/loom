@@ -74,6 +74,7 @@ from server.knowledge.domain import (
     link_checks,
     machine_blocks,
     reference_rules,
+    unfurl,
 )
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain import sources as domain
@@ -1807,8 +1808,9 @@ async def _texts(
 
 def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None]:
     """`row` with the text a read serves, counted as a read of the update op
-    (`hidden_reads.served`), and the spans of the passages that text keeps, at their
-    offsets there: what a write's derive reads of the stored row
+    (`hidden_reads.served`), and the spans of the passages that text keeps and the
+    sections a source's write quoted (`unfurl.served_json`), at their offsets there: what
+    a write's derive reads of the stored row
     (`item_links_write.served_text`). A preview's matches, links, keys and counts come
     from no passage a read leaves out, and its key step still gives no key in a kept
     passage, as a write gives none. Stored spans that do not verify serve the stored
@@ -1829,7 +1831,11 @@ def _as_served(row: DocumentRow) -> tuple[DocumentRow, hidden_text.Served | None
         for p in s.passages
     ]
     served_row = row.model_copy(
-        update={"content": s.text, "hidden_json": hidden_text.spans_json(kept, checked=True)}
+        update={
+            "content": s.text,
+            "hidden_json": hidden_text.spans_json(kept, checked=True),
+            "unfurl_json": unfurl.served_json(row, s.text, s.cuts),
+        }
     )
     return served_row, s
 

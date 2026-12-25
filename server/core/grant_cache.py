@@ -26,7 +26,8 @@ and refuses (503) past it; an entry a watermark move has since superseded is
 never served so, whoever that write was for. A grant's expiry writes nothing, so
 no watermark move announces it: an entry past the earliest expiry among the
 grants it counted is read again before it is served, and never stands in for a
-failed read.
+failed read. A check that must see what any process committed before it reads in
+a `stored_reads` block, which serves no entry and keeps none.
 
 Under the Postgres authority the watermark is `loom.cache_generations`
 (`server/core/pg_generations.py`), which each web process hears on its listen
@@ -45,8 +46,17 @@ import itertools
 import logging
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Hashable, Iterable
-from contextlib import asynccontextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Hashable,
+    Iterable,
+    Iterator,
+)
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -176,11 +186,61 @@ _read_ahead_of: TtlCache[tuple[str, Hashable], float] = TtlCache(
 )
 # The read-aheads running: each takes a pool slot of its own.
 _ahead: set[asyncio.Task[Any]] = set()
+# The reads of the current `stored_reads` block, by what each reads; None outside one.
+_stored: ContextVar[dict[Hashable, asyncio.Task[Any]] | None] = ContextVar(
+    "grant_cache_stored", default=None
+)
+
+
+@contextmanager
+def stored_reads() -> Iterator[None]:
+    """In this block each grant map and org value is read from the store as it is now, once
+    per key, past this process's entries and its watermark, and is not kept: a check that
+    decides a change under its claim then sees what another process committed before it,
+    not only what this one has heard of. A block inside another serves what the outer one
+    read."""
+    if _stored.get() is not None:
+        yield
+        return
+    token = _stored.set({})
+    try:
+        yield
+    finally:
+        _stored.reset(token)
+
+
+async def _stored_value(
+    stored: dict[Hashable, asyncio.Task[Any]],
+    key: Hashable,
+    read: Callable[[], Awaitable[Any]],
+) -> Any:
+    """`key`'s value as the current `stored_reads` block reads it: the first reader starts
+    the read and every other, concurrent or later, awaits that one. The read is a task of
+    its own, so a cancelled reader does not fail the others; a failed one leaves the block,
+    so the next reader reads again and nothing stands in for it."""
+    task = stored.get(key)
+    if task is None:
+        task = stored[key] = asyncio.ensure_future(read())
+        _running.add(task)
+        task.add_done_callback(functools.partial(_stored_done, stored, key))
+    return await asyncio.shield(task)
+
+
+def _stored_done(
+    stored: dict[Hashable, asyncio.Task[Any]], key: Hashable, task: asyncio.Task[Any]
+) -> None:
+    _running.discard(task)
+    # A failure is read here too, so one nobody awaited is not logged as lost.
+    if (task.cancelled() or task.exception() is not None) and stored.get(key) is task:
+        del stored[key]
 
 
 async def grant_map(org: str, subject: str) -> GrantMap:
     """The grants `subject`, under any of its spellings, holds on `org`."""
     key: _Key = (org, subject.lower())
+    if (stored := _stored.get()) is not None:
+        read: GrantMap = await _stored_value(stored, (GRANTS, *key), lambda: _read_now(*key))
+        return read
     writes = _writes(org, GRANTS)
     hit = _entries.get(key)
     if hit is not None and hit[2].ended():
@@ -202,6 +262,9 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
     of `kind` in the org, the org's watermark of `kind` moves, or the TTL
     passes."""
     key = (org, kind)
+    if (stored := _stored.get()) is not None:
+        read: T = await _stored_value(stored, (kind, org, load), lambda: load(org))
+        return read
     writes = _writes(org, kind)
     start = functools.partial(_load_org_value, key, load, writes)
     hit = _org_values.get(key)
@@ -218,6 +281,9 @@ async def member_value[T](org: str, principal: str, load: Callable[[str, str], A
     until this process makes a group change in the org, the org's GROUPS watermark moves,
     or the TTL passes."""
     key = (org, principal)
+    if (stored := _stored.get()) is not None:
+        read: T = await _stored_value(stored, (GROUPS, *key, load), lambda: load(*key))
+        return read
     writes = _writes(org, GROUPS)
     hit = _member_values.get(key)
     if hit is not None and _served(hit, writes):
@@ -724,14 +790,10 @@ def _warn_once(what: str, message: str, *args: object) -> None:
 
 
 async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
-    from server.core.ch import decision_reads
-
     org = key[0]
     generation = _generation[(org, GRANTS)]
     try:
-        # A decision statement: a wrong read admits or refuses a principal.
-        with decision_reads():
-            fresh = await _read(org, key[1])
+        fresh = await _decided(org, key[1])
     except Exception as e:
         if (
             hit is not None
@@ -740,14 +802,32 @@ async def _load(key: _Key, hit: _Entry | None, writes: int | None) -> GrantMap:
         ):
             stale: GrantMap = hit[2]
             return stale
-        raise BackendUnavailableError(
-            "grants could not be read; retry shortly", operation="grant_map"
-        ) from e
+        raise _grants_unread() from e
     # A read on a stale watermark is not kept: it would replace the entry read
     # at the last mark seen, the one a failed re-read may still fall back to.
     if _generation[(org, GRANTS)] == generation and not _unread(writes):
         _keep(_entries, key, writes, fresh)
     return fresh
+
+
+async def _read_now(org: str, subject: str) -> GrantMap:
+    """`_read` with nothing cached to fall back on: a failure refuses."""
+    try:
+        return await _decided(org, subject)
+    except Exception as e:
+        raise _grants_unread() from e
+
+
+async def _decided(org: str, subject: str) -> GrantMap:
+    """`_read` as a decision statement: a wrong read admits or refuses a principal."""
+    from server.core.ch import decision_reads
+
+    with decision_reads():
+        return await _read(org, subject)
+
+
+def _grants_unread() -> BackendUnavailableError:
+    return BackendUnavailableError("grants could not be read; retry shortly", operation="grant_map")
 
 
 async def _read(org: str, subject: str) -> GrantMap:

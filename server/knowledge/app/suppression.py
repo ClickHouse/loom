@@ -122,6 +122,13 @@ class Suppressor:
         erased = [self.entries[i] for i in self.by_added.get(at, ())]
         return await _held_off_loop(self.org, erased, at, title, text)
 
+    async def held_pages(self, address: str, texts: Sequence[str]) -> list[bool]:
+        """Which of `texts`, the pages a source's write quotes after a version of the
+        document at `address`, would keep that version out, each read alone
+        (`kept_out_by`): such a page is not quoted, and the version, whose own text was
+        read first, is written without it."""
+        return [await self.kept_out_by(address, "", text) is not None for text in texts]
+
     def _keyed(self, keys: Iterable[str]) -> set[int]:
         found: set[int] = set()
         for k in keys:
@@ -178,6 +185,7 @@ class Suppressor:
                 turn_ids=m.turn_ids,
                 participants=m.participants,
                 retitle_at=retitle_at,
+                unfurled=None,  # stored only as a write's item, before a page is quoted after it
             )
             if (r.text, r.title, r.turn_map) == (current.text, current.title, current.turn_map):
                 continue
@@ -225,38 +233,36 @@ async def kept_out_by_store(
     org: str, namespace: str, address: str, title: str, text: str
 ) -> SuppressionEntry | None:
     """The active entry of `namespace` that keeps this version of the document at
-    `address` out, else None, for a write that reads no suppressor (a source worker's put,
-    a move or an upload of a document that is no meeting or chat): one read of the
-    entries that erased the document whole, and none of the text when no entry did.
+    `address` out, else None, for a write that reads no suppressor (a move or an upload of
+    a document that is no meeting or chat): one read of the entries that erased the
+    document whole (`erased_whole_at`), and none of the text when no entry did.
+    SuppressionUnreadable as there."""
+    return await (await erased_whole_at(org, namespace, address)).kept_out_by(address, title, text)
+
+
+async def erased_whole_at(org: str, namespace: str, address: str) -> Suppressor:
+    """`erased_whole` for the one document at `address`, from the read keyed by its hash.
     SuppressionUnreadable on a failed read or an undecodable entry."""
-    at = address_sha256(address)
     try:
         with sequential_reads():
-            erased = await speaker_entries.erased_whole_at(org, namespace, at)
+            erased = await speaker_entries.erased_whole_at(org, namespace, address_sha256(address))
     except Exception as e:  # any failed read stops the write, never lets it through
         raise SuppressionUnreadable(namespace) from e
-    return await _held_off_loop(org, erased, at, title, text)
+    return Suppressor.of(org, erased)
 
 
-async def kept_out_among(
-    org: str, namespace: str, versions: Sequence[tuple[str, str, str]]
-) -> list[SuppressionEntry | None]:
-    """`kept_out_by_store` for several versions of `namespace`'s documents, each an
-    (address, title, text), aligned: one read of the entries that erased any of them
-    whole, and the text of only those an entry erased read. SuppressionUnreadable as
-    there."""
-    if not versions:
-        return []
-    ats = [address_sha256(address) for address, _, _ in versions]
+async def erased_whole(org: str, namespace: str, addresses: Sequence[str]) -> Suppressor:
+    """The entries of `namespace` that erased a document at one of `addresses` whole, from
+    one read, as a `Suppressor` of those alone: its `kept_out_by` and `held_pages` read a
+    version of any of those documents with no further read, and the text of only those an
+    entry erased. SuppressionUnreadable as `erased_whole_at`."""
+    ats = [address_sha256(address) for address in addresses]
     try:
         with sequential_reads():
             erased = await speaker_entries.erased_whole_among(org, namespace, ats)
     except Exception as e:  # any failed read stops the write, never lets it through
         raise SuppressionUnreadable(namespace) from e
-    return [
-        await _held_off_loop(org, [e for e in erased if at in e.added], at, title, text)
-        for at, (_, title, text) in zip(ats, versions, strict=True)
-    ]
+    return Suppressor.of(org, erased)
 
 
 async def suppressor(org: str, namespace: str) -> Suppressor:
@@ -455,7 +461,8 @@ __all__ = [
     "audit_dropped",
     "audit_rows",
     "entry_ids",
-    "kept_out_among",
+    "erased_whole",
+    "erased_whole_at",
     "kept_out_by_store",
     "record_held",
     "suppressor",

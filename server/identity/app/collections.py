@@ -413,17 +413,24 @@ async def handle_collection_move(input: CollectionMoveInput) -> CollectionMoveOu
 async def _moved(
     org: str, current: dict[str, Any], row: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The stored and the moved row, each `parent` with the reach its lineage grants, for
-    the governance journal: a move under a parent fewer subjects reach restricts."""
+    """The stored and the moved row, each `parent` with the reach the collection's lineage
+    under it grants (`sharing.reach_map`), for the governance journal: a move under a
+    parent fewer subjects reach restricts. The public principal's grant counts on the
+    collection itself alone, the same on both sides, so a move never records one."""
     tree = await sharing.load_tree(org)
+    namespace = str(row["namespace"])
+    lineages = {
+        parent: {namespace, *(tree.lineage(parent) if parent else ())}
+        for parent in (current["parent"], row["parent"])
+    }
+    # One read of the grants on both sides' lineages, the collection's own once.
+    grants = await grants_repo.lineage_grants(org, sorted(set().union(*lineages.values())))
 
-    async def reach(parent: str) -> tuple[str, dict[str, int]]:
-        return parent, await grants_repo.lineage_reach(org, tree.lineage(parent) if parent else [])
+    def reach(parent: str) -> tuple[str, dict[str, int]]:
+        lineage = lineages[parent]
+        return parent, sharing.reach_map(namespace, (g for g in grants if g[0] in lineage))
 
-    return (
-        {**current, "parent": await reach(current["parent"])},
-        {**row, "parent": await reach(row["parent"])},
-    )
+    return {**current, "parent": reach(current["parent"])}, {**row, "parent": reach(row["parent"])}
 
 
 async def handle_collection_list(input: CollectionListInput) -> CollectionListOutput:

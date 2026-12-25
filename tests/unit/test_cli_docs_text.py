@@ -149,7 +149,9 @@ KEYS = {
     "cli.search.skip.building",
     "cli.search.skip.merging",
     "cli.search.skip.filtered",
+    "cli.search.skip.permission",
     "cli.search.skip.page_size",
+    "cli.search.skip.version_resolved",
     "cli.search.skip.requested",
     "cli.search.skip.unverified",
     "cli.search.skip.failed",
@@ -374,6 +376,15 @@ def test_every_command_answers_a_refusal_through_fail(
         2,
         "",
         f"loom docs {args[0]}: needs reader on team (FORBIDDEN)\n",
+    )
+
+
+def test_search_skip_words_name_every_reason_the_server_sends() -> None:
+    from server.core.vectors.index.domain import SKIP_REASONS
+
+    prefix = "cli.search.skip."
+    assert {key.removeprefix(prefix) for key in CLI_TEXT if key.startswith(prefix)} == set(
+        SKIP_REASONS
     )
 
 

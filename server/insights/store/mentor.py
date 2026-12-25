@@ -35,10 +35,18 @@ _WIN = "ts >= now() - INTERVAL {win:UInt32} SECOND"
 # The inspectors' calls (`INSPECTOR_CONSUMERS`) look at a namespace on a person's
 # behalf; they are not the agent's own use of Loom.
 _AGENT_CALL = "consumer NOT IN {inspectors:Array(String)}"
-_LEDGER_AGENT = (
-    f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND agent = {{agent:String}} AND {_WIN} "
-    f"AND kind != 'worker' AND {_AGENT_CALL}"
-)
+
+
+def _ledger_agent(names: str) -> str:
+    """The `FROM` and `WHERE` of the agent's calls in the window, worker rows and the
+    inspectors' calls left out, of the namespaces `names` holds."""
+    return (
+        f"FROM {MASKED_EVENTS} WHERE org = {{org:String}} AND {names} "
+        f"AND agent = {{agent:String}} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
+    )
+
+
+_LEDGER_AGENT = _ledger_agent("namespace = {ns:String}")
 _LEDGER_NS = (
     f"FROM {MASKED_EVENTS} WHERE {_SCOPE} AND {_WIN} AND kind != 'worker' AND {_AGENT_CALL}"
 )
@@ -274,20 +282,23 @@ class ProfileReads:
     async def late_duplicates(self) -> int:
         """The agent's writes in the window answered `pending` whose rows their check then
         marked a duplicate, matched by session and key. A key a write answered `duplicate`
-        on the request is left to the ledger's `duplicate_of` count."""
+        on the request is left to the ledger's `duplicate_of` count. The rows take the label
+        condition; the profile's agent read (`mentor._agent_read`) binds no caller, so there
+        the condition is the plain namespace filter."""
+        # The rows take the whole condition after FINAL; the ledger beside them holds no
+        # label column, so its calls take the names alone.
+        names, key = await label_scope.terms(self.params, org=self.org, targets=[self.namespace])
+        sets = f"{_ledger_agent(key)} AND operation = 'memory.set'"
         r = await self._one(
             f"""
             SELECT count() AS late_dup_sets
             FROM loom.memory FINAL
-            WHERE {_SCOPE} AND agent = {{agent:String}} AND status = 'duplicate'
-              AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {names} AND agent = {{agent:String}}
+              AND status = 'duplicate' AND tombstoned_at IS NULL
               AND created_at >= now() - INTERVAL {{win:UInt32}} SECOND
-              AND (session_id, memory_key) IN (SELECT session_id, memory_key {_LEDGER_AGENT}
-                                               AND operation = 'memory.set'
+              AND (session_id, memory_key) IN (SELECT session_id, memory_key {sets}
                                                AND args['out_conflict_verdict'] = 'pending')
-              AND memory_key NOT IN (SELECT memory_key {_LEDGER_AGENT}
-                                     AND operation = 'memory.set'
-                                     AND args['out_duplicate_of'] != '')
+              AND memory_key NOT IN (SELECT memory_key {sets} AND args['out_duplicate_of'] != '')
             """
         )
         return int(r.get("late_dup_sets") or 0)

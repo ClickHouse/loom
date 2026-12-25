@@ -3376,6 +3376,179 @@ def test_n_stores_no_live_source_tier_until_every_process_runs_the_migration(
     assert steps == ["N-1", "N-1", "N", "N", "stop", "N", "start"]
 
 
+_UNFURL = {"hosts": ["docs.example.com"]}
+_BUSY = (503, {"code": "OVERLOADED", "retry_after_s": 30, "reason": "overloaded"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "ignored", "answers", "shown", "failures"),
+    [
+        # Refused beside N-1, and once more until the fleet read drops N-1.
+        pytest.param((), ["unfurl"], [_ROLLOUT, _ROLLOUT, (200, {})], True, 0, id="waits"),
+        pytest.param((), [], [_ROLLOUT, (200, {})], True, 1, id="n-1-names-nothing"),
+        pytest.param((), ["unfurl"], [(200, {})], True, 1, id="stored-beside-n-1"),
+        pytest.param((), ["unfurl"], [_BUSY, (200, {})], True, 1, id="refused-otherwise"),
+        pytest.param((), ["unfurl"], [_ROLLOUT, (200, {})], False, 1, id="not-stored-after"),
+        pytest.param(("432_unfurl.sql",), [], [], False, 0, id="base-stores-one"),
+    ],
+)
+def test_n_stores_no_unfurl_option_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    ignored: list[str],
+    answers: list[tuple[int, dict[str, object]]],
+    shown: bool,
+    failures: int,
+) -> None:
+    """Fails when N-1 stores a card write that sends `unfurl` without naming it in
+    `ignored_args`, when N stores an option beside N-1 or refuses it with anything but 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, when it stores none once N-1
+    stops, when the source the check wrote is left active, or when anything is sent beside
+    a base build that carries the migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    queued, steps, inserted = list(answers), [], []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["unfurl"]) == ("N", "knowledge.source.update", _UNFURL)
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.source.update":
+            assert build == "N-1" and body["unfurl"] == _UNFURL and body["description"]
+            steps.append("N-1")
+            return {"ignored_args": ignored}
+        assert (build, op) == ("N", "knowledge.source.inspect")
+        return {"unfurl": _UNFURL} if "stop" in steps and shown else {}
+
+    def sql(_port: int, query: str) -> str:
+        inserted.append(json.loads(query.splitlines()[1]))
+        return ""
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.unfurl_option_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == [] and inserted == []
+        return
+    assert steps == ["N-1", "stop", "start"]
+    assert [row["active"] for row in inserted] == [True, False]
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+@pytest.mark.parametrize(
+    ("carried", "kept", "ignores", "failures"),
+    [
+        pytest.param((), True, True, [], id="carried"),
+        pytest.param(
+            (),
+            False,
+            True,
+            [
+                "N-1's metadata edit of a document keeps its quoted pages",
+                "N reads the quoted page after N-1's metadata edit",
+                "N-1's text write carries the quoted pages over text they are not bound to",
+            ],
+            id="metadata-edit-drops",
+        ),
+        pytest.param(
+            (), True, False, ["N reads no quoted page over N-1's other text"], id="n-reads-them"
+        ),
+        pytest.param(("432_unfurl.sql",), True, True, [], id="base-stores-them"),
+    ],
+)
+def test_n_1_carries_a_documents_quoted_pages_through_its_writes(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    kept: bool,
+    ignores: bool,
+    failures: list[str],
+) -> None:
+    """Fails when N-1's metadata edit drops a document's `unfurl_json` and the gate passes,
+    when N reads sections N-1's text write carried over other text and the gate passes,
+    or when anything is sent beside a base build that carries the migration. The store
+    keeps each version's text, `unfurl_json` and hash; N reads the sections over the
+    newest text (`Sections.from_json`), or, where it `ignores` none, every section the
+    newest row holds."""
+    from server.core.hashing import sha256_text
+    from server.knowledge.domain.unfurl import Sections
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    rows: list[dict[str, Any]] = []  # the document's versions, the newest last
+
+    def stored(content: str, unfurl_json: str) -> dict[str, object]:
+        rows.append(
+            {
+                "version": len(rows) + 1,
+                "content": content,
+                "unfurl_json": unfurl_json,
+                "content_sha256": sha256_text(content),
+            }
+        )
+        return {}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        newest = rows[-1] if rows else {"content": "", "unfurl_json": ""}
+        if op == "knowledge.get":
+            assert build == "N"
+            raw = str(newest["unfurl_json"])
+            if not raw:
+                return {}
+            if ignores:
+                sections = Sections.from_json(raw, str(newest["content"]))
+                urls = [s.url for s in sections.sections] if sections is not None else []
+            else:
+                urls = [s["url"] for s in json.loads(raw)["sections"]]
+            return {"unfurled": {"sections": [{"url": u} for u in urls]}}
+        if op == "knowledge.add":  # a text write carries the column it does not know
+            return stored(str(body["content"]), str(newest["unfurl_json"]))
+        assert (build, op) == ("N-1", "knowledge.update_metadata")
+        return stored(str(newest["content"]), str(newest["unfurl_json"]) if kept else "")
+
+    def sql(_port: int, query: str, params: dict[str, str] | None = None) -> str:
+        assert params is not None
+        if query.startswith("INSERT"):  # the sections over the row N stored
+            stored(str(rows[-1]["content"]), params["raw"])
+            return ""
+        newest = rows[-1]
+        return json.dumps(
+            {
+                "version": str(newest["version"]),
+                "unfurl_json": newest["unfurl_json"],
+                "content_sha256": newest["content_sha256"],
+            }
+        )
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.unfurl_sections_across()
+    assert scenario.failures == failures
+    assert len(rows) == (0 if carried else 4)
+
+
 _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 
@@ -5073,3 +5246,193 @@ def test_a_removal_lapses_on_both_builds_after_a_revoke(
     scenario.removal_lapse_across()
     assert revoked == [True]
     assert len(scenario.failures) == failures, scenario.failures
+
+
+_AUDIENCE_GATE = "325_audience_gate.sql"
+_RESERVED = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "public_reserved"}})
+_UNKNOWN_ARGUMENT = (422, {"detail": {"code": "UNKNOWN_ARGUMENT"}})
+_GATED = (
+    503,
+    {"detail": {"code": "OVERLOADED", "reason": "rollout_incomplete", "retry_after_s": 30}},
+)
+_PREVIEW = (200, {"granted": False, "preview": {"preview_sha256": "a" * 64}})
+# A dry run's record as N stores it, one that tells a reader the caller's places, one that
+# tells it the rows counted inside the caller's read scope, one that tells it the
+# documents counted under the caller's removal entries, and one that holds the hash N
+# answered unkeyed.
+_OPENED = '{"counts": {"items_without_removals": 3, "feeding_sources": []}, "preview_hmac": "b"}'
+_PLACES = '{"counts": {"items_without_removals": 3, "lapsed_withheld": [{"namespace": "col-w"}]}}'
+_ROWS = '{"counts": {"items_without_removals": 3, "rows_readable": 4}, "preview_hmac": "b"}'
+_ITEMS = '{"counts": {"items_without_removals": 3, "items_readable": 4}, "preview_hmac": "b"}'
+_HASHED = '{"counts": {"items_without_removals": 3}, "preview_sha256": "' + "a" * 64 + '"}'
+
+
+@pytest.mark.parametrize(
+    ("carried", "base", "head", "child_served", "record", "failures", "confirmed"),
+    [
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _OPENED,
+            0,
+            True,
+            id="gated",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _RESERVED),
+            None,
+            True,
+            _OPENED,
+            1,
+            True,
+            id="child-served",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _PLACES,
+            1,
+            True,
+            id="record-tells-places",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _ROWS,
+            1,
+            True,
+            id="record-counts-in-the-read-scope",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _ITEMS,
+            1,
+            True,
+            id="record-counts-under-the-removal-entries",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _HASHED,
+            1,
+            True,
+            id="record-holds-the-hash",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            None,
+            1,
+            True,
+            id="no-record",
+        ),
+        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _GATED, False, None, 0, False, id="waits"),
+        pytest.param(
+            (), (_RESERVED, _UNKNOWN_ARGUMENT), _PREVIEW, False, None, 1, False, id="no-wait"
+        ),
+        pytest.param(
+            (),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            (503, {"detail": {**_GATED[1]["detail"], "retry_after_s": 1}}),  # type: ignore[dict-item]
+            False,
+            None,
+            1,
+            False,
+            id="retry",
+        ),
+        pytest.param(
+            (),
+            ((200, {"granted_at": "now"}), (200, {})),
+            _GATED,
+            False,
+            None,
+            2,
+            False,
+            id="granted",
+        ),
+        pytest.param((), (_PREVIEW, _PREVIEW), None, False, None, 0, False, id="base-has-the-path"),
+    ],
+)
+def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    base: tuple[tuple[int, dict[str, object]], tuple[int, dict[str, object]]],
+    head: tuple[int, dict[str, object]] | None,
+    child_served: bool,
+    record: str | None,
+    failures: int,
+    confirmed: bool,
+) -> None:
+    """Fails when the base build answers a grant to public, or its dry run, with anything
+    but a refusal, when N answers the dry run beside a base build without the audience
+    gate with anything but the 30-second `rollout_incomplete` refusal, when the base
+    build serves the child of a collection N granted to public to that audience, or when
+    its `audit.list` answers no dry run record, or one that tells the caller's places, the
+    rows counted inside its read scope or the documents counted under its removal entries,
+    or holds the hash N answered."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    confirms: list[dict[str, object]] = []
+
+    def post(url: str, *, json: dict, **_: object) -> SimpleNamespace:
+        op = url.rsplit("/", 1)[1]
+        if op == "knowledge.search":
+            assert url.startswith("http://base") and json["audience"] == "public"
+            namespace = str(json["namespace"])
+            child = namespace.endswith("-child")
+            tag = namespace.removeprefix("col-mixed-public-").removesuffix("-child")
+            if child and not child_served:
+                status, body = 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+            else:
+                hit = {"source_uri": f"gate://public-{tag}/{'c' if child else 'p'}"}
+                status, body = 200, {"results": [hit]}
+        elif op == "audit.list":
+            assert url.startswith("http://base") and json["event_type"] == "grants.public_preview"
+            status, body = 200, {"rows": [{"subject": record}] if record else []}
+        else:
+            assert op == "grants.create" and json["subject"] == "public"
+            if url.startswith("http://base"):
+                status, body = base[1] if json.get("dry_run") else base[0]
+            else:
+                assert head is not None and json.get("dry_run") is True
+                status, body = head
+        return SimpleNamespace(status_code=status, json=lambda: body)
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url, self.tree = url, tmp_path
+
+        def call(self, _token: str, op: str, body: dict) -> dict:
+            assert self.url == "http://head"
+            if op == "grants.create":
+                if body.get("dry_run"):
+                    return dict(_PREVIEW[1])
+                confirms.append(body)
+            return {}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.public_grant_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [c.get("preview_sha256") for c in confirms] == (["a" * 64] if confirmed else [])

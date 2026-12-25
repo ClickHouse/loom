@@ -373,9 +373,9 @@ class SearchMixin(CodeRepoBase):
         from server.core.vectors.search_settings import vector_search_settings
         from server.settings import settings
 
-        # The cards' codes shortlist needs x10 where the default is x3 — on
-        # 202 real code questions over 49k live cards, rabitq at x3 kept
-        # recall@15 0.994 (188/202 identical), x10 1.000.
+        # The cards' codes shortlist needs x10 — on 202 real code questions over
+        # 49k live cards, rabitq at x3 kept recall@15 0.994 (188/202 identical),
+        # x10 1.000.
         # Inert until loom.code_summaries carries the codec.
         cards_settings = vector_search_settings(
             limit=pool,

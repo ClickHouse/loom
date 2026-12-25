@@ -178,6 +178,7 @@ def lane(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPat
                 "content_sha256": shown["content_sha256"],
                 "searchable": shown["searchable"],
                 "access": shown["access"],
+                "unfurl_json": str(row.get("unfurl_json") or ""),
             }
         return out
 

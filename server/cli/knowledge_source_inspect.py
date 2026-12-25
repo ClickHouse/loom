@@ -72,8 +72,9 @@ DOCUMENTS_ANSWERED = 200
 # `store_check` is a recording source's Zoom check (to an admin), `time_precision_counts`
 # counts the source's transcripts and chats by how precisely their turns are placed (a line
 # a precision, none for 0), `cascade` and `decisions` the decisions mined from its
-# documents, the next two, to an admin, its declared upstream rate and its budget, and
-# the last its tier against the deployment's.
+# documents, the next two, to an admin, its declared upstream rate and its budget, then
+# its tier against the deployment's, and the last the hosts its items' links are quoted
+# from.
 INSPECT_BLOCKS = (
     "access_rule",
     "follow",
@@ -89,6 +90,7 @@ INSPECT_BLOCKS = (
     "rate_budget",
     "rate",
     "tier_check",
+    "unfurl",
 )
 # The lists printed a row a line, in the order they print: the list's name, the block
 # that holds it ("" for the answer itself) and the cells of a row, tab-separated. A

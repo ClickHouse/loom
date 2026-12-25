@@ -191,6 +191,7 @@ from server.knowledge.app import (
     source_publication,
     source_tiers,
     source_titles,
+    source_unfurl,
     sources_queue,
     sync_health,
 )
@@ -253,6 +254,7 @@ from server.knowledge.domain.source_links import (
     parse_links,
 )
 from server.knowledge.domain.source_passes import counts_shown
+from server.knowledge.domain.source_push import hint_share
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
@@ -1825,6 +1827,12 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, False
 
 
+def _details_for_any_reader(src: KnowledgeSource) -> bool:
+    """Whether every reader of `src`'s namespace is shown its private details, as for a
+    shared source, whose details are the namespace's, and never a worker source."""
+    return src.credential_mode == "shared" and not domain.is_worker_source(src)
+
+
 async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
     """Whether the caller reads `src` as an administrator of its namespace: who connected
     it, and the listing state of a source no person owns. Only where an administrator may
@@ -1906,6 +1914,25 @@ def mirror_figures_shown() -> bool:
     of its namespace may read, as a mirrored source's: a platform admin, unless the
     request is narrowed to an audience, which reads as that audience."""
     return not reach.narrowed() and authz.is_platform_admin(current_auth())
+
+
+async def _fill_hints(
+    src: KnowledgeSource,
+    sync: KnowledgeSourceSync,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
+) -> None:
+    """When a change notification last recorded a sync request for `src` and the share of
+    its written documents a notification's turn wrote, from its sync-state `detail`, on
+    its sync block `sync`: for a source push serves, to a namespace administrator alone,
+    who alone reads its push setup. A source no notification reached asks no grant."""
+    hinted = detail.get("push_delivered_at")
+    last = hinted if isinstance(hinted, str) else ""
+    share = hint_share(detail.get("hints"))
+    if not (last or share is not None) or not domain.served(src):
+        return
+    if await viewer.admin(src):
+        sync.last_hint_at, sync.hint_share = last, share
 
 
 def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
@@ -2051,6 +2078,7 @@ async def handle_knowledge_source_list(
                 **shown,
             )
         )
+        await _fill_hints(s, entries[-1].sync, detail, viewer)
     rates = await _list_rates(input.org, rated, viewer)
     _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
@@ -2306,6 +2334,30 @@ async def _fill_coverage(
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
 
 
+async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
+    """Each source of the namespace by name, with its kind and the sync block
+    `knowledge.source.list` shows a reader who owns none of them: a shared source's last
+    pass, an assigned source's turn, and nothing of a source whose state is its owner's or
+    its operator's."""
+    found = await store.list_sources(org, namespace)
+    states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
+    lists = await exclusion_store.read(org, namespace, [s.name for s in found])
+    now = utc_now()
+    out = []
+    for s in found:
+        state = states.get(s.name)
+        sync = _shown_sync(
+            s,
+            state,
+            _state_detail(state),
+            now,
+            details=_details_for_any_reader(s),
+            excluded=_exclusions(s, lists.get(s.name)),
+        )
+        out.append((s.name, domain.wire_kind(s), sync))
+    return out
+
+
 async def _governance(
     org: str,
     namespace: str,
@@ -2350,6 +2402,19 @@ async def _fill_governance(
             entry.sync.status = "blocked"
             entry.sync.reason = controls_domain.RULES_UNREADABLE
     await _fill_tiers(found, entries, viewer)
+
+
+async def _fill_controls(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    views: Mapping[str, GovernanceView],
+    viewer: _WorkerViewer,
+) -> None:
+    """The inspect fields of the source's controls: its governance and tier fields
+    (`_fill_governance`), then its `unfurl` option (`source_unfurl.view`, from the
+    controls its governance view read, when it has one)."""
+    await _fill_governance([src], [output], views, viewer)
+    output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
 
 
 async def _fill_tiers(
@@ -2558,6 +2623,7 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
+        await _fill_hints(src, output.sync, detail, viewer)
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
@@ -2638,7 +2704,7 @@ async def handle_knowledge_source_inspect(
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_profile(src, output, counts=details and domain.served(src))
-        await _fill_governance([src], [output], views, viewer)
+        await _fill_controls(src, output, views, viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, details=details)
         return output
@@ -3964,6 +4030,8 @@ async def handle_knowledge_source_update(
     src = await _source_to_update(input)
     if input.tier is not None or input.tier_override_reason is not None:
         return await source_tiers.update(src, input)
+    if input.unfurl is not None:
+        return await source_unfurl.update(src, input)
     with source_draw.live_scope(src):
         if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
             return await _set_derivation(src, input.derivation)
@@ -6794,6 +6862,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     # request's row names them too.
     paused: dict[str, Any] = {} if input.paused is None else {"paused": input.paused}
     paused |= _option_audit(input) | _update_tier_audit(input, response)
+    if input.unfurl is not None:  # how many hosts, never which or the key patterns
+        paused["unfurl_hosts"] = len(input.unfurl.hosts)
     if input.recheck_after_s is not None:
         paused["recheck_after_s"] = input.recheck_after_s
     if request_work.mirror_marked():
