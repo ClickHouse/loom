@@ -38,9 +38,9 @@ class _Client:
 async def test_backfill_sends_only_the_relationless_two_entity_facts(monkeypatch) -> None:
     facts = [
         ExtractedFact(
-            "apple_ceo",
-            "The chief executive officer of Apple Inc. is Rex Holt.",
-            entities=["apple inc", "rex holt"],
+            "fabrikam_ceo",
+            "The chief executive officer of Fabrikam Inc. is Rex Holt.",
+            entities=["fabrikam inc", "rex holt"],
         ),
         ExtractedFact(
             "noel_hart_birthplace",
@@ -58,7 +58,7 @@ async def test_backfill_sends_only_the_relationless_two_entity_facts(monkeypatch
     reply = json.dumps(
         {
             "relations": [
-                {"i": 0, "s": "Apple Inc.", "v": "ceo_of", "o": "Rex Holt"},
+                {"i": 0, "s": "Fabrikam Inc.", "v": "ceo_of", "o": "Rex Holt"},
                 {"i": 1, "s": "fatah", "v": "chairperson_of", "o": "hugo banks"},
                 {"i": 7, "s": "x", "v": "y", "o": "z"},  # out of range: ignored
                 {"i": 0, "s": "a", "v": "", "o": "b"},  # empty verb: ignored
@@ -72,10 +72,10 @@ async def test_backfill_sends_only_the_relationless_two_entity_facts(monkeypatch
     assert gained == 2 and result is not None
     assert len(client.calls) == 1
     user = client.calls[0]["user"]
-    assert "0. The chief executive officer of Apple Inc. is Rex Holt." in user
+    assert "0. The chief executive officer of Fabrikam Inc. is Rex Holt." in user
     assert "1. The chairperson of Fatah is Hugo Banks." in user
     assert "Noel Hart" not in user and "tired" not in user  # already related / one entity
-    assert out[0].relations[0][0] == "apple inc." and out[0].relations[0][2] == "rex holt"
+    assert out[0].relations[0][0] == "fabrikam inc." and out[0].relations[0][2] == "rex holt"
     assert out[0].relations[0][1] == "ceo_of"
     assert out[3].relations and out[3].relations[0][2] == "hugo banks"
     assert out[1] is facts[1] and out[2] is facts[2]
@@ -113,17 +113,17 @@ async def test_a_triple_whose_fact_number_is_too_large_to_convert_is_skipped() -
     whose number is no number is, and the others are kept."""
     missing = [
         ExtractedFact(
-            "apple_ceo",
-            "The chief executive officer of Apple Inc. is Rex Holt.",
-            entities=["apple inc", "rex holt"],
+            "fabrikam_ceo",
+            "The chief executive officer of Fabrikam Inc. is Rex Holt.",
+            entities=["fabrikam inc", "rex holt"],
         )
     ]
     reply = (
-        '{"relations": [{"i": 1e999, "s": "apple inc", "v": "ceo_of", "o": "rex holt"}, '
-        '{"i": 0, "s": "apple inc", "v": "ceo_of", "o": "rex holt"}]}'
+        '{"relations": [{"i": 1e999, "s": "fabrikam inc", "v": "ceo_of", "o": "rex holt"}, '
+        '{"i": 0, "s": "fabrikam inc", "v": "ceo_of", "o": "rex holt"}]}'
     )
     out, _result, gained = await _backfill_relations(missing, client=_Client([reply]))
-    assert gained == 1 and out[0].relations == [("apple inc", "ceo_of", "rex holt")]
+    assert gained == 1 and out[0].relations == [("fabrikam inc", "ceo_of", "rex holt")]
 
 
 @pytest.mark.asyncio
@@ -133,19 +133,21 @@ async def test_extract_from_messages_runs_the_backfill_after_the_first_pass(monk
         {
             "facts": [
                 {
-                    "key": "apple_ceo",
-                    "value": "The chief executive officer of Apple Inc. is Rex Holt.",
-                    "entities": ["apple inc", "rex holt"],
+                    "key": "fabrikam_ceo",
+                    "value": "The chief executive officer of Fabrikam Inc. is Rex Holt.",
+                    "entities": ["fabrikam inc", "rex holt"],
                     "source_message_indices": [0],
                 },
             ]
         }
     )
-    second = json.dumps({"relations": [{"i": 0, "s": "apple inc", "v": "ceo_of", "o": "rex holt"}]})
+    second = json.dumps(
+        {"relations": [{"i": 0, "s": "fabrikam inc", "v": "ceo_of", "o": "rex holt"}]}
+    )
     client = _Client([first, second])
     monkeypatch.setattr("server.memory.app.extract.client.get_llm_client", lambda: client)
     res = await extract_from_messages(
-        [{"role": "user", "content": "The chief executive officer of Apple Inc. is Rex Holt."}],
+        [{"role": "user", "content": "The chief executive officer of Fabrikam Inc. is Rex Holt."}],
         judge=False,
         operator_policy="",
     )

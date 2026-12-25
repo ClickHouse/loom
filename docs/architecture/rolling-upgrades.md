@@ -20918,7 +20918,30 @@ in ClickHouse as before.
      `tests/unit/test_namespace_ontology_entity.py` the live binding's, and the
      mixed-version gate checks that N refuses a live binding while N-1 serves.
 
-864. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+864. **A live source's environment tier is stored once every process runs the migration
+     that adds it** (`429_live_source_tier.sql`; `registration_tiers.LIVE_TIER_MIGRATION`).
+     N's `live.source.add` takes `tier` and `tier_override_reason`, and N holds a live
+     source whose tier differs from `LOOM_ENVIRONMENT_TIER` with no override for the
+     pair: each call and search leg on it answers `unavailable` with `tier_mismatch` and
+     sends the target nothing, the check worker contacts nothing, and an admin's check,
+     a rotate or an approval is refused with 422 `tier_mismatch`. N-1 holds no source,
+     and its rewrite of a source row (an add, a rotate, an approval, a check pass) leaves
+     the two columns out, so they read `''` again and a held source would serve. So N
+     answers an add that changes the stored tier or its override with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`), before the checklist contacts anything, and
+     writes nothing until `machines.fleet_at` says every live process runs migration
+     429; an add that keeps both waits for nothing, and no tier or override exists while
+     an N-1 process runs. N-1 serves the two fields as fields it does not know, stores
+     the source with no tier and names them in `ignored_args`, so an SDK that sent one
+     raises its not-applied error (`tier_check`). The list's `tier` and `tier_check` are
+     additions an N-1 client ignores. A `LOOM_ENVIRONMENT_TIER` change rewrites nothing:
+     every call, leg and check pass checks again. Rolled back to N-1 with tiers stored:
+     N-1 holds no source, so a held source serves again, and its next rewrite of the row
+     (a check pass) resets the tier and its override; once N is back a namespace admin
+     sets that source's tier again. `scripts/gates/mixed_version.py` checks the gate
+     (`live_tier_across`).
+
+865. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
      migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
      gains `pending`). N answers the write of a new key that `set_after_answer` takes once
      its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges

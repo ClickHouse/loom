@@ -25,7 +25,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 from server.auth import authz, fail_closed, machines
 from server.auth.context import current_auth, current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import lease_writes, leases, request_work
+from server.core import environment_tier, lease_writes, leases, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
@@ -173,6 +173,8 @@ class Store:
             "source_class": "asserted",
             "created_at": _T,
             "updated_at": _T,
+            "tier": "",
+            "tier_override": "",
         } | changes
         self.rows.append(row)
         registrations.invalidate(row["org"], row["namespace"], row["source_name"])
@@ -243,20 +245,34 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
             :limit
         ]
 
+    def serving_heads(deployment_tier: str) -> list[dict[str, Any]]:
+        """Every live head but those held for their tier (`sources.TIER_SERVES`)."""
+        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        return [
+            h
+            for h in heads
+            if not environment_tier.held(
+                environment_tier.check_stored(deployment_tier, h["tier"], h["tier_override"])
+            )
+        ]
+
     async def due_for_check(
-        recheck_s: int, *, refused: Any, limit: int, ch: Any = None
+        recheck_s: int, *, deployment_tier: str, refused: Any, limit: int, ch: Any = None
     ) -> list[dict[str, Any]]:
         cutoff = naive_utc_now_ms() - timedelta(seconds=recheck_s)
-        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        heads = serving_heads(deployment_tier)
         due = sorted((h for h in heads if h["checked_at"] < cutoff), key=lambda h: h["checked_at"])
         return due[:limit]
 
-    async def unsafe_counts(max_age_s: int, *, ch: Any = None) -> tuple[int, int]:
+    async def unsafe_counts(
+        max_age_s: int, *, deployment_tier: str, ch: Any = None
+    ) -> tuple[int, int, int]:
         cutoff = naive_utc_now_ms() - timedelta(seconds=max_age_s)
-        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        heads = serving_heads(deployment_tier)
         refused = sum(h["check_state"] == "refused" for h in heads)
         stale = sum(h["check_state"] == "ready" and h["check_ok_at"] < cutoff for h in heads)
-        return refused, stale
+        live = sum(len(s.heads(org, ns)) for org, ns in s.namespaces())
+        return refused, stale, live - len(heads)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return s.fleet
@@ -505,6 +521,8 @@ async def test_first_add_stores_every_field(store: Store) -> None:
         "session_id": "-",
         "actor": "explicit",
         "source_class": "asserted",
+        "tier": "",
+        "tier_override": "",
     }
     uuid.UUID(row["source_id"])
     assert row["created_at"] == row["updated_at"] == row["checked_at"] == row["check_ok_at"]

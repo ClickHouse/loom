@@ -76,6 +76,8 @@ Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a ma
 | `profile_digest` | `str \| None` | `None` | The live profile a mapped source's operations run from, by its digest. |
 | `account_profile_digest` | `str \| None` | `None` | The approved profile whose person accounts a mapped source's `connected` and `obo` operations read with, by its digest. |
 | `placement_values` | `list[str] \| None` | `None` | The values of a mapped operation's placement column whose rows the source returns; with none declared, an operation with a placement column returns no rows. |
+| `tier` | `Literal['', 'production', 'staging', 'development'] \| None` | `None` | The source's environment tier: production, staging or development, or '' to take the deployment's. |
+| `tier_override_reason` | `str \| None` | `None` | Why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when and shown to namespace admins; used only when the tiers differ. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -87,7 +89,7 @@ Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a ma
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -97,6 +99,8 @@ Register a ClickHouse or Postgres database, a Prometheus-compatible API, or a ma
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -149,7 +153,7 @@ Approve a live source's pending spec by its digest.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -159,6 +163,8 @@ Approve a live source's pending spec by its digest.
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -210,7 +216,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -220,6 +226,8 @@ Run a live source's checklist again with its stored credential, and store what i
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -320,7 +328,7 @@ Replace a live source's credential.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
-| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source's checks let it answer live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
 | `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
@@ -330,6 +338,8 @@ Replace a live source's credential.
 | `pending_spec` | `str` |  |
 | `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `ad_hoc_sql` | `bool` | Whether a reader may send the source ad hoc SQL now: the deployment's switch and the source's are both on. |
+| `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); left out when it takes the deployment's. |
+| `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |

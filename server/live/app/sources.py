@@ -42,6 +42,7 @@ from server.auth import authz, machines
 from server.auth.context import current_auth, principal_of
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import signed_in_subject
+from server.core import environment_tier
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
@@ -84,6 +85,7 @@ from server.live.app import (
     egress_hosts,
     engines,
     notices,
+    registration_tiers,
     registrations,
 )
 from server.live.app.checklist import Candidate
@@ -152,14 +154,16 @@ def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
     """What an audit row of a registration change records: never the credential or the
     login. `response` is the answer as the transport dumped it. An add or a rotate records
     the ad hoc switch it stored (`ad_hoc_sql`: 0 off, else the role that turned it on),
-    whether the caller sent one or not, which the answer shows only as whether it serves."""
+    whether the caller sent one or not, which the answer shows only as whether it serves.
+    An add records the tier it stored, its check and the override it granted, whose
+    reason the audit log holds as a digest (`registration_tiers.audit`)."""
     out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
     for f in ("source_id", "engine", "generation", "check_state"):
         if (value := response.get(f)) is not None:
             out[f] = value
     if (stored := getattr(input, "_ad_hoc_stored", None)) is not None:
         out["ad_hoc_sql"] = stored
-    return out
+    return out | getattr(input, "_tier_audit", {})
 
 
 def remove_audit_subject(
@@ -271,10 +275,12 @@ def input_of(head: SourceRow, a: EngineAdapter) -> dict[str, Any]:
 def view(
     row: SourceRow, *, admin: bool, operations: Sequence[LiveOperationCard] = ()
 ) -> LiveSourceRow:
-    """The row a caller is shown: whether it serves, whether it runs ad hoc SQL and the
-    approved `operations` it is shown for every reader; connection details, checks and the
-    ad hoc switch's stored state for a namespace admin only."""
+    """The row a caller is shown: whether it serves, whether it runs ad hoc SQL, its tier
+    check and the approved `operations` it is shown for every reader; connection details,
+    checks, the ad hoc switch's stored state and a tier override's reason for a namespace
+    admin only."""
     serving, expires = registrations.serving_state(row, utc_now())
+    tier, tier_check = registration_tiers.view(row, admin=admin)
     out: dict[str, Any] = {
         "name": row.source_name,
         "source_id": row.source_id,
@@ -292,6 +298,8 @@ def view(
         "pending_spec": row.pending_spec,
         "operations": list(operations),
         "ad_hoc_sql": ad_hoc_allowed(row),
+        "tier": tier,
+        "tier_check": tier_check,
     }
     if admin:
         a = engines.adapter(row.engine)
@@ -531,11 +539,12 @@ def _added_row(
     checked: dict[str, Any],
     objects_json: str,
     ad_hoc: tuple[int, str],
+    admitted: registration_tiers.Admitted,
 ) -> dict[str, Any]:
     """The registration row an add writes, but its version: from the candidate and the
     merged input, keeping the live head's identity and approval, with the ad hoc switch
-    `ad_hoc` (its value, who turned it on). A moved target's active spec waits for
-    approval there again."""
+    `ad_hoc` (its value, who turned it on) and the tier it was `admitted` with. A moved
+    target's active spec waits for approval there again."""
     active = kept.active_spec if kept else ""
     pending = kept.pending_spec if kept else ""
     return {
@@ -573,7 +582,30 @@ def _added_row(
         "actor": writer_actor("explicit"),
         "source_class": source_class_for(default="asserted"),
         "created_at": kept.created_at if kept else checked["updated_at"],
+        "tier": admitted.tier,
+        "tier_override": admitted.tier_override,
     }
+
+
+def _add_plan(
+    input: LiveSourceAddInput, live: SourceRow | None
+) -> tuple[str, EngineAdapter, LiveSourceAddInput, Candidate]:
+    """An add's engine, its adapter, the add merged over the live head `live` (None for a
+    first add, or one after a remove) and the candidate it would store, refused before any
+    connection for an engine other than the head's, an option the engine does not take,
+    or a credential sent for an `obo` source."""
+    sent = input.model_fields_set  # what the caller wrote: the merge fills in the rest
+    if live is not None and "engine" in sent and input.engine != live.engine:
+        raise ValidationError(_OTHER_ENGINE)
+    engine = live.engine if live is not None else input.engine
+    a = _adapter(engine)
+    if refused := sorted(a.refused & sent):
+        raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
+    merged = _merged(input, sent, live, a)
+    candidate = _candidate(merged, a, engine, sent=sent)
+    if candidate.credential_mode == "obo" and merged.credential is not None:
+        raise ValidationError(_OBO_CREDENTIAL)
+    return engine, a, merged, candidate
 
 
 async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
@@ -586,21 +618,15 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
     # the head again and refuses when it moved.
     old = await registrations.row(org, ns, name, fresh=True)
     live = old if old is not None and not old.deleted else None
-    sent = input.model_fields_set  # what the caller wrote: the merge fills in the rest
-    if live is not None and "engine" in sent and input.engine != live.engine:
-        raise ValidationError(_OTHER_ENGINE)
-    engine = live.engine if live is not None else input.engine
-    a = _adapter(engine)
-    if refused := sorted(a.refused & sent):
-        raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
-    merged = _merged(input, sent, live, a)
-    candidate = _candidate(merged, a, engine, sent=sent)
-    if candidate.credential_mode == "obo" and merged.credential is not None:
-        raise ValidationError(_OBO_CREDENTIAL)
+    # A tier that differs from the deployment's, sent with no reason, is refused before
+    # the checklist contacts anything.
+    actor, at = writer_actor("explicit"), utc_now()
+    admitted = await registration_tiers.admit(input, live, actor=actor, at=at)
+    engine, a, merged, candidate = _add_plan(input, live)
     # The switch keeps its own rule: left out, it keeps the stored role, which the merge
     # would read back as a bool; sent as null, it takes its default, off. Refused before
     # any connection.
-    wanted = bool(input.ad_hoc_sql) if "ad_hoc_sql" in sent else None
+    wanted = bool(input.ad_hoc_sql) if "ad_hoc_sql" in input.model_fields_set else None
     # The claim below refuses a head other than `live`, so this holds for the head too.
     moved = live is not None and _moved(a, candidate, live)
     ad_hoc = _ad_hoc_switch(current_auth(), org, wanted, live, moved=moved)
@@ -625,6 +651,8 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         ):
             raise ValidationError("the namespace has reached live_sources_max_per_namespace")
         await registrations.require_fleet()
+        # The deployment's tier may have changed while the checklist ran.
+        admitted = await registration_tiers.admit(input, kept, actor=actor, at=at)
         if kept is not None:
             results = _kept_golden(kept, results, moved=moved)
         sealed = ""
@@ -649,13 +677,19 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
             ),
             objects_json=objects_json,
             ad_hoc=ad_hoc,
+            admitted=admitted,
         )
         row["version"] = await sources.next_version(org, ns, name)
         await registrations.write(org, ns, started, source=row)
     input._ad_hoc_stored = ad_hoc[0]
+    input._tier_audit = registration_tiers.audit(admitted)
     log.info("live source %s/%s add: %s", ns, name, row["check_state"])
     cards.schedule_refresh(org, ns, name, catalogue=True)
-    return await _answer(SourceRow.of(row))
+    answer = await _answer(SourceRow.of(row))
+    # An add's answer always says how its tier checks, a source with none included.
+    return answer.model_copy(
+        update={"tier_check": environment_tier.view(admitted.check, admin=True)}
+    )
 
 
 async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
@@ -663,6 +697,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     await registrations.require_fleet()
     org, ns, name = input.org, input.namespace, input.name
     old = await _live_head(org, ns, name)
+    registration_tiers.refuse_held(old)
     a = _adapter(old.engine)
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
     if engines.holds_signing_key(old.engine, candidate.credential_mode):
@@ -751,7 +786,8 @@ def _not_judged(
 async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, Any] | None:
     """Run the stored registration's checklist again, every item but the golden one, which
     keeps what approval proved, and write the verdict: the row written, or None when the
-    registration is gone, or changed or went while it was checked, so nothing was written.
+    registration is gone, is held for its tier, or changed or went while it was checked,
+    so nothing was written.
     A failed run keeps the stored `check_ok_at` and objects, so a refused registration's
     age is never restarted; a run cut at `CHECKLIST_S` writes only `checked_at`, which puts
     the registration behind the others due, and refuses with `check_timeout`. A run whose
@@ -768,7 +804,9 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     (`egress_hosts.unread`): item 1 would refuse a host only they list, and the refused
     state would stand until the next run. A run that stored a description of the tables
     its cards show otherwise, or that ends a refusal, schedules the registration's cards
-    run (`cards.schedule_refresh`), which runs outside the caller and its pass."""
+    run (`cards.schedule_refresh`), which runs outside the caller and its pass. A
+    registration held for its tier (`registration_tiers.held`) is neither checked nor
+    written, since the check would reach the upstream the hold keeps it from."""
     if egress_hosts.unread():
         raise BackendUnavailableError(
             "the approved live source hosts are not read yet; check again shortly",
@@ -776,7 +814,7 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
         )
     started = int(time.time())
     head = await registrations.row(org, ns, name, fresh=True)
-    if head is None or head.deleted:
+    if head is None or head.deleted or registration_tiers.held(head):
         return None
     a = _adapter(head.engine)
     ran = await _rechecked(a, head)
@@ -850,7 +888,8 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
     # The admin reads the verdict in the reply: no notice.
     row = await recheck(org, ns, name, notify=False)
     if row is None:
-        await _live_head(org, ns, name)
+        # A source held for its tier was not checked: the refusal says what releases it.
+        registration_tiers.refuse_held(await _live_head(org, ns, name))
         raise ValidationError(_CHANGED_UNDER_CHECK)
     return await _answer(SourceRow.of(row))
 
@@ -969,8 +1008,15 @@ async def handle_remove(input: LiveSourceRemoveInput) -> LiveSourceRemoveOutput:
                 if head is None or head.deleted:
                     return answer(None, 0, left)
                 operations = await sources.count_operations(org, ns, name, head.active_spec)
+                # The removed row keeps neither the credential nor a tier override's
+                # reason, an admin's own words.
                 await registrations.write_next(
-                    head, started, deleted=1, credential_enc="", check_state="refused"
+                    head,
+                    started,
+                    deleted=1,
+                    credential_enc="",
+                    tier_override="",
+                    check_state="refused",
                 )
         except BaseException:
             if serving:
@@ -1495,6 +1541,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     await registrations.require_fleet()
     org, ns, name = input.org, input.namespace, input.name
     head = await _live_head(org, ns, name)
+    registration_tiers.refuse_held(head)
     parse, check, a = _spec_engine(head.engine)
     if head.pending_spec != input.digest:
         raise ValidationError(

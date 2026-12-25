@@ -826,7 +826,7 @@ python scripts/codegen/docs_reference.py
 | `loom sources catalog` | print the catalogue's cards and, with --lint, their findings | `--namespace`, `--source`, `--kind`, `--lint`, `--json`, `--org`, `--server`, `--profile` |
 | `loom live` | Connect a live source, approve its spec by digest, check, rotate and remove it, and run one of its named operations (`loom live --help`). |  |
 | `loom live source` | register, approve, check, list, rotate and remove a live source |  |
-| `loom live source add` | register or change a live source | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--engine`, `--credential-file`, `--credential-env`, `--credential`, `name=value` [fields](#operation-fields) of `live.source.add` |
+| `loom live source add` | register or change a live source | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--engine`, `--tier`, `--tier-override-reason`, `--credential-file`, `--credential-env`, `--credential`, `name=value` [fields](#operation-fields) of `live.source.add` |
 | `loom live source set-spec` | store a spec for approval | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--spec-file`, `name=value` [fields](#operation-fields) of `live.source.set_spec` |
 | `loom live source approve` | approve the pending spec by its digest | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--digest` |
 | `loom live source check` | run the checklist again | `--name`, `--namespace`, `--json`, `--org`, `--server`, `--profile` |

@@ -3515,6 +3515,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("vector_class", ""), ("reply_offset", "")],
     ),
     (
+        "live.source.add",
+        &[
+            ("tier", "tier_check"),
+            ("tier_override_reason", "tier_check"),
+            ("audience", "audience"),
+        ],
+    ),
+    (
         "memory.export_evidence",
         &[
             ("own", "own"),
@@ -4090,7 +4098,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("learnings.quality", &[("reply_offset", "")]),
     ("live.query", &[("audience", "audience")]),
-    ("live.source.add", &[("audience", "audience")]),
     ("live.source.approve", &[("audience", "audience")]),
     ("live.source.check", &[("audience", "audience")]),
     (
@@ -90328,6 +90335,18 @@ pub struct LiveSourceRow {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub tier: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier_check: Option<Option<TierCheckView>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub checks: Option<Option<Vec<LiveCheckItem>>>,
     #[serde(
         default,
@@ -90738,6 +90757,19 @@ impl LiveSourceAddInputPromqlOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputTier {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "production")]
+    Production,
+    #[serde(rename = "staging")]
+    Staging,
+    #[serde(rename = "development")]
+    Development,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveSourceAddInput {
@@ -90891,6 +90923,18 @@ pub struct LiveSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub tier: Option<Option<LiveSourceAddInputTier>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier_override_reason: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl std::fmt::Debug for LiveSourceAddInput {
@@ -90920,6 +90964,8 @@ impl std::fmt::Debug for LiveSourceAddInput {
             .field("profile_digest", &self.profile_digest)
             .field("account_profile_digest", &self.account_profile_digest)
             .field("placement_values", &self.placement_values)
+            .field("tier", &self.tier)
+            .field("tier_override_reason", &self.tier_override_reason)
             .field("include_per_item", &self.include_per_item)
             .finish_non_exhaustive()
     }
@@ -90952,6 +90998,8 @@ impl LiveSourceAddInput {
             profile_digest: None,
             account_profile_digest: None,
             placement_values: None,
+            tier: None,
+            tier_override_reason: None,
             include_per_item: None,
         }
     }
@@ -91124,6 +91172,22 @@ impl LiveSourceAddInput {
     }
     pub fn placement_values_null(mut self) -> Self {
         self.placement_values = Some(None);
+        self
+    }
+    pub fn tier(mut self, tier: LiveSourceAddInputTier) -> Self {
+        self.tier = Some(Some(tier));
+        self
+    }
+    pub fn tier_null(mut self) -> Self {
+        self.tier = Some(None);
+        self
+    }
+    pub fn tier_override_reason(mut self, tier_override_reason: impl Into<String>) -> Self {
+        self.tier_override_reason = Some(Some(tier_override_reason.into()));
+        self
+    }
+    pub fn tier_override_reason_null(mut self) -> Self {
+        self.tier_override_reason = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -91438,6 +91502,18 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_value"
     )]
     pub ad_hoc_sql: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub tier_check: Option<Option<TierCheckView>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

@@ -6,8 +6,10 @@ budget, span and one audit row each.
 - the caller's reach on the leg's namespace and the operation's audience;
 - whom a leg of a person's credential mode, its operation's own or else its
   registration's (`model.effective_mode`), may run as (`leg_identity.identity_for`);
-- whether the registration serves (`registrations.serving_state`), which refuses a
-  registered upstream whose last passing check is past its maximum age.
+- whether the registration serves: one of another environment tier than the
+  deployment's, with no override for the pair, reads `unavailable: tier_mismatch`
+  (`registration_tiers.held`), and `registrations.serving_state` refuses a registered
+  upstream whose last passing check is past its maximum age.
 
 It then starts every admitted leg in the same loop turn, and each leg:
 
@@ -101,7 +103,7 @@ from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import Declared
 from server.knowledge.app import field_masking
-from server.live.app import registrations
+from server.live.app import registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, hop_grant, outcomes
 from server.live.domain import spec as spec_domain
@@ -746,6 +748,11 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | L
         if not ident.run:
             log.debug("live leg %s skipped: %s", reg.source_id, ident.reason)
             return _ended(leg, started, "skipped", ident.reason)
+    # A registration of another environment tier than this deployment's, with no override
+    # for the pair, serves nothing. Asked before the check's age, which a held
+    # registration's checks stop renewing, so its legs keep saying why.
+    if registration_tiers.held(reg):
+        return _ended(leg, started, "unavailable", "tier_mismatch")
     # A registered upstream serves only while its last passing check is within its age; a
     # connected source has no checklist.
     serving = (

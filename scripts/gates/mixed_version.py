@@ -66,6 +66,11 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
   and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
   its inspect answers it (skipped where N-1 carries the migration);
+- while N-1 serves without a live source's tier columns, N answers a `live.source.add`
+  that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
+  before its checklist runs, and N-1 takes the add as it takes one without the tier;
+  once N-1 has stopped, N's add reaches the checklist (skipped where N-1 carries the
+  migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -1316,6 +1321,7 @@ class Scenario:
         self.write_labels_across()
         self.facets_across()
         self.source_tier_across()
+        self.live_tier_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -9144,6 +9150,72 @@ class Scenario:
                 base.start()
         finally:
             asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def live_tier_across(self) -> None:
+        """A live source's environment tier on a mixed fleet (rule 864 of
+        `docs/architecture/rolling-upgrades.md`): N-1 holds no live source, and its rewrite
+        of a live source row drops the tier, so N stores none while N-1 serves. N answers
+        an add that names one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
+        retry before its checklist runs, while the same add without the tier reaches the
+        checklist, which refuses a host that does not resolve: the wait is the tier's.
+        N-1 serves `tier` and `tier_override_reason` as fields it does not know: its add
+        that sends them reaches the checklist as the add without them does (it names
+        them in `ignored_args` on a stored add, which needs a target the gate does not
+        run). Once N-1 has stopped, N's tiered add reaches the checklist too. Nothing is
+        stored. A base build that carries the migration, or has no live sources, is no
+        such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_live_source_tier.sql")):
+            print("  skip  a live source tier: N-1 stores one")
+            return
+        if not any(migrations.glob("*_live_sources.sql")):
+            print("  skip  a live source tier: N-1 has no live sources")
+            return
+        source = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-tiered",
+            "host": "gate.invalid",
+            "login": "gate_reader",
+            "credential": "gate-not-a-secret",
+            "objects": ["logs.events"],
+        }
+        tiered = {**source, "tier": "production"}
+        sent = {**tiered, "tier_override_reason": "a mixed-version gate check"}
+        old = [self.answer("N-1", "live.source.add", body) for body in (sent, source)]
+        shapes = [(status, detail.get("code"), detail.get("reason")) for status, detail in old]
+        self.check(
+            shapes[0] == shapes[1] and shapes[0][0] not in (200, 503),
+            f"N-1 checks a live source that sends a tier as one that sends none {shapes}",
+        )
+        status, detail = self.answer("N", "live.source.add", tiered)
+        refused = (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+        self.check(
+            refused == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            f"N stores no live source tier while N-1 serves {refused}",
+        )
+        status, _ = self.answer("N", "live.source.add", source)
+        self.check(
+            status != 503, f"N checks a live source with no tier while N-1 serves ({status})"
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while (status := self.answer("N", "live.source.add", tiered)[0]) == 503:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(2)
+            self.check(
+                status != 503, f"N checks a tiered live source once N-1 has stopped ({status})"
+            )
+            listed = self.call(
+                "N", "live.source.list", {"org": self.org, "namespace": source["namespace"]}
+            )
+            names = [row.get("name") for row in listed.get("sources") or []]
+            self.check(source["name"] not in names, "N stores no live source its checklist refused")
+        finally:
+            base.start()
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

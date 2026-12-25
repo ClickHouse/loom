@@ -28,6 +28,7 @@ import {
   probeLabel,
   probeState,
   stateLine,
+  tierReasonField,
   unanswered,
   withEngine,
 } from "./liveSources";
@@ -63,6 +64,50 @@ describe("stateLine", () => {
       "Waiting for an approved spec",
     );
     expect(stateLine(liveRow({ serving: "ready" }), false)).toBe("Ready");
+  });
+
+  // Fails when a source held for its tier reads Ready, which the broker never serves, its
+  // line leaves out either tier, or a reader below namespace admin is told to set the
+  // tier, which only a namespace admin may.
+  it("says a source held for its tier is not serving, whatever its checks say", () => {
+    const held = liveRow({
+      serving: "ready",
+      tier: "production",
+      tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+    });
+    expect(stateLine(held, true)).toBe(
+      "Not serving: tier production does not match this staging deployment. Set the tier, or have a namespace admin record an override reason.",
+    );
+    expect(stateLine(held, false)).toBe(
+      "Not serving: tier production does not match this staging deployment; a namespace admin sets its tier",
+    );
+    const matched = liveRow({ tier_check: { state: "inherited", tier: "staging", deployment_tier: "staging" } });
+    expect(stateLine(matched, false)).toBe("Ready");
+  });
+});
+
+describe("the tier fields", () => {
+  // Fails when an Edit sends a tier it did not change, or sends the deployment's as
+  // anything but "", or a first add sends a tier it was not given.
+  it("sends a tier only when it changed, the deployment's as an empty tier", () => {
+    const tiered = liveRow({ tier: "production" });
+    expect(changedFields(tiered, formOf(tiered))).toEqual({});
+    expect(changedFields(tiered, { ...formOf(tiered), tier: "inherit" })).toEqual({ tier: "" });
+    expect(changedFields(liveRow(), { ...formOf(liveRow()), tier: "staging" })).toEqual({ tier: "staging" });
+    const form = { ...emptyForm(), name: "events", host: "db.example.com", login: "reader" };
+    expect(addBody(form)).not.toHaveProperty("tier");
+    expect(addBody({ ...form, tier: "development" })).toMatchObject({ tier: "development" });
+    expect(addBody({ ...emptyForm("promql"), name: "m", host: "m.example.com", tier: "staging" })).toMatchObject({
+      tier: "staging",
+    });
+  });
+
+  // Fails when a reason left from another tier is sent, or a blank one is.
+  it("sends the trimmed reason only while the field asks for one", () => {
+    const form = { ...emptyForm(), tierReason: "  why  " };
+    expect(tierReasonField(form, true)).toEqual({ tier_override_reason: "why" });
+    expect(tierReasonField(form, false)).toEqual({});
+    expect(tierReasonField({ ...form, tierReason: "   " }, true)).toEqual({});
   });
 });
 
@@ -429,6 +474,14 @@ describe("a mapped source's form", () => {
     expect(changedFields(mapped, { ...form, accountProfileDigest: "cd".repeat(32) })).toEqual({
       account_profile_digest: "cd".repeat(32),
     });
+  });
+
+  // Fails when a mapped source's tier, which the server holds it by as any source's, is
+  // left out of its first add or of an Edit that changed it.
+  it("sends the tier like any source's", () => {
+    const form = { ...emptyForm("mapped"), name: "status", workerId: WORKER, profileDigest: DIGEST };
+    expect(addBody({ ...form, tier: "staging" })).toMatchObject({ tier: "staging" });
+    expect(changedFields(mapped, { ...formOf(mapped), tier: "production" })).toEqual({ tier: "production" });
   });
 
   it("checks the worker id and each digest as the server does", () => {

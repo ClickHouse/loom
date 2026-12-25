@@ -1227,6 +1227,32 @@ for (const width of [1400, 375]) {
       }
     });
 
+    test("the live source form with the tier alert and the override reason field open", async ({ page }) => {
+      const held = liveSourceRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      });
+      await installApi(page, { knowledgeRows: 4, liveSources: [held] });
+      const refused = { reason: "tier_mismatch", tier: "development", deployment_tier: "staging" };
+      await page.route("**/v1/live.source.add", (route) =>
+        route.fulfill({ status: 422, json: { detail: { code: "VALIDATION_FAILED", message: "refused", ...refused } } }),
+      );
+      await page.goto("/library?sources=open&sources_tab=live");
+      const table = page.getByRole("table", { name: "Live sources" });
+      await expect(table.getByText(/^Not serving: tier production does not match/)).toBeVisible();
+      await table.getByRole("button", { name: "events", exact: true }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit live source" });
+      await expect(dialog.getByLabel(/^Override reason/)).toBeVisible();
+      await pickOption(dialog, "Environment tier", "development");
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(
+        dialog.getByText(/^This source's tier is development and this deployment's tier is staging\./),
+      ).toBeVisible();
+      expect(await violations(page)).toEqual([]);
+    });
+
     test("a Catalogue card's mode advice with its confirm step open", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
       await page.goto("/library?sources=open&sources_tab=catalogue");

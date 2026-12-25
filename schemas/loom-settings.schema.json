@@ -3683,7 +3683,7 @@
             "development"
           ],
           "type": "string",
-          "description": "This deployment's environment tier. A document source of another tier needs a namespace admin's override reason to be added, and does not sync while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
+          "description": "This deployment's environment tier. A document source or a live source of another tier needs a namespace admin's override reason to be added; a document source does not sync, and a live source serves no call, while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers)."
         },
         "erasure_compaction_interval_hours": {
           "default": 24,
