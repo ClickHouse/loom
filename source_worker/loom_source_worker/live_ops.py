@@ -33,14 +33,13 @@ from uuid import UUID
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from jsonschema import Draft202012Validator
 
 from . import budget
 from ._mcp_transport import resolve_public_address
 from ._syntax import loads_once, utf8_size
 from .credential_store import CredentialRecord
 from .direct_backend import CredentialStore, DirectBackend
-from .live_profiles import LiveProfile
+from .live_profiles import LiveOpEntry, LiveProfile
 from .mapping import PARAM, ColumnType, HttpCall, LiveOp, ToolCall, definition_digest, fill_typed
 from .mapping_read import (
     at,
@@ -60,12 +59,22 @@ from .read_service import (
     ReadService,
 )
 from .sync_types import ReaderError
-from .upstream_http import PinnedOrigin, Resolver, Spacing, Token, classify, is_path
+from .upstream_http import (
+    PinnedOrigin,
+    Resolver,
+    SiteTransport,
+    Spacing,
+    Token,
+    classify,
+    is_path,
+)
 from .upstream_mcp import McpSession
 
 # Bytes of a live operation's request body: the watch route's bound.
 MAX_LIVE_OP_BODY_BYTES: Final = 524_288
-# The characters of the JSON an object or a list becomes in a `string` or `json` cell.
+# The characters of the JSON text a declared column's cell holds: any value in a `json`
+# column, an object or a list in a `string` one. Longer text leaves the cell null and
+# the reply `truncated`.
 _CELL_JSON_CHARS: Final = 4096
 # The longest wait a rate-limited reply names, in seconds.
 _RETRY_AFTER_MAX_S: Final = 86_400
@@ -141,15 +150,15 @@ def _named(name: str) -> str | None:
     return name if len(name) <= 64 else None
 
 
-def _check_params(schema: Mapping[str, Any], params: Mapping[str, Any]) -> None:
+def _check_params(entry: LiveOpEntry, params: Mapping[str, Any]) -> None:
     """Refuse parameters the operation's schema does not admit, naming the first at
     fault: one it does not declare, a required one that is absent or None, or a value
     of another type or past a bound. A None value is an absent one."""
-    properties: Mapping[str, Any] = schema["properties"]
-    unknown = sorted(params.keys() - properties.keys())
+    validators = entry.validators
+    unknown = sorted(params.keys() - validators.keys())
     if unknown:
         raise _ParamInvalid(_named(unknown[0]))
-    for name in schema.get("required", []):
+    for name in entry.op.parameters.get("required", []):
         if params.get(name) is None:
             raise _ParamInvalid(_named(name))
     for name, value in params.items():
@@ -157,7 +166,7 @@ def _check_params(schema: Mapping[str, Any], params: Mapping[str, Any]) -> None:
             continue
         # NaN passes `minimum` and `maximum`, and no JSON writes it.
         finite = not isinstance(value, float) or math.isfinite(value)
-        if not finite or not Draft202012Validator(properties[name]).is_valid(value):
+        if not finite or not validators[name].is_valid(value):
             raise _ParamInvalid(_named(name))
 
 
@@ -214,23 +223,40 @@ def _datetime(value: str) -> bool:
     return True
 
 
-def _cell(value: Any, kind: ColumnType) -> Scalar:
-    """`value` in a column of `kind`: kept when its JSON type is the column's, an
-    object or a list as its compact JSON in a `string` or `json` column, and None for
-    anything else."""
-    if isinstance(value, dict | list):
-        text = _json_text(value) if kind in ("string", "json") else None
-        return None if text is None else text[:_CELL_JSON_CHARS]
+class _Cut:
+    """A cell whose JSON text is past its bound."""
+
+
+_CUT: Final = _Cut()
+
+
+def _json_cell(value: Any, bound: int | None) -> str | _Cut | None:
+    """`value` as a `json` cell: its compact JSON text, whatever its type, so a string
+    and the object its text spells stay apart. None for no value or one no reply can
+    carry, and `_CUT` for text past `bound` characters."""
+    if value is None:
+        return None
+    text = _json_text(value)
+    return _CUT if text is not None and bound is not None and len(text) > bound else text
+
+
+def _cell(value: Any, kind: ColumnType) -> Scalar | _Cut:
+    """`value` in a declared column of `kind`. A `json` cell is its value's JSON text,
+    and a `string` cell holds a string as it is and an object or a list as its JSON
+    text, each within `_CELL_JSON_CHARS`. Any other cell keeps a value of its column's
+    JSON type, and None stands for a value of another type."""
+    if kind == "json" or (kind == "string" and isinstance(value, dict | list)):
+        return _json_cell(value, _CELL_JSON_CHARS)
     if isinstance(value, str):
-        if utf8_size(value) is None or kind not in ("string", "json", "datetime"):
+        if utf8_size(value) is None or kind not in ("string", "datetime"):
             return None
-        return value if kind != "datetime" or _datetime(value) else None
+        return value if kind == "string" or _datetime(value) else None
     if isinstance(value, bool):
-        return value if kind in ("boolean", "json") else None
+        return value if kind == "boolean" else None
     if isinstance(value, int):
-        return value if kind in ("integer", "number", "json") else None
+        return value if kind in ("integer", "number") else None
     if isinstance(value, float) and math.isfinite(value):
-        return value if kind in ("number", "json") else None
+        return value if kind == "number" else None
     return None
 
 
@@ -244,17 +270,23 @@ def _column_value(element: Any, path: Any) -> Any:
 
 def _rows(value: Any, op: LiveOp) -> tuple[list[tuple[Scalar, ...]], bool]:
     """The rows of a result: one an element of a list, else one for the value, at most
-    `max_rows` of them (one for `get`), and whether more were there."""
+    `max_rows` of them (one for `get`), and whether more were there or a cell's JSON
+    text was past its bound. With no columns, a row's one `json` cell holds the whole
+    element, bounded only by the reply's bytes."""
     elements = value if isinstance(value, list) else [value]
     most = 1 if op.kind == "get" else op.max_rows
-    kept = elements[:most]
-    if not op.columns:
-        return [(_json_text(element),) for element in kept], len(elements) > most
-    rows = [
-        tuple(_cell(_column_value(element, column.path), column.type) for column in op.columns)
-        for element in kept
-    ]
-    return rows, len(elements) > most
+    truncated = len(elements) > most
+    rows: list[tuple[Scalar, ...]] = []
+    for element in elements[:most]:
+        cells = (
+            [_cell(_column_value(element, column.path), column.type) for column in op.columns]
+            if op.columns
+            else [_json_cell(element, None)]
+        )
+        if any(isinstance(cell, _Cut) for cell in cells):
+            truncated = True
+        rows.append(tuple(None if isinstance(cell, _Cut) else cell for cell in cells))
+    return rows, truncated
 
 
 def _encoded_size(value: Any) -> int:
@@ -350,14 +382,12 @@ class LiveOpService:
         self._backend, self._store = backend, store
         self._profiles = profiles
         self._issuer, self._worker_id, self._verifier = issuer, worker_id, verifier
-        self._transport, self._owns_transport = transport, transport is None
+        self._transport = SiteTransport(transport)
         self._resolve = resolve
 
     async def aclose(self) -> None:
         """Close the transport this service built. One it was given stays open."""
-        if self._owns_transport and self._transport is not None:
-            transport, self._transport = self._transport, None
-            await transport.aclose()
+        await self._transport.aclose()
 
     async def answer(self, token: str, body: bytes) -> LiveOpAnswer:
         """Run the operation the grant `token` names with the parameters `body` holds.
@@ -383,7 +413,7 @@ class LiveOpService:
         op = entry.op
         params = _params(body)
         try:
-            _check_params(op.parameters, params)
+            _check_params(entry, params)
             request = _request(op, params)
         except _ParamInvalid as invalid:
             return LiveOpAnswer(
@@ -427,9 +457,7 @@ class LiveOpService:
         sent: str | None,
         deadline: float,
     ) -> LiveOpAnswer:
-        if self._transport is None:
-            self._transport = httpx.AsyncHTTPTransport(retries=0, trust_env=False)
-        origin = PinnedOrigin(profile.origin, self._transport, self._resolve, asyncio.sleep)
+        origin = PinnedOrigin(profile.origin, self._transport.get(), self._resolve, asyncio.sleep)
         token = None if sent is None else _fixed_token(sent)
         call = (
             self._tool(origin, profile, op, request, token, deadline)

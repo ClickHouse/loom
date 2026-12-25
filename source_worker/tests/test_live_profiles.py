@@ -75,6 +75,9 @@ def test_a_profile_loads_its_operations_with_the_digest_each_was_written_with() 
     assert (profile.origin, profile.transport, profile.mcp_path) == (ORIGIN, "http", None)
     entry = profile.ops["get_item"]
     assert entry.op.kind == "get" and entry.sha256 == live_op_sha256(http_op())
+    # Each declared parameter's schema, compiled when the profile loads.
+    assert entry.validators.keys() == {"id"}
+    assert entry.validators["id"].is_valid("one") and not entry.validators["id"].is_valid(1)
     mcp = _parse(_document(transport="mcp", mcp_path=PATH, live_ops=[_tool_op()]))
     assert mcp.mcp_path == PATH and mcp.ops["get_status"].op.credential_mode == "service"
 

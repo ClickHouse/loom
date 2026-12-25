@@ -30,7 +30,6 @@ from __future__ import annotations
 import ipaddress
 import json
 import ssl
-import sys
 from collections import defaultdict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
@@ -43,12 +42,6 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 _WORKER = Path(__file__).resolve().parents[3] / "source_worker"
-# The worker package and its scripted mount, read from the repository where the worker
-# is not installed beside the server. Appended, so an installed worker comes first.
-for _path in (_WORKER, _WORKER / "tests"):
-    if str(_path) not in sys.path:
-        sys.path.append(str(_path))
-
 if TYPE_CHECKING:
     from loom_source_worker.direct_backend import ApprovedProfile
     from loom_source_worker.live_profiles import LiveProfile
@@ -63,6 +56,8 @@ ACCOUNT_AUDIENCE = f"{ORIGIN}{MCP_PATH}"
 WORKER_ORIGIN = "https://source-worker.example.test"
 ISSUER = "loom"
 _VAULT = "https://vault.example:8200"
+# What one read of the worker admits: its `ReadLimits` and its live profiles' bound.
+_CONTENT_BYTES = 2_000_000
 
 
 def _result(value: Any) -> dict[str, Any]:
@@ -121,6 +116,10 @@ class Companion:
     """One source worker that runs live profiles, with the channel Loom reaches it on."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The worker package and its scripted mount, read from the repository, where the
+        # worker is not installed beside the server.
+        monkeypatch.syspath_prepend(str(_WORKER))
+        monkeypatch.syspath_prepend(str(_WORKER / "tests"))
         from loom_source_worker.credential_store import VaultCredentialStore
         from pydantic import SecretStr
         from scripted_mount import MOUNT, MOUNT_TOKEN, ScriptedMount
@@ -186,7 +185,7 @@ class Companion:
         if mcp:
             document["mcp_path"] = MCP_PATH
         profile = parse_live_profile(
-            json.dumps(document).encode(), self._accounts, content_bytes=4_000_000
+            json.dumps(document).encode(), self._accounts, content_bytes=_CONTENT_BYTES
         )
         binding = {
             "worker_id": str(self.worker_id),
@@ -245,7 +244,7 @@ class Companion:
 
         backend = DirectBackend(self.store, tuple(self._accounts.values()))
         limits = ReadLimits(
-            concurrent=4, concurrent_per_org=4, timeout_seconds=5, content_bytes=2_000_000
+            concurrent=4, concurrent_per_org=4, timeout_seconds=5, content_bytes=_CONTENT_BYTES
         )
         verifier = self.grant_key.public_key()
         reads = ReadService(

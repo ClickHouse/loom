@@ -25,6 +25,7 @@ from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
+from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from . import mapping_budget
@@ -60,6 +61,8 @@ class LiveOpEntry:
     op: LiveOp
     # The digest Loom approved the operation by: `live_op_sha256` of it as written.
     sha256: str
+    # Each declared parameter's schema by name, compiled once for every call to check.
+    validators: Mapping[str, Draft202012Validator]
 
 
 @dataclass(frozen=True, repr=False)
@@ -136,7 +139,11 @@ def parse_live_profile(
             raise ValueError("an operation admits no more than a read")
         if op.credential_mode in ("connected", "obo") and account is None:
             raise ValueError("a person's operation reads through an account profile")
-        ops[op.name] = LiveOpEntry(op, live_op_sha256(raw_op))
+        validators = {
+            name: Draft202012Validator(schema)
+            for name, schema in op.parameters["properties"].items()
+        }
+        ops[op.name] = LiveOpEntry(op, live_op_sha256(raw_op), MappingProxyType(validators))
     hashed = {key: value for key, value in document.items() if key != "service_records"}
     return LiveProfile(
         digest=hashlib.sha256(canonical(hashed)).hexdigest(),

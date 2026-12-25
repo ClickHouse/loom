@@ -576,7 +576,7 @@ columns, a key it does not know or another request's id is `denied`.
 
 | Status         | Reason            | Meaning                                                                                                                   |
 | -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when some were left out                                         |
+| `ok`           | none              | The rows, at most the operation's `max_rows`, `truncated` when a row or a long cell was left out                          |
 | `cut_off`      | `bytes`           | The upstream's answer passed the operation's `max_result_bytes`, or a tool call's answers passed the read slot's share    |
 | `refused`      | `mapping_changed` | The profile holds the operation under another definition, or the server advertises its tool otherwise; nothing was called |
 | `refused`      | `param_invalid`   | A parameter the schema refuses, named when it is 64 characters or fewer; nothing was sent                                 |

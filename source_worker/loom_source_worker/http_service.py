@@ -321,9 +321,12 @@ class _WatchRoute:
 
 class _LiveOpRoute:
     """Run one mapped live operation of a live profile for its grant. The body carries
-    the operation's parameters, whose digest the grant signs. Upstream outcomes are
-    answered in a 200 body, so they never read as the worker's own refusal; the call
-    runs to its own deadline, which the grant's life bounds."""
+    the operation's parameters, whose digest the grant signs. The 200 body holds the
+    rows, or why there are none: a changed operation, a refused parameter, an answer
+    past its bytes, a rate limit, or an upstream that failed or redirected. The
+    worker's own refusals keep the route's statuses, and so do the upstream's 403 and
+    401 to the account, as 403 `denied` and 409 `reconnect`, and the call's deadline,
+    which the grant's life bounds, as 504 `timeout`."""
 
     def __init__(self, service: LiveOpService) -> None:
         self.service = service

@@ -377,13 +377,17 @@ absent or null one is left out.
 
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its
-JSON type is the column's type, and null otherwise. With no columns, a row holds the
-element's compact JSON in one `value` column. An upstream answer past
-`max_result_bytes`, or a tool call's answers past the slot's share, are
-`cut_off: bytes`; rows past the bound, or past what keeps the encoded reply within
-`max_result_bytes`, are dropped from the end and the reply says `truncated`. A rate-limited answer is `rate_limited` with its `Retry-After` in whole
-seconds, and the rate-limit headers of the answer that carried the result leave the
-worker by the budget's allow-list; a tool call's answer carries none. The upstream's
+JSON type is the column's type, and null otherwise. A `json` cell holds the compact JSON
+text of its value, whatever its type, so a string and the object its text spells stay
+apart, and a `string` cell holds an object or a list as its compact JSON text; such
+text past 4,096 characters leaves the cell null and the reply `truncated`. With no
+columns, a row holds the element's compact JSON text in one `json` column, `value`.
+An upstream answer past `max_result_bytes`, or a tool call's answers past the slot's
+share, are `cut_off: bytes`; rows past the bound, or past what keeps the encoded reply
+within `max_result_bytes`, are dropped from the end and the reply says `truncated`.
+A rate-limited answer is `rate_limited` with its `Retry-After` in whole seconds, and
+the rate-limit headers of the answer that carried the result leave the worker by the
+budget's allow-list; a tool call's answer carries none. The upstream's
 `403`, to a request or to any message of a tool call's session, is `denied` with the
 `upstream_access` reason, its `401` is `reconnect`, and any other failure is
 `unavailable: upstream_error`, with no upstream text.

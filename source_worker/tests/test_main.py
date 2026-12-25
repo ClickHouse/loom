@@ -7,7 +7,7 @@ import ssl
 import sys
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -645,3 +645,18 @@ def test_the_live_operation_route_serves_only_with_live_profiles(config, tmp_pat
         route.path for route in _application(_parse_settings(json.dumps(config).encode())).routes
     }
     assert "/v1/live-op" in paths
+
+
+def test_the_image_holds_every_module_of_the_package():
+    """Fails when the image's build context leaves out a module of the package, so the
+    worker or the sync worker would stop at an import when its container starts."""
+    root = Path(__file__).resolve().parents[2]
+    ignore = (root / "source_worker" / "Dockerfile.dockerignore").read_text()
+    admitted = [line[1:] for line in ignore.splitlines() if line.startswith("!")]
+    modules = (root / "source_worker" / "loom_source_worker").rglob("*.py")
+    left_out = [
+        name
+        for name in (module.relative_to(root).as_posix() for module in modules)
+        if not any(PurePosixPath(name).match(pattern) for pattern in admitted)
+    ]
+    assert left_out == []

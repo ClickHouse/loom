@@ -344,11 +344,31 @@ async def test_cells_keep_their_type_and_nothing_else() -> None:
         ["one", 3, 1.5, True, "2026-03-01T10:00:00+00:00", '["a","b"]', None],
         [None, None, None, None, None, None, None],
     ]
+    assert answer["truncated"] is False
     bare_op = op | {"columns": [], "name": "list_values"}
     bare = Live(origin, [bare_op])
     _, answer = await bare.call("list_values", {})
     assert answer["columns"] == [{"name": "value", "type": "json"}]
     assert json.loads(answer["rows"][0][0]) == element
+
+
+async def test_a_json_cell_is_json_text_and_one_past_its_bound_is_null() -> None:
+    """Fails when a `json` cell holds a string as it is, so it reads as the object its
+    text spells, or holds JSON text cut short as if it were whole."""
+    spelled = '{"a":1}'
+    elements = [{"v": spelled}, {"v": {"a": 1}}, {"v": 3}, {"v": ["x" * 4096]}]
+    origin = Origin(lambda request: json_answer(elements))
+    columns = [{"name": "j", "path": "$.v", "type": "json"}, {"name": "s", "path": "$.v"}]
+    op = http_op("list_items", kind="query", columns=columns, call={"path": ["v1", "items"]})
+    op |= {"parameters": _NO_PARAMETERS, "golden": {}}
+    _, answer = await Live(origin, [op]).call("list_items", {})
+    assert answer["rows"] == [
+        [json.dumps(spelled), spelled],
+        [spelled, spelled],
+        ["3", None],
+        [None, None],
+    ]
+    assert answer["truncated"] is True
 
 
 async def test_an_answer_past_the_operations_byte_bound_is_cut_off() -> None:

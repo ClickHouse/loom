@@ -919,7 +919,11 @@ A body with another digest or of another shape answers `400 invalid` and reads n
 ```
 
 - `ok`: the rows, `truncated` when some past `max_rows` or `max_result_bytes` were
-  left out. A cell is null where the element holds no value of the column's type.
+  left out. A cell is null where the element holds no value of the column's type. A
+  `json` cell holds its value's compact JSON text, whatever its type, and a `string`
+  cell an object or a list as its compact JSON text; such text past 4,096 characters
+  leaves the cell null and the reply `truncated`. With no `columns`, the one `json`
+  column `value` holds each element's compact JSON text.
 - `cut_off` with `bytes`: the upstream's answer passed `max_result_bytes`, or a tool
   call's answers, its tool listing included, passed its read slot's share of the
   16 MiB wire budget (16 MiB divided by `concurrent`).
