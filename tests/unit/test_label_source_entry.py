@@ -73,9 +73,15 @@ def test_the_rules_answer_an_implicit_label_as_implicit() -> None:
         "bot",
         "service_account",
         max_namespaces=16,
+        family="sa:x",
     )
     explicit = compute(
-        Evidence(labels_given=True), TargetFacts("c"), "bot", "service_account", max_namespaces=16
+        Evidence(labels_given=True),
+        TargetFacts("c"),
+        "bot",
+        "service_account",
+        max_namespaces=16,
+        family="sa:x",
     )
     assert (implicit.entries, implicit.declaration) == ((), "implicit")
     assert explicit.declaration == "external"

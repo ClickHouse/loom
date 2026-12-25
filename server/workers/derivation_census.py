@@ -240,5 +240,30 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "code_coverage_notify": ("no_content", _CODE),
         "code_coverage_import": ("no_content", _CODE),
         "live_registration_check": ("no_content", "checks live registrations"),
+        "governance_journal_drainer": (
+            "no_content",
+            "appends the governance outbox to its journal, no labelled table",
+        ),
+        "credential_upkeep": ("no_content", "counts stored credentials by age; writes no row"),
+        "security_canary": (
+            "no_content",
+            "sends the requests the deployment must refuse and stores each check's status",
+        ),
+        "patch_fold": ("no_content", "folds tables' patch parts into their parts; adds no row"),
+        "content_key_retire": ("no_content", "retires content key wraps, no labelled table"),
+        "key_tables_rewrite": ("no_content", "rewrites the content key tables, no labelled table"),
+        "entity_resolution": ("no_content", _GRAPH),
+        "memory_clean_up": (
+            "carries",
+            "expires machine-captured memories in versions that keep their label columns",
+        ),
+        "code_paths_apply": ("no_content", _CODE),
+        "knowledge_item_derive": (
+            "carries",
+            "writes a source's items again from their stored rows, each keeping its row's "
+            "label columns",
+        ),
+        "link_target_check": ("no_content", _GRAPH),
+        "knowledge_source_probes": ("no_content", "probes failed sources and stores their state"),
     }
 )

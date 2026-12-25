@@ -102,8 +102,8 @@ addresses ([live queries](../features/live-queries.md#call-an-operation)).
 ## 5. Move memory stores
 
 Export each memory store as JSON lines, one memory a line, with `value` and, as each row
-has them, `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and `sensitivity`.
-Then:
+has them, `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and `sensitivity`. A
+bot that imports gives each row `labels: []`, content from outside Loom. Then:
 
 1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which

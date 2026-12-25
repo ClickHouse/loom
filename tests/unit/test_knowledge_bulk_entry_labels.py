@@ -7,6 +7,7 @@ up to the call's bound; every outcome keeps its entry's place and carries its la
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,7 +34,7 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import writes
 from server.knowledge.domain.document_gate import HeldDocument
 from server.memory.app import labels as write_labels
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Pair
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
@@ -96,6 +97,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     async def served(*_: Any, **__: Any) -> dict[str, Any]:
         return {}
 
+    async def no_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(), live=())
+
     async def emit(**row: Any) -> None:
         c.audited.append(row)
 
@@ -103,12 +107,17 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.setattr(writes.write_labels, "record_write", nothing)
     monkeypatch.setattr(writes.write_labels, "person_user", nothing)
     monkeypatch.setattr(
-        writes.write_labels.WriteContext, "current", classmethod(lambda cls, *a: None)
+        writes.write_labels.WriteContext,
+        "current",
+        classmethod(lambda cls, *a: SimpleNamespace(op=SimpleNamespace(name="knowledge.bulk_add"))),
     )
     monkeypatch.setattr(writes.source_claims, "served_documents", served)
+    monkeypatch.setattr(writes.source_claims, "document_pair", no_pair)
+    monkeypatch.setattr(writes.label_scope, "scope", nothing)
     monkeypatch.setattr(writes, "handle_knowledge_bulk_add", batch)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
     monkeypatch.setattr(writes.audit, "emit", emit)
+    monkeypatch.setattr(writes.audit, "emit_unawaited", emit)
     return c
 
 
@@ -240,7 +249,8 @@ async def test_a_4xx_of_a_write_alone_answers_its_entry(
         "VALIDATION_FAILED",
         "source_uri: Value error, not taken by a single write",
     )
-    assert invalid.input_namespaces == ["r1"]
+    # A refused entry stored no document, so it names no namespace of its label.
+    assert invalid.input_namespaces == []
     for uri, raised in (("down.md", BackendUnavailableError), ("bug.md", InvalidBody)):
         with pytest.raises(raised):
             await writes.handle_knowledge_bulk_add_op(

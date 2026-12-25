@@ -802,11 +802,14 @@ loom memory import --namespace team --agent bot --file notes.jsonl --resume
 ```
 
 The file holds one JSON object per line, blank lines skipped. A row takes the fields of an
-entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and
-`sensitivity`, under the same bounds. `valid_at` and `valid_to` are ISO 8601 times between
-1970 and 2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at`
-to the second; the command sends each in UTC to the second with its offset, as the server
-stores it. `--agent` is required; `--user-id` defaults to `-`.
+entry: `value` (required), `tags`, `valid_at`, `valid_to`, `source_trace`, `category`,
+`sensitivity` and the label fields `labels`, `derived_from`, `derived_from_run` and
+`derived_from_complete`, under the same bounds. memory.import refuses a bot's entry that
+declares nothing after its runs read nothing, so a bot gives each row `labels: []` for
+content from outside Loom. `valid_at` and `valid_to` are ISO 8601 times between 1970 and
+2106, a time with no zone is read as UTC, and `valid_to` must be after `valid_at` to the
+second; the command sends each in UTC to the second with its offset, as the server stores
+it. `--agent` is required; `--user-id` defaults to `-`.
 
 Before anything is sent, the command checks every line:
 
@@ -841,9 +844,9 @@ other failure ends after the SDK's own retries. Within the server's 24-hour idem
 window the server replays that answer, and after it the rows' text keys answer `skipped`
 (`unchanged`). Either way no row is stored twice.
 
-A server a release behind drops each entry's `valid_to` and stores the row with no end. So
-when a row carries `valid_to`, a new import first sends the first batch that does as a dry
-run: a server that answers without applying it stops the command with exit 1 before
+A server a release behind drops each entry's `valid_to` and label fields and stores the
+row without them. So when a row carries `valid_to` or a label field, a new import first
+sends the first batch that does as a dry run: a server that answers without applying it stops the command with exit 1 before
 anything is written. A batch that a replica a release behind writes later in the import,
 during a rolling upgrade, stops it the same way, and the checkpoint does not record that
 batch.
