@@ -252,6 +252,7 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
         ("external", "external"),
         ("asserted", "asserted"),
     ],
+    ids=["unclassed", "unknown", "external", "asserted"],
 )
 async def test_a_claim_is_served_under_the_class_a_reader_fences_it_by(
     namespace: dict[str, Any], stored: str, served: str
@@ -270,7 +271,7 @@ async def test_a_claim_is_served_under_the_class_a_reader_fences_it_by(
     if served == "asserted":
         assert (body, fenced) == (NINETY["body"], 0)
     else:
-        assert fenced >= 1
+        assert fenced == 2  # the body and the term
         assert body.startswith("<<data body nonce>>") and NINETY["body"] in body
 
 

@@ -44,6 +44,7 @@ from server.memory.domain.definitions import (
     written_names,
 )
 from server.memory.domain.memory_types import DEFINITION
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH
 
 # The keys of `applies_to` that are compared by value, in the order a claim serves them.
@@ -211,7 +212,7 @@ def claim_of(
         applies_to=declared.served,
         scope=declared.compared,
         actor=actor,
-        source_class=source_class,
+        source_class=fenced_class(source_class),
         source_resource_id=source_resource_id,
         period=declared.period,
         applies_to_invalid=not declared.valid,

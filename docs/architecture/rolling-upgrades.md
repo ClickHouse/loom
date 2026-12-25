@@ -19703,6 +19703,20 @@ in ClickHouse as before.
      `tests/unit/test_bulk_get_serves_memory_get_fields.py` and
      `tests/unit/test_decision_trust_reviews.py` check N's side; the mixed-version gate
      does not check this rule.
+818. **A definition claim names `imported` for a head that names no class** (no migration;
+     no wire field added or removed). On `memory.definitions.disputes` (`claims[]`) and on
+     each read that serves the other claims of a disputed definition
+     (`use_guidance.definition_dispute.others[]` of `memory.search`, `memory.stack`,
+     `memory.for_file` and `memory.ask`), N names the class a claim's head stores, and
+     `imported` for one that stores none or a class N does not know
+     (`provenance.fenced_class`); N-1 names the stored value, `""` for none. So over MCP N
+     fences such a claim's body, term and scope, and on `memory.definitions.disputes` its
+     aliases and source resource too, and N-1 serves them unfenced. The dashboard's
+     definitions view and `loom definitions disputes` print the class beside a claim's
+     writer: `imported` on N for such a claim, and no class on N-1. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_definition_disputes.py`
+     and `tests/unit/test_dispute_mark.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 
