@@ -288,7 +288,8 @@ async def privacy_remove(
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
-    others: list[str] = []  # summary addresses with no live copy: asked about, not removed
+    # Summary addresses with no live copy: asked about under the Postgres authority, not removed.
+    others: list[str] = []
     if source is not None and source.kind == "recording":
         taken, others = await _summaries_of(org, namespace, source, wanted)
         wanted += taken
