@@ -1207,14 +1207,18 @@ def test_any_rewrite_of_the_source_row_ends_the_turn(world: _World) -> None:
 
 def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a commit lands after the turn's bound, an unreadable lease row is read
-    as a held one, or the turn that lapsed leaves no failed pass with its counts and its
-    listing's estimate."""
+    as a held one, the turn that lapsed leaves no failed pass with its counts and its
+    listing's estimate, or its successful fold is counted as `unfolded`."""
     recorded: list[Any] = []
+    counted: list[tuple[str, int]] = []
 
     async def record(records: list[Any]) -> None:
         recorded.extend(records)
 
     monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(
+        turns.metrics, "record_source_pass_records", lambda r, n: counted.append((r, n))
+    )
     world.assign()
     claim = _claim().claim
     world.tick(BOUND)
@@ -1249,6 +1253,8 @@ def test_a_turn_ends_at_its_bound(world: _World, monkeypatch: pytest.MonkeyPatch
     assert one.total_estimate == 9
     assert one.started_at.isoformat() == lapsed["turn_started_at"]
     assert (one.ended_at - one.started_at).total_seconds() >= BOUND
+    # `unfolded` counts failed folds alone.
+    assert all(result != "unfolded" for result, _ in counted)
     writes = world.state_writes
     _lost(claim, 4)
 
@@ -1264,8 +1270,9 @@ def test_a_failed_fold_of_a_lapsed_turn_is_counted(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a claim whose fold of a lapsed turn fails answers anything but its
-    claim, or loses that turn's counts with no trace: the listing's progress then falls
-    by them, and `loom.source.pass_records` counts the fold as `unfolded`."""
+    claim, or its fold fails with no trace: the listing's progress falls by that turn's
+    counts once the new turn commits, and `loom.source.pass_records` counts the failed
+    fold as `unfolded`."""
     recorded: list[Any] = []
     counted: list[tuple[str, int]] = []
 
