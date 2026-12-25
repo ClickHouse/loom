@@ -526,19 +526,20 @@ with one read of the holders and one of the decisions per kind.
 
 ## Fetching an entity
 
-`knowledge.get` of an entity address answers the record `describe` serves the caller
-(`server/knowledge/app/entity_fetch.py`): of the address's records in the namespaces of its kind the
-caller may read, the one last changed, by namespace on a tie. The answer's `entity` holds the
-record's identity alone, the fields `loom.entity_records` keeps: its address, kind, key and
-namespace, names, identity attributes, state, the times a write first and last recorded it, its
-origin and the records joined to it. Nothing else of an upstream reaches it, since a catalogue
-stores only declared identity columns, and the read writes nothing: no row, no cache entry, and no
-read receipt, since the record is no document.
+`knowledge.get` of an entity address answers the record `served_records` serves the caller
+(`server/knowledge/app/entity_fetch.py`), the one `describe` serves: of the address's records in
+the namespaces of its kind the caller may read, the one last changed, by namespace on a tie. The
+answer's `entity` holds the record's identity alone, the fields `loom.entity_records` keeps: its
+address, kind, key and namespace, names, identity attributes, state, the times a write first and
+last recorded it, its origin and the records joined to it. Nothing else of an upstream reaches it,
+since a catalogue stores only declared identity columns, and the read stores nothing of the record:
+no row, no cache entry, and no read receipt, since the record is no document. The one row it can
+leave is the audit row of a restricted namespace that holds the record, below.
 
 The record's namespace may be another than the one the call names, so it passes the gate of a
 namespace a reference names before the record is served, as the namespace of an item of a read of
-several does (`fetch_items.Admitted`): `restricted_access.named_namespaces`, which leaves the audit
-row of a restricted namespace, then that namespace's rules (`policy_gate.gate_namespace`). A
+several does (`fetch_items.NamespaceGate`): `restricted_access.named_namespaces`, which leaves the
+audit row of a restricted namespace, then that namespace's rules (`policy_gate.gate_namespace`). A
 record whose namespace the gate refuses answers as missing. The namespace is then noted as one the
 reply serves from (`request_work.note_served`), so a run's record of its reads names it and a
 later write of the run that restates the record is labelled with it.
@@ -561,13 +562,18 @@ hop 0. Its seed keys are its address's and those of the aliases its namespace as
 the scope is the call's namespaces with the record's. The default walk is the items that mention
 it, `mentions` read inward at both authorities: the seed relation `mentions` is lead-class, so every
 stored mention is a lead and a strong-only walk would find none. A `links` the caller sends
-replaces that default, with every rule of a links read, and an item the caller cannot read is
-absent and counted nowhere. A read of several items walks from each entity address among them as
-from a document, the records read one batch of 500 at a time (`served_records`), each record's
-namespace through the same gate, which asks once for the call whether a walk or an item's read
-asks first. An entity item names the namespace that holds its record, as a read of its address
-alone does; only its own `lines` and `chars` are refused, since the call's other fields are meant
-for its documents.
+replaces that default, with every rule of a links read but derived links, which a read of a record
+does not compute: a `links.derived` sent is named in `ignored_args`. An item the caller cannot read
+is absent and counted nowhere.
+
+A read of several items finds the records of all its entity items before it reads any item, 500 at
+a time (`entity_fetch.gated_records`), and passes each record's namespace through the same gate,
+once for the call. A denial of any of them refuses the call whether the reply budget serves the
+entity item or defers it. Each entity item's read answers from those records, reading only the
+records joined to its own, and with `links` the call's one graph walks from each record as from a
+document. An entity item names the namespace that holds its record, as a read of its address alone
+does; only its own `lines` and `chars` are refused, since the call's other fields are meant for its
+documents.
 
 `live` is the call the record's kind binds ([a live binding](../features/knowledge.md#a-live-binding)):
 the registration, the operation and, as its only parameter, the record's key under the binding's

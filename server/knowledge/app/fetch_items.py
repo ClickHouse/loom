@@ -7,17 +7,19 @@ audience does not read (`server.auth.reach`), is answered as a missing document 
 any read of it, so neither its row nor the document that replaces it is looked up. Each
 other namespace the caller reads leaves what a call that names it leaves, before any item
 is read: the audit row of a restricted one, and the judgement of its history rules, whose
-denial refuses the call; the namespace of an entity record an item's address reads is
-checked the same way once the record is found, once for the call (`Admitted`), and an
-item whose record's namespace it refuses answers as missing. A call is refused before
-any item is read for an item that names a catalogue card the reader is shown beside a
-field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
-are served in order while they fit beside what the rest take as deferred items; the first
-is served, a page of it when it is long (its own `cut.next` reads on), or the call is
-refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. Each item,
-its page too, is measured with every null, on MCP too, and without what the reply adds
-beside the answer, which the answer holds once (`ReplyBudget.as_sent`). A deferred
-item read in a batch keeps nothing of its read: its publication proofs are dropped with it.
+denial refuses the call. So does the namespace of the entity record each entity address
+among the items reads, found in one batched read before any item is read
+(`entity_fetch.gated_records`), each namespace asked once for the call
+(`NamespaceGate`); an item whose record's namespace it refuses answers as missing. A
+call is refused before any item is read for an item that names a catalogue card the
+reader is shown beside a field a card refuses (`catalog_fetch.check_shown`). Under a
+reply budget the items are served in order while they fit beside what the rest take as
+deferred items; the first is served, a page of it when it is long (its own `cut.next`
+reads on), or the call is refused, and the rest answer `deferred: true`, read by the
+answer's `cut.next`. Each item, its page too, is measured with every null, on MCP too,
+and without what the reply adds beside the answer, which the answer holds once
+(`ReplyBudget.as_sent`). A deferred item read in a batch keeps nothing of its read: its
+publication proofs are dropped with it.
 With `links`, one graph walks from every item the caller may read, read or deferred,
 before the items are read, so they are fitted beside the least graph the answer serves,
 and takes what the budget leaves beside them; those past `knowledge_fetch_max_items` are
@@ -38,7 +40,7 @@ imports nothing of it."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any, Final, NamedTuple
@@ -71,6 +73,7 @@ from server.knowledge.api.models_links import Graph
 from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
 from server.memory.app import person_identity
+from server.memory.app.entity_read import Served
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
@@ -146,11 +149,11 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]
     return readable
 
 
-class Admitted:
+class NamespaceGate:
     """The namespaces a `knowledge.get` may serve from: the one the transport admitted,
     and each other one, whether an item names it or it holds an entity record the call
     reads, authorized once for the call (`authorize_items`). One check runs at a time, so
-    items read side by side never ask for one namespace twice."""
+    reads side by side never ask for one namespace twice."""
 
     def __init__(self, org: str, admitted: str) -> None:
         self._org = org
@@ -174,7 +177,7 @@ async def handle_items(
     `cut.next` that reads the deferred ones, and with `links` their graph (`_walk`).
     Raises `ReplyBudgetTooSmallError` when the budget serves neither the first item nor a
     page of it beside the rest held as deferred."""
-    from server.knowledge.app import catalog_fetch  # the catalogue imports this module
+    from server.knowledge.app import catalog_fetch, entity_fetch  # each imports this module
 
     # In the request's own context: a shape an item's read notes in its gathered task is
     # lost to the transport, so the reads' person lookups are lifted from it (`one`). A
@@ -182,16 +185,17 @@ async def handle_items(
     note_budget_shape(fresh_reads.FRESH_SHAPE if input.fresh else ITEMS_SHAPE)
     persons_read = False
     items = input.items or []
-    admitted = Admitted(input.org, input.namespace)
-    readable = await admitted.among({input.namespace, *(_namespace(input, item) for item in items)})
+    gate = NamespaceGate(input.org, input.namespace)
+    readable = await gate.among({input.namespace, *(_namespace(input, item) for item in items)})
+    shown = [item for item in items if _namespace(input, item) in readable]
     # Before any item is read, so a refusal does not depend on where the budget defers.
-    for item in items:
-        if _namespace(input, item) in readable:
-            await catalog_fetch.check_shown(item_input(input, item))
+    records = await entity_fetch.gated_records(input.org, [i.source_uri for i in shown], gate)
+    for item in shown:
+        await catalog_fetch.check_shown(item_input(input, item))
     budget = current_budget()
     walk = None
     if input.links is not None:
-        walk = await _walk(input, readable, admitted)
+        walk = await _walk(input, readable, records)
         if item_links_read.graph_only(input.fields):
             # The graph alone, as a cut graph's `next` asks: no document is read or
             # deferred, and the answer is found when one item is a live item it reads.
@@ -219,7 +223,7 @@ async def handle_items(
                 return Read(_missing(item.source_uri, namespace, keep), publication.commit)
             read = item_input(input, item, fresh=fresh)
             read._person_holders = holders
-            read._admitted = admitted
+            read._entity_records = records
             answer = await read_one(read)
             persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
             return Read(_as_item(answer, namespace), publication.commit)
@@ -275,18 +279,18 @@ async def _served(
 
 
 async def _walk(
-    input: KnowledgeGetInput, readable: Collection[str], admitted: Admitted
+    input: KnowledgeGetInput, readable: Collection[str], records: Mapping[str, Served]
 ) -> LinkWalk:
     """The walk from every item of `input` in a namespace the caller reads, read or
-    deferred, an entity item's record where the call may serve from its namespace
-    (`admitted`); each `next` repeats what every continuation of the call sends again."""
+    deferred, an entity item from the record `records` holds for its address; each
+    `next` repeats what every continuation of the call sends again."""
     seeds = [
         (namespace, item.source_uri)
         for item in input.items or []
         if (namespace := _namespace(input, item)) in readable
     ]
     return await item_links_read.read_item_links(
-        input, seeds, call=carried_arguments(input), admit=admitted.among
+        input, seeds, call=carried_arguments(input), records=records
     )
 
 
