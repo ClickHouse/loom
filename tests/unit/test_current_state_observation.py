@@ -228,6 +228,7 @@ async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestat
     assert is_probationary(wire) is held
 
 
+@pytest.mark.asyncio
 async def test_the_quoted_row_of_a_derived_shadow_goes_to_the_runs_record() -> None:
     """The hit quotes a row under no key of its own: the row's shadow and label set are
     noted where the leg reads it, so the run's next write takes the label, and the hit
