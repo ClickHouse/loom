@@ -155,16 +155,19 @@ async def history(
             origin_pair.append((root, "assistant"))
     kept_origin = [(m, s) for m, s in origin_pair if m.text.strip()][-limit:]
     truncated = len(thread) >= THREAD_MAX and thread[-1].sent_at < question.sent_at
-    picked = [
-        (m, speaker)
-        for m in thread
-        if not truncated
-        and m.sent_at < question.sent_at
-        and m.ref.key != question.ref.key
-        and not (origin is not None and m.ref.key == turn.thread_key)  # it leads
-        and (speaker := _speaker(m, turn.requester)) is not None
-        and m.text.strip()
-    ]
+    picked = (
+        []
+        if truncated
+        else [
+            (m, speaker)
+            for m in thread
+            if m.sent_at < question.sent_at
+            and m.ref.key != question.ref.key
+            and not (origin is not None and m.ref.key == turn.thread_key)  # it leads
+            and m.text.strip()
+            and (speaker := _speaker(m, turn.requester)) is not None
+        ]
+    )
     room = limit - len(kept_origin)
     chosen = kept_origin + (picked[-room:] if room else [])
     items = [_item(m, s) for m, s in chosen]

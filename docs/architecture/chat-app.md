@@ -303,18 +303,19 @@ earlier one ends, and never gets `busy` for that wait.
 
 ## Questions and history
 
-The store holds no message text, so the answering pass reads the question again and,
-for a reply in a thread, the whole thread (`Adapter.thread`, oldest first, at most 2,000
+The store holds no message text, so the answering pass reads the question again and, for
+a reply in a thread, the whole thread (`Adapter.thread`, oldest first, at most 2,000
 messages), and keeps them in memory for the one request. Of the thread's messages, only
 those the history may send carry their text: the app's own and the newest
 `threads.history_messages` others' before the question, so no name is looked up for the
-rest. Each adapter writes a message
-in one plain rendering (`threads`): a conversation reference as `#name (id C1)`, a
-mention as the person's display name, a link as `label (url)`, an attachment as
-`[attachment: name]` on its own line, and the app's own mention removed. A name is
-display text the model reads, never identity, and a lookup that fails keeps the label
-the message carries or a neutral word. The app's own answer reads as its text and then
-its sources as `Sources: <title>; <title>`.
+rest. Each adapter writes a message in one plain rendering (`threads`): a conversation
+reference as `#name (id C1)`, a mention as the person's display name, a link as
+`label (url)`, an attachment as `[attachment: name]` on its own line, and the app's own
+mention removed. A reference with no label is named for a public conversation only: the
+platform shows any other to people outside it without its name, so it reads as
+`#(id C1)`. A name is display text the model reads, never identity, and a lookup that
+fails keeps the label the message carries or a neutral word. The app's own answer reads
+as its text and then its sources as `Sources: <title>; <title>`.
 
 A follow-up sends the newest `threads.history_messages` messages of its thread before
 the question (at most 50, the most Loom takes), each cut to 20,000 characters and
@@ -681,12 +682,12 @@ The first chat platform's adapter, `slack`:
   messages' metadata, a thread page by page, and render a message through `text.render`;
   `thread` renders, newest first, only the messages the history may send, and leaves the
   rest bare (`text.bare`). Display names (`users.info`) and conversation names
-  (`conversations.info`) are kept per process for 600 seconds, and so is a lookup the
-  platform refused, which then shows the mention's label or a neutral word without a
-  new call. `count_since` reads the messages after a time: one `conversations.history`
-  page at the top of a conversation, or the thread's pages up to the count asked for and
-  at most 2,000 messages. `permalink` builds a message's link from the workspace URL
-  `auth.test` names.
+  (`conversations.info`, a public channel's only) are kept per process for 600 seconds,
+  and so is a lookup the platform refused, which then shows the mention's label or a
+  neutral word without a new call. `count_since` reads the messages after a time, the
+  conversation's (`conversations.history`) at its top or the thread's, page by page up
+  to the count asked for and at most 2,000 messages. `permalink` builds a message's link
+  from the workspace URL `auth.test` names.
 - **Posts** (`chat.postMessage`) carry the app's metadata as the message's metadata
   (event type `loom_answer`) and turn off link and media previews. `find_post` reads the
   thread with its metadata and keeps the app's own posts (its bot id, from `auth.test`)

@@ -64,6 +64,9 @@ BOT_TOKEN_S: Final = 3600
 # token is renewed. Loom refuses an answer whose token ends sooner than an answer may
 # run, so the token is renewed before readiness would call it expiring.
 RENEW_AHEAD_S: Final = 60
+# In a direct conversation, an edit that adds a mention of the app within this many
+# seconds of the message asks it (`ui.edit_window_s`).
+EDIT_WINDOW_S: Final = 240
 
 # pydantic's error types, by the code a refusal names; any other type is invalid_value.
 _CODES: dict[str, ConfigCode] = {
@@ -342,9 +345,7 @@ class UiConfig(_Strict):
     # An answer posted this long after its question starts with the count of the
     # messages posted since.
     late_reply_after_s: int = Field(default=60, ge=10, le=3600)
-    # In a direct conversation, an edit that adds a mention of the app within this long
-    # of the message asks it.
-    edit_window_s: int = Field(default=240, ge=10, le=3600)
+    edit_window_s: int = Field(default=EDIT_WINDOW_S, ge=10, le=3600)
 
     @field_validator("help_pointer")
     @classmethod

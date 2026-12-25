@@ -16,6 +16,7 @@ from typing import Final, cast
 
 from loom_chat_app import logs, metrics
 from loom_chat_app.adapters.base import Adapter, PlatformEvent
+from loom_chat_app.config import EDIT_WINDOW_S
 from loom_chat_app.store.base import EventKind, NewTurn, Store, StoreUnavailable, turn_id
 
 
@@ -40,7 +41,7 @@ def _asks(e: PlatformEvent, edit_window_s: float) -> bool:
 
 
 def skipped(
-    e: PlatformEvent, automations: Collection[str] = (), *, edit_window_s: float = 0
+    e: PlatformEvent, automations: Collection[str] = (), *, edit_window_s: float = EDIT_WINDOW_S
 ) -> bool:
     """Events that start no turn: anything but a question or an edit that adds a
     mention of the app within `edit_window_s` of its message, a system message, and a
@@ -59,7 +60,7 @@ async def take(
     wake: Callable[[], None],
     *,
     automations: Collection[str] = (),
-    edit_window_s: float = 0,
+    edit_window_s: float = EDIT_WINDOW_S,
     on_stop: OnStop | None = None,
 ) -> None:
     """Store the event's turn, then ack it. A store failure raises before the ack, so the
@@ -102,7 +103,7 @@ async def run(
     wake: Callable[[], None],
     *,
     automations: Collection[str] = (),
-    edit_window_s: float = 0,
+    edit_window_s: float = EDIT_WINDOW_S,
     on_stop: OnStop | None = None,
 ) -> None:
     """Take each event until cancelled; an event the store could not take is not acked.

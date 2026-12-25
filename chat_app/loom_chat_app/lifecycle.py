@@ -105,7 +105,7 @@ _TOO_LONG: Final = Refused("question_too_long", "too_long", "question_too_long")
 # A question with no text once the app's own mention is removed: Loom is asked nothing.
 _EMPTY: Final = Refused("question_empty", "refused", "question_empty")
 # The outcomes `_refuse` counts in `refusals`: a turn refused for its conversation, its
-# person or its length. The limits count their own refusals.
+# person or its question. The limits count their own refusals.
 _REFUSALS: Final = frozenset({"refused", "too_long"})
 # The event kinds that come only from a direct conversation of the asker and the app.
 _DIRECT_EVENTS: Final = frozenset({"direct", "edit"})
