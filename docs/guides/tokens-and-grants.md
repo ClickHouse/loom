@@ -986,22 +986,24 @@ hold and a request that waits, with the admins who can approve it.
 
 A restricted namespace (by its directory row or, for a repository, its config) admits
 nobody at once: unless its rule is `closed`, a join for more than a caller holds there
-waits for an admin, as on `approval`. That admin decides it from a token the
+waits for an admin, as on `approval`. An org admin's own sign-in decides it on any
+restricted namespace of its org, with no grant there
+([what an org admin reaches](../architecture/security.md#what-an-org-admin-reaches)).
+Anyone else decides it from a token the
 [restricted gate](#restricted-namespaces-classificationrestricted) admits at `admin`: one
-whose own role is `admin` or above and whose subject holds an admin grant there, which is
-the sign-in of an org or platform admin who administers it, or a token an operator mints
-in that admin's name
-(`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
+whose own role is `admin` or above and whose subject holds an admin grant there, such as
+the sign-in of a platform admin who administers it, or a token an operator mints in that
+admin's name (`loom mint-token --subject <admin> --org <org> --namespace-role <ns>=admin`).
 A `writer` sign-in cannot, and neither can a [delegated token](#delegated-tokens) (one
 with a creator: from `loom token create`, the dashboard or `admin/token.mint`, or a bot's
 under a consent or a [group consent](#group-consent-by-an-org-admin)), whose own role
 counts as `writer` at most there whatever its claim or the bot's roles say. So an admin of
-a restricted namespace who is no org admin asks an org admin who also administers it, or
-an operator, to decide its requests. The join's answer still names the namespace's admins
-by grant (`pending_admins`) and, when the server sends mail, emails them, saying that only
-a token whose own role there is admin decides the request. To a caller with no grant or
-request there the namespace answers as for an absent name, except a repository (a `code`
-directory row) whose rule resolves to `approval`, which takes their request.
+a restricted namespace who is no org admin asks any org admin of the org, or an operator, to
+decide its requests. The join's answer still names the namespace's admins by grant
+(`pending_admins`) and, when the server sends mail, emails them, saying that only a token
+whose own role there is admin decides the request. To a caller with no grant or request
+there the namespace answers as for an absent name, except a repository (a `code` directory
+row) whose rule resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them on a token `grants.approve` admits there (not on a token whose role map does not name

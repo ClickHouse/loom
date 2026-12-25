@@ -805,19 +805,20 @@ while the collection tree holds it. The ops that change or list who has access
 (`grants.create`, `grants.list`, `grants.resolve`, `grants.revoke`, `grants.approve`,
 `grants.invite`, `grants.list_invites` and `grants.cancel_invite`) pass the gate for it
 before the collection gate, the restricted gate and repository admission, and `ns_write`
-bounds them at writer or above as it bounds the reach. The gate's label step still runs
-last, so on a namespace with a default label they admit the org admin only where it reads
-every namespace the label names ([labels](labels.md#reading-a-labelled-namespace)). Adoption
-and a claim's release (`/v1/admin/namespace.adopt`, `/v1/admin/claim_release`) admit it the
-same way (`namespace_classification.may_administer`). An invitation link to an address no
-account holds still stands on its maker's own admin grant (`invites._maker_admin`), so an
-org admin grants itself admin before it makes one. The namespace's classification is read
-first, so each such act on a restricted namespace writes its `namespace.restricted_access`
-audit row beside the op's own audit row and the governance journal's grant rows, and a
-classification that cannot be read refuses. That is the audited self-grant: reading stays a
-grant's, and after `grants.create` to itself the org admin reads a restricted namespace as
-any grantee does, from a token that names it, such as a new sign-in. A personal collection
-is one person's, and no org admin grants itself into it. Every other token, a delegated or
+bounds them at writer or above as it bounds the reach. Adoption and a claim's release
+(`/v1/admin/namespace.adopt`, `/v1/admin/claim_release`) admit it on a restricted namespace
+too (`namespace_classification.may_administer`). For the grant ops the gate's label step
+still runs last, so on a namespace with a default label they admit the org admin only where
+it reads every namespace the label names ([labels](labels.md#reading-a-labelled-namespace));
+adoption and a claim's release read no label. An invitation link to an address no account
+holds still stands on its maker's own admin grant (`invites._maker_admin`), so an org admin
+grants itself admin before it makes one. The namespace's classification is read first, so
+each such act on a restricted namespace writes its `namespace.restricted_access` audit row
+beside the op's own audit row and the governance journal's grant rows, and a classification
+that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and
+after `grants.create` to itself the org admin reads a restricted namespace as any grantee
+does, from a token that names it, such as a new sign-in. A personal collection is one
+person's, and no org admin grants itself into it. Every other token, a delegated or
 third-party session of an org admin's included, keeps the gate as it is. Why: no namespace
 is ever left without anyone who can administer it, and reading is gated exactly as for
 anyone else. `grants.pending_for_me` lists an org admin the requests on every namespace of
