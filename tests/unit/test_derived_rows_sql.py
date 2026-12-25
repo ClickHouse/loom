@@ -8,7 +8,8 @@ A defect these fail on: a redacted version judged again, a document revision rea
 past its bound, an older copy of a revision read instead of its newest, a key's bound
 paired with another key, a later write counted as residue, a judged head that is still
 live passing the census, a wait row read through a text alias of its erasure id, or a
-labelled row found by a label set id another shadow holds or found only by its head."""
+labelled row found by a label set id another shadow holds, or found only by its head and
+so lost once a merge folds its older versions."""
 
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import pytest
 
 from server.erasure.store import derived_rows, hold_waits
 from server.memory.domain.lineage import MemoryKey
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -209,8 +210,9 @@ async def test_the_rows_whose_label_carries_an_item_are_read_a_page_at_a_time(
     tmp_path: Path,
 ) -> None:
     """A row is found by any stored version that carries an asked set in its own shadow,
-    once, past every page; the extractor's decisions, another shadow's row under the same
-    label set id and another org's are not."""
+    once, past every page, also once a merge has folded its head's older versions away;
+    the extractor's decisions, another shadow's row under the same label set id and
+    another org's are not."""
     eng, ops = "eng~derived", "ops~derived"
     relabelled: MemoryKey = (eng, "bot", "-", "-", "notes/a")  # its head carries no set
     plain: MemoryKey = (eng, "bot", "-", "-", "notes/b")
@@ -220,15 +222,22 @@ async def test_the_rows_whose_label_carries_an_item_are_read_a_page_at_a_time(
     ch = KeptCH(
         tmp_path,
         ddl("memory"),
-        "ALTER TABLE loom.memory MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+        ddl("memory_versions"),
+        view("memory_versions_mv"),
         _labelled(ORG, relabelled, 1, 41),
         _labelled(ORG, relabelled, 2, 0),
         _labelled(ORG, plain, 1, 41),
+        _labelled(ORG, plain, 2, 41),
         _labelled(ORG, decision, 1, 41),
         _labelled(ORG, elsewhere, 1, 41),
         _labelled(ORG, other, 1, 42),
         _labelled("globex", plain, 1, 41),
+        "OPTIMIZE TABLE loom.memory FINAL",
     )
+    heads = await ch.query_all(
+        "SELECT label_set_id FROM loom.memory WHERE memory_key = 'notes/a'", {}
+    )
+    assert heads == [{"label_set_id": 0}]  # merged: only the head is left there
     found = await derived_rows.labelled_keys(ORG, [(ops, 42), (eng, 41)], limit=2, ch=ch)  # type: ignore[arg-type]
     assert found == [(relabelled, 41), (plain, 41), (other, 42)]
     assert await derived_rows.labelled_keys(ORG, [(eng, 9)], ch=ch) == []  # type: ignore[arg-type]

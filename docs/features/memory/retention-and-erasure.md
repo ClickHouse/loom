@@ -1680,8 +1680,9 @@ answers, per namespace:
   and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`. A row stored in a mirror, or whose label carries
-  per-item entries, is listed only when every item's permission list admits the caller;
+  its reach in `derived_outside_scope`. A row stored in a mirror, whose label carries
+  per-item entries, or built from one of the person's copies behind a mirror line, is
+  listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
   `derived`, which a platform admin alone sees
   ([per-item rows](../../architecture/speaker-erasure.md#per-item-rows));

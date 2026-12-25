@@ -167,8 +167,12 @@ async def test_a_set_is_one_waited_insert_of_its_sorted_items(client: _CH) -> No
     assert {r["item_set_id"] for r in rows} == {7} and {r["org"] for r in rows} == {ORG}
 
 
+def _held(set_id: int, item: ItemRef) -> dict[str, Any]:
+    return {"item_set_id": set_id, "mirror": item.mirror, "source_uri": item.source_uri}
+
+
 async def test_the_sets_holding_an_item_are_read_consistently(client: _CH) -> None:
-    client.answer = [{"item_set_id": 3}, {"item_set_id": 9}]
+    client.answer = [_held(9, B), _held(3, A), _held(9, A)]
     assert await label_item_sets.sets_holding(ORG, [B, A, A]) == [3, 9]
     ((sql, params, settings),) = client.reads
     assert "(mirror, source_uri) IN {items:Array(Tuple(String, String))}" in sql
@@ -185,15 +189,11 @@ async def test_the_sets_holding_many_items_are_read_in_parts_that_each_fit_a_fie
     a set two parts find is answered once, in order."""
     items = [ItemRef(A.mirror, f"https://docs.example.com/{n:05}") for n in range(2_000)]
     assert not ch_params.fits([(i.mirror, i.source_uri) for i in items])
-    client.answer = [{"item_set_id": 9}, {"item_set_id": 3}]
+    client.answer = [_held(9, items[0]), _held(3, items[1])]
     assert await label_item_sets.sets_holding(ORG, items) == [3, 9]
     parts = [params["items"] for _, params, _ in client.reads]
     assert len(parts) > 1 and all(ch_params.fits(p) for p in parts)
     assert [pair for p in parts for pair in p] == sorted((i.mirror, i.source_uri) for i in items)
-
-
-def _held(set_id: int, item: ItemRef) -> dict[str, Any]:
-    return {"item_set_id": set_id, "mirror": item.mirror, "source_uri": item.source_uri}
 
 
 async def test_the_items_each_set_holds_are_read_consistently(client: _CH) -> None:
@@ -329,7 +329,7 @@ async def test_the_postgres_twin_binds_the_id_as_a_bigint(monkeypatch: pytest.Mo
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))
-        return [{"item_set_id": set_ids.pg_int64(2**63 + 5)}]
+        return [_held(set_ids.pg_int64(2**63 + 5), A)]
 
     async def fetchval(sql: str, *args: Any) -> bool:
         sent.append((sql, args))
@@ -470,7 +470,7 @@ async def test_the_live_label_sets_carrying_a_set_are_found_in_any_shadow(
     await put(ORG, "ops~derived", 43, 7, removed=1)
     await put(ORG, "ops~derived", 44, 0)
     await put("globex", "eng~derived", 45, 7)
-    assert await label_sets.carrying(ORG, [big, 7, 0]) == [
+    assert sorted(await label_sets.carrying(ORG, [big, 7, 0])) == [
         ("eng~derived", 41, 7),
         ("ops~derived", 42, big),
     ]

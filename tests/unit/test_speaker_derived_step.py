@@ -1,18 +1,17 @@
-"""`speaker.derived` over a world in memory (`derived_world`): each judged row is recorded
-before any write, an erase ends only the head it was judged on (a write since is judged
-again, and one after the erase is no residue), a row still rewritten at every judgement
-or a document its purge left waits for a later run without holding back the rest of the
-record, and a row whose last judgement asks for no write waits for none, the cached
-answers of each namespace where a row was erased or scrubbed are dropped, a held
-document is left
-to its hold with a wait row (erased whole at the release, losing its quoting revisions
-when kept, or only those up to the judged one when revised during the hold, its
-namespace's cached answers dropped then), a row whose sources were all left out or sit
-only behind a mirror line is kept, one outside the reach is counted and left, a decision is counted once, the census skips
-held documents and counts an erased one by the removal that took it, the receipts of a
-list read their wait rows together, a withheld mirror receipt answers no derived field,
-and a confirmation of a preview holding a derived row in any state waits for the
-rollout, its record read only then.
+"""`speaker.derived` over a world in memory (`derived_world`): each judged row is
+recorded before any write, an erase ends only the head it was judged on (a write since
+is judged again, and one after the erase is no residue), a row still rewritten at every
+judgement or a document its purge left waits for a later run without holding back the
+rest of the record, and a row whose last judgement asks for no write waits for none, the
+cached answers of each namespace where a row was erased or scrubbed are dropped, a held
+document is left to its hold with a wait row (erased whole at the release, losing its
+quoting revisions when kept, or only those up to the judged one when revised during the
+hold, its namespace's cached answers dropped then), a row whose sources were all left
+out or sit only behind a mirror line is kept, one outside the reach is counted and left,
+a decision is counted once, the census skips held documents and counts an erased one by
+the removal that took it, the receipts of a list read their wait rows together, a
+withheld mirror receipt answers no derived field, and a confirmation of a preview
+holding a derived row in any state waits for the rollout, its record read only then.
 
 A defect these fail on: a purge before its record (a resume loses the count), a write
 the erasure never judged tombstoned, redacted or counted as residue, one rewritten row

@@ -22,13 +22,8 @@ from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.label_scope import ItemRef
 
 TABLE: Final = "loom.label_item_sets"
-# The sets that hold one of the items asked, through the two item indexes.
-_HOLDING_SQL: Final = f"""
-SELECT DISTINCT item_set_id
-FROM {TABLE}
-WHERE org = {{org:String}} AND (mirror, source_uri) IN {{items:Array(Tuple(String, String))}}
-"""
-# The same sets, each with the items asked that it holds.
+# The sets that hold one of the items asked, each with those it holds, through the two
+# item indexes.
 _HELD_SQL: Final = f"""
 SELECT DISTINCT item_set_id, mirror, source_uri
 FROM {TABLE}
@@ -61,27 +56,19 @@ async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> No
 
 
 async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
-    """The ids of the sets that hold one of `items`, sorted, read with sequential
-    consistency, one statement per part of the items that fits a form field: what finds
-    the rows whose label carries an item that left."""
-    wanted = sorted({(i.mirror, i.source_uri) for i in items})
-    held: set[int] = set()
-    with ch.query_tag("labels.sets_holding"), ch.sequential_reads():
-        for part in ch_params.chunks(wanted):
-            rows = await ch.get_client().query_all(
-                _HOLDING_SQL, {"org": org, "items": part}, settings=ch.decision_settings()
-            )
-            held.update(int(r["item_set_id"]) for r in rows)
-    return sorted(held)
+    """The ids of the sets that hold one of `items`, sorted, as `items_held` reads them:
+    what finds the rows whose label carries an item that left."""
+    return sorted(await items_held(org, items))
 
 
 async def items_held(org: str, items: Iterable[ItemRef]) -> dict[int, frozenset[ItemRef]]:
-    """Each set that holds one of `items`, with those of `items` it holds, read as
-    `sets_holding` reads the sets: what attributes a row whose label carries one of a
-    person's items to the items it carries."""
+    """Each set that holds one of `items`, with those of `items` it holds, read with
+    sequential consistency, one statement per part of the items that fits a form field:
+    what attributes a row whose label carries one of a person's items to the items it
+    carries."""
     wanted = sorted({(i.mirror, i.source_uri) for i in items})
     held: defaultdict[int, set[ItemRef]] = defaultdict(set)
-    with ch.query_tag("labels.items_held"), ch.sequential_reads():
+    with ch.query_tag("labels.sets_holding"), ch.sequential_reads():
         for part in ch_params.chunks(wanted):
             rows = await ch.get_client().query_all(
                 _HELD_SQL, {"org": org, "items": part}, settings=ch.decision_settings()

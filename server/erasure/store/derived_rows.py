@@ -210,17 +210,26 @@ async def memory_edges(
     )
 
 
-# The rows of the shadows asked whose stored version carries one of the label sets asked,
-# by key and label set, in the sort key's order a page at a time from `after`.
-_LABELLED_KEYS = """
+# The rows of the shadows asked any stored version of which carries one of the label sets
+# asked, by key and label set, in the sort key's order a page at a time from `after`: the
+# versions history keeps, which no merge drops, and the heads beside them.
+_LABELLED_AT = (
+    "org = {org:String} AND namespace IN {shadows:Array(String)}"
+    " AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))}"
+    " AND (namespace, agent, user_id, session_id, memory_key, label_set_id)"
+    " > {after:Tuple(String, String, String, String, String, UInt64)}"
+)
+_LABELLED_KEYS = f"""
     SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, label_set_id
-    FROM loom.memory
-    WHERE org = {org:String} AND namespace IN {shadows:Array(String)}
-      AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))}
-      AND (namespace, agent, user_id, session_id, memory_key, label_set_id)
-          > {after:Tuple(String, String, String, String, String, UInt64)}
+    FROM (
+        SELECT namespace, agent, user_id, session_id, memory_key, label_set_id
+        FROM loom.memory_versions WHERE {_LABELLED_AT}
+        UNION ALL
+        SELECT namespace, agent, user_id, session_id, memory_key, label_set_id
+        FROM loom.memory WHERE {_LABELLED_AT}
+    )
     ORDER BY namespace, agent, user_id, session_id, memory_key, label_set_id
-    LIMIT {lim:UInt32}
+    LIMIT {{lim:UInt32}}
 """
 
 
@@ -232,9 +241,10 @@ async def labelled_keys(
     ch: _CHClient | None = None,
 ) -> list[tuple[MemoryKey, int]]:
     """(key, label set id) of every row of a shadow of `sets` ((shadow, label set id))
-    with a stored version that carries that set, read `limit` a page with sequential
-    consistency: the rows whose label carries an item, found as a `derived_from` edge
-    finds a memory. The extractor's decisions are left out."""
+    with a stored version that carries that set, in `loom.memory_versions` or as its head,
+    read `limit` a page with sequential consistency: the rows whose label carries an item,
+    found as a `derived_from` edge finds a memory, the same before and after a merge drops
+    a head's older versions. The extractor's decisions are left out."""
     client = ch or _default_client()
     out: list[tuple[MemoryKey, int]] = []
     for part in chunks(sorted(set(sets))):

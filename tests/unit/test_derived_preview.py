@@ -76,6 +76,8 @@ class Fake:
         # from an item answers them
         self.carried: dict[tuple[str, int], frozenset[ItemRef]] = {}
         self.labelled_asks: list[list[tuple[str, int]]] = []  # each read of labelled rows
+        # (key, label set id) an older version of a row carried, beside its head's
+        self.older: list[tuple[tuple[str, ...], int]] = []
 
     def page(
         self,
@@ -210,7 +212,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
     async def labelled_keys(org: str, sets: Sequence[tuple[str, int]], **kw: Any) -> list[Any]:
         f.labelled_asks.append(list(sets))
         wanted = set(sets)
-        return [(h.key, h.label_set_id) for h in f.heads if (h.namespace, h.label_set_id) in wanted]
+        found = [(h.key, h.label_set_id) for h in f.heads]
+        return [(k, i) for k, i in [*found, *f.older] if (k[0], i) in wanted]
 
     async def memory_heads_at(org: str, keys: Sequence[Any], **kw: Any) -> dict[Any, Any]:
         return {h.key: h for h in f.heads if h.key in set(keys)}
@@ -824,7 +827,7 @@ OTHER_COPY = ItemRef(MIRROR, "drive://acme/retro-copy")
 
 
 def _hashes(*said: str) -> frozenset[str]:
-    return sm.quote_run_hashes(ORG, sm.quote_runs(list(said)))
+    return sm.text_run_hashes(ORG, list(said))
 
 
 def _carrying(fake: Fake, key: str, label: int, *items: ItemRef, text: str = SAID) -> None:
@@ -847,6 +850,7 @@ async def _finish_mirrored(
     mirror line (address there -> the run hashes of their words)."""
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
     await finder.page(_runs(), listed)
+    await finder.mirrored_items([(MIRROR, u) for u in mirrored])
     await finder.mirrored_page(MIRROR, mirrored)
     own = {(NS, u) for u in listed}
     rows = await speaker_derived.finish_blocks(
@@ -889,10 +893,19 @@ async def test_a_row_is_judged_against_the_mirrored_items_its_label_carries_alon
     assert (value["state"], value["sources"]) == ("kept", [[MIRROR, OTHER_COPY.source_uri]])
 
 
-async def test_a_document_built_from_a_mirrored_item_names_no_address_of_it(
+async def test_a_document_built_from_a_mirrored_item_is_per_item_by_it(
     fake: Fake,
 ) -> None:
+    """Its label carries no item, but its basis was judged by the copy's words: hidden
+    and counted on the copy's line for a requester the copy's list does not admit, listed
+    with no address of the copy for one it admits."""
     fake.page("wiki://acme/notes", f"Summary: {SAID}", COPY.source_uri, item_ns=MIRROR)
+    hidden = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert _shown(hidden) == ([], 0, 0) and hidden.lines == {MIRROR: 1}
+    [value] = _recorded(hidden).values()
+    assert (value["state"], value["per_item"], value["line"]) == ("per_item", True, MIRROR)
+    assert fake.checks[-1] == [COPY]
+    fake.admitted = {COPY}
     [row] = (await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})).listed
     assert (row.kind, row.key, row.basis, row.path) == (
         "document",
@@ -900,6 +913,26 @@ async def test_a_document_built_from_a_mirrored_item_names_no_address_of_it(
         "quotes",
         "derived_from",
     )
+
+
+async def test_a_row_an_older_version_of_which_carried_a_mirrored_item_is_per_item_by_it(
+    fake: Fake,
+) -> None:
+    """Found through a label set an older version carried, while its head's label carries
+    no item: the copy among its sources keeps it per-item, hidden and counted on the line."""
+    head = fake.memo("notes/ship", f"Decided: {SAID}", ns=SHADOW, label=5)
+    fake.sets[SHADOW] = (ShadowSet(5, ("eng#0",)), ShadowSet(9, ("eng#0",), 90, 1))
+    fake.items[90] = (COPY,)
+    fake.shadow_ids[SHADOW] = (5, 9)
+    fake.carried[(SHADOW, 9)] = frozenset({COPY})
+    fake.older.append((head.key, 9))
+    rows = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
+    assert _shown(rows) == ([], 0, 0) and rows.lines == {MIRROR: 1}
+    [value] = _recorded(rows).values()
+    assert (value["state"], value["basis"], value["line"]) == ("per_item", "quotes", MIRROR)
+    fake.admitted = {COPY}
+    listed = (await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})).listed
+    assert [r.key for r in listed] == ["notes/ship"]
 
 
 async def test_a_mirrored_item_is_never_a_derived_row_of_its_own(fake: Fake) -> None:
@@ -912,11 +945,15 @@ async def test_a_mirrored_item_is_never_a_derived_row_of_its_own(fake: Fake) -> 
     assert list(_recorded(rows)) == [derived_rows.document_key(WIKI, "wiki://acme/notes")]
 
 
-async def test_a_label_set_carrying_items_on_two_pages_is_read_once(fake: Fake) -> None:
-    """Its rows are judged against each page's items it carries: quoting only the copy on
-    the second page, the row is found there without reading its label set again."""
+async def test_a_label_set_carrying_items_on_two_pages_is_read_once_a_block(
+    fake: Fake,
+) -> None:
+    """The rows carrying the block's items are read once from their addresses, and judged
+    against each page's items they carry: quoting only the copy on the second page, the row
+    is found there."""
     _carrying(fake, "notes/ship", 9, OTHER_COPY, COPY)
     finder = speaker_derived.PreviewFinder(ORG, NS, NEEDLES)
+    await finder.mirrored_items([(MIRROR, OTHER_COPY.source_uri), (MIRROR, COPY.source_uri)])
     await finder.mirrored_page(MIRROR, {OTHER_COPY.source_uri: _hashes(OTHER)})
     await finder.mirrored_page(MIRROR, {COPY.source_uri: _hashes(SAID)})
     fake.admitted = {COPY, OTHER_COPY}
@@ -924,4 +961,4 @@ async def test_a_label_set_carrying_items_on_two_pages_is_read_once(fake: Fake) 
         ORG, [finder], set(), in_reach=_org_reach, may_admin=_admin, lines=(MIRROR,)
     )
     assert [r.key for r in rows[NS].listed] == ["notes/ship"]
-    assert fake.labelled_asks == [[(SHADOW, 9)], []]
+    assert fake.labelled_asks == [[(SHADOW, 9)]]

@@ -4,17 +4,18 @@ the provenance they record (`derived_rows`), never by their text or a run's read
 
 **Preview.** Each page of a namespace block hands its listed items to the block's
 `PreviewFinder`, and so does each page of the person's items behind one of the block's
-mirror lines (`PreviewFinder.mirrored_page`, which also finds the shadow rows whose label
-set carries one). It finds the rows built from them and judges each one's current text
-against the person's words in those of its sources the page read (`basis_of`): a memory's
-stored JSON decoded, and every stored version of a row its writer deleted, whose text is
-judged and never shown. Once every block has ended, `finish_blocks` drops the person's
-own listed documents and the decisions wherever found, merges a row several blocks
-found, and writes every row found to the preview record (`preview_derived`) with the
-items it records as its sources, whatever its state: `listed`, `past_cap`, `hidden` (in
-the erasure's reach, where the caller may not read it: a namespace it does not
-administer, or a shadow row whose label it cannot read), `outside` the erasure's reach,
-`per_item` (stored in a mirror, or with a label that carries items, and not admitted by
+mirror lines (`PreviewFinder.mirrored_page`, which also judges the shadow rows whose label
+set carries one, found once a block by `PreviewFinder.mirrored_items`). It finds the rows
+built from them and judges each one's current text against the person's words in those of
+its sources the page read (`basis_of`): a memory's stored JSON decoded, and every stored
+version of a row its writer deleted, whose text is judged and never shown. Once every
+block has ended, `finish_blocks` drops the person's own listed documents and the decisions
+wherever found, merges a row several blocks found, and writes every row found to the
+preview record (`preview_derived`) with the items it records as its sources, whatever its
+state: `listed`, `past_cap`, `hidden` (in the erasure's reach, where the caller may not
+read it: a namespace it does not administer, or a shadow row whose label it cannot read),
+`outside` the erasure's reach, `per_item` (stored in a mirror, with a label that carries
+items, or built from one of the person's items behind a mirror line, and not admitted by
 the request's per-item check: in no figure but its mirror line's), or `kept` (it quotes
 and names nobody now). The extractor's decisions are their own kind and never a derived
 row here.
@@ -217,9 +218,9 @@ class PreviewFinder:
     found: dict[str, _Found] = field(default_factory=dict)  # record key ->
     decisions: set[MemoryKey] = field(default_factory=set)
     mirrored: set[Source] = field(default_factory=set)
-    # (shadow, label set id) -> the rows it labels, read once: a set that carries items on
-    # several pages is not read again for each.
-    labelled: dict[tuple[str, int], list[MemoryKey]] = field(default_factory=dict)
+    # one of the person's items behind a mirror line -> the shadow rows whose label set
+    # carries it (`mirrored_items`)
+    carriers: dict[Source, set[MemoryKey]] = field(default_factory=dict)
 
     async def page(self, runs: Mapping[str, set[tuple[str, ...]]], listed: Iterable[str]) -> None:
         """The rows built from the page's listed items (`listed`), each judged against
@@ -241,26 +242,34 @@ class PreviewFinder:
             hashes,
         )
 
+    async def mirrored_items(self, items: Collection[Source]) -> None:
+        """The shadow rows whose label set carries one of `items`, the person's items
+        behind the block's mirror lines that may name them, each kept with the items it
+        carries (`carriers`): read from their addresses alone, once a block
+        (`label_state.sets_carrying`, then `derived_rows.labelled_keys`), so a shadow's
+        range is read once however many pages its rows' items span."""
+        carried = await label_state.sets_carrying(self.org, [ItemRef(*i) for i in items])
+        if not carried:
+            return
+        for key, label_set_id in await derived_rows.labelled_keys(self.org, sorted(carried)):
+            for i in carried[(key[0], label_set_id)]:
+                self.carriers.setdefault((i.mirror, i.source_uri), set()).add(key)
+
     async def mirrored_page(self, mirror: str, hashes: Mapping[str, frozenset[str]]) -> None:
         """The rows built from a page of the person's items in `mirror`, behind one of the
         block's mirror lines (address -> the keyed runs of their words there): documents
-        whose `derived_from` names one, and the shadow rows whose label set carries one
-        (`label_state.sets_carrying`), each judged against the person's words in those of the
-        page's items it names."""
+        whose `derived_from` names one, and the shadow rows `mirrored_items` found carrying
+        one, each judged against the person's words in those of the page's items it
+        names."""
         items = {(mirror, u): h for u, h in hashes.items()}
         if not items:
             return
         self.mirrored.update(items)
         await self._documents(items)
-        carried = await label_state.sets_carrying(self.org, [ItemRef(*s) for s in items])
-        unread = sorted(c for c in carried if c not in self.labelled)
-        self.labelled.update((c, []) for c in unread)
-        for key, label_set_id in await derived_rows.labelled_keys(self.org, unread):
-            self.labelled[(key[0], label_set_id)].append(key)
         sources: dict[MemoryKey, set[Source]] = defaultdict(set)
-        for c, carries in carried.items():
-            for key in self.labelled[c]:
-                sources[key].update((i.mirror, i.source_uri) for i in carries)
+        for item in items:
+            for key in self.carriers.get(item, ()):
+                sources[key].add(item)
         if not sources:
             return
         heads = await derived_rows.memory_heads_at(self.org, sorted(sources))
@@ -417,10 +426,11 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
     one load of the page's item sets, within the item rows the request may load
     (`namespace_labels.load_item_sets`, the bound its label scope reads share), and one
     check of its distinct items (none under a `none` ceiling, where no item is checked). A
-    row stored in a mirror has its mirror; a shadow row whose label set carries an item
-    set has its items. A set that loads short or holds the retired marker, one not loaded
-    (past the bound, or unread), and a label set not found carry the retired marker: no
-    list admits them, so the row is hidden."""
+    row stored in a mirror has its mirror; any other row has the person's items behind a
+    mirror line among its sources, which its basis was judged by, and a shadow row whose
+    label set carries an item set has that set's items too. A set that loads short or
+    holds the retired marker, one not loaded (past the bound, or unread), and a label set
+    not found carry the retired marker: no list admits them, so the row is hidden."""
     sets = await _label_sets(org, rows)
     admitted: set[ItemRef] = set()
     for start in range(0, len(rows), BATCH):
@@ -428,13 +438,13 @@ async def _per_item_admitted(org: str, rows: Sequence[_Found]) -> frozenset[Item
         of_page = {k: sets[k] for f in page if (k := (f.namespace, f.label_set_id)) in sets}
         loaded = await namespace_labels.load_item_sets(org, list(of_page.values()))
         for f in page:
-            items: tuple[ItemRef, ...] = ()
+            items = tuple(ItemRef(ns, uri) for ns, uri in f.sources if is_mirror_name(ns))
             if _labelled(f):
                 s = sets.get((f.namespace, f.label_set_id))
                 if s is None:
-                    items = (RETIRED_ITEM,)
+                    items += (RETIRED_ITEM,)
                 elif s.item_set_id:
-                    items = loaded.get(s.item_set_id, (RETIRED_ITEM,))
+                    items += loaded.get(s.item_set_id, (RETIRED_ITEM,))
             if per_item_rows.is_per_item(f.namespace, items):
                 f.per_item = per_item_rows.row_items(f.namespace, items)
         wanted = per_item_rows.distinct_items(f.per_item for f in page if f.basis is not None)

@@ -31,13 +31,6 @@ INSERT INTO loom.label_item_sets (org, item_set_id, mirror, source_uri, first_at
 SELECT * FROM unnest($1::text[], $2::bigint[], $3::text[], $4::text[], $5::timestamptz[])
 ON CONFLICT DO NOTHING
 """
-_HOLDING: Final = """
-SELECT DISTINCT s.item_set_id
-FROM loom.label_item_sets AS s
-JOIN unnest($2::text[], $3::text[]) AS i(mirror, source_uri)
-  ON s.mirror = i.mirror AND s.source_uri = i.source_uri
-WHERE s.org = $1
-"""
 _HELD: Final = """
 SELECT DISTINCT s.item_set_id, s.mirror, s.source_uri
 FROM loom.label_item_sets AS s
@@ -65,15 +58,8 @@ async def insert_set(org: str, item_set_id: int, items: Iterable[ItemRef]) -> No
 
 
 async def sets_holding(org: str, items: Iterable[ItemRef]) -> list[int]:
-    """The ids of the sets that hold one of `items`, sorted, through the item index. An
-    item Postgres cannot store is held by no set."""
-    wanted = sorted({i for i in items if not pg.unstorable([i.mirror, i.source_uri])})
-    if not wanted:
-        return []
-    rows = await pg.fetch_rows(
-        _HOLDING, org, [i.mirror for i in wanted], [i.source_uri for i in wanted]
-    )
-    return sorted(u64(int(r["item_set_id"])) for r in rows)
+    """The ids of the sets that hold one of `items`, sorted, as `items_held` reads them."""
+    return sorted(await items_held(org, items))
 
 
 async def items_held(org: str, items: Iterable[ItemRef]) -> dict[int, frozenset[ItemRef]]:

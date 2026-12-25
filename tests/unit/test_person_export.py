@@ -927,11 +927,12 @@ PLAIN = ("sales", "bot", "-", "-", "plain")
 IN_MIRROR = (MIRROR, "bot", "-", "-", "copied")
 SHADOW_OPEN = ("sales~derived", "bot", "-", "-", "open")  # a label the scope admits
 SHADOW_ITEMS = ("sales~derived", "bot", "-", "-", "withheld")  # one whose items it does not
+SHADOW_COPY = ("sales~derived", "bot", "-", "-", "from-copy")  # an admitted label
 MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
 
 
 async def _export_rows(
-    record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+    record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, limit: int = 2
 ) -> tuple[pe.Page, pe.Page]:
     """The `derived_rows` and `decisions` pages a requester whose every namespace check
     passes (as a platform admin's does) is served, with the per-item rows recorded or not."""
@@ -955,7 +956,7 @@ async def _export_rows(
             speaker_items.key_text(MIRROR_DECISION),
             decision,
         )
-    labels = {SHADOW_OPEN: 3, SHADOW_ITEMS: 9}
+    labels = {SHADOW_OPEN: 3, SHADOW_ITEMS: 9, SHADOW_COPY: 3}
 
     async def heads_at(org, keys, **_k):
         return {
@@ -1000,7 +1001,10 @@ async def _export_rows(
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(pe.authz, "row_in_scope", admin)
     p = await pe.person(ORG, _scope(), _auth(Role.PLATFORM_ADMIN))
-    return await pe.page(p, "derived_rows", None, 2), await pe.page(p, "decisions", None, 2)
+    return (
+        await pe.page(p, "derived_rows", None, limit),
+        await pe.page(p, "decisions", None, limit),
+    )
 
 
 async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
@@ -1017,6 +1021,38 @@ async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
     assert derived[1] is None and decisions == ([], None)
     record.rows.clear()
     assert await _export_rows(record, monkeypatch, hidden=False) == (derived, decisions)
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+async def test_a_row_built_from_a_mirrored_copy_is_exported_only_where_the_copy_admits(
+    record: Record, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """A document and a shadow row with a readable label, recorded with one of the
+    person's copies behind a mirror line among their sources: absent, in no figure, unless
+    the request's per-item check admits the copy, and served then. One check runs over the
+    page's distinct copies."""
+    from server.auth import namespace_labels
+    from server.core.label_scope import ItemRef
+
+    copy = ItemRef(MIRROR, "drive://acme/standup-copy")
+    checked: list[list[ItemRef]] = []
+
+    async def items_admitted(org: str, items: Any) -> frozenset[ItemRef]:
+        checked.append(list(items))
+        return frozenset(items) if admitted else frozenset()
+
+    monkeypatch.setattr(namespace_labels, "items_admitted", items_admitted)
+    sources = [["sales", "zoom://acme/planning"], [copy.mirror, copy.source_uri]]
+    for key, kind, stored in (
+        (derived_rows.document_key("sales", "wiki://acme/notes"), "document", "sales"),
+        (derived_rows.memory_key_text("shadow", SHADOW_COPY), "shadow", "sales~derived"),
+    ):
+        value = {"kind": kind, "basis": "quotes", "namespace": stored, "sources": sources}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", key, value)
+    (rows, after), _decisions = await _export_rows(record, monkeypatch, hidden=False, limit=10)
+    copied = {"wiki://acme/notes", "from-copy"}
+    assert {r["key"] for r in rows} == {"plain", "open"} | (copied if admitted else set())
+    assert after is None and checked == [[copy]]
 
 
 async def test_added_rows_in_a_mirror_or_a_shadow_are_never_exported(

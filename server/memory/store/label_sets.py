@@ -106,8 +106,8 @@ async def insert_set(
 
 async def carrying(org: str, item_set_ids: Iterable[int]) -> list[tuple[str, int, int]]:
     """(shadow, label set id, item set id) of each live label set that carries one of
-    `item_set_ids`, sorted, read with sequential consistency, one statement per part of the
-    ids that fits a form field."""
+    `item_set_ids`, read with sequential consistency, one statement per part of the ids
+    that fits a form field."""
     out: list[tuple[str, int, int]] = []
     with ch.query_tag("labels.sets_carrying"), ch.sequential_reads():
         for part in ch_params.chunks(sorted({i for i in item_set_ids if i})):
@@ -117,7 +117,7 @@ async def carrying(org: str, item_set_ids: Iterable[int]) -> list[tuple[str, int
             out += [
                 (str(r["namespace"]), int(r["label_set_id"]), int(r["item_set_id"])) for r in rows
             ]
-    return sorted(out)
+    return out
 
 
 async def removal_entries(
