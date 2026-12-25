@@ -762,7 +762,9 @@ class VectorIndexSkip(BaseModel):
     # caller does not hold leave too few of its rows), `page_size` (the request asks for
     # too many rows), `version_resolved` (the request reads a past record time),
     # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
-    # last ten minutes) or `failed` (a read of the index failed, timed out or came back
+    # last ten minutes), `cold` (a ClickHouse replica has not loaded the index since it
+    # started or dropped it from its cache, or a read of the index passed
+    # vector_index_read_timeout_ms) or `failed` (a read of the index failed or came back
     # short).
     reason: str
 
@@ -825,8 +827,8 @@ class KnowledgeSearchOutput(AudienceEcho):
     vector_methods: list[str] = Field(default_factory=list)
     # Each searched namespace this search ranked otherwise than by its method, as
     # `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
-    # `permission`, `page_size`, `version_resolved`, `requested`, `unverified` or
-    # `failed`; empty when there is none.
+    # `permission`, `page_size`, `version_resolved`, `requested`, `unverified`, `cold`
+    # or `failed`; empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
     # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
     # (its chunks' text) or both, when the search read namespaces in both states; empty

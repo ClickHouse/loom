@@ -19,6 +19,7 @@ from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
+from server.core.vectors.index import warm
 from server.observability import integrity_census
 from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
@@ -681,20 +682,18 @@ def _probe_agent_trusts() -> dict[str, list[tuple[float, dict[str, str]]]]:
 
 
 # Ops' reads of the document vector index in the last ten minutes, and their vector index
-# cache misses, per replica. A worker's statements carry `worker.<name>` and stay out: the
-# build's reads load graphs on purpose. `system.query_log` is per server, so the read goes
+# cache misses, per replica (`warm.OPS_READ`: the build's reads stay out, as they do of
+# the build's own count of misses). `system.query_log` is per server, so the read goes
 # through every replica of LOOM_CH_CLUSTER, a name its pattern keeps to [A-Za-z0-9_.-].
-_INDEX_CACHE_SQL = """
+_INDEX_CACHE_SQL = f"""
 SELECT hostName() AS replica,
        count() AS reads,
-       sum(ProfileEvents['VectorSimilarityIndexCacheMisses']) AS misses
-FROM {source}
+       sum({warm.CACHE_MISSES}) AS misses
+FROM {{source}}
 WHERE event_date >= toDate(now() - INTERVAL 10 MINUTE)
   AND event_time > now() - INTERVAL 10 MINUTE
-  AND type = 'QueryFinish'
-  AND query_kind = 'Select'
+  AND {warm.OPS_READ}
   AND has(tables, concat({{loom_db:String}}, '.chunk_vectors'))
-  AND NOT startsWith(log_comment, 'worker.')
 GROUP BY replica
 SETTINGS skip_unavailable_shards = 1
 """
@@ -707,11 +706,11 @@ def _probe_index_cache() -> dict[str, list[tuple[float, dict[str, str]]]]:
     cluster = settings.ch_cluster
     source = f"clusterAllReplicas('{cluster}', system.query_log)" if cluster else "system.query_log"
     try:
-        rows = client.query(_INDEX_CACHE_SQL.format(source=source)).result_rows
+        rows = client.query(_INDEX_CACHE_SQL.replace("{source}", source)).result_rows
     except Exception as e:
         if not cluster or error_code(e) != CLUSTER_DOESNT_EXIST:
             raise
-        rows = client.query(_INDEX_CACHE_SQL.format(source="system.query_log")).result_rows
+        rows = client.query(_INDEX_CACHE_SQL.replace("{source}", "system.query_log")).result_rows
     return {
         "document_index_reads": [(float(n), {"replica": str(r)}) for r, n, _ in rows],
         "document_index_cache_misses": [(float(m or 0), {"replica": str(r)}) for r, _, m in rows],

@@ -4943,6 +4943,9 @@ type ReplacedMemory = wire.ReplacedMemory
 // ReplacesOut is a model used by Loom operations.
 type ReplacesOut = wire.ReplacesOut
 
+// ReplicaWarmth is a model used by Loom operations.
+type ReplicaWarmth = wire.ReplicaWarmth
+
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals = wire.RepoAnchorTotals
 

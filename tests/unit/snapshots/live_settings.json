@@ -610,6 +610,7 @@
  "vector_index_memory_budget_bytes",
  "vector_index_memory_org_share_max",
  "vector_index_part_budget",
+ "vector_index_read_timeout_ms",
  "vector_method_default_code",
  "vector_method_default_conversations",
  "vector_method_default_documents",

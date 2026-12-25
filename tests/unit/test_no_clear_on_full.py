@@ -164,6 +164,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/vectors/index/state.py::_fleet": "code-keyed: one beat per index spec",
     "server/core/vectors/index/state.py::_forgets": _PER_ORG,
     "server/core/vectors/index/state.py::_verified": _PER_ORG,
+    "server/core/vectors/index/warm.py::_COLD": "code-keyed: one entry per index spec",
     "server/embedding/_cache.py::_INFLIGHT": _IN_FLIGHT,
     "server/embedding/embedder.py::_secondary": _CODE_KEYED,
     "server/embedding/local_rerank.py::_RERANKERS": "code-keyed: one entry per pinned reranker alias",

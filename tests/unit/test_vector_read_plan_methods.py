@@ -39,6 +39,7 @@ from server.knowledge.app import copy_freshness, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
+from tests.unit._warm_graphs import every_graph_warm
 
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
@@ -101,6 +102,7 @@ class _World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
     w = _World()
+    every_graph_warm(monkeypatch)
 
     async def slot_values(spec: Any, org: str) -> dict[tuple[str, str], str]:
         w.state_reads += 1

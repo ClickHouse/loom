@@ -121,7 +121,17 @@ def _show_status(out: dict[str, Any]) -> None:
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
                 f"(built {out['built_at'] or 'never'}, verified {out['verified_at'] or 'never'})."
             )
+    lines += [_replica_line(r) for r in out.get("replicas") or []]
     print("\n".join(lines + _trade(out) + _class_defaults(out)))
+
+
+def _replica_line(replica: dict[str, Any]) -> str:
+    # One line a replica: the graph serves searches only once every replica holds it.
+    if not replica["warm"]:
+        return f"Replica {replica['replica']}: cold, searches read the scan."
+    took = replica.get("warmup_seconds")
+    loaded = f", loaded in {took:,.1f} s after a restart" if took is not None else ""
+    return f"Replica {replica['replica']}: warm since {replica['warmed_at']}{loaded}."
 
 
 def _show_set(out: dict[str, Any]) -> None:

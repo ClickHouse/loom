@@ -1427,6 +1427,20 @@ export async function searchKnowledgeLive(
 /** A namespace's document vector search method. */
 export type VectorSearchMethod = "brute_force" | "hnsw";
 
+/** One ClickHouse replica's hold of a namespace's index graphs. */
+export interface ReplicaWarmth {
+  /** The replica's host name for a platform admin, its position among the replicas
+   *  (`1`, `2`, ...) for anyone else. */
+  replica: string;
+  /** Whether the replica has loaded the graphs since it started, with no cache miss since. */
+  warm: boolean;
+  /** When the index worker found the graphs loaded on the replica; null before that. */
+  warmed_at: string | null;
+  /** Seconds from the replica's last restart until the index worker found the graphs
+   *  loaded on it; null when the replica has not restarted since the index was ready. */
+  warmup_seconds: number | null;
+}
+
 /** What `knowledge.vector_search_status` answers: the method chosen, the state of the
  *  index, and what an index of the namespace costs. */
 export interface VectorSearchStatus {
@@ -1439,8 +1453,8 @@ export interface VectorSearchStatus {
   serving: boolean;
   /** The word for why such a search does not use the index (`building`, `merging`,
    *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
-   *  `recall_check_failed`, `queued`, `held`, `disabled`); "" when it does. The control
-   *  shows `detail`, the sentence for it. */
+   *  `recall_check_failed`, `queued`, `held`, `disabled`, `warming`); "" when it does. The
+   *  control shows `detail`, the sentence for it. */
   reason?: string;
   /** One sentence on why such a search does not use the index; "" when it does. */
   detail?: string;
@@ -1471,6 +1485,10 @@ export interface VectorSearchStatus {
   memory_counted_by?: "observed" | "block_capacity";
   /** The setting that queues or holds the build; "" when none does. */
   budget_limit?: string;
+  /** Each ClickHouse replica and whether it has loaded the index's graphs, for an index
+   *  searches can read; empty otherwise. A search uses the graphs only once every replica
+   *  is warm. */
+  replicas?: ReplicaWarmth[];
   /** What an index of the namespace's live chunks would take. */
   estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
   /** The benchmark row nearest the namespace's size at the deployment's vector width, for

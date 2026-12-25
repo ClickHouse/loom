@@ -56,6 +56,7 @@ from server.knowledge.app import (
     live_search,
     repo_docs,
     source_publication,
+    vector_index_read,
 )
 from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverage
 from server.knowledge.app.lexical_leg import first_path
@@ -653,6 +654,7 @@ async def _knowledge_result(
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )
     leg.vector = list(vector) or None
+    leg.tier = vector_index_read.leg_tier(vector)
     result = SectionResult("knowledge", section, leg, applied=list(applied), literal=literal)
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)

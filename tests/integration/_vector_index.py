@@ -5,7 +5,8 @@ clock of the store that holds them (ClickHouse's, or Postgres's under the Postgr
 authority); and the build's turns for that one namespace, run in the test's process
 against the test's stores. Each is called inside `tests.integration._in_process`, which
 connects the client and closes the Postgres pool. `audit_due` makes the ready index's
-hourly audit due at its next turn.
+hourly audit due at its next turn, and `restarted` makes its graphs read as every
+replica reads them after a restart.
 """
 
 from __future__ import annotations
@@ -121,5 +122,22 @@ async def audit_due(org: str, namespace: str) -> None:
         namespace,
         vi.READY,
         detail=json.dumps({**state.detail, vi.AUDITED_AT: old, vi.FILL_STARTED_AT: old}),
+        actor="test",
+    )
+
+
+async def restarted(org: str, namespace: str) -> None:
+    """Write the namespace's ready row again with each replica's warm-up older than any
+    replica's start, as the row reads once every replica restarted: a search scans the
+    namespace as `cold` until a build pass warms its graphs again."""
+    state = await index_state.build_state(DOCUMENT_INDEX, org, namespace)
+    assert state.build == vi.READY and state.detail.get(vi.WARM), state.detail
+    before = {replica: {**entry, "at": 0} for replica, entry in state.detail[vi.WARM].items()}
+    await index_state.write_build(
+        DOCUMENT_INDEX,
+        org,
+        namespace,
+        vi.READY,
+        detail=json.dumps({**state.detail, vi.WARM: before}),
         actor="test",
     )

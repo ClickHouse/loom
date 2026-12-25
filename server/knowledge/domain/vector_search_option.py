@@ -35,11 +35,13 @@ Reason = Literal[
     "queued",
     "held",
     "disabled",
+    "warming",
 ]
 
 REASON_ERASURE: Final = "erasure"
 REASON_FLEET: Final = "fleet_upgrading"
 REASON_DISABLED: Final = "disabled"
+REASON_WARMING: Final = "warming"
 
 DISABLED: Final = (
     "Vector indexes are turned off for this deployment: vector_index_memory_budget_bytes is 0."
@@ -78,6 +80,11 @@ DETAIL: Final[dict[str, str]] = {
     vi.SKIP_UNVERIFIED: (
         "The index has not been verified in the last ten minutes. Searches use brute "
         "force until the index worker verifies it."
+    ),
+    REASON_WARMING: (
+        "A ClickHouse replica has not loaded the index since it started, has dropped it "
+        "from its cache, or read it too slowly. Searches use brute force until the index "
+        "worker finds it loaded on every replica."
     ),
     REASON_ERASURE: (
         "An erasure is removing vectors from the index. It is built again when the erasure ends."
@@ -248,6 +255,8 @@ def not_serving(
         return vi.SKIP_FILTERED
     if skip == vi.SKIP_MERGING:
         return vi.SKIP_MERGING
+    if skip == vi.SKIP_COLD:
+        return REASON_WARMING
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):
         return vi.SKIP_UNVERIFIED
     return vi.SKIP_BUILDING

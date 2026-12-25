@@ -847,7 +847,10 @@ copied (read again every ten seconds), that a ready index is in use with the rec
 checked on the namespace's own chunks and its size on disk and in memory, or why
 searches are ranked by brute force. Under a ready index one line adds what the server
 answers of it: the embedding model and its dimensions, when the index was built and
-last verified, its parts and the share of its rows that are dead. A failed build offers
+last verified, its parts and the share of its rows that are dead. One row for each
+ClickHouse replica follows, saying whether it has loaded the index's graphs, when, and
+after a restart how long it took; searches read the index only once every replica has
+([warm-up](document-vector-search.md#warm-up-after-a-restart)). A failed build offers
 **Build index** again. A viewer sees the method and the state; an admin of the namespace
 changes them.
 

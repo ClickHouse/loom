@@ -20,8 +20,12 @@ The status says whether a search of the namespace that sets only its query reads
 index now by asking the read path's own plan (`vector_index_read.default_search_skip`).
 It reports the graphs' loaded bytes the namespace's `build` row records as its own,
 else the block model of the namespace's parts: a row the release before this one wrote
-as failed for the index cache sums every org's graphs. It also reports the default
-method of every vector class (`class_defaults`), which no namespace's rows enter.
+as failed for the index cache sums every org's graphs. For an index a search may read
+it lists each ClickHouse replica and whether that replica holds the index loaded
+(`replicas`, from the build's warm-ups: `server/core/vectors/index/warm.py`); a host name
+is deployment data, so only a platform admin reads it, and anyone else the replica's
+place in host-name order. It also reports the default method of every vector class
+(`class_defaults`), which no namespace's rows enter.
 
 A set compares the request with the method the row stores, whatever it says: a
 `brute_force` set over a row that holds another value (a method a newer build wrote)
@@ -35,6 +39,8 @@ from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import authz
+from server.auth.context import current_auth
 from server.auth.machines import fleet_at
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc
@@ -42,12 +48,13 @@ from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
 from server.core.schema import preflight, vector_index_ddl
-from server.core.vectors.index import budget, classes, methods
+from server.core.vectors.index import budget, classes, methods, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_vector_search import (
+    ReplicaWarmth,
     VectorClassDefault,
     VectorSearchEstimate,
     VectorSearchReference,
@@ -122,6 +129,36 @@ def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int,
     return recorded, budget.OBSERVED if observed else budget.BLOCK_CAPACITY
 
 
+def _when(epoch: object) -> datetime | None:
+    """A replica's clock reading in epoch seconds as a time; None when there is none."""
+    return datetime.fromtimestamp(float(epoch), UTC) if isinstance(epoch, int | float) else None
+
+
+async def _replicas(index: vi.IndexState) -> list[ReplicaWarmth]:
+    """Each replica of the cluster and whether it holds the namespace's graphs loaded, as
+    the build's warm-ups recorded it against the replicas' starts now. With the
+    replicas unread, the replicas the warm-ups recorded, none of them warm: no search
+    reads the graphs then. A platform admin reads each host name, anyone else its place
+    in host-name order."""
+    reps = await warm.replicas()
+    known = {r.replica: r for r in reps or ()}
+    names = sorted(known) if reps is not None else sorted(index.detail.get(vi.WARM) or {})
+    hosts = authz.is_platform_admin(current_auth())
+    out = []
+    for place, name in enumerate(names, start=1):
+        found = warm.entry(index.detail, name) or {}
+        ms = found.get("ms")
+        out.append(
+            ReplicaWarmth(
+                replica=name if hosts else str(place),
+                warm=name in known and warm.warm_on(index.detail, known[name]),
+                warmed_at=_when(found.get("at")),
+                warmup_seconds=ms / 1000 if isinstance(ms, int | float) else None,
+            )
+        )
+    return out
+
+
 async def _index(
     org: str,
     namespace: str,
@@ -153,6 +190,7 @@ async def _index(
     memory_bytes, counted_by = _loaded(index, parts["part_rows"], dims)
     # A row the release before this one wrote as failed for the index cache names none.
     limit = str(index.detail.get(vi.LIMIT) or "") if reason in (vi.QUEUED, vi.HELD) else ""
+    readable = (ready or index.serving_graph() is not None) and not disabled
     return {
         "serving": not reason,
         "reason": reason,
@@ -169,6 +207,7 @@ async def _index(
         "memory_bytes": memory_bytes,
         "memory_counted_by": counted_by,
         "budget_limit": limit,
+        "replicas": await _replicas(index) if readable else [],
     }
 
 
