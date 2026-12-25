@@ -313,6 +313,20 @@ class PublicLauncher(unittest.TestCase):
         )
         self.assertEqual(launch.read(self.output / "launch.json")["attempt_budget_usd"], "0.6")
 
+    def test_attempt_budget_refuses_cache_disabled_and_workspace_runs(self):
+        run = ["run", "--output", str(self.output), "--attempt-budget-usd", "0.6"]
+        manifest = {"FACTORY_ANTHROPIC_WORKSPACE_MANIFEST": str(self.root / "workspaces.json")}
+        for extra, environment in ((["--disable-prompt-caching"], {}), ([], manifest)):
+            stderr = io.StringIO()
+            with patch.dict(os.environ, environment), contextlib.redirect_stderr(stderr):
+                self.assertEqual(launch.main([*run, *extra]), 2)
+            self.assertIn(
+                "--attempt-budget-usd does not apply with --disable-prompt-caching or "
+                "FACTORY_ANTHROPIC_WORKSPACE_MANIFEST",
+                stderr.getvalue(),
+            )
+        self.assertFalse(self.output.exists())
+
     def test_interrupt_gracefully_cleans_without_replaying_a_paid_run(self):
         docker = FakeDocker(interrupt=True)
         self.assertEqual(launch.execute("run", self.output, root=self.root, docker=docker), 130)

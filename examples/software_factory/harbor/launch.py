@@ -605,6 +605,12 @@ def execute(
     if action == "run":
         if disable_prompt_caching and manifest_path:
             raise LaunchError("A cache-disabled run uses only ANTHROPIC_API_KEY")
+        if attempt_budget_usd is not None and (disable_prompt_caching or manifest_path):
+            raise LaunchError(
+                "--attempt-budget-usd does not apply with --disable-prompt-caching or "
+                f"{MANIFEST_ENV}: their prompt-cache check needs the token counts a stopped "
+                "session leaves unknown"
+            )
         if loom_schema_profile is None:
             loom_schema_profile = "standard"
         if loom_schema_profile not in MCP_SCHEMA_PROFILES:

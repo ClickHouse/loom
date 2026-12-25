@@ -101,6 +101,7 @@ class NativeMeasurements(TestCase):
             self.assertEqual(row["model_cache_read_tokens"], 70)
             self.assertEqual(row["model_cache_write_tokens"], 20)
             self.assertEqual(row["solver_token_source"], "anthropic-reported")
+            self.assertIs(row["budget_stopped"], False)
             self.assertEqual(row["first_cache_read_tokens"], 70)
             self.assertIsNone(row["first_cache_write_tokens"])
             self.assertEqual(row["generation_cost_usd"], 0.02)
@@ -124,6 +125,7 @@ class NativeMeasurements(TestCase):
                 "loom_tool_calls",
                 "generation_cost_usd",
                 "model_total_tokens",
+                "budget_stopped",
             ):
                 self.assertIsNone(row[key])
 

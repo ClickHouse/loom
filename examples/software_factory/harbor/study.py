@@ -665,6 +665,7 @@ def export(protocol: dict, job_name="live") -> dict:
             "repeat",
             "resolved",
             "status",
+            "budget_stopped",
             "end_to_end_s",
             "duration_s",
             "generation_cost_usd",

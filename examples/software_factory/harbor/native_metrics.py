@@ -126,10 +126,11 @@ def cache_usage(extra):
 
 
 def reported_usage(trial: Path):
-    """Read the provider counters recorded by Claude Code before Harbor normalizes them."""
+    """Read the provider counters recorded by Claude Code before Harbor normalizes them,
+    and whether `--max-budget-usd` stopped the session (None without a result event)."""
     path = trial / "agent/claude-code.txt"
     totals, first = {}, {}
-    first_id = None
+    first_id = stopped = None
     if path.is_file():
         for line in path.read_text().splitlines():
             try:
@@ -140,7 +141,7 @@ def reported_usage(trial: Path):
                 continue
             if event.get("type") == "result":
                 usage = event.get("usage")
-                # A budget stop writes zero usage, so its token counts stay unknown.
+                # A budget stop writes zero top-level usage, so its token counts stay unknown.
                 stopped = event.get("subtype") == "error_max_budget_usd"
                 totals = usage if isinstance(usage, dict) and not stopped else {}
             if (
@@ -157,7 +158,7 @@ def reported_usage(trial: Path):
                 usage = message.get("usage")
                 if first_id is not None and identifier == first_id and isinstance(usage, dict):
                     first.update(usage)
-    return totals, first
+    return totals, first, stopped
 
 
 def reported_input(usage, cache):
@@ -241,7 +242,7 @@ def measurements(raw: dict, trial: Path) -> dict:
         if isinstance(cmd, str)
     )
     extra = metrics.get("extra") or {}
-    provider, first_provider = reported_usage(trial)
+    provider, first_provider, budget_stopped = reported_usage(trial)
     cache = cache_usage(provider)
     incoming = reported_input(provider, cache)
     outgoing = number(provider.get("output_tokens"))
@@ -260,6 +261,7 @@ def measurements(raw: dict, trial: Path) -> dict:
         "generation_cost_usd": cost,
         "generation_cost_source": cost_source,
         "solver_token_source": "anthropic-reported" if provider else None,
+        "budget_stopped": budget_stopped,
         "model_input_tokens": incoming,
         "model_output_tokens": outgoing,
         "model_total_tokens": incoming + outgoing

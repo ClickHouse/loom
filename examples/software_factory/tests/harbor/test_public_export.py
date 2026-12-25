@@ -127,6 +127,7 @@ class NativePublicExport(TestCase):
         self.assertEqual(row["generation_cost_usd"], 0.02)
         self.assertEqual(row["model_total_tokens"], 12)
         self.assertEqual(row["solver_token_source"], "anthropic-reported")
+        self.assertIs(row["budget_stopped"], False)
         self.assertEqual(row["tool_total_requests"], 0)
         self.assertNotIn("PRIVATE_SENTINEL", path.read_text())
         self.assertNotIn(str(self.root), path.read_text())
