@@ -23,7 +23,7 @@ from typing import Any, Final, Literal, TypeAlias
 
 #: What a read the client makes on its own asks of per-item content.
 AutomaticPerItem: TypeAlias = bool | Literal["own"]
-DEFAULT: Final = "own"
+DEFAULT_AUTOMATIC_PER_ITEM: Final = "own"
 #: The request field every content read takes.
 FIELD: Final = "include_per_item"
 #: The request header that marks a read the client made on its own, and its value.
@@ -40,7 +40,7 @@ def as_setting(value: object) -> AutomaticPerItem | None:
     """`value` as a setting of `automatic_per_item`, or None when it is not one."""
     if value is True or value is False:
         return value
-    return DEFAULT if value == DEFAULT else None
+    return DEFAULT_AUTOMATIC_PER_ITEM if value == DEFAULT_AUTOMATIC_PER_ITEM else None
 
 
 def left_out(answer: Mapping[str, Any]) -> int:
@@ -76,8 +76,9 @@ def warn_left_out(reader: object, answer: Mapping[str, Any]) -> None:
         _WARNED.add(kind)
     warnings.warn(
         f"{kind.__name__} left out {count} {'document' if count == 1 else 'documents'} you "
-        "may read: a client built with automatic_per_item=True reads the documents served "
-        "through their own access lists, within each collection's limit",
+        "may read: set automatic_per_item=True (on the client, or on Haystack's "
+        "LoomDocumentStore) to read the documents served through their own access lists, "
+        "within each collection's limit",
         LoomPerItemWarning,
         stacklevel=2,
     )

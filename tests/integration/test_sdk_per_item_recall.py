@@ -100,11 +100,12 @@ class _Reader:
     """A knowledge reader of the SDK's integrations, as `per_item.warn_left_out` sees it."""
 
 
-async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_the_client_asks() -> (
-    None
-):
+async def test_an_automatic_knowledge_search_serves_a_mirrored_copy_only_when_the_client_asks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from loom import Agent, LoomPerItemWarning, per_item
 
+    monkeypatch.setattr(per_item, "_WARNED", set())
     async with _mirrored_copy("sdk-per-item-recall") as copy:
         answers: list[dict[str, Any]] = []
 

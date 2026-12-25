@@ -41,7 +41,7 @@ try:
     )
     from langchain_core.documents import Document
     from langchain_core.retrievers import BaseRetriever
-    from pydantic import PrivateAttr, field_validator
+    from pydantic import PrivateAttr
 except ImportError as e:  # the framework is an optional extra
     raise ImportError(
         "loom.integrations.langchain needs langchain-core: pip install 'clickhouse-loom[langchain]'"
@@ -49,7 +49,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
-from loom.knowledge import search_body, search_hits, typed_hits_only
+from loom.knowledge import search_body, search_hits
 from loom.memory import recall_body, search_result
 from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
@@ -134,15 +134,8 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     other namespaces, up to the server's fan-out cap."""
     search_kwargs: dict[str, Any] = {}
     """Further keyword arguments of ``KnowledgeClient.search`` (``since``, ``search_mode``,
-    ``rerank``, ...); ``fields`` and a ``format`` other than ``objects`` are refused when
-    the retriever is built."""
-
-    @field_validator("search_kwargs")
-    @classmethod
-    def _typed_hits(cls, search_kwargs: dict[str, Any]) -> dict[str, Any]:
-        # The hits are parsed as `SearchHit`s: a projection or a table is refused here.
-        typed_hits_only(search_kwargs)
-        return search_kwargs
+    ``rerank``, ...); ``fields`` and a ``format`` other than ``objects`` raise ValueError
+    before a search is sent."""
 
     def _body(self, query: str) -> dict[str, Any]:
         kwargs: dict[str, Any] = {**self.search_kwargs, "top_k": self.k}

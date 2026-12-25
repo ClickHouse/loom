@@ -417,7 +417,8 @@ def test_the_knowledge_retriever_posts_knowledge_search_through_the_sdk() -> Non
 
 def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
     """A datetime is sent as its ISO text and `order="recent"` with its search mode; an
-    answer that did not filter by `contains` raises; a projection is refused when built."""
+    answer that did not filter by `contains` raises; a table raises before anything is
+    sent."""
     until = datetime(2026, 1, 2, tzinfo=UTC)
     wire = _Wire({"results": []})
     kwargs = {"until": until, "order": "recent", "contains": "E42"}
@@ -428,8 +429,10 @@ def test_search_kwargs_are_the_typed_search_s_arguments() -> None:
     unfiltered = LoomKnowledgeRetriever(_real_agent(ignored), search_kwargs=kwargs)
     with pytest.raises(LoomError, match="does not filter knowledge.search by contains"):
         asyncio.run(unfiltered.acall("refunds"))
+    table = LoomKnowledgeRetriever(_real_agent(wire), search_kwargs={"format": "table"})
     with pytest.raises(ValueError, match="SearchHit cannot hold"):
-        LoomKnowledgeRetriever(_real_agent(wire), search_kwargs={"format": "table"})
+        asyncio.run(table.acall("refunds"))
+    assert len(wire.sent) == 1
 
 
 def test_the_memory_retriever_posts_memory_search_through_the_sdk() -> None:
