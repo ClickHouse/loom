@@ -196,13 +196,13 @@ read:
 - no edge whose other end the caller cannot read; such an edge is dropped and never
   counted.
 
-A grant, directory, label or relation registry state that cannot be read refuses the
-read. A withhold state that cannot be read does not refuse: the read leaves out what it
-could not judge, and its `degraded` notes say `knowledge: copy_stamps_unread` or
-`knowledge: source_withhold_unread`. Copy stamps that were not read leave out every copy
-in their namespace. Withhold cards that were not read are answered from the namespace's
-last answer up to 600 s old, and a namespace with none leaves out every document with a
-`source:` tag
+A grant, directory, label, field class or relation registry state that cannot be read
+refuses the read. A withhold state that cannot be read does not refuse: the read leaves
+out what it could not judge, and its `degraded` notes say
+`knowledge: copy_stamps_unread` or `knowledge: source_withhold_unread`. Copy stamps that
+were not read leave out every copy in their namespace. Withhold cards that were not read
+are answered from the namespace's last answer up to 600 s old, and a namespace with none
+leaves out every document with a `source:` tag
 ([a source past its deletion bound](../../architecture/document-sources.md#a-source-past-its-deletion-bound)).
 A namespace the directory classifies restricted gives private rows, which a standard
 tracker namespace does not serve.
