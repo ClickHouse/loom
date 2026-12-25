@@ -212,18 +212,20 @@ def test_the_copy_names_every_twin_column_once_and_aliases_none() -> None:
 
 
 class _Statements:
-    """The statements a purge sends, over a twin of `engine` heavy enough to purge, and the
-    deadline each runs under; each takes `takes` seconds of `clock`."""
+    """The statements a purge sends, over a twin of `engine` heavy enough to purge with
+    `stalled` mutations queued before the cutoff, and the deadline each runs under; each
+    takes `takes` seconds of `clock`."""
 
     def __init__(
         self,
         clock: ManualClock | None = None,
         takes: float = 0.0,
         engine: str = "ReplacingMergeTree",
+        stalled: int = 0,
     ) -> None:
         self.sent: list[str] = []
         self.bounds: list[float | None] = []
-        self.clock, self.takes, self.engine = clock, takes, engine
+        self.clock, self.takes, self.engine, self.stalled = clock, takes, engine, stalled
 
     def _send(self, sql: str) -> None:
         self.sent.append(sql)
@@ -234,7 +236,7 @@ class _Statements:
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
         assert (params["twin_db"], params["twin_name"]) == ("loom", "code_chunks_prefix")
         self._send(sql)
-        return {"rows": 12, "live": 5, "engine": self.engine}
+        return {"rows": 12, "live": 5, "engine": self.engine, "stalled": self.stalled}
 
     async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
         self._send(sql)
@@ -257,6 +259,15 @@ async def test_a_self_hosted_replicated_twin_is_never_purged(
     ch = _Statements(engine=engine)
     assert (await _purge(ch) is not None) == purged
     assert len(ch.sent) == (3 if purged else 1)
+
+
+async def test_a_twin_whose_mutations_stall_is_not_purged(twin_configured: None) -> None:
+    """Fails when a purge copies while a mutation on the twin queued before the cutoff is
+    not done: the last purge's delete may be among them, and each copy would add the live
+    rows once more."""
+    ch = _Statements(stalled=1)
+    assert await _purge(ch) is None
+    assert len(ch.sent) == 1
 
 
 async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(

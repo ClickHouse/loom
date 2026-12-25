@@ -849,8 +849,8 @@ _PATHS: dict[str, PathRule] = {
             "deletes a namespace's prefix-twin rows up to a cutoff once a copy past it of "
             "each key the twin and its base table both serve has landed: what goes is older "
             "versions, tombstones and keys the index dropped, which no answer serves, and "
-            "rows a twin fill landed between the copy and the delete, copies of rows the "
-            "base table serves, which a rerun of the fill writes again"
+            "rows a twin fill landed around the copy, copies of rows the base table "
+            "serves, which a rerun of the fill writes again"
         ),
     ),
     # The check after a store cannot tell an erasure from a redact, nor from a mark it

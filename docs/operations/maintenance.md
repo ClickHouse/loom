@@ -407,24 +407,26 @@ on their own after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
 A merge keeps the newest row of every key, so a prefix twin also keeps a tombstone for each
 chunk the index dropped. The ingest pass purges a namespace's twin every
 `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours; 0 turns it off) once its rows reach
-`LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each live chunk's row and
-removes the rest with a lightweight `DELETE`, logged as `purged twin`. Only the ingest
-worker purges, so with `LOOM_CODE_INGEST_ENABLED=false` nothing does. A twin on a
-self-hosted replicated engine (`Replicated*`) is never purged, since its copy could read a
-replica that has not fetched every part: compact it instead. A `loom code vector-twin` fill
-that overlaps a purge loses the rows it wrote between the purge's copy and its delete; run
-it again afterwards, or run it with the purge off. The copy and the delete each end within
-`LOOM_CH_TIMEOUT_DDL_S` (300 s) and halfway through the tail the pass budget leaves before
-the pass's deadline, so the pass has the rest to finish in. A purge can start just before
-the budget's stop, which leaves it about 110 s at the defaults, half the 225 s tail: at
-about 14,000 keys a second, the slowest copy measured, that covers a twin of about 1.5
-million live keys. A larger namespace needs a longer `LOOM_CODE_INGEST_MAX_PASS_SECONDS`,
-with the interval at least as long, and one past about four million keys, what the DDL
-deadline's 300 s covers, a longer `LOOM_CH_TIMEOUT_DDL_S` too. A copy its deadline cuts
-leaves the rows it wrote until a purge finishes, so a namespace whose copy is cut at every
-purge grows its twin by those rows each interval. A failed purge is a pass error naming
-`twin_purge`, retried an interval later ([embeddings and vector
-tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
+`LOOM_CODE_TWIN_PURGE_MIN_RATIO` times its live keys: it rewrites each served chunk's row
+older than the interval and deletes every row older than that with a lightweight `DELETE`,
+logged as `purged twin`. Only the ingest worker purges, so with
+`LOOM_CODE_INGEST_ENABLED=false` nothing does. A twin on a self-hosted replicated engine
+(`Replicated*`) is never purged, since its copy could read a replica that has not fetched
+every part: compact it instead. A purge waits while a mutation on the twin queued more than
+an interval ago is not done, since each copy adds the live rows once more and only its own
+delete takes them away. A `loom code vector-twin` fill that runs around a purge can lose
+rows to its delete; run it again afterwards, or run it with the purge off. The copy and the
+delete each end within `LOOM_CH_TIMEOUT_DDL_S` (300 s) and halfway through the tail the pass
+budget leaves before the pass's deadline, so the pass has the rest to finish in. A purge can
+start just before the budget's stop, which leaves it about 110 s at the defaults, half the
+225 s tail: at about 14,000 keys a second, the slowest copy measured, that covers a twin of
+about 1.5 million live keys. A larger namespace needs a longer
+`LOOM_CODE_INGEST_MAX_PASS_SECONDS`, with the interval at least as long, and one past about
+four million keys, what the DDL deadline's 300 s covers, a longer `LOOM_CH_TIMEOUT_DDL_S`
+too. A copy its deadline cuts leaves the rows it wrote until a purge finishes, so a
+namespace whose copy is cut at every purge grows its twin by those rows each interval. A
+failed purge is a pass error naming `twin_purge`, retried an interval later ([embeddings and
+vector tables](../architecture/code-index-architecture.md#embeddings-and-vector-tables)).
 
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy

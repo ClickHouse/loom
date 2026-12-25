@@ -50,15 +50,18 @@ _TWIN_SCOPE = "org = {org:String} AND namespace = {ns:String} AND embedding_mode
 
 
 def weight_sql(table: str) -> str:
-    """The rows of one namespace's twin and its live keys, which a purge compares, and the
-    twin's engine: the count reads the key columns, the live keys `version` and
-    `tombstoned_at` as well."""
+    """The rows of one namespace's twin and its live keys, which a purge compares, the
+    twin's engine, and its mutations queued before the cutoff and not done: the count reads
+    the key columns, the live keys `version` and `tombstoned_at` as well."""
     return f"""SELECT
     (SELECT count() FROM {table} WHERE {_TWIN_SCOPE}) AS rows,
     (SELECT count() FROM {table} FINAL
      WHERE {_TWIN_SCOPE} AND tombstoned_at IS NULL) AS live,
     (SELECT any(engine) FROM system.tables
-     WHERE database = {{twin_db:String}} AND name = {{twin_name:String}}) AS engine"""
+     WHERE database = {{twin_db:String}} AND name = {{twin_name:String}}) AS engine,
+    (SELECT count() FROM system.mutations
+     WHERE database = {{twin_db:String}} AND table = {{twin_name:String}} AND NOT is_done
+       AND create_time < toDateTime(intDiv({{cutoff:UInt64}}, 1000000000))) AS stalled"""
 
 
 def purge_sql(table: str, served: str) -> tuple[str, str]:
@@ -68,17 +71,17 @@ def purge_sql(table: str, served: str) -> tuple[str, str]:
     at or below `cutoff`. What is left is one row per key both tables serve and the rows
     written since `cutoff`.
 
-    The delete's predicate is constant, so replicated engines accept it: they refuse a
-    mutation whose predicate reads a table. The copy lands before the delete, so no served
-    key loses its row. The delete returns once it is queued (`lightweight_deletes_sync = 0`)
-    and reaches the parts one at a time, so until it has reached them all, a dropped key
-    whose tombstone is already masked shows its older live row. The rerank drops such a key,
-    since it re-reads each key on `loom.code_chunks`, and a copy made meanwhile, by a later
-    or a concurrent purge, skips it, since it copies only keys `served` serves, so no purge
-    writes a dropped key back. A row at or below `cutoff` that lands between the copy's read
-    and the delete goes with the delete: the twin fill (`fill_sql`) keeps the served row's
-    version, so a fill run then leaves those keys out until it runs again. Deleted rows keep
-    their disk until a merge rewrites their part."""
+    The delete's predicate is constant, so no engine refuses it as a mutation that reads a
+    table. The copy lands before the delete, so no served key loses its row. The delete
+    returns once it is queued (`lightweight_deletes_sync = 0`) and reaches the parts one at
+    a time, so until it has reached them all, a dropped key whose tombstone is already
+    masked shows its older live row. The rerank drops such a key, since it re-reads each key
+    on `loom.code_chunks`, and a copy made meanwhile, by a later or a concurrent purge,
+    skips it, since it copies only keys `served` serves, so no purge writes a dropped key
+    back. A row at or below `cutoff` that lands after the copy's read, or on another replica
+    of a shared twin moments before it, goes with the delete: the twin fill (`fill_sql`)
+    keeps the served row's version, so a fill run then leaves those keys out until it runs
+    again. Deleted rows keep their disk until a merge rewrites their part."""
     cols = ", ".join(TWIN_COLUMNS)
     select = ", ".join("{cutoff:UInt64} + 1" if c == "version" else c for c in TWIN_COLUMNS)
     copy = f"""INSERT INTO {table} ({cols})
@@ -161,7 +164,8 @@ class PrefixTwinMixin(CodeRepoBase):
         """Purge `label`'s twin rows of one namespace up to the version `cutoff`
         (`purge_sql`) when its rows reach `min_ratio` times its live keys, each statement
         ending by `stop_at` (`time.monotonic()`). Returns the rows and live keys it counted,
-        or None below the ratio or on a self-hosted replicated twin, which it never purges.
+        or None below the ratio, on a self-hosted replicated twin, which it never purges, or
+        while a mutation on the twin queued before the cutoff is not done.
         Raises when the label is not a configured prefix twin, and TimeoutError when
         `stop_at` passes before a statement; a copy that failed once sent returns only once
         it has reached its bound (`_Sent.outlast`)."""
@@ -175,11 +179,16 @@ class PrefixTwinMixin(CodeRepoBase):
             weight = await self._ch.query_one(
                 weight_sql(table), {**params, "twin_db": twin_db, "twin_name": twin_name}
             )
-        assert weight is not None  # three scalar subqueries answer one row
+        assert weight is not None  # four scalar subqueries answer one row
         # A copy read on a replica that has not fetched every part misses their keys, and
-        # the delete, which every replica applies, then removes their rows everywhere. A
-        # shared engine's replicas read the same parts, as one server does.
+        # the delete, which every replica applies, then removes their rows everywhere. On
+        # shared storage a replica's part list trails the shared one by moments, and the
+        # rows the copy reads are older than the interval less a writer's hold on a row.
         if str(weight["engine"]).startswith("Replicated"):
+            return None
+        # The last purge's delete may be among them: another copy would add the live rows
+        # once more, which only its own delete takes away.
+        if int(weight["stalled"]):
             return None
         rows, live = int(weight["rows"]), int(weight["live"])
         if rows < min_ratio * max(live, 1):

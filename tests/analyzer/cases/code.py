@@ -854,7 +854,7 @@ def cases() -> list[Case]:
                 )
             },
             rows=rows_by_substring(
-                {"AS live": [{"rows": 3, "live": 1, "engine": "ReplacingMergeTree"}]}
+                {"AS live": [{"rows": 3, "live": 1, "engine": "ReplacingMergeTree", "stalled": 0}]}
             ),
         ),
     ]
