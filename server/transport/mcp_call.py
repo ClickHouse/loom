@@ -126,6 +126,7 @@ from server.transport.mcp_config import (
 from server.transport.mcp_defaults import (
     coerce_read_arguments,
     coerce_search_arguments,
+    mcp_argument_defaults,
     mcp_default_arguments,
 )
 from server.transport.mcp_identity import (
@@ -1331,8 +1332,12 @@ async def _idempotency_gate(
     IDEMPOTENT_IN_PROGRESS, a store that cannot answer as a handler's failure, or the
     cached result replayed); otherwise the scope and hash ride to the post-handler
     rows. The validated input is hashed as HTTP hashes it; a run the session
-    stamped is not part of what the caller asked."""
+    stamped and an MCP default (`mcp_argument_defaults`) are not part of what the
+    caller asked."""
     req_id, op, arguments, request_id = call.req_id, call.op, call.arguments, call.request_id
+    filled = [f for f in mcp_argument_defaults(op.name, call.toolset) if f not in arguments]
+    if call.stamped_run:
+        filled.append("run_id")
     try:
         replay = await gates.idempotency_check(
             op,
@@ -1341,7 +1346,7 @@ async def _idempotency_gate(
             client_key,
             call.input_obj,
             transport="mcp",
-            unset=("run_id",) if call.stamped_run else (),
+            unset=tuple(filled),
         )
     except LoomServerError as e:
         failed = _handler_failed(

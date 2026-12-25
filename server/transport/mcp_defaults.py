@@ -34,6 +34,14 @@ index cost about three times the shell grep it stood in for.
 Coding connections give distinct literal patterns a first-page slot and ask for related
 source on a call expression miss or a call prefix. An excerpt can use its line budget
 for a complete short declaration when the indexed source covers it.
+
+`memory.set` over MCP waits for its conflict verdict. A model acts on the reply of its save
+in the same turn (a duplicate, a conflict's `peers`, the `next` call) and does not read the
+row again later, so an answer of `pending` would never reach it. HTTP, SDK and hook writers
+keep the op's own default, the fast answer (`server.memory.app.set_after_answer`). The
+field is left out of every listing, and a call that sends `wait_for_verdict: false` is
+answered before its verdict. It says how the answer comes, not what is saved, so a value
+filled here is no part of the hash an idempotency key is checked against.
 """
 
 from __future__ import annotations
@@ -48,6 +56,7 @@ MCP_DEFAULT_ARGUMENTS: dict[str, dict[str, Any]] = {
     "code.index_status": {"brief": True},
     "code.symbol": {"include_history": False},
     "code.grep": {"limit": 10},
+    "memory.set": {"wait_for_verdict": True},
 }
 
 _CODING_ARGUMENT_DEFAULTS: dict[str, dict[str, Any]] = {

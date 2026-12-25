@@ -8,9 +8,11 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,6 +20,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
 from server.core import pg  # noqa: E402
+from tests.integration import _catalog  # noqa: E402
 from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
@@ -151,6 +154,88 @@ async def test_wait_for_verdict_answers_the_verdict(
     assert (second["conflict_verdict"], second["status"]) == ("conflict", "conflicted")
     assert [p["memory_id"] for p in second["peers"]] == [first["memory_id"]]
     assert (stored["memory_id"], stored["status"]) == (second["memory_id"], "conflicted")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("routed", [False, True], ids=["own_tool", "loom_op"])
+async def test_a_save_over_mcp_answers_the_verdict(
+    control_plane_url: str, mint_test_token: Any, routed: bool
+) -> None:
+    async with (
+        _agent(control_plane_url, mint_test_token) as a,
+        httpx.AsyncClient(base_url=control_plane_url) as client,
+    ):
+        first = await a.memory.set("style", FIRST, memory_type="semantic")
+        await _searchable(a, "style")
+        token = mint_test_token(org=ORG, namespaces=[a.namespace], roles=["writer"])
+
+        async def save(key: str, **more: Any) -> dict[str, Any]:
+            body = {"namespace": a.namespace, "agent": "t", "memory_key": key, "value": CLOSE}
+            tool, arguments = "loom_memory_set", {**body, "memory_type": "semantic", **more}
+            if routed:
+                tool, arguments = "loom_op", {"op": "memory.set", "input": arguments}
+            return dict(await _catalog.mcp(client, token, tool, arguments, "?toolset=core"))
+
+        waited = await save("style_v2")
+        declined = await save("style_v3", wait_for_verdict=False)
+    assert (waited["conflict_verdict"], waited["status"]) == ("conflict", "conflicted")
+    assert [p["memory_id"] for p in waited["peers"]] == [first["memory_id"]]
+    assert declined["conflict_verdict"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_a_value_replaced_after_the_answer_can_be_restored(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The answer cannot name the restore, since nothing is retired yet; the record the
+    restore reads is written when the verdict lands."""
+    async with _agent(control_plane_url, mint_test_token) as a:
+        await a.namespaces.register(owner_email="itest@loom", default_conflict_policy="newest_wins")
+        old = await a.memory.set("deploy_day", "The deploy day is Tuesday", memory_type="semantic")
+
+        async def found() -> bool:
+            hits = await a.memory.search("deploy day", memory_type="semantic", top_k=5)
+            return any(h.memory_key == "deploy_day" for h in hits)
+
+        await eventually(found, max_wait=30.0, description="the first value to be searchable")
+        new = await a.memory.set(
+            "release_day", "The deploy day is Thursday", memory_type="semantic"
+        )
+
+        async def retired() -> bool:
+            return bool((await a.memory.get("deploy_day"))["status"] == "superseded")
+
+        await eventually(retired, max_wait=30.0, description="the first value replaced")
+        back = await a.memory.restore("deploy_day", if_superseded_by=new["memory_id"])
+        stored = await a.memory.get("deploy_day")
+    assert (new["conflict_verdict"], new["next"]) == ("pending", "")
+    assert back["restored"] is True
+    assert (stored["memory_id"], stored["status"]) == (old["memory_id"], "active")
+
+
+@pytest.mark.asyncio
+async def test_a_memory_past_its_end_is_no_peer_of_the_late_check(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """The second save repeats a fact that ended, and the third repeats the second."""
+    async with _agent(control_plane_url, mint_test_token) as a:
+        over = datetime(2020, 1, 1, tzinfo=UTC)
+        await a.memory.set(
+            "style_2020", FIRST, memory_type="semantic", valid_to=over, wait_for_verdict=True
+        )
+        second = await a.memory.set("style", FIRST, memory_type="semantic")
+        await _searchable(a, "style")
+        third = await a.memory.set("style_again", FIRST, memory_type="semantic")
+
+        async def marked() -> dict[str, Any] | None:
+            row = await a.memory.get("style_again")
+            return row if row["status"] == "duplicate" else None
+
+        stored = await eventually(marked, max_wait=30.0, description="the repeat marked")
+        kept = await a.memory.get("style")
+    assert (second["conflict_verdict"], third["conflict_verdict"]) == ("pending", "pending")
+    assert stored["duplicate_of"] == second["memory_id"]
+    assert (kept["memory_id"], kept["status"]) == (second["memory_id"], "active")
 
 
 @pytest.mark.asyncio

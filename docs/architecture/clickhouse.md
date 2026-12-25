@@ -783,9 +783,10 @@ what the caller's next read needs: the `memory` row, its `memory_embeddings` row
 same-key supersession and the audit receipt. Under ClickHouse alone, a new key's
 `memory_embeddings` row follows the answer with its verdict ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
-Projections are fail-open (`memory/app/after_write.py`), and a read of the same namespace in
-the same process waits for the graph projection (`after_write.settle`). A derived table lags
-its source by seconds; the BM25 legs merge that lag themselves.
+Projections are fail-open (`memory/app/after_write.py`), and a graph walk of the same
+namespace in the same process waits for the graph projection and for that verdict
+(`after_write.settle`). A derived table lags its source by seconds; the BM25 legs merge that
+lag themselves.
 
 An embedding row may land under the refresh watermark when its version is more than 5 s
 old once it is in (half the views' 10 s lag). A long embed or judge, or slow inserts, do

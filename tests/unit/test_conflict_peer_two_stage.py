@@ -21,6 +21,7 @@ from server.memory.app import conflicts as cf
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store import conflict_candidates as conflict_candidates
+from server.memory.store.reads import CURRENT_ROWS
 from server.settings import Settings, settings
 
 _BASE = {
@@ -135,6 +136,18 @@ def test_stage_a_reads_once_at_the_candidates_max(monkeypatch: pytest.MonkeyPatc
     assert [r["memory_key"] for r in out] == [f"live{i:02d}" for i in range(4)]
     assert _stage_a(ch) == [12] and "LIMIT {k:UInt32}" in ch.calls[0][0]
     assert len(ch.calls) == 2 and len(ch.calls[1][1]["ids"]) == 12
+
+
+def test_a_check_made_after_its_row_reads_live_rows_written_before_it_alone() -> None:
+    """The check of a write that answered first: the bound joins the filter of the rows a
+    search serves and does not replace it, so an ended row is nobody's peer there either."""
+    ch = _TwoStageCH([("a", 0.05)], {"a"})
+    late = {**_BASE, "before_s": 1_700_000_000, "before_version": 7}
+    asyncio.run(cf.nearest_peer_rows(ch, late, write_scope=EVERYWHERE_KEY))
+    asyncio.run(cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY))
+    after, before = (sql for sql, params in ch.calls if "ids" in params)
+    assert after == before + conflict_candidates.written_before(late)
+    assert CURRENT_ROWS in after
 
 
 def test_every_candidate_dead_answers_no_peer_after_one_read_of_each_stage() -> None:

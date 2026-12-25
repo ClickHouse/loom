@@ -56,6 +56,7 @@ from server.memory.app.set_commit import (
     restates_open_idea,
     supersede_same_key,
 )
+from server.memory.domain import memory_stage
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
@@ -103,8 +104,13 @@ async def insert_then_judge(w: _SetWrite, ch: Any, cfg_task: Any, embedder: Any)
             try:
                 await finish_followups(_first_write_tail(w, ch, cfg), name="memory.set.post_insert")
             finally:  # the row is stored, whatever failed after its insert
-                step = judge_after_answer(w, ch, cfg_task, embedder)
-                after_write.schedule(step, name=VERDICT_STEP, cancel_at_drain=True)
+                after_write.schedule(
+                    judge_after_answer(w, ch, cfg_task, embedder),
+                    name=VERDICT_STEP,
+                    # a graph walk waits for it, since it can retire or flag a peer
+                    scope=(input.org, input.namespace),
+                    cancel_at_drain=True,
+                )
     return MemorySetOutput(
         retyped_from=w.retyped_from,
         version=w.version,
@@ -235,11 +241,11 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any) -> str:
 
 
 async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonical: str) -> str:
-    """Mark the row a duplicate of `canonical`, unless the canonical is no longer served or
-    is an idea nobody decided that the row restates as decided (`restates_open_idea`): the
-    row then stays as it is. A merge also reinforces the canonical when the writer may read
-    it, as the merge of a write that waits does; it counts as a duplicate, since its row is
-    stored."""
+    """Mark the row a duplicate of `canonical`. It stays as it is when the canonical is no
+    longer served (its end passed since the check included), or is an idea nobody decided
+    that the row restates as decided (`restates_open_idea`). A merge also reinforces the
+    canonical when the writer may read it, as the merge of a write that waits does; it
+    counts as a duplicate, since its row is stored."""
     input = w.input
     canonical_row = await memory_repo.get_by_id(
         canonical,
@@ -252,6 +258,7 @@ async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonica
     if (
         canonical_row is None
         or canonical_row.status not in SERVED_STATUSES
+        or memory_stage.row_ended(canonical_row)
         or restates_open_idea(w, canonical_row)
     ):
         return "created"
@@ -270,8 +277,8 @@ async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonica
 
 
 async def _live_head(w: _SetWrite) -> dict[str, Any] | None:
-    """The row as it is now, while it is still the live head of its key with the content
-    written; None once a later write or a delete replaced it."""
+    """The row as it is now, while a read still serves it with the content written; None once
+    a later write or a delete replaced or retired it."""
     input = w.input
     row = await memory_repo.get_by_id(
         w.memory_id,
@@ -281,7 +288,11 @@ async def _live_head(w: _SetWrite) -> dict[str, Any] | None:
         fresh=True,
         strong=True,
     )
-    if row is None or str(row.content_sha256 or "") != w.new_sha:
+    if (
+        row is None
+        or row.status not in SERVED_STATUSES
+        or str(row.content_sha256 or "") != w.new_sha
+    ):
         return None
     return build_memory_version_row(row)
 

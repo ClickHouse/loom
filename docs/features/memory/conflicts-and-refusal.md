@@ -249,6 +249,19 @@ chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verd
 `memory.get` by key reads it at once. The blacklist, the erased-content and legal-hold
 refusals and a pinned key still answer on the request.
 
+Who waits:
+
+- A call over HTTP gets this answer, one from an SDK or a plugin's hook included.
+  `wait_for_verdict=true` waits and answers with the verdict and peers.
+- A `memory.set` a model calls over MCP waits, as the `loom_memory_set` tool and through
+  `loom_op`: a model acts on the reply in the same turn and does not read the row again.
+  `wait_for_verdict=false` gets the answer above; no tool listing names the argument.
+- A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
+  write (one a namespace's review rule makes a proposal included), a precondition, a dry
+  run, `memory.bulk_set` and every write under the Postgres authority always answer the
+  verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
+  the verdict, such as `memory.move` and `loom okf import`, ask for it.
+
 After the answer the write embeds the row and stores its search document, then judges it and
 lands the verdict on the row while the row still holds the value judged; the search document
 takes the status the verdict leaves. A conflict flags the row and its peers `conflicted`, a
@@ -256,9 +269,13 @@ refinement retires the rows it refines, a duplicate or a merge marks the row
 `status='duplicate'` with `duplicate_of` (a merge also reinforces the canonical row when the
 writer may read it), and a close pinned row, whether the writer may read it or not, flags
 the row `conflicted` with the pinned row in `conflict_with`, leaving the pinned row as it
-is. A canonical row deleted since the check, or an idea nobody decided that the row restates
-as decided, leaves the row as it is. A row replaced or deleted before its search document is
-stored is owed nothing more. A step that fails or is cancelled before then, or a process
+is. The answer of such a write names no row a refinement retired;
+[`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
+lists it, and `memory.restore` brings it back. A canonical row deleted or ended since the
+check, or an idea nobody decided that the row restates as decided, leaves the row as it is.
+A row replaced, retired or deleted before its search document is stored is owed nothing
+more. A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
+`LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before then, or a process
 that stops first, leaves the row to the embedding worker, which embeds it with no verdict; a
 later write close to it is judged against it. A step that fails records a `set.verdict` drop
 (`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
@@ -274,12 +291,6 @@ ends after the later's check, neither flags the other, as with two writes sent a
 documents stored when its check runs, those of later writes that answered first included. A
 row another write retired since its check retires nothing in turn, so two writes that each
 refine the other leave one of them served.
-
-`wait_for_verdict=true` answers with the verdict and peers, as a revision, a write with
-`relations`, a write stored in a shadow, a pinned or proposed write, a precondition, a dry
-run and every write under the Postgres authority always do. Loom's own writes that act on
-the verdict, such as `memory.move` and `loom okf import`, ask for it. A coalesced SDK set
-travels as `memory.bulk_set`, which answers its verdicts.
 
 ### Namespace conflict policy
 

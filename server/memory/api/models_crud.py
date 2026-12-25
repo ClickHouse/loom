@@ -737,11 +737,13 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # protection, a head another write changed) are not answered. For "would this be a
     # new fact, a restatement or a contradiction?" before committing to a key.
     dry_run: bool = False
-    # `set_after_answer.answers_before_verdict` names the writes that answer `pending`.
+    # `set_after_answer.answers_before_verdict` names the writes that answer `pending`. A
+    # call over MCP waits by default (`mcp_defaults`). Not in the MCP listing.
     wait_for_verdict: bool = Field(
         default=False,
         description="Wait for the conflict verdict and peers; default false: a new key may "
-        "answer `pending`.",
+        "answer `pending`. A call over MCP waits unless it sends false.",
+        json_schema_extra=MCP_HIDDEN,
     )
     # A proposal (`status='proposed'`) is served to a read that passes `include_proposed`,
     # and live only once a human administrator accepts it (`memory.proposal_decide`):
