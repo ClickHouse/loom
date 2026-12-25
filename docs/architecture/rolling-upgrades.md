@@ -19536,7 +19536,35 @@ in ClickHouse as before.
      `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
      N's side; the mixed-version gate does not check this rule.
 
-813. **Typed records, their conflicts and recalled turns store their class**
+813. **The class of an answer built from many records** (no migration; one stored column
+     takes another value). N's answers name a `source_class` beside the answer of
+     `memory.ask` and `memory.brief`, on each row of `memory.aggregate`, under a
+     `source_class` key of `memory.search`'s `derived_aggregate`, on a `memory.consolidate`
+     result and on each member of its dry run; N-1's carry none, which a client reads as
+     `""`. When that class is `imported` or `external`, N fences the answer, the notes of
+     `memory.ask`'s consistency and premise checks, the entities it followed, a row's
+     `group`, a derived aggregate item's object and unit, and a merge's summary and member
+     values, in an MCP answer's text block, in its `structuredContent` for a client whose
+     model reads it, and in the assistant's tool results; N-1 serves them unfenced, and
+     over HTTP both serve them as stored. N's merge prompt and the prompts of
+     `memory.ask`'s judges fence each memory they send, and N refuses a merge whose reply
+     quotes a fence marker of its prompt, which N-1 writes. N merges no `external` row,
+     attested or not, and, while `memory_ask_exclude_unverified_external` is on, counts no
+     `external` row nobody attested at its current text in the derived aggregate of
+     `memory.ask`'s searches; N-1 merges and counts such rows, so a merge run on N-1 during
+     the upgrade may still take one, and its summary stays as N-1 stored it. N's
+     `memory.consolidate_apply` skips, as `changed`, a cluster N-1 previewed that holds an
+     `external` row, since N reads no such member as a candidate. N stores a merged summary
+     and its search document under the copied class of its members, else `derived`; N-1
+     stores `derived` on the summary and no class on its search document, and both builds
+     read either. A copied cluster's summary that N served fenced and a client sends back
+     to `memory.consolidate_apply` is applied by N and skipped as `changed` by N-1, so such
+     a cluster is applied again once every server is on N. A rollback needs no step: a
+     summary N stored as copied stays copied, and N-1 fences it on its reads as any copied
+     memory. `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+814. **Typed records, their conflicts and recalled turns store their class**
      (`409_record_turn_source_class.sql`, Postgres `162_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),

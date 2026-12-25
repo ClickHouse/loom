@@ -242,8 +242,9 @@ type AgentsConnectedOutput struct {
 
 // AggregateRow is a model used by Loom operations.
 type AggregateRow struct {
-	Group  *map[string]string `json:"group,omitempty"`
-	Metric float64            `json:"metric"`
+	Group       *map[string]string `json:"group,omitempty"`
+	Metric      float64            `json:"metric"`
+	SourceClass *string            `json:"source_class,omitempty"`
 }
 
 // AliasAddInput is a model used by Loom operations.
@@ -5993,11 +5994,12 @@ type ConsolidateApplyResult struct {
 
 // ConsolidateMember is a model used by Loom operations.
 type ConsolidateMember struct {
-	MemoryKey      string `json:"memory_key"`
-	MemoryID       string `json:"memory_id"`
-	ContentSHA256  string `json:"content_sha256"`
-	Value          string `json:"value"`
-	ValueTruncated *bool  `json:"value_truncated,omitempty"`
+	MemoryKey      string  `json:"memory_key"`
+	MemoryID       string  `json:"memory_id"`
+	ContentSHA256  string  `json:"content_sha256"`
+	Value          string  `json:"value"`
+	ValueTruncated *bool   `json:"value_truncated,omitempty"`
+	SourceClass    *string `json:"source_class,omitempty"`
 }
 
 // ConsolidationRunRow is a model used by Loom operations.
@@ -16698,6 +16700,7 @@ type MemoryAskOutput struct {
 	Degraded               *[]string          `json:"degraded,omitempty"`
 	Audience               Optional[string]   `json:"audience,omitempty"`
 	Answer                 *string            `json:"answer,omitempty"`
+	SourceClass            *string            `json:"source_class,omitempty"`
 	Coverage               Optional[Coverage] `json:"coverage,omitempty"`
 	Source                 *string            `json:"source,omitempty"`
 	Abstain                *bool              `json:"abstain,omitempty"`
@@ -16899,6 +16902,7 @@ type MemoryBriefOutput struct {
 	Audience    Optional[string]   `json:"audience,omitempty"`
 	Query       *string            `json:"query,omitempty"`
 	Answer      *string            `json:"answer,omitempty"`
+	SourceClass *string            `json:"source_class,omitempty"`
 	Abstained   *bool              `json:"abstained,omitempty"`
 	Grounding   *string            `json:"grounding,omitempty"`
 	Evidence    *[]BriefEvidence   `json:"evidence,omitempty"`
@@ -17189,6 +17193,7 @@ type MemoryConsolidateOutput struct {
 type MemoryConsolidateResult struct {
 	CanonicalKey   string               `json:"canonical_key"`
 	CanonicalValue string               `json:"canonical_value"`
+	SourceClass    *string              `json:"source_class,omitempty"`
 	MergedKeys     []string             `json:"merged_keys"`
 	ClusterSize    int64                `json:"cluster_size"`
 	ClusterHash    *string              `json:"cluster_hash,omitempty"`
