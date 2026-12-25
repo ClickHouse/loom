@@ -268,6 +268,9 @@ export interface KnowledgeSourceSync {
   /** The machine blocks the last turn's derives ignored, the last 20. Absent from an older
    *  server and empty for a source whose copies are in a mirror: read as none. */
   block_issues?: BlockIssue[];
+  /** The links its last turn's writes unfurled, by outcome (`fetched`, `capability_url`,
+   *  `not_allowlisted`, `over_limit`, `failed`); absent when that turn unfurled none. */
+  unfurl?: Record<string, number>;
 }
 
 /** How a source's last probe ended. A later server may send another. */
@@ -1470,6 +1473,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  preview waiting for its confirm and those that changed last. Answered to a namespace
    *  admin; [] for anyone else and for another kind; absent from an older server. */
   archive_imports?: KnowledgeSourceArchiveImport[];
+  /** Its unfurl option as its writes apply it now, on a source that takes one
+   *  (`takesUnfurl`); absent with none stored and from an older server. */
+  unfurl?: UnfurlView | null;
 }
 
 /** `server/knowledge/api/models_sources.py::KnowledgeSourceGroupEvidenceShown`. With
@@ -1502,6 +1508,38 @@ export const NO_IDENTITY_SOURCE_LINE = "No identity source is designated, so gro
  *  that administrator, so for anyone else a null one says nothing. */
 export function noIdentitySource(evidence: SourceGroupEvidence, admin: boolean): boolean {
   return admin && evidence.mode === "org" && !evidence.identity_source;
+}
+
+/** This deployment's unfurl settings: the most a source may set. */
+export interface UnfurlLimitsView {
+  per_item: number;
+  timeout_s: number;
+  max_chars: number;
+}
+
+/** A source's unfurl option as stored, answered to a namespace admin so an edit starts
+ *  from it; a null limit takes the deployment's. */
+export interface UnfurlStoredView {
+  hosts: string[];
+  per_item: number | null;
+  timeout_s: number | null;
+  max_chars: number | null;
+  key_patterns: string[];
+}
+
+/** A source's unfurl option: its hosts and each limit as in force. `readable` false: the
+ *  stored option cannot be read and nothing is unfurled; `active` false: the per-item limit
+ *  in force is 0. */
+export interface UnfurlView {
+  hosts: string[];
+  per_item: number;
+  timeout_s: number;
+  max_chars: number;
+  key_pattern_count: number;
+  limits: UnfurlLimitsView;
+  readable: boolean;
+  active: boolean;
+  stored?: UnfurlStoredView | null;
 }
 
 export interface KnowledgeSourceList {
@@ -2433,6 +2471,50 @@ export function takesRetention(
   s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "worker_subject" | "managed_by">,
 ): boolean {
   return takesControls(s) || (isAssignedSource(s) && s.access === "namespace");
+}
+
+/** Whether a source takes an unfurl option, the mirror of the server's rule: one whose
+ *  copies live in the namespace, or one assigned to a worker subject, whatever its access.
+ *  A mirrored source Loom syncs, a connected source and a worker's registration take none. */
+export function takesUnfurl(
+  s: Pick<KnowledgeSource, "kind" | "credential_mode" | "access" | "worker_subject" | "managed_by">,
+): boolean {
+  return isAssignedSource(s) || takesControls(s);
+}
+
+/** The words of the unfurl row and its dialog. */
+export const UNFURL_LABEL = "Unfurl links";
+export const UNFURL_APPLIES = "Applies to each item the next time it changes; items already stored keep their quotes.";
+export const UNFURL_UNREADABLE = "The unfurl setting cannot be read; nothing is unfurled. Save it again to replace it.";
+export const UNFURL_PER_DOCUMENT =
+  "Counts are kept per document for this source: each document shows the pages it quotes.";
+export const UNFURL_SAVED = "Unfurl links saved";
+
+const UNFURL_OUTCOME_WORDS: Readonly<Record<string, string>> = {
+  fetched: "fetched",
+  capability_url: "skipped (capability URL)",
+  not_allowlisted: "not on the list",
+  over_limit: "over the per-item limit",
+  failed: "failed",
+};
+
+/** The unfurl row's text: the hosts and the limits in force, or why nothing is unfurled. */
+export function unfurlLine(view: UnfurlView | null | undefined): string {
+  if (!view) return "Off";
+  if (!view.readable) return UNFURL_UNREADABLE;
+  const hosts = view.hosts.join(", ");
+  if (!view.active) return `Off (per-item limit 0): ${hosts}`;
+  const links = view.per_item === 1 ? "1 link" : `${fmtInt(view.per_item)} links`;
+  return `${hosts} · ${links} per item, ${fmtInt(view.timeout_s)} s, ${fmtInt(view.max_chars)} characters per page`;
+}
+
+/** The last sync turn's unfurled links, "Last sync: 4 fetched, 1 skipped (capability URL)";
+ *  "" when the turn unfurled none. */
+export function unfurlCountsLine(counts: Record<string, number> | undefined): string {
+  const parts = Object.entries(UNFURL_OUTCOME_WORDS)
+    .filter(([outcome]) => (counts?.[outcome] ?? 0) > 0)
+    .map(([outcome, words]) => `${fmtInt(counts?.[outcome] ?? 0)} ${words}`);
+  return parts.length ? `Last sync: ${parts.join(", ")}` : "";
 }
 
 /** The reason the row menu's Privacy and retention… gives on a source that takes none. */
@@ -5681,6 +5763,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   recheck_after_s: "the recheck age",
   tier: "the environment tier",
   tier_override_reason: "the tier override reason",
+  unfurl: "the unfurl setting",
 };
 
 /** The `exclude_authors` entry that leaves posts whose metadata event type is `loom_answer`

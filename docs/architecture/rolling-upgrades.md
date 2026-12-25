@@ -21137,7 +21137,26 @@ in ClickHouse as before.
      check this rule, since its processes run with source push off and no public HTTPS
      origin, which every setup and delivery needs.
 
-871. **Mail sources and the personal-mailbox guard** (`432_person_address_history.sql`: the
+871. **A document source's unfurl option is stored once every process runs the migration
+     that adds it** (`432_unfurl.sql`; `unfurl.UNFURL_MIGRATION`). The migration adds
+     `unfurl_json` to `loom.documents` and to `loom.knowledge_source_controls`. N's
+     `knowledge.source.update` takes `unfurl`, and its source writes quote the pages an
+     item's links point to and record the sections in the document row. N-1's controls
+     write drops the column, so N answers every update that sends `unfurl` with 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and writes nothing until
+     `machines.fleet_at` says every live process runs migration 432: no source unfurls, and
+     no row holds a section or an external chunk, while an N-1 process runs. N-1 serves
+     `unfurl` as a field it does not know and names it in `ignored_args`. `loom.documents`
+     carries the column through N-1's rewrites (`rmt_carry`): a metadata edit keeps it, and
+     a text write leaves a value over other text, which N's readers ignore because its
+     `content_sha256` is not that of the row's text, and a worker's unchanged check ignores
+     because its `row_sha256` is not the row's. Rolled back to N-1 with options stored: N-1
+     quotes nothing, and its next write of a source's controls (a retention change, a
+     secret policy) resets the option to off; once N is back a namespace admin sets it
+     again. `scripts/gates/mixed_version.py` checks the gate (`unfurl_option_across`) and
+     the carry of the sections (`unfurl_sections_across`).
+
+872. **Mail sources and the personal-mailbox guard** (`433_person_address_history.sql`: the
      table `loom.person_address_history`, the column `mail` of
      `loom.knowledge_source_cards` and the index `addresses_bloom_idx` of
      `loom.scim_users`, which N-1's reads ignore; `mail_guard.MAIL_SOURCES_MIGRATION`;
@@ -21149,7 +21168,7 @@ in ClickHouse as before.
      knows no mail source: it reads the card without the column and would claim such a
      source's turns naming no mailbox. So every mail field is refused with 503 `OVERLOADED`
      and reason `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says
-     every live replica runs migration 432, and a claim lists `mail_sources`, and reads a
+     every live replica runs migration 433, and a claim lists `mail_sources`, and reads a
      source's card for its mailboxes, only then: while N-1 serves, no source holds a
      mailbox. N-1 names the new fields in `ignored_args`, so the dashboard saves no mail
      source an answer without `mailboxes` describes, and a worker sends `mailbox_evidence`

@@ -58,6 +58,9 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}
+    base |= {"unfurl_host": [], "unfurl_per_item": None, "unfurl_timeout_s": None}
+    base |= {"unfurl_max_chars": None, "unfurl_key_pattern": [], "no_unfurl_key_patterns": None}
+    base |= {"no_unfurl": None}
     return SimpleNamespace(**(base | kw))
 
 

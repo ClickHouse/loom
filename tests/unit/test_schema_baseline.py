@@ -532,7 +532,8 @@ def test_the_journal_files() -> None:
         "429_live_source_tier.sql",
         "430_person_erasure_per_item_rows.sql",
         "431_standard_webhooks_gate.sql",
-        "432_person_address_history.sql",
+        "432_unfurl.sql",
+        "433_person_address_history.sql",
     ]
 
 

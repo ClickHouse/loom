@@ -1093,6 +1093,9 @@ class Contributor:
     digest_class: str
     asserters: tuple[str, ...]
     run: Callable[[DeriveInput], Contribution]
+    # Whether it reads references in the item's text: it also reads the pages a source's
+    # write quoted after it (`server.knowledge.domain.unfurl`), whose links are leads.
+    reads_text: bool = False
 
 
 # --- Reading links -----------------------------------------------------------------------

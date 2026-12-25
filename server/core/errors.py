@@ -170,7 +170,10 @@ class ValidationError(LoomServerError):
     re-add that sets its tier or records an override reason resolves first; nothing was
     written. A tier change (`knowledge.source.update` with `tier` or
     `tier_override_reason`) sent beside another change answers `tier_alone`, with `fields`
-    naming the others. `knowledge.source.update` answers it with `reason`
+    naming the others, and an `unfurl` option `unfurl_alone`; an unfurl host that is not
+    one host name or IP literal answers `invalid_host`, one listed twice `duplicate_host`,
+    and one the deployment's outbound host allowlist does not admit `host_not_allowlisted`,
+    each with `field` naming its place. `knowledge.source.update` answers it with `reason`
     `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
     `user:` target the source did not map that is an account's verified email or login
     handle or a verified alias of one: map a service identity, a shared identity or a
@@ -2222,20 +2225,22 @@ class OverloadedError(LoomServerError):
     plan) while a shipped index is half applied to an entry another Loom instance indexes
     (`reason: "shipment_unfinished"`, `retry_after_s` 60; nothing was built);
     `compliance.export` and its pack route while a live replica lacks the export table
-    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `namespace.register_ontology`
-    while another save of the namespace's vocabulary held its claim past the 5 s wait
-    (`retry_after_s` 1; nothing was written); a write that files a session's
-    text in a team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
-    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
-    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
-    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
-    whose status computation could not start before the status would be
-    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
-    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
-    refused status sent no read); a `memory.record.write` of a record whose
-    schema declares a `link`, after its record is stored, while another write of its
-    finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when
-    the link store failed or refused its link (`reason: "finding_unlinked"`),
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a `knowledge.source.update` that
+    sets a source's `unfurl` option while a live replica lacks its column (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `namespace.register_ontology` while another save of the namespace's vocabulary held
+    its claim past the 5 s wait (`retry_after_s` 1; nothing was written); a write that
+    files a session's text in a team (`memory.set_from_messages`, `observe.record`,
+    `session.brief_save`, `run.complete`, and `working_memory.set`, `.append` and
+    `.replace`) while the person's private notes, which it leaves out, cannot be read
+    (`reason: "private_notes_unread"`, `retry_after_s` 5; no memory was stored); a
+    `code.index_status` or `code.repos` call whose status computation could not start
+    before the status would be `code_status_ttl_s` old, behind its namespace's earlier
+    computation or with every status slot of the process busy (`reason: "status_busy"`,
+    `retry_after_s` 1; the refused status sent no read); a `memory.record.write` of a
+    record whose schema declares a `link`, after its record is stored, while another write
+    of its finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`)
+    or when the link store failed or refused its link (`reason: "finding_unlinked"`),
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
     to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was

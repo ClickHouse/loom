@@ -691,8 +691,17 @@ recorded keys a batch, and the census reads them in the same batches.
 
 The renderer (`speaker_text.remove_turns`) replaces each removed turn with a placeholder
 paragraph, drops the person from the participants and the turn map, and gives a title
-that names them `Meeting · <start> UTC`. A Slack channel's name is never rewritten: Slack
-owns it. A held document is listed and left: its wait row has the hold's release erase it
+that names them `Meeting · <start> UTC`. A page a source quoted after the item's text
+([quoted pages](document-sources.md#quoted-pages)) goes with the person's turns when
+only they linked it: the renderer cuts the block of each page whose link the person's
+turns held and the turns left do not, with the header line that repeats the URL, and the
+write stores the sections left, so neither the link the person wrote nor the page it
+pulled in outlives their words. A page no turn linked before the rewrite, a block an
+edit left under its header, stays. The check that refuses a rewrite still holding a run
+of a removed turn's words reads the item's own text alone: a page a kept turn links
+holds its host's words, even where the person quoted them. A Slack channel's name is
+never rewritten: Slack owns it. A held document is listed and left: its wait row has the
+hold's release erase it
 ([legal holds and release](#legal-holds-and-release)). When the head written since still
 has something to change, the rewrite's second try reads the holds and that head's source
 tags again, and lists and leaves a head a hold covers the same way.
@@ -1465,7 +1474,11 @@ the speaker request's emails, chat member ids and names alone.
   a legal hold either writes a `store_retired` deferral instead, which the release leg
   runs and a later listing does not cancel. A move is refused `suppressed` naming the
   entry, and an upload fails `suppressed`. A version that writes none is stored. An
-  address no entry erased is never read.
+  address no entry erased is never read. A page a source quotes after the item's text
+  ([quoted pages](document-sources.md#quoted-pages)) is tested alone, as fetched, once
+  the item's own title and text passed: a page that writes a form is not quoted, and the
+  version is stored without it, so a linked page never keeps an item out or retires its
+  copy.
 - **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
   names each author by login. The change-history pass reads the code namespace's entries
   at most once per entry, inside the entry lease, and the merged-change walk at most once

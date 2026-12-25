@@ -190,6 +190,7 @@ from server.knowledge.app import (
     source_publication,
     source_tiers,
     source_titles,
+    source_unfurl,
     sources_queue,
     sync_health,
 )
@@ -2435,6 +2436,19 @@ async def _fill_governance(
     await _fill_tiers(found, entries, viewer)
 
 
+async def _fill_controls(
+    src: KnowledgeSource,
+    output: KnowledgeSourceInspectOutput,
+    views: Mapping[str, GovernanceView],
+    viewer: _WorkerViewer,
+) -> None:
+    """The inspect fields of the source's controls: its governance and tier fields
+    (`_fill_governance`), then its `unfurl` option (`source_unfurl.view`, from the
+    controls its governance view read, when it has one)."""
+    await _fill_governance([src], [output], views, viewer)
+    output.unfurl = await source_unfurl.view(src, lambda: viewer.admin(src), views.get(src.name))
+
+
 async def _fill_tiers(
     found: list[KnowledgeSource], entries: list[Any], viewer: _WorkerViewer
 ) -> None:
@@ -2679,7 +2693,7 @@ async def handle_knowledge_source_inspect(
         await _fill_retirements(src, output, viewer)
         await _fill_rate(src, output, viewer, detail, details=details)
         await _fill_profile(src, output, counts=details and domain.served(src))
-        await _fill_governance([src], [output], views, viewer)
+        await _fill_controls(src, output, views, viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, details=details)
         return output
@@ -4030,6 +4044,8 @@ async def handle_knowledge_source_update(
     src = await _source_to_update(input)
     if input.tier is not None or input.tier_override_reason is not None:
         return await source_tiers.update(src, input)
+    if input.unfurl is not None:
+        return await source_unfurl.update(src, input)
     with source_draw.live_scope(src):
         if input.derivation is not None:  # sent alone (`_require_derivation_alone`)
             return await _set_derivation(src, input.derivation)
@@ -6816,6 +6832,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     # request's row names them too.
     paused: dict[str, Any] = {} if input.paused is None else {"paused": input.paused}
     paused |= _option_audit(input) | _update_tier_audit(input, response)
+    if input.unfurl is not None:  # how many hosts, never which or the key patterns
+        paused["unfurl_hosts"] = len(input.unfurl.hosts)
     if input.recheck_after_s is not None:
         paused["recheck_after_s"] = input.recheck_after_s
     if request_work.mirror_marked():

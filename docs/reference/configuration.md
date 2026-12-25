@@ -1436,6 +1436,15 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_EXTRACTOR_AUDIT_MIN_LABELS` | `int` | `50` | live | The labels an extractor version's audit needs before it gives any verdict, 20 to 1,000; not the number that promotes it: at the default floor, 73 correct labels do. A lead-serving version stays on the admins' worklist until it passes. |
 | `LOOM_KNOWLEDGE_UNRESOLVED_SAMPLES_MAX` | `int` | `20` | live | The distinct sample addresses each group of a source's unresolved-reference report lists (knowledge.source.list with `unresolved`), 0 to 200; 0 lists none. |
 
+### Unfurled links
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX` | `int` | `3` | live | Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every source. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S` | `int` | `10` | live | Seconds the fetches of one item's links may take together, 1 to 30. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS` | `int` | `10000` | live | Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never more. |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hosts or IP literals, no port, that unfurl may reach on a private address and over http on any port; list only a host that serves nothing else. "" = none. |
+
 ## Live
 
 The live broker: legs read from upstreams at request time.

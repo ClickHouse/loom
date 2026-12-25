@@ -2228,7 +2228,7 @@ class _Library:
             return None
         bytes_sha256 = json.loads(row["metadata"]).get("source_bytes_sha256", "")
         shown = {"actor": row["actor"], "title": row["title"], "bytes_sha256": bytes_sha256}
-        return shown | self._shown(uri)
+        return shown | self._shown(uri) | {"unfurl_json": str(row.get("unfurl_json") or "")}
 
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]

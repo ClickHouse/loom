@@ -4338,6 +4338,23 @@ class KnowledgeSettings(BaseModel):
         default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
     )
 
+    # ---- unfurled links ----
+    # Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every
+    # source. A source may set less, never more.
+    knowledge_unfurl_links_per_item_max: Annotated[int, LIVE] = Field(default=3, ge=0, le=20)
+    # Seconds the fetches of one item's links may take together, 1 to 30. A source may set
+    # less, never more.
+    knowledge_unfurl_timeout_s: Annotated[int, LIVE] = Field(default=10, ge=1, le=30)
+    # Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never
+    # more.
+    knowledge_unfurl_max_chars: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=100_000)
+    # Comma-separated hosts or IP literals, no port, that unfurl may reach on a private address
+    # and over http on any port; list only a host that serves nothing else. "" = none.
+    knowledge_unfurl_private_hosts: str = ""
+
+    def knowledge_unfurl_private_host_set(self) -> frozenset[str]:
+        return ascii_host_set(self.knowledge_unfurl_private_hosts)
+
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
         a media type without its parameters and lowercased, as routing reads it."""
@@ -4354,6 +4371,15 @@ class KnowledgeSettings(BaseModel):
             return {}
         items = json_map_items(raw, "document_extractor_tokens_json", strings_only=True)
         return {url.rstrip("/"): token for url, token in items}
+
+    @model_validator(mode="after")
+    def _check_unfurl_private_hosts(self) -> KnowledgeSettings:
+        refusal = host_list_refusal(
+            "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS", self.knowledge_unfurl_private_hosts
+        )
+        if refusal:
+            raise ValueError(refusal)
+        return self
 
     @model_validator(mode="after")
     def _check_live_search_timeout(self) -> KnowledgeSettings:
@@ -6940,10 +6966,11 @@ def ascii_host(host: str) -> str:
     return idna.encode(host, uts46=True).decode("ascii").lower().rstrip(".")
 
 
+@functools.lru_cache(maxsize=16)
 def ascii_host_set(hosts: str) -> frozenset[str]:
-    """The comma-separated `hosts`, each as `ascii_host` spells it. One IDNA cannot
-    encode is refused at load (`host_list_refusal`), and dropped here: no URL's host
-    can equal it."""
+    """The comma-separated `hosts`, each as `ascii_host` spells it, parsed once per value:
+    a fetch reads its setting's list at every request. One IDNA cannot encode is refused
+    at load (`host_list_refusal`), and dropped here: no URL's host can equal it."""
     out = set()
     for h in hosts.split(","):
         try:
@@ -11245,9 +11272,17 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.source.worker.put_identities": {"last": 65000},
     # "original": a put of a document original, extracted inside the call: the extractor's
     # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
-    # put of a transcript, parsed, its turn map built and written as one document. Not
+    # put of a transcript, parsed, its turn map built and written as one document.
+    # "unfurl": a put whose source unfurls links also fetches them, side by side under one
+    # deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's or a
+    # transcript's put is held to the larger of its two budgets. Not measured.
+    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000, "unfurl": 33_000},
+    # "unfurl": a batch whose source unfurls links fetches for at most 40 s
+    # (`unfurl.BATCH_UNFURL_S`): an entry with a link to fetch starts only while its whole
+    # timeout fits before then, so every fetch ends by it; the batch's own 60 s follow,
+    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`). Not
     # measured.
-    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000},
+    "knowledge.source.worker.put_batch": {"unfurl": 100_000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with

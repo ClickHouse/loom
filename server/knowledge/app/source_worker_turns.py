@@ -203,6 +203,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
@@ -262,6 +263,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     stored_uri,
 )
+from server.knowledge.domain.unfurl import Sections, UnfurlConfig
 from server.knowledge.domain.worker_originals import ORIGINALS, WORKER_ORIGINALS_MIGRATION
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
@@ -271,7 +273,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import lineage
 from server.memory.domain.labels import LabelSet
 from server.observability import audit, metrics
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
 from server.settings import settings
@@ -332,14 +334,19 @@ UNREAD_TEXT = (
 )
 
 
-class _TurnControls(NamedTuple):
+class TurnControls(NamedTuple):
+    """What a turn's puts apply of their source's controls: the controls, their secret
+    policy and their unfurl option (None for none)."""
+
     controls: Controls
     policy: screening.ScreenPolicy
+    unfurl: UnfurlConfig | None
 
 
 # A turn's controls, by source and holder: its puts read the source's controls and
-# compile its allow patterns once, and screen and gate under controls at most 30 s old.
-_turn_controls: TtlCache[tuple[str, str, str, str, str], _TurnControls] = TtlCache(
+# compile its allow patterns and unfurl option once, and screen, gate and unfurl under
+# controls at most 30 s old.
+_turn_controls: TtlCache[tuple[str, str, str, str, str], TurnControls] = TtlCache(
     30, name="knowledge.worker_turn_controls"
 )
 # A turn's profile reads, by source and holder (`turn_profiles`): its puts' derives read
@@ -2536,48 +2543,65 @@ async def excluded_addresses(turn: Turn) -> frozenset[str]:
         raise _lost() from None
 
 
-async def kept_out(turn: Turn, address: str, uri: str, title: str, text: str) -> bool:
-    """Whether a person erasure's keep-out holds this version of the document at the
-    namespace address `address` (`suppression.kept_out_by_store`: an entry of the
-    namespace erased it whole and the title or text writes one of the person's forms).
-    The source's copy at `uri`, in the turn's home, is then retired under the turn, as a
-    reported one is, a legal hold keeping it with a deferral. The entries are the
-    namespace's, which an erasure writes, under the address the document has in the
-    namespace, as an exclusion names it: a mirrored source's copy is kept out where the
-    same document of the namespace was erased. A keep-out list that cannot be read ends
-    the turn (CLAIM_LOST, its lease given back), as an unreadable exclusion list does:
-    nothing is stored that could bring the person's words back."""
+class KeepOut(NamedTuple):
+    """A person erasure's keep-out read for one version of a document (`keep_out`):
+    whether it holds the version, which is then not written, and the entries of the
+    namespace that erased the document whole, which the pages a write of a version it does
+    not hold quotes are read against (`write_copy`)."""
+
+    held: bool
+    erased: suppression.Suppressor
+
+
+async def keep_out(turn: Turn, address: str, uri: str, title: str, text: str) -> KeepOut:
+    """A person erasure's keep-out applied to this version of the document at the
+    namespace address `address`, from the entries of the turn's namespace that erased the
+    document whole (`suppression.erased_whole_at`). One of them holds the version when its
+    title or text writes one of the person's forms (`Suppressor.kept_out_by`): its copy at
+    `uri`, in the turn's home, is then retired under the turn, as a reported one is, a
+    legal hold keeping it with a deferral. The entries are the namespace's, which an
+    erasure writes, under the address the document has in the namespace, as an exclusion
+    names it: a mirrored source's copy is kept out where the same document of the
+    namespace was erased. A keep-out list that cannot be read ends the turn (CLAIM_LOST,
+    its lease given back), as an unreadable exclusion list does: nothing is stored that
+    could bring the person's words back."""
     src = turn.src
     try:
-        if (
-            await suppression.kept_out_by_store(src.org, src.namespace, address, title, text)
-            is None
-        ):
-            return False
+        erased = await suppression.erased_whole_at(src.org, src.namespace, address)
     except suppression.SuppressionUnreadable:
         await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
         raise _lost() from None
-    await _retire_kept_out(turn, [uri])
-    return True
+    held = await erased.kept_out_by(address, title, text) is not None
+    if held:
+        await _retire_kept_out(turn, [uri])
+    return KeepOut(held, erased)
 
 
-async def kept_out_among(turn: Turn, versions: Sequence[tuple[str, str, str, str]]) -> set[str]:
-    """`kept_out` for several uploads of one batch, each an (address, copy address,
-    title, text): the copy addresses of those a person erasure's keep-out holds, from one
-    read of the entries (`suppression.kept_out_among`), their copies retired under the
-    turn by one retirement. A keep-out list that cannot be read ends the turn, as there."""
+async def kept_out_among(
+    turn: Turn, versions: Sequence[tuple[str, str, str, str]]
+) -> tuple[set[str], suppression.Suppressor]:
+    """`keep_out` for several uploads of one batch, each an (address, copy address,
+    title, text): the copy addresses of those a person erasure's keep-out holds, their
+    copies retired under the turn by one retirement, and the entries that erased one of
+    the addresses whole, from one read (`suppression.erased_whole`), which the pages the
+    batch quotes are then read against (`ingest_lane._unfurled`). A keep-out list that
+    cannot be read ends the turn, as there."""
     src = turn.src
     try:
-        found = await suppression.kept_out_among(
-            src.org, src.namespace, [(address, title, text) for address, _, title, text in versions]
+        erased = await suppression.erased_whole(
+            src.org, src.namespace, [address for address, _, _, _ in versions]
         )
     except suppression.SuppressionUnreadable:
         await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
         raise _lost() from None
-    kept = [uri for (_, uri, _, _), entry in zip(versions, found, strict=True) if entry is not None]
+    kept = [
+        uri
+        for address, uri, title, text in versions
+        if await erased.kept_out_by(address, title, text) is not None
+    ]
     if kept:
         await _retire_kept_out(turn, kept)
-    return set(kept)
+    return set(kept), erased
 
 
 async def _retire_kept_out(turn: Turn, uris: list[str]) -> None:
@@ -2719,6 +2743,7 @@ async def keeps_chunks(
     metadata: dict[str, Any],
     *,
     access: access_list.AccessList | None,
+    item_sha256: str = "",
 ) -> bool:
     """Write the copy at `uri` in `home` as its document row alone when it holds the
     `upload`'s title, text and tags, character for character, and say whether it did. The
@@ -2727,7 +2752,9 @@ async def keeps_chunks(
     date the copy holds, since its text did not change. A text that differs in spacing
     alone has the copy's hash and is not the copy's text: the upsert stores it as sent. A
     text of None stands for the copy's own, read from the same bytes as before: the row
-    also keeps what its reading recorded (`READING_KEYS`).
+    also keeps what its reading recorded (`READING_KEYS`). A copy that quotes pages after
+    its text (`unfurl_json`) holds the upload's text before them, and the hash its
+    sections record is `item_sha256`: it keeps its sections too.
 
     The row is written under the source's claim, over the version read there, and under
     `guard`, as the upsert's writes are. A copy another write changed since the put read
@@ -2741,12 +2768,7 @@ async def keeps_chunks(
             return False
         with own_write_reads():
             live = await documents_repo.get_one(src.org, home, uri)
-        if (
-            live is None
-            or live.actor != SYNC_WORKER_ACTOR
-            or (live.title, live.tags) != (title, tags)
-            or (text is not None and live.content != text)
-        ):
+        if live is None or live.actor != SYNC_WORKER_ACTOR or not _holds(live, upload, item_sha256):
             return False
         stored = domain.json_object(live.metadata)
         kept = {key: value for key, value in metadata.items() if key != DATE_KEY}
@@ -2778,6 +2800,23 @@ async def keeps_chunks(
     return True
 
 
+def _holds(
+    live: documents_repo.DocumentRow, upload: tuple[str, str | None, list[str]], item_sha256: str
+) -> bool:
+    """Whether the copy `live` holds the upload's title, tags and text: its whole text,
+    or, for a copy that quotes pages after its text, the text before them, whose hash its
+    sections record as `item_sha256`. A text of None stands for the copy's own."""
+    title, text, tags = upload
+    if (live.title, live.tags) != (title, tags):
+        return False
+    if text is None:
+        return True
+    sections = Sections.from_json(live.unfurl_json, live.content) if live.unfurl_json else None
+    if sections is None or not item_sha256:
+        return live.content == text
+    return sections.item_sha256 == item_sha256 and sections.item_text(live.content) == text
+
+
 async def handle_knowledge_source_worker_put(
     input: KnowledgeSourceWorkerPutInput,
 ) -> KnowledgeSourceWorkerPutOutput:
@@ -2787,10 +2826,10 @@ async def handle_knowledge_source_worker_put(
     return answer
 
 
-async def _controls(turn: Turn) -> _TurnControls:
-    """The controls of the turn's source and its secret policy (`_turn_controls`).
-    PreconditionFailedError `retention_unreadable` when they cannot be read, which
-    nothing caches: an upload then stores nothing."""
+async def turn_controls(turn: Turn) -> TurnControls:
+    """The controls of the turn's source, its secret policy and its unfurl option
+    (`_turn_controls`, `unfurl_option`). PreconditionFailedError `retention_unreadable`
+    when they cannot be read, which nothing caches: an upload then stores nothing."""
     src = turn.src
     key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
     cached = _turn_controls.get(key, MISS)
@@ -2799,14 +2838,27 @@ async def _controls(turn: Turn) -> _TurnControls:
             controls = await source_controls.controls_of(src)
         except ControlsUnreadable as e:
             raise PreconditionFailedError(UNREAD_TEXT, reason="retention_unreadable") from e
-        cached = _TurnControls(controls, screening.policy_for(controls, source_name=src.name))
+        cached = TurnControls(
+            controls,
+            screening.policy_for(controls, source_name=src.name),
+            unfurl_option(src, controls),
+        )
         _turn_controls.put(key, cached)
     return cached
 
 
+def unfurl_option(src: KnowledgeSource, controls: Controls) -> UnfurlConfig | None:
+    """What a write of `src`'s copy applies of the unfurl option its `controls` hold
+    (`unfurl_app.config_for`); None for none: only a source that takes one unfurls
+    (`domain.takes_unfurl`)."""
+    if not (controls.unfurl_json and domain.takes_unfurl(src)):
+        return None
+    return unfurl_app.config_for(controls.unfurl_json, where=unfurl_app.source_key(src))
+
+
 async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
-    """The secret policy of the turn's source (`_turn_controls`)."""
-    return (await _controls(turn)).policy
+    """The secret policy of the turn's source (`turn_controls`)."""
+    return (await turn_controls(turn)).policy
 
 
 async def kept_by_controls(turn: Turn, date: str, *, held: bool) -> bool:
@@ -2815,10 +2867,10 @@ async def kept_by_controls(turn: Turn, date: str, *, held: bool) -> bool:
     window with no copy stored (`held` false). An upload with no item time, or one of a
     source that takes no retention (a mirrored one, whatever controls row it kept from
     before an access switch), is never kept out. PreconditionFailedError
-    `retention_unreadable` when the controls cannot be read (`_controls`)."""
+    `retention_unreadable` when the controls cannot be read (`turn_controls`)."""
     if not domain.retention_governed(turn.src):
         return False
-    controls = (await _controls(turn)).controls
+    controls = (await turn_controls(turn)).controls
     if (at := lineage.item_time_of({DATE_KEY: date})) is None:
         return False
     now = utc_now()
@@ -3093,12 +3145,80 @@ def upload_fields(
     return card_tags.stamp(wanted, tags, uri=uri, metadata=metadata)
 
 
+def item_digest(seen: screening.Screened) -> str:
+    """The hash of an upload's title and text as the screen left them: the copy's
+    `content_sha256`, or, for a copy that quotes pages after its text, the hash its
+    sections record (`Sections.item_sha256`)."""
+    return sha256_document_text(f"{seen.title}\n{seen.content}")
+
+
 def same_content(held: dict[str, Any], seen: screening.Screened) -> bool:
     """Whether the copy `held` (`store.document_at`) can be searched and holds the text
-    the screen left of an upload (`seen`): its hash is the one the row builder would
-    write. The one text comparison of the rule that leaves a copy as it is."""
-    digest = sha256_document_text(f"{seen.title}\n{seen.content}")
-    return bool(held["searchable"]) and held["content_sha256"] == digest
+    the screen left of an upload (`seen`): the hash of its own text, which its quoted
+    sections record when they are bound to the row (`Sections.item_for`), else its
+    `content_sha256` column, is the upload's (`item_digest`). The one text comparison of
+    the rule that leaves a copy as it is; the unfurl option is never compared, so a change
+    to it applies to each copy at its next change."""
+    own = Sections.item_for(held.get("unfurl_json") or "", held["content_sha256"])
+    return bool(held["searchable"]) and (own or held["content_sha256"]) == item_digest(seen)
+
+
+async def screened_upload(
+    src: KnowledgeSource, uri: str, content: str, title: str, policy: screening.ScreenPolicy
+) -> screening.Screened:
+    """A copy's `content` and `title` screened under `policy`: a refusal is
+    VALIDATION_FAILED, reason `secret_refused`, a code every worker build counts against
+    the one document and goes on past."""
+    try:
+        return await screening.screen_text(
+            org=src.org,
+            namespace=src.namespace,
+            source_uri=uri,
+            content=content,
+            title=title,
+            description="",
+            policy=policy,
+        )
+    except SecretRefusedError as e:
+        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
+
+
+async def unfurled_upload(
+    w: CopyWriter,
+    copy: Copy,
+    seen: screening.Screened,
+    quoting: tuple[str, suppression.Suppressor],
+    hidden: hidden_text.HiddenMarks | None,
+) -> tuple[screening.Screened, unfurl_app.Unfurled | None]:
+    """`copy`'s text, whose screen is `seen`, with the pages its links to the hosts of
+    `w`'s unfurl option point to quoted after it (`unfurl_app.apply`), the links in the
+    passages its file hid (`hidden`) left alone, less each page the keep-out entries of
+    `quoting` hold for the document's namespace address (`Suppressor.held_pages`),
+    screened again with them under `w`'s policy, where `refuse` masks
+    (`screening.masking_policy`), its original kept as `seen` keeps it
+    (`screening.quoted`); `seen` itself when nothing was quoted. With it, the unfurl: the
+    whole text and the sections over it; None for a writer with no option. Only a copy
+    about to be written is unfurled."""
+    if w.unfurl is None:
+        return seen, None
+    if w.turn is not None:  # a put's: a media job answers no op
+        note_costlier_budget_shape(WORKER_PUT, "unfurl")
+    address, erased = quoting
+    u = await unfurl_app.apply(
+        w.unfurl,
+        copy.text,
+        item_sha256=item_digest(seen),
+        where=unfurl_app.source_key(w.src),
+        skip=hidden.ranges() if hidden is not None else (),
+        held=functools.partial(erased.held_pages, address),
+    )
+    if u.content == copy.text:
+        return seen, u
+    # The copy's own text passed the policy: a value in a page its author did not write is
+    # masked, never a reason to refuse the copy.
+    masking = screening.masking_policy(w.policy)
+    whole = await screened_upload(w.src, copy.uri, u.content, seen.title, masking)
+    return screening.quoted(whole, seen), u
 
 
 def same_copy(
@@ -3171,8 +3291,10 @@ async def _store_upload(
 ) -> KnowledgeSourceWorkerPutOutput:
     """Store the checked upload `text` as the source's copy at `home`, with
     `permissions` for a mirrored source's copy (`write_copy`), labelled from the source's
-    declaration `declared`. An address the exclusion list or a keep-out entry names is
-    answered `unchanged`, writing nothing."""
+    declaration `declared`; a copy about to be written first quotes the pages its links
+    point to, less each a person erasure's keep-out holds (`unfurled_upload`). An address
+    the exclusion list or a keep-out entry names is answered `unchanged`, writing
+    nothing."""
     src = turn.src
     uri = copy_uri(src, input.document_id)
     has_copy = await holds_copy(src, home, uri, input.moved_from)
@@ -3184,7 +3306,7 @@ async def _store_upload(
     if (
         await excluded(turn, address)
         or await kept_by_controls(turn, upload.date, held=has_copy)
-        or await kept_out(turn, address, uri, upload.title, text)
+        or (kept := await keep_out(turn, address, uri, upload.title, text)).held
     ):
         await admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
@@ -3206,7 +3328,9 @@ async def _store_upload(
         metadata=metadata,
         access=permissions,
     )
-    status = await write_copy(await turn_writer(turn, declared, now), copy)
+    status = await write_copy(
+        await turn_writer(turn, declared, now), copy, quoting=(address, kept.erased)
+    )
     return KnowledgeSourceWorkerPutOutput(
         status=status, source_uri="" if status in ("over_cap", "over_budget") else uri
     )
@@ -3230,11 +3354,11 @@ class Copy(NamedTuple):
 class CopyWriter(NamedTuple):
     """What a source's copy is written under: the source, the guard its storage writes
     run in, its secret policy, its bound on a copy's list (`assigned_bound_s`, 0 for a
-    namespace source), its copy cap, the time lists are judged at and its label. A put's
-    label is the declaration its copy is labelled from, and its writer names its turn,
-    whose access probe takes none of the cap and whose record each outcome updates; a
-    media job's is the label the put that queued it computed (`upload_label`), and its
-    writer names no turn."""
+    namespace source), its copy cap, the time lists are judged at, its label and its
+    unfurl option (`unfurl_option`, None for none). A put's label is the declaration its
+    copy is labelled from, and its writer names its turn, whose access probe takes none of
+    the cap and whose record each outcome updates; a media job's is the label the put that
+    queued it computed (`upload_label`), and its writer names no turn."""
 
     src: KnowledgeSource
     guard: Callable[[], contextlib.AbstractAsyncContextManager[None]]
@@ -3244,19 +3368,23 @@ class CopyWriter(NamedTuple):
     now: datetime
     label: LabelSet | write_labels.Declared
     turn: Turn | None = None
+    unfurl: UnfurlConfig | None = None
 
 
 async def turn_writer(turn: Turn, declared: write_labels.Declared, now: datetime) -> CopyWriter:
-    """The writer of a put's copy under `turn`, under the turn's commit guard."""
+    """The writer of a put's copy under `turn`, under the turn's commit guard and the
+    controls the turn read (`turn_controls`)."""
+    controls = await turn_controls(turn)
     return CopyWriter(
         src=turn.src,
         guard=functools.partial(commit_guard, turn),
-        policy=await screen_policy(turn),
+        policy=controls.policy,
         bound_s=turn.bound_s,
         max_documents=turn.config.max_documents,
         now=now,
         label=declared,
         turn=turn,
+        unfurl=controls.unfurl,
     )
 
 
@@ -3279,6 +3407,7 @@ async def write_copy(
     w: CopyWriter,
     copy: Copy,
     *,
+    quoting: tuple[str, suppression.Suppressor],
     hidden: hidden_text.HiddenMarks | None = None,
     turn_map: TurnMap | None = None,
     stored_original: writes.Original | None = None,
@@ -3303,24 +3432,17 @@ async def write_copy(
     ModelCallDeferred and ModelEndpointInsecure (an embedding call not sent for its
     endpoint) go on.
 
-    `hidden`: the passages the file hid, which the description, built from the screened
-    text, leaves out. `turn_map`: a transcript's. `stored_original`: the file the text was
-    read from, already stored in `copy.home`."""
+    `quoting`: the namespace address of the copy's document and the keep-out entries that
+    erased it whole, which let its own text through: a copy about to be written quotes the
+    pages its links point to after its text, less each those entries hold
+    (`unfurled_upload`). `hidden`: the passages the file hid, whose links are left alone
+    and which the description, built from the screened text, leaves out. `turn_map`: a
+    transcript's. `stored_original`: the file the text was read from, already stored in
+    `copy.home`."""
     src, turn = w.src, w.turn
-    # Screened before the hash below, which is then the one the row builder writes.
-    try:
-        seen = await screening.screen_text(
-            org=src.org,
-            namespace=src.namespace,
-            source_uri=copy.uri,
-            content=copy.text,
-            title=copy.title,
-            description="",
-            policy=w.policy,
-        )
-    except SecretRefusedError as e:
-        # A code every worker build counts against the one document and goes on past.
-        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
+    # Screened before the hash below, which is then the one the row builder writes, or the
+    # one its quoted sections record.
+    seen = await screened_upload(src, copy.uri, copy.text, copy.title, w.policy)
     read_from = copy.metadata.get(BYTES_KEY)
     held = await held_copy(src.org, copy)
     with sequential_reads():  # a replica behind the turn's own writes would say room
@@ -3342,6 +3464,7 @@ async def write_copy(
                     (seen.title, seen.content, copy.tags),
                     {**copy.metadata, "source_worker_subject": src.worker_subject},
                     access=copy.access,
+                    item_sha256=item_digest(seen),
                 )
             ):
                 if turn is not None:
@@ -3350,6 +3473,7 @@ async def write_copy(
         probe = probe_uri(turn) if turn is not None else ""
         if not await CopyRoom(src, copy.home, w.max_documents, probe).takes(copy.uri, held):
             return "over_cap"
+    stored, unfurled = await unfurled_upload(w, copy, seen, quoting, hidden)
     label = w.label
     if not isinstance(label, LabelSet):
         label = await upload_label(src.org, copy.home, label)
@@ -3358,8 +3482,9 @@ async def write_copy(
         org=src.org,
         namespace=copy.home,
         source_uri=copy.uri,
-        content=seen.content,
-        title=seen.title,
+        content=stored.content,
+        title=stored.title,
+        # the item's own text, not the pages it quotes
         description=convert.description_without_hidden(seen.content, seen.remapped(hidden)),
         tags=copy.tags,
         metadata=copy.metadata,
@@ -3376,10 +3501,11 @@ async def write_copy(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route=WORKER_PUT,
                 embed_path="worker_put",
-                screened=seen,
+                screened=stored,
                 hidden=hidden,
                 turn_map=turn_map,
                 stored_original=stored_original,
+                unfurled=unfurled.sections if unfurled is not None else None,
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put
