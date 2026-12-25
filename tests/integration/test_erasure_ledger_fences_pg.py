@@ -335,19 +335,22 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
     org = unique_org("pin-copy")
     requested = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
     completed = requested + timedelta(minutes=1)
-    pins: dict[str, list[str] | None] = {
-        "pinned": ["h1", "h2"],
-        "empty": [],
-        "bare": None,
-        "kept": ["h1"],
-        "filled": ["h3"],
+    # Each request ClickHouse's ledger records: its scope type and the pin its `detail` holds.
+    pins: dict[str, tuple[str, list[str] | None]] = {
+        "pinned": ("user_id", ["h1", "h2"]),
+        "empty": ("user_id", []),
+        "bare": ("user_id", None),
+        "kept": ("user_id", ["h1"]),
+        "filled": ("user_id", ["h3"]),
+        "repaired": ("user_id", ["h6"]),
+        "planned": ("namespace", ["h7"]),
     }
     rows = {}
-    for n, (name, hashes) in enumerate(pins.items()):
+    for n, (name, (scope_type, hashes)) in enumerate(pins.items()):
         rows[name] = request_row_template(
             erasure_id=str(uuid.uuid4()),
             input=ErasureRequestInput(
-                org=org, scope_type="user_id", scope_value=name, requester="ops"
+                org=org, scope_type=scope_type, scope_value=name, requester="ops"
             ),
             actor="human:admin",
             requested_at=requested + timedelta(seconds=n),
@@ -368,8 +371,8 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
         return {
             "org": org,
             "id": uuid.UUID(str(rows[name]["id"])),
-            "scope_type": "user_id",
-            "scope_value": name,
+            "scope_type": rows[name]["scope_type"],
+            "scope_value": rows[name]["scope_value"],
             "purge": True,
             "requester": "ops",
             "urgency": "normal",
@@ -396,6 +399,9 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
         await pg_ledger.record({**rows["kept"], "detail": ""})
         await pg_ledger.pin_person_hashes(org, str(rows["kept"]["id"]), ["h0"])
         await pg_ledger.record({**rows["filled"], "detail": ""})
+        # One completed here with no pin, as a copy by a build that copied none left it.
+        await pg_ledger.record({**rows["repaired"], "detail": ""})
+        await pg_ledger.complete(org, str(rows["repaired"]["id"]), completed)
         # The walk from just before these rows, past other tests' older ones.
         zero = "00000000-0000-0000-0000-000000000000"
         monkeypatch.setattr(pg_ledger, "_cursor", (requested - timedelta(seconds=1), zero))
@@ -407,12 +413,17 @@ async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
         rows["new"] = {**rows["bare"], "id": str(uuid.uuid4()), "detail": pin_detail(["h4"])}
         await pg_ledger.record(rows["new"])
         recorded = await stored()
-    pins.update(kept=["h0"])
-    assert copied == {str(rows[n]["id"]): written(n, pin, completed) for n, pin in pins.items()}
+    expected = {n: pin for n, (_scope, pin) in pins.items()}
+    # The first pin is kept; another scope's `detail` pins nothing, and a namespace erasure
+    # keeps its `detail` whole.
+    expected.update(kept=["h0"], planned=None)
+    want = {str(rows[n]["id"]): written(n, pin, completed) for n, pin in expected.items()}
+    want[str(rows["planned"]["id"])]["detail"] = pin_detail(["h7"])
+    assert copied == want
     assert recorded == {
         **copied,
         str(rows["bare"]["id"]): written("bare", ["h5"], completed),
-        rows["new"]["id"]: {**written("new", ["h4"], None), "scope_value": "bare"},
+        rows["new"]["id"]: written("new", ["h4"], None),
     }
 
 

@@ -81,10 +81,9 @@ def _kept_pin(row: Mapping[str, Any]) -> list[str] | None:
     return pinned_person_hashes(row) if row["scope_type"] == "user_id" else None
 
 
-# On a conflict, a privacy mark is promoted, an empty `detail` takes the one given, and a
-# row with no pin the one given: a row copied in before its saga recorded the plan, by a
-# build that copied none, or from an erasure only ClickHouse recorded, gets it. A stored
-# pin is kept, as `pin_person_hashes` keeps the first.
+# On a conflict a privacy mark is promoted, and an empty `detail` and a missing pin take
+# the ones given (a row copied or restored without them); a stored pin is kept, as
+# `pin_person_hashes` keeps the first.
 _CONFLICT_SET = (
     "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked, "
     "detail = CASE WHEN l.detail = '' THEN EXCLUDED.detail ELSE l.detail END, "

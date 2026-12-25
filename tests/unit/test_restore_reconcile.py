@@ -3863,7 +3863,7 @@ def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
     monkeypatch.setattr(pg_ledger, "_cursor", None)
     asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
     ((_sql, args),) = sent
-    assert args[12] == ['["h1", "h2"]', "[]", None, None]
+    assert [pin and json.loads(pin) for pin in args[12]] == [["h1", "h2"], [], None, None]
     # A user saga's detail is its run's progress; a namespace erasure's, its plan, is kept.
     assert args[11] == ["", "", "", pinned["detail"]]
     for row in rows:
