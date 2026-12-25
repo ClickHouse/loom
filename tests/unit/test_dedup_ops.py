@@ -928,10 +928,11 @@ async def test_a_withheld_copy_answers_as_a_missing_document(
 async def test_the_duplicate_list_refuses_a_request_a_field_class_is_hidden_from(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the duplicate list reads a document or names a title for a request a
-    field class of the namespace is hidden from: an admin under an audience, an agent of
-    a bot, or a person whose call runs through a bot; or when it refuses the admin alone;
-    or when the refusal names a value or a party of the request."""
+    """Fails when the duplicate list, with `include_chunk_clusters` or without it, reads
+    a document or a chunk or names a title for a request a field class of the namespace
+    is hidden from: an admin under an audience, an agent of a bot, or a person whose call
+    runs through a bot; or when it refuses the admin alone; or when the refusal names a
+    value or a party of the request."""
     from server.auth import reach
     from server.core.errors import AuthInsufficientError
     from server.core.field_classes import Declaration

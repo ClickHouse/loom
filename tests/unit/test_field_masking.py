@@ -1220,10 +1220,10 @@ async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class
     item = await field_masking.item_masking(ORG, ("support", "t/1"))
     assert item is not None
     refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
+    grants = ("yours", "a bot the request runs through", "the audience it reads for")
     for refused in refusals:
         assert refused.status_code == 403
         assert field_masking._GRANT_STEP in refused.message and "customer_id" in refused.message
-        grants = ("yours", "a bot the request runs through", "the audience it reads for")
         assert all(w in refused.message for w in grants)
         assert not any(w in refused.message for w in ("your access", "your grant", VALUE))
     assert [r.extra for r in refusals] == [
