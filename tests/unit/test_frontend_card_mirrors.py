@@ -3,7 +3,10 @@ words each tier, clock state, authority grade, capability word and lint rule the
 sends, offers an item tag input only on the item types the server tags, and checks a tag,
 a description and the examples against the server's bounds before a save, so an Edit card
 dialog never offers what a save refuses; frontend/src/lib/sourceContract.ts orders the
-mode ladder as the server does. Read as text, a regex over the TypeScript files."""
+mode ladder and bounds a rung's amount as the server does; the deletion action's help in
+frontend/src/lib/docsText.ts is the field's description; and the Catalogue's read in
+frontend/src/api/catalog.ts names every part of a card. Read as text, a regex over the
+TypeScript files."""
 
 from __future__ import annotations
 
@@ -12,14 +15,18 @@ from pathlib import Path
 from typing import get_args
 
 from server.core.evidence import Authority
+from server.knowledge.api.models_catalog import CATALOG_FIELDS
+from server.knowledge.api.models_contract import DeletionLagActionField, RungChoice
 from server.knowledge.domain import catalog_card, modes
 from server.knowledge.domain.catalog_card import LintRule
 from server.knowledge.domain.modes import ClockState, QualityTier
 from server.knowledge.domain.source_contract import Word
 
-_LIB = Path(__file__).resolve().parents[2] / "frontend/src/lib"
-CARD_TS = (_LIB / "catalogCard.ts").read_text()
-CONTRACT_TS = (_LIB / "sourceContract.ts").read_text()
+_SRC = Path(__file__).resolve().parents[2] / "frontend/src"
+CARD_TS = (_SRC / "lib/catalogCard.ts").read_text()
+CONTRACT_TS = (_SRC / "lib/sourceContract.ts").read_text()
+DOCS_TS = (_SRC / "lib/docsText.ts").read_text()
+CATALOG_TS = (_SRC / "api/catalog.ts").read_text()
 
 
 def _keys(name: str) -> set[str]:
@@ -70,3 +77,36 @@ def test_the_rung_ladder_is_the_servers() -> None:
     m = re.search(r"^export const RUNG_ORDER = \[(.*?)\] as const;", CONTRACT_TS, re.M)
     assert m, "RUNG_ORDER not found in frontend/src/lib/sourceContract.ts"
     assert tuple(re.findall(r'"([^"]*)"', m.group(1))) == modes.ORDER
+
+
+# Fails when the admin choice takes a rolling window's days or a cache's time to live
+# within other bounds than the server's: a value it refuses would read as a field this
+# server does not apply.
+def test_the_rung_amounts_are_the_servers() -> None:
+    props = RungChoice.model_json_schema()["properties"]
+    for rung, field in (("rolling", "days"), ("cache", "ttl_s")):
+        m = re.search(
+            rf'^  {rung}: {{[^}}]*min: ([\d_]+), max: ([\d_]+), help: "([^"]*)"', CONTRACT_TS, re.M
+        )
+        assert m, f"RUNG_AMOUNT.{rung} not found in frontend/src/lib/sourceContract.ts"
+        low, high = int(m.group(1)), int(m.group(2))
+        bound = next(b for b in props[field]["anyOf"] if b.get("type") == "integer")
+        assert (low, high) == (bound["minimum"], bound["maximum"]), rung
+        assert m.group(3).startswith(f"{low} to {high} "), rung
+
+
+# Fails when the deletion action's help in the Contract section says other words than the
+# field's description, which the operation reference and MCP give.
+def test_the_deletion_action_help_is_the_fields_description() -> None:
+    m = re.search(r'^  "ui\.contract\.deletion_lag_action\.help":\s*"([^"]*)",$', DOCS_TS, re.M)
+    assert m, "ui.contract.deletion_lag_action.help not found in frontend/src/lib/docsText.ts"
+    described = get_args(DeletionLagActionField)[1].description
+    assert m.group(1).casefold() in described.casefold()
+
+
+# Fails when the Catalogue's read names other parts than a card has: a part the server
+# adds would be left off every card, and one it drops would be refused.
+def test_the_catalogue_reads_every_part_of_a_card() -> None:
+    m = re.search(r"^export const CATALOG_FIELDS = \[(.*?)\] as const;", CATALOG_TS, re.M | re.S)
+    assert m, "CATALOG_FIELDS not found in frontend/src/api/catalog.ts"
+    assert tuple(re.findall(r'"([^"]*)"', m.group(1))) == CATALOG_FIELDS

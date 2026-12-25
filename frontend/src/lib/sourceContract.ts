@@ -74,10 +74,11 @@ export function rungChoice(name: string, amount: number | null): RungView | null
 }
 
 /** A declared link pattern's fixture check: "Proven <time>", "Failed: <reason>" or
- *  "Declared, not proven yet". */
+ *  "Declared, not proven". The server sends the reason to a namespace admin alone, so a
+ *  check with none may have failed or not run yet. */
 export function linkPatternLine(lp: LinkPatternView): string {
   if (lp.proven) return lp.proven_at ? `Proven ${listTimeTitle(lp.proven_at)}` : "Proven";
-  return lp.reason ? `Failed: ${lp.reason}` : "Declared, not proven yet";
+  return lp.reason ? `Failed: ${lp.reason}` : "Declared, not proven";
 }
 
 /** A qualification report in words, or "Not qualified yet" for none. */

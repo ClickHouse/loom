@@ -232,22 +232,8 @@ const ACTIONS = [
 ];
 
 /** What reads do once the source's deletion clock is past its bound, with the field's
- *  help, and Save. */
+ *  help, and Save. Key it by the stored `action`, so a stored change starts it again. */
 export function DeletionAction({
-  scope,
-  name,
-  action,
-  onChanged,
-}: {
-  scope: Scope;
-  name: string;
-  action: string;
-  onChanged: () => void;
-}) {
-  return <DeletionChoice key={action} scope={scope} name={name} action={action} onChanged={onChanged} />;
-}
-
-function DeletionChoice({
   scope,
   name,
   action,

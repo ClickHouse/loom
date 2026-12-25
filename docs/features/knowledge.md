@@ -3446,7 +3446,7 @@ A mirrored source or a worker copy always withholds, so `flag` is refused for it
 loom call knowledge.source.update namespace=eng name=team-wiki deletion_lag_action=withhold
 ```
 
-### A source's contract and Qualify
+### The Contract section and Qualify
 
 A namespace admin reads a source's contract in the dashboard, in the Contract section of
 its row details under Library → Sources. The section shows:
@@ -3455,7 +3455,7 @@ its row details under Library → Sources. The section shows:
   with the reason the qualification harness gave, and the words it does not claim under
   **Not claimed (n)**;
 - the link pattern the spec declares, with its fixture check (`Proven <time>`,
-  `Failed: <rule and fixture>` or `Declared, not proven yet`);
+  `Failed: <rule and fixture>` or `Declared, not proven`);
 - the terms Loom keeps copies under and the credential mode;
 - each data set's mode, its capability ceiling, its terms ceiling and the admin's choice;
 - the deletion action and the last qualification.
