@@ -305,6 +305,21 @@ async def test_named_functions_start_the_walk_even_when_partial_matches_rank_fir
     assert [u.symbol for u in units[:3]] == ["handler", "writer", "join"]
 
 
+@pytest.mark.parametrize(
+    ("query", "exact", "partial"),
+    [
+        ("handler", "handlerFactory", "handlerOnly"),
+        ("factory", "readerFactory", "writerFactory"),
+    ],
+)
+def test_whole_name_keeps_an_independent_term_that_shares_a_subtoken(query, exact, partial):
+    units = [unit_from_chunk(_row(name)) for name in (partial, exact)]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    for terms in (f"{query} {exact}", f"{exact} {query}"):
+        seeds, _ = graph._roots(terms, units, ids, lambda _: True)
+        assert list(seeds) == [exact, partial]
+
+
 def test_partial_seeds_fill_only_missing_allowed_concepts():
     names = ["handlerFactory", "writerFactory", "handler", "writer"]
     units = [unit_from_chunk(_row(name)) for name in names]

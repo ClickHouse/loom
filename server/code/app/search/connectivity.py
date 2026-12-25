@@ -95,7 +95,12 @@ def _roots(
     # A compound identifier contributes one concept, even when several definitions
     # match its parts. Two overloads of a spelling cannot start a walk.
     terms = [word for word in re.findall(r"[A-Za-z_]\w+", query) if len(word) >= 3]
-    concepts = {token: word.lower() for word in terms for token in code_tokens(word)}
+    # A subtoken can belong to several terms. An exact match may have already
+    # claimed one of them when a partial name needs the other.
+    concepts: dict[str, list[str]] = {}
+    for word in sorted(set(terms), key=lambda w: (len(w), w)):
+        for token in code_tokens(word):
+            concepts.setdefault(token, []).append(word.lower())
     whole = {word.lower() for word in terms}
     exact: set[str] = set()
     used: set[str] = set()
@@ -122,9 +127,10 @@ def _roots(
             if name.lower() in whole
             else next(
                 (
-                    concepts[t]
-                    for t in code_tokens(name)
-                    if t in concepts and concepts[t] not in used
+                    term
+                    for token in code_tokens(name)
+                    for term in concepts.get(token, [])
+                    if term not in used
                 ),
                 "",
             )
