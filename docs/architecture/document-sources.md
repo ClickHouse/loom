@@ -242,19 +242,23 @@ Every pass over a source leaves one row in `loom.knowledge_source_passes` per na
 that holds its copies (`server/knowledge/domain/source_passes.py`): a native turn once it
 wrote its state, a worker subject's turn at its last commit, and a worker turn that ran
 past its bound without one, which the source's next claim folds in under the sources
-lease and records as `failed`. A source whose copies live in its namespace's mirror,
-native or assigned, records its counts in a row under the mirror and only its codes and
-times in a row under its own namespace, so no count read off a mirror's copies leaves
-it. The rows are inserted after the turn's leases are released, and only once every live
-replica runs the migration that adds the table, since an older build's namespace erasure
-has no step for it; an insert that fails is logged and counted
-(`loom.source.pass_records`) and never fails the turn. The namespace erasure deletes the
-rows under the namespace and those under its mirrors (`knowledge_source_passes.delete`).
+lease and records as `failed`. A fold that fails is logged and counted
+(`loom.source.pass_records`, `result` `unfolded`) and never fails the claim: that turn
+records no pass, and the listing's progress drops its pages and documents. A source whose
+copies live in its namespace's mirror, native or assigned, records its counts in a row
+under the mirror and only its codes and times in a row under its own namespace, so no
+count read off a mirror's copies leaves it. The rows are inserted after the turn's leases
+are released, and only once every live replica runs the migration that adds the table,
+since an older build's namespace erasure has no step for it; an insert that fails is
+logged and counted (`loom.source.pass_records`) and never fails the turn. The namespace
+erasure deletes the rows under the namespace and those under its mirrors
+(`knowledge_source_passes.delete`).
 
 The source's current listing lives in its sync state beside the full-listing time
 (`listing`): in the namespace row, or in the mirror row for a mirrored native source and
 a worker source whose owner's copy the sync keeps. Each turn that ends adds its pages and
-documents, so they only rise within a listing. Only a turn that lists the source from its
+documents, so they only rise within a listing, unless the claim after a lapsed turn fails
+to fold that turn's counts in (above). Only a turn that lists the source from its
 start begins a listing where none runs (`source_passes.begins_listing`): a native turn
 that is full or begins a walk over many turns (`TurnResult.walk_began`), as a Slack
 channel's, a Notion workspace's generation, a GitHub source's first listing, a Linear

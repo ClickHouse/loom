@@ -1109,8 +1109,9 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
     without its last commit, into its listing, where one runs, and record its pass as
     failed; the state then names no turn its counts are (`COUNTS_TURN`), so they are
     folded once. The new turn holds the lease, so that turn commits nothing more. Under
-    the sources lease, its state read again there. Never raises: the listing then misses
-    the turn's counts."""
+    the sources lease, its state read again there. Never raises: a fold that fails is
+    counted as an `unfolded` pass record, and the listing then misses the turn's counts,
+    so its documents and pages can fall."""
     src = found.src
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
@@ -1146,6 +1147,7 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a lapsed turn's progress must not fail the claim
         log.warning("source worker: folding a lapsed turn failed: %s", type(e).__name__)
+        metrics.record_source_pass_records("unfolded", 1)
         return
     await source_passes.record(recorded)
 
