@@ -1,7 +1,8 @@
 """Crawl source handlers: remove and sync_now ask the operator check before and under the
 sources lease, a removed or retired crawl row keeps no selection, approval or registrant,
 a listing shows crawl options only to an operator, a provider outage answers retryably,
-an update proves the operator before it compares items, an add stores
+a refused authority check answers as a refused credential and one made after a failed
+read retryably, an update proves the operator before it compares items, an add stores
 `discover_org_wide` and its tier beside its selectors, a malformed add, or an operator's
 malformed update, is a bad config, the mining switch named alone registers nothing again,
 a check names an API the upstream turned off and releases no source held for it, an add,
@@ -23,9 +24,17 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from server.auth import authz, source_registration
+from server.auth.fail_closed import marks_unverified, note_unreadable
 from server.clients import _vendor
 from server.core import environment_tier, request_work
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    ValidationError,
+    classified,
+)
 from server.core.secrets_at_rest import unseal
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
@@ -355,6 +364,55 @@ async def test_a_provider_outage_answers_retryably_and_a_refusal_does_not(
             raise errors[raised]
     if not retryable:
         assert caught.value.to_detail()["code"] == "CREDENTIAL_REFUSED"
+
+
+@marks_unverified
+async def _role_law(*, unread: bool) -> None:
+    """A role law that refuses, after a read it needed failed where `unread`."""
+    if unread:
+        note_unreadable()
+    raise PermissionError("principal 'admin@example.com' cannot access 'org/team'")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal", "code", "retryable"),
+    [
+        ("registration", "CREDENTIAL_REFUSED", False),
+        ("role-law", "CREDENTIAL_REFUSED", False),
+        ("subject", "CREDENTIAL_REFUSED", False),
+        ("role-law-unread", "BACKEND_UNAVAILABLE", True),
+        ("coded", "AUTH_INSUFFICIENT", False),
+    ],
+)
+async def test_a_refused_authority_check_answers_as_the_credential_and_an_unread_one_retryably(
+    in_request: None, refusal: str, code: str, retryable: bool
+) -> None:
+    """Fails when a refusal of the permit's or the approval's check in a crawl op's
+    private work (`source_registration.Refused`, the role law's PermissionError, a
+    refused subject's `ActedForRefused`) answers other than CREDENTIAL_REFUSED, when the
+    role law's refusal after a failed read (`fail_closed.marks_unverified`) answers other
+    than a 503 BACKEND_UNAVAILABLE with a wait, of a class that is retryable, or when a
+    coded refusal is not answered as raised. None names `retryable` itself: a
+    registration's commit asks again after its writes, so the op decides."""
+
+    async def _refuse() -> None:
+        if refusal.startswith("role-law"):
+            await _role_law(unread=refusal.endswith("unread"))
+        raise {
+            "registration": source_registration.Refused(),
+            "subject": authz.ActedForRefused("subject revoked"),
+            "coded": AuthInsufficientError("a coded refusal"),
+        }[refusal]
+
+    with pytest.raises(LoomServerError) as caught:
+        async with crawl_sources.private():
+            await _refuse()
+    raised = caught.value.to_detail()
+    assert "retryable" not in raised
+    detail = classified(raised, caught.value.status_code)
+    assert (detail["code"], detail["retryable"]) == (code, retryable)
+    assert ("retry_after_s" in detail) == retryable
 
 
 @pytest.mark.asyncio

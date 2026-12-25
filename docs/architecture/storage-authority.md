@@ -3524,11 +3524,12 @@ deleted from Postgres, and both answer not found.
   no job whose lease is ahead. Each read of the job the run acts on, and each save, names
   that token: one that finds another token stops the run (`LeaseLost`), and one that finds
   no row stops it as deleted (`JobGone`): an erasure of its scope or a privacy purge of
-  every version of its address deleted the job. A run whose lease lapsed while it ran
-  therefore saves nothing more and retires no chunk version of a later taker; between
-  those reads, its chunk and document inserts are guarded by the lease (`lease.held`), as
-  under ClickHouse. A job Postgres does not hold is not run, whatever ClickHouse holds of
-  it.
+  every version of its address deleted the job. A renewal names the token too: one that
+  finds another token or no row ends the run as a lost lease (`LeaseLost`). A run whose
+  lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
+  later taker; between those reads, its chunk and document inserts are guarded by the
+  lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
+  whatever ClickHouse holds of it.
 - **Cancel.** A cancel sets `cancel_requested_at` on the job, which a run and
   `knowledge.ingest_status` read. No request path or worker reads or writes
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until

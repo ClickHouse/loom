@@ -329,6 +329,8 @@ class JobLease(Lease):
 
     def __init__(self, org: str, namespace: str, ingestion_id: str, *, ttl_s: float) -> None:
         super().__init__(f"knowledge-ingest:{ingestion_id}", ttl_s=ttl_s)
+        # The lease is the job's row, not a KeeperMap key: its renewals stay on the event loop.
+        self._on_thread = False
         self.key = (org, namespace, ingestion_id)
         self.row: dict[str, Any] = {}  # the job as the take read it
 

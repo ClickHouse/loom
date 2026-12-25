@@ -122,6 +122,46 @@ async def test_a_lapsed_lease_goes_to_the_next_taker(dsn: str) -> None:
     await second.release()
 
 
+# A job's lease as its row holds it: `ahead_s` is how far `lease_until` is ahead of the
+# Postgres clock, NULL once a release cleared it.
+_LEASE = (
+    "SELECT lease_token, lease_until, lease_until = '-infinity' AS cleared,"
+    " CASE WHEN isfinite(lease_until)"
+    " THEN extract(epoch FROM lease_until - now())::float8 END AS ahead_s"
+    " FROM loom.knowledge_jobs WHERE (org, namespace, ingestion_id) = ($1, $2, $3)"
+)
+
+
+async def test_a_run_keeps_its_job_past_the_lease_s_ttl_by_renewing_it_on_the_row(
+    dsn: str,
+) -> None:
+    """A run that outlasts its lease's TTL keeps its job: a renewal moves the row's
+    `lease_until` ahead on the Postgres clock under the take's token, no other take
+    claims the job meanwhile, and the lease is cleared when the run ends."""
+    from server.knowledge.store import pg_jobs
+
+    row = await _job("org-a", namespace="a")
+    ttl_s = 3.0
+    lease = await pg_jobs.take(*_key(row), ttl_s=ttl_s)
+    assert lease is not None and lease.token == 1
+    taken = await pg.fetchrow(_LEASE, *_key(row))
+    assert taken["lease_token"] == 1 and 0 < taken["ahead_s"] <= ttl_s
+    async with lease.renewed():  # LeaseLost here is a lease no renewal reached
+        await asyncio.sleep(ttl_s * 7 / 6)  # one renewal period past the TTL
+        # The `lease_until` the take wrote has passed: only a renewal keeps the job now.
+        assert await pg.fetchval("SELECT now() > $1", taken["lease_until"])
+        assert await pg_jobs.take(*_key(row), ttl_s=ttl_s) is None
+        renewed = await pg.fetchrow(_LEASE, *_key(row))
+        assert renewed["lease_token"] == 1
+        assert renewed["lease_until"] > taken["lease_until"]
+        assert 0 < renewed["ahead_s"] <= ttl_s
+    ended = await pg.fetchrow(_LEASE, *_key(row))
+    assert ended["lease_token"] == 1 and ended["cleared"]
+    second = await pg_jobs.take(*_key(row), ttl_s=ttl_s)
+    assert second is not None and second.token == 2
+    await second.release()
+
+
 async def test_the_queue_reads_one_org_a_statement_in_turn(dsn: str) -> None:
     from server.knowledge.store import pg_jobs
 

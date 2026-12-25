@@ -28,13 +28,14 @@ from server.memory.app.search.handler import handle_memory_search
 from server.operations.base import MCP_HIDDEN
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, PINNERS, shape_of
+from server.transport.reply_budget import PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked
@@ -654,10 +655,13 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.kind == "items"
     ]
     # A declared `items` shape names its paths, but that of an op that is never replayed,
-    # which is cut where its reply is largest, as the default is.
+    # which is cut where its reply is largest, as the default is, and the default itself
+    # with what the answer holds beside its rows (`spare`).
     for name in declared_items:
         shape = BY_NAME[name].reply_shape
-        assert shape is not None and (shape.paths or name in NOT_REPLAYED), name
+        assert shape is not None
+        default = dataclasses.replace(shape, spare=(), spare_left_out="") == DEFAULT_SHAPE
+        assert shape.paths or name in NOT_REPLAYED or default, name
 
 
 def test_the_wire_maximum_is_the_ceiling_setting_maximum():
