@@ -10,13 +10,13 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `deployment.status`
 
-This deployment's shape, stores, memory authority and moves (platform admin).
+This deployment's shape, stores, memory authority, moves and absorbs (platform admin).
 
 `POST /v1/deployment.status` · not served over MCP · role `platform_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `moves_limit` | `int` | `20` | The latest moves listed, at most; 1 to 200. |
+| `moves_limit` | `int` | `20` | The latest moves and absorbs listed, at most; 1 to 200. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

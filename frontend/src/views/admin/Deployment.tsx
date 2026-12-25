@@ -265,7 +265,7 @@ export function Deployment() {
             <SectionHeading
               label="Moves"
               level={2}
-              caption="The moves these stores took part in, the latest first. The stores a move left refuse to serve their copy until it is released."
+              caption="The moves and absorbs these stores took part in, the latest first. The stores a move left, or an absorb took every org of, refuse to serve their copy until it is released."
             />
             <MovesTable moves={status.moves} />
           </section>

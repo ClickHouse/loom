@@ -6816,7 +6816,7 @@ export interface DelegationRevokeOutput {
 }
 
 export interface DeploymentStatusInput {
-  /** The latest moves listed, at most; 1 to 200. */
+  /** The latest moves and absorbs listed, at most; 1 to 200. */
   moves_limit?: number;
 }
 
@@ -6842,11 +6842,11 @@ export interface DeploymentMove {
   target: string;
   from_shape: "lite" | "clickhouse" | "clickhouse+postgres";
   to_shape: "lite" | "clickhouse" | "clickhouse+postgres";
-  /** copying: a run that has not completed (rerun it to resume); copied: the same for a move, and on an absorb's source, its absorbed orgs suspended while it serves  */
+  /** copying: unfinished, rerun to resume; copied: an absorb's source serving its other orgs; moved: done, a source refuses to serve; released: serving again. */
   state: "copying" | "copied" | "moved" | "released";
   started_at: string; // date-time
   updated_at: string; // date-time
-  /** Who ran it: `process:cli:<user>` for the CLI, the platform admin's subject for an absorb asked for through `instance.absorb`. */
+  /** Who ran it: `process:cli:<user>` for a move, `process:cli:instance` for an absorb from the CLI, the platform admin's subject through `instance.absorb`. */
   actor: string;
 }
 

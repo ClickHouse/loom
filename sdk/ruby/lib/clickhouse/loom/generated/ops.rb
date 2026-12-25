@@ -2050,7 +2050,7 @@ module ClickHouse
       # The `deployment.*` operations.
       class DeploymentOps < OpGroup
         # `deployment.status` (platform_admin, Idempotency-Key, experimental).
-        # This deployment's shape, stores, memory authority and moves (platform admin).
+        # This deployment's shape, stores, memory authority, moves and absorbs (platform admin).
         def status(body = nil, request_options: nil, **fields)
           call_op("deployment.status", body, fields, request_options)
         end

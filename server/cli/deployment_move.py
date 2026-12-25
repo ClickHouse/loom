@@ -585,6 +585,7 @@ def _cmd_move(args: argparse.Namespace) -> int:
 
 
 def _release_source() -> int:
+    from server.core.absorbs_here import ABSORB_PREFIX
     from server.identity.store.deployment_moves import MOVE_COLUMNS
 
     source = source_side()
@@ -616,7 +617,13 @@ def _release_source() -> int:
             column_names=list(MOVE_COLUMNS),
             settings={"async_insert": 0},
         )
-        print(f"✓ released: this copy serves again (it moved to {m['target']})")
+        if str(m["move_id"]).startswith(ABSORB_PREFIX):
+            print(
+                "✓ released: this copy serves again (its orgs were absorbed into the "
+                f"deployment on {m['target']})"
+            )
+        else:
+            print(f"✓ released: this copy serves again (it moved to {m['target']})")
     return 0
 
 

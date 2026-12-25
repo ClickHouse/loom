@@ -168,8 +168,9 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   left, the source records that it moved and refuses to start
   (`this deployment's orgs were absorbed into the deployment on <target> at <time>`); a
   build without `loom deployment move` does not read that record, so keep its servers
-  stopped rather than start an older image on its stores. Run
-  `loom deployment move --release-source` on it to undo that. The orgs' copied request
+  stopped rather than start an older image on its stores. Once this deployment no longer
+  serves those orgs (`org.delete` here), `loom deployment move --release-source` on it
+  undoes that. The orgs' copied request
   rows read `ingested_at` 1970-01-01 here, in `sql_v1_agent_events` too: this deployment
   takes them at the epoch so that its own roll-ups do not count them a second time.
 - **One org at a time.** With `--org`, the source keeps serving its other orgs after the

@@ -19386,13 +19386,13 @@ class DelegationRevokeOutput(TypedDict, total=False):
 
 
 class DeploymentStatusInput(TypedDict, total=False):
-    "This deployment's shape, stores, memory authority and moves (platform admin)."
+    "This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."
 
     moves_limit: NotRequired[int]
 
 
 class DeploymentStatusBody(TypedDict, total=False):
-    "This deployment's shape, stores, memory authority and moves (platform admin)."
+    "This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."
 
     moves_limit: NotRequired[int]
 

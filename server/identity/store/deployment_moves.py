@@ -24,8 +24,8 @@ MOVE_COLUMNS = (
 
 
 async def recent(limit: int, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
-    """The moves this ClickHouse took part in, the latest first: one row per move and
-    role. The `source` and `target` the move wrote name no password."""
+    """The moves and absorbs this ClickHouse took part in, the latest first: one row per
+    move or absorb and role. The `source` and `target` they wrote name no password."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         f"SELECT {', '.join(MOVE_COLUMNS)} FROM loom.deployment_moves FINAL "

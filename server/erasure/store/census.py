@@ -1678,9 +1678,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.storage_authority": "the deployment's memory authority, epoch and id; no tenant data.",
     "loom.deployment_moves": (
         "each `loom deployment move` and `loom instance absorb` this store took part in: its "
-        "id (an absorb's names its orgs), role, the two stores' addresses without "
-        "credentials, their shapes, its state and who ran it (the operator's process, or the "
-        "platform admin who asked for an absorb through `instance.absorb`); no tenant data."
+        "id (an absorb's names its orgs, or `*` for all of them), role, the two stores' "
+        "addresses without credentials, their shapes, its state and who ran it (the "
+        "operator's process, or the platform admin who asked for an absorb through "
+        "`instance.absorb`); no tenant data."
     ),
     "loom.move_partitions": (
         "the partitions a `loom deployment move` or `loom instance absorb` copied: table "

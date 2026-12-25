@@ -1618,13 +1618,14 @@ def test_a_source_released_or_fenced_since_is_left_as_it_is(
 
 
 def test_a_release_keeps_where_the_move_went_and_when(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     source = _side(dm.CLICKHOUSE, "a")
     there = _MoveStore({"role": "source", "state": "moved", "source": source.describe()})
     _stores(monkeypatch, source, there, _MoveStore())
     monkeypatch.setattr(dm, "source_side", lambda: source)
     assert dm._release_source() == 0
+    assert "(it moved to ClickHouse https://default@new:8443/loom)" in capsys.readouterr().out
     (released,) = there.inserts
     assert released["state"] == "released"
     # Written before it says so: the next boot reads the row.
@@ -1632,6 +1633,13 @@ def test_a_release_keeps_where_the_move_went_and_when(
     for kept in ("move_id", "target", "from_shape", "to_shape", "started_at"):
         assert released[kept] == there.rows[0][kept]
     assert released["updated_at"] > there.rows[0]["updated_at"]
+    # An absorb's fence: the release names the deployment that took the orgs.
+    absorbed = _MoveStore({"move_id": "absorb:team-dep:*", "role": "source", "state": "moved"})
+    _stores(monkeypatch, source, absorbed, _MoveStore())
+    assert dm._release_source() == 0
+    out = capsys.readouterr().out
+    assert "its orgs were absorbed into the deployment on ClickHouse https://default@new" in out
+    assert "it moved to" not in out
 
 
 @pytest.mark.parametrize("shape", [dm.CLICKHOUSE, dm.LITE])

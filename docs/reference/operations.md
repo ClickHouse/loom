@@ -431,7 +431,7 @@ Fields for every `deployment` op: [operations/deployment.md](operations/deployme
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`deployment.status`](operations/deployment.md#deploymentstatus) | This deployment's shape, stores, memory authority and moves (platform admin). | platform_admin | idempotent | hidden |  |
+| [`deployment.status`](operations/deployment.md#deploymentstatus) | This deployment's shape, stores, memory authority, moves and absorbs (platform admin). | platform_admin | idempotent | hidden |  |
 
 ### entity
 

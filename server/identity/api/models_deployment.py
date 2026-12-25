@@ -12,10 +12,13 @@ ShapeName = Literal["lite", "clickhouse", "clickhouse+postgres"]
 
 
 class DeploymentStatusInput(BaseModel):
-    """This deployment's shape, stores, memory authority and moves (platform admin)."""
+    """This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."""
 
     moves_limit: int = Field(
-        default=20, ge=1, le=200, description="The latest moves listed, at most; 1 to 200."
+        default=20,
+        ge=1,
+        le=200,
+        description="The latest moves and absorbs listed, at most; 1 to 200.",
     )
 
 
@@ -44,16 +47,14 @@ class DeploymentMove(BaseModel):
     from_shape: ShapeName
     to_shape: ShapeName
     state: Literal["copying", "copied", "moved", "released"] = Field(
-        description="copying: a run that has not completed (rerun it to resume); copied: the "
-        "same for a move, and on an absorb's source, its absorbed orgs suspended while it "
-        "serves the others; moved: done, and a source refuses to serve; released: a source "
-        "let serve again."
+        description="copying: unfinished, rerun to resume; copied: an absorb's source serving "
+        "its other orgs; moved: done, a source refuses to serve; released: serving again."
     )
     started_at: datetime
     updated_at: datetime
     actor: str = Field(
-        description="Who ran it: `process:cli:<user>` for the CLI, the platform admin's "
-        "subject for an absorb asked for through `instance.absorb`."
+        description="Who ran it: `process:cli:<user>` for a move, `process:cli:instance` for "
+        "an absorb from the CLI, the platform admin's subject through `instance.absorb`."
     )
 
 

@@ -491,8 +491,9 @@ def operator_orgs() -> set[str]:
 
 
 async def refuse_moved_away(ch: Any) -> None:
-    """Refuse to serve stores `loom deployment move` moved the deployment away from
-    (`server.core.moved_away`), before any migration writes to them."""
+    """Refuse to serve stores `loom deployment move` moved the deployment away from, or whose
+    every org an absorb into another deployment took (`server.core.moved_away`), before any
+    migration writes to them."""
     from server.core import moved_away
 
     refusal = await moved_away.moved_refusal(ch)
