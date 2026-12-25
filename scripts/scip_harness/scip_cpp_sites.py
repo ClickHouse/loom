@@ -87,19 +87,7 @@ class CppSites:
                 "function_definition",
             }:
                 node = node.parent
-            if node.type == "template_type":
-                # A direct initializer with identifier arguments can parse as a
-                # declaration. The compiler already identified the factory and type.
-                parent = node.parent
-                while parent and parent.type == "qualified_identifier":
-                    parent = parent.parent
-                if not parent or parent.type != "parameter_declaration":
-                    return None
-            elif node.type not in {"template_function", "template_method"}:
-                return None
-            name = node.child_by_field_name("name")
-            tag = name is not None and name.text == b"in_place_type"
-            if not tag and _function_value(node):
+            if not _constructs_object(node):
                 return None
         elif not constructor and _function_value(node):
             return None
@@ -137,14 +125,9 @@ class CppSites:
         return None
 
 
-def _function_value(node: Node) -> bool:
-    """Recognize direct references to function values without losing implicit calls."""
-    if node.parent and node.parent.type == "operator_name":
-        node = node.parent
-    if not node.is_named:
-        # Operator overloads use the punctuation's source position.
-        return False
+def _outer_name(node: Node) -> Node:
     while node.parent and node.parent.type in {
+        "dependent_name",
         "qualified_identifier",
         "field_expression",
         "parenthesized_expression",
@@ -152,6 +135,53 @@ def _function_value(node: Node) -> bool:
         "template_method",
     }:
         node = node.parent
+    return node
+
+
+def _constructs_object(node: Node) -> bool:
+    """Require a factory invocation or a construction tag used as an argument."""
+    if node.type not in {"template_type", "template_function", "template_method"}:
+        return False
+    arguments = node.child_by_field_name("arguments")
+    if not arguments:
+        return False
+    argument = next((n for n in arguments.named_children if n.type != "comment"), None)
+    if not argument:
+        return False
+    decl = argument.child_by_field_name("declarator")
+    while decl:
+        if decl.type in {
+            "abstract_pointer_declarator",
+            "abstract_reference_declarator",
+            "abstract_function_declarator",
+        }:
+            return False
+        decl = decl.child_by_field_name("declarator")
+    name = node.child_by_field_name("name")
+    tag = name is not None and name.text == b"in_place_type"
+    outer = _outer_name(node)
+    parent = outer.parent
+    if parent is None:
+        return False
+    if node.type == "template_type":
+        # A direct initializer with identifier arguments can parse as a declaration.
+        if parent.type != "parameter_declaration":
+            return False
+        declarator = parent.child_by_field_name("declarator")
+        return tag or (declarator is not None and declarator.type == "abstract_function_declarator")
+    if tag:
+        return parent.type in {"argument_list", "initializer_list"}
+    return parent.type == "call_expression" and parent.child_by_field_name("function") == outer
+
+
+def _function_value(node: Node) -> bool:
+    """Recognize direct references to function values without losing implicit calls."""
+    if node.parent and node.parent.type == "operator_name":
+        node = node.parent
+    if not node.is_named:
+        # Operator overloads use the punctuation's source position.
+        return False
+    node = _outer_name(node)
     parent = node.parent
     if not parent:
         return False
