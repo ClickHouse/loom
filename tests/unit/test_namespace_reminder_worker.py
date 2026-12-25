@@ -400,7 +400,8 @@ async def test_a_list_that_passes_the_bound_during_a_pass_does_not_cut_it(
         return await land.derive(org, namespace, now)
 
     monkeypatch.setattr(app.stewardship, "attention", derive)
-    assert (await land.run())[0] == _outcome(namespaces=2, posted=2)
+    monkeypatch.setattr(app, "_PAGE", 1)
+    assert await land.run() == (_outcome(namespaces=2, posted=2), '["", ""]')
     assert land.fleet_reads == 1
 
 
