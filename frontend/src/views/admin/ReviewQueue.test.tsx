@@ -892,6 +892,59 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it.each(["both", "first", "second"])(
+    "keeps bulk confirmation only for an unchanged selection after a delayed decision (%s checked)",
+    async (checked) => {
+      const { hashC, hashD } = twoResolverSuggestions();
+      let finish: () => void = () => {};
+      vi.mocked(resolveConflict).mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            finish = () => done({ resolved: true, affected_memory_ids: ["a", "b"], total: 1 });
+          }),
+      );
+      vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+        requested: 1,
+        resolved: 1,
+        stale: 0,
+        failed: 0,
+        results: [{ memory_id: "c", peer_id: "d", status: "resolved" }],
+      });
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+      seed("ns-b", "admin");
+      await waitFor(() => expect(listConflicts).toHaveBeenCalledTimes(2), WAIT);
+      seed("ns-a", "admin");
+      await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      await screen.findByText("Resolver update suggestions", {}, WAIT);
+      if (checked !== "second") await user.click(screen.getByRole("checkbox", { name: /Keep a and retire b/ }));
+      if (checked !== "first") await user.click(screen.getByRole("checkbox", { name: /Keep c and retire d/ }));
+      let confirm: (answer: boolean) => void = () => {};
+      confirmAction.mockImplementationOnce(() => new Promise<boolean>((done) => (confirm = done)));
+      const accept = () => screen.getByRole("button", { name: "Accept selected" });
+      await user.click(accept());
+      const signal = confirmAction.mock.calls[0][0].signal;
+      await act(async () => finish());
+      expect(screen.getByText(checked === "first" ? "0 selected" : "1 selected")).toBeVisible();
+      await act(async () => confirm(true));
+      if (checked !== "second") {
+        expect(acceptResolverSuggestions).not.toHaveBeenCalled();
+        expect(signal?.aborted).toBe(true);
+        if (checked === "first") {
+          expect(accept()).toBeDisabled();
+          return;
+        }
+        await user.click(accept());
+      }
+      expect(acceptResolverSuggestions).toHaveBeenCalledTimes(1);
+      expect(acceptResolverSuggestions).toHaveBeenCalledWith({ org: ORG, namespace: "ns-a" }, [
+        { memory_id: "c", peer_id: "d", memory_sha256: hashC, peer_sha256: hashD },
+      ]);
+    },
+  );
+
   it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
     const { hashA, hashB, hashC, hashD } = twoResolverSuggestions();
     vi.mocked(acceptResolverSuggestions).mockResolvedValue({

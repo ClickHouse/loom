@@ -1316,6 +1316,17 @@ function whyReviewPair(
   return null;
 }
 
+interface DecisionScope {
+  scope: string;
+  stop: AbortController;
+}
+
+function keepConfirmation(previous: DecisionScope | undefined, scope: string) {
+  if (previous?.scope === scope && !previous.stop.signal.aborted) return previous;
+  previous?.stop.abort();
+  return scope ? { scope, stop: new AbortController() } : undefined;
+}
+
 function ConflictsPanel() {
   const identity = useIdentity();
   const beginLookup = useMemoryLookup();
@@ -1349,7 +1360,8 @@ function ConflictsPanel() {
   const [index, setIndex] = useState(0);
   const [draft, setDraft] = useState<{ scope: string; text: string } | null>(null);
   const reasonField = useRef<HTMLTextAreaElement>(null);
-  const comparisonNow = useRef<{ scope: string; stop: AbortController }>();
+  const comparisonNow = useRef<DecisionScope>();
+  const batchNow = useRef<DecisionScope>();
   const resumeTyping = useRef<{
     scope: string;
     start: number;
@@ -1623,16 +1635,21 @@ function ConflictsPanel() {
       .finally(() => countsOut.current.delete(countHere));
   };
 
-  // A late decision or the next page can replace a comparison while its
-  // confirmation is open. Only a decision already sent belongs to the queue.
+  // A late answer can replace the comparison or remove a checked suggestion.
+  // A prompt belongs to the exact choice. A decision already sent belongs to the queue.
   let draftScope = "";
+  let batchScope = "";
   useLayoutEffect(() => {
-    const previous = comparisonNow.current;
-    if (previous?.scope === draftScope && !previous.stop.signal.aborted) return;
-    previous?.stop.abort();
-    comparisonNow.current = draftScope ? { scope: draftScope, stop: new AbortController() } : undefined;
+    comparisonNow.current = keepConfirmation(comparisonNow.current, draftScope);
+    batchNow.current = keepConfirmation(batchNow.current, batchScope);
   });
-  useLayoutEffect(() => () => comparisonNow.current?.stop.abort(), [queueKey, reload]);
+  useLayoutEffect(
+    () => () => {
+      comparisonNow.current?.stop.abort();
+      batchNow.current?.stop.abort();
+    },
+    [queueKey, reload],
+  );
 
   // The skeleton replaces the reason field. Resume only if the reviewer
   // hasn't moved focus and the decision still means the same thing.
@@ -1850,6 +1867,8 @@ function ConflictsPanel() {
   const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
   // A manual decision can remove a checked pair while the rest of the page stays open.
   const selectedItems = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
+  if (selectedItems.length)
+    batchScope = JSON.stringify(selectedItems.map((s) => [s.key, s.target.version, s.peer.version]));
   // The rows the ticked suggestions retire (each `peer_id`): what rests on them is read while
   // they are ticked, so the confirm can say it.
   const retiredKeys = selectedItems.map((s) => s.peer.memory_key);
@@ -1888,22 +1907,24 @@ function ConflictsPanel() {
 
   const acceptSelected = async () => {
     const signal = queueSignal.current;
-    if (resolveReason || busy || !signal || signal.aborted) return;
+    const batch = batchNow.current;
+    if (resolveReason || busy || !signal || signal.aborted || batch?.scope !== batchScope) return;
+    const confirming = batch.stop.signal;
     const myVisit = visit.current;
     const myQueue = queueKey;
     const myOrg = identity.org;
     const myNamespace = identity.namespace;
-    if (!selectedItems.length) return;
     const acceptResting = restingNow(identity, retiredKeys);
     const yes = await confirmAction({
-      signal,
+      signal: confirming,
       title: `Accept ${selectedItems.length} resolver suggestion${selectedItems.length === 1 ? "" : "s"}?`,
       message: `Each pair is accepted only while both memories are the revisions shown here. Changed or protected conflicts stay in the queue.${
         acceptResting ? ` ${acceptAdds(acceptResting.n, acceptResting.atLeast)}` : ""
       }`,
       confirmLabel: "Accept suggestions",
     });
-    if (!yes || signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
+    if (!yes || confirming.aborted || signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue)
+      return;
     setBusy(true);
     try {
       const result = await acceptResolverSuggestions(
