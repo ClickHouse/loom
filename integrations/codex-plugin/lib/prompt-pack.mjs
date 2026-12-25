@@ -31,7 +31,7 @@ export function shouldAsk(prompt, minChars = MIN_PROMPT_CHARS) {
   const query = searchQuery(p);
   if (
     SELF_CONTAINED_RE.test(query) ||
-    (compactPlan() && p.includes("```") && PROVIDED_CODE.test(query)) ||
+    (compactPlan() && /```|~~~/u.test(p)) ||
     LITERAL_QUERY_RE.test(query) ||
     LOCAL_QUERY_RE.test(query) ||
     CHAT_RE.test(query)
@@ -115,7 +115,6 @@ const IMPACT_RES = [
 // Compact planning applies only to automatic pointers. Explicit tool calls keep their own limits.
 const compactPlan = () => process.env.LOOM_PROMPT_PLAN === "compact";
 
-const PROVIDED_CODE = /^(?:explain|review|summarize|rewrite|format) (?:only )?(?:this|the following) (?:snippet|code|function|diff)\b/i;
 const CODE_WORD = /\b(?:code|functions?|class|methods?|tests?|implementation|module|repo|repository|files?|symbols?|bug|errors?|failed|crash|regression|exception|traceback|panic|segfault|timeout|compiler|compile|stack trace)\b/i;
 const CODE_SHAPE = /[a-z][A-Z]|\w_\w|::|[\w-]+\.[A-Za-z]\w*/;
 const LOCATION = /^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9_]+:[1-9]\d{0,8}$/;

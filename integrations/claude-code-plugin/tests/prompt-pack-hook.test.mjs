@@ -1299,6 +1299,8 @@ test("compact planning skips conversation, memory, supplied code and local work"
     "Can you please summarize what you have done so far for me today?",
     "Why did we remove the helper function?",
     "Explain this code\n```py\nx = func()\n```",
+    "Please explain this code\n```py\nx = func()\n```",
+    "What does this function do?\r\n~~~py\r\nx = func()\r\n~~~",
     "Review my uncommitted changes in the code",
     "Trace the call path from handler to handler",
   ]) assert.equal((await ask(prompt)).out, "");
@@ -1324,6 +1326,20 @@ test("compact planning resolves one location or name without sending a report or
     assert.ok(Buffer.byteLength(out) <= 480);
   }
   assert.equal(seen.length, 2);
+});
+
+test("compact impact sends one caller even when related tests and files are available", async (t) => {
+  const impact = {
+    impacted_symbols: [{qualified_name: "processCart", path: "cart.py"}],
+    impacted_tests: [{test_path:"test_checkout.py"}, {test_path:"test_submit.py"}],
+    co_change_missing: [{path:"store.py",prs:3}],
+    owners: [{author:"Sam",prs:2}],
+  };
+  const {ask,seen} = await contractFixture(t, {"code.impact":impact}, compactEnv);
+  const out = context(await ask("What would changing checkout affect?"));
+  assert.equal(seen[0].body.per_hop_limit, 1);
+  assert.match(out, /processCart \(cart\.py\)/);
+  assert.doesNotMatch(out, /test_checkout|test_submit|store\.py|Sam/);
 });
 
 test("compact flow needs a path from the server and adds one location", async (t) => {

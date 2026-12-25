@@ -203,7 +203,17 @@ function renderLookup(lookup, body, response, repo) {
     return `${answer}\n${recalledDataBlock(definition.body)}`;
   }
   const cap = lookup.compact ? 1 : TOP_K;
-  if (lookup.op === "code.impact") return renderBlast(lookup.name, response, { maxNames: cap });
+  if (lookup.op === "code.impact") {
+    if (!lookup.compact) return renderBlast(lookup.name, response, { maxNames: cap });
+    // Secondary lists can each name several more files on the same line.
+    const caller = response.impacted_symbols?.find((s) => s?.qualified_name && s.path);
+    if (!caller) return "";
+    return renderBlast(lookup.name, {
+      impacted_symbols: [caller],
+      by_hop_counts: response.by_hop_counts,
+      truncated: response.truncated || response.impacted_symbols.length > 1,
+    }, { maxNames: cap });
+  }
   const results = (response.edges || [])
     .filter((e) => e.path && e.line && e.from_symbol)
     .map((e) => ({
@@ -303,7 +313,7 @@ async function main() {
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {
     scheduleExit(0);
-    return text && Buffer.byteLength(text) <= 480 && !/[\r\n].*[\r\n]/.test(text) ? packPayload(text) : undefined;
+    return text && Buffer.byteLength(text) <= 480 && text.split(/\r\n|\r|\n/u).length <= 2 ? packPayload(text) : undefined;
   }
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
