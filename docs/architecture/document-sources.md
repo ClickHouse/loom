@@ -2522,13 +2522,34 @@ The SQL surface and analyst must refuse access to these logs. Loom's statement-c
 files, provider and extractor telemetry, and caller-readable exports remain subject to
 the mirror rule.
 
-A deployment with auth off (`LOOM_AUTH_REQUIRED=false`) has no reader identity to check.
-It refuses to add a mirrored source with `AUTH_REQUIRED`, which wins over
-`MIRRORED_SOURCES_OFF`, the answer of every deployment until
-`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set. That setting turned off again once
-mirrors exist makes the mirror legs answer nothing and stops the sync apart from the
-cleanup of a stopped source. Auth turned off once mirrors exist does the same, and the
-gate still refuses every mirror name; the cleanup only deletes.
+A deployment with auth off (`LOOM_AUTH_REQUIRED=false`) has no reader identity to check,
+and refuses to add any mirrored source. A deployment with sign-in refuses one until
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set, with two exceptions that the setting
+does not gate: a chat source's private channels kept for their members (`access:
+members`, behind `LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED`) and a source assigned
+to a worker subject with mirrored access. A deployment that holds either and has never
+set the setting has no latch, so [the session refusal](#the-session-rule) does not hold
+there. Auth turned off once mirrors exist makes the mirror legs answer nothing and stops
+the sync apart from the cleanup of a stopped source, and the gate still refuses every
+mirror name; the cleanup only deletes.
+
+`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` turned off again once mirrors exist:
+
+- **Stops** what reads under a person's connected account or a crawl's approval, whose
+  checks read the setting at every read and turn (`connected_accounts._source_standing`,
+  `crawl_authority._shape`): no read serves the copies of a connected or crawl source,
+  and `knowledge.access.explain` answers them `copy_withheld`. Their turns stop, and the
+  copies are kept. It also refuses a live search of the caller's connected sources
+  (`live_search._refusal`), a source worker's live read and its setup ops, the add of a
+  connected or crawl source and of a tracker source's private teams for their members,
+  and the add or a config update of a recording source's attendees audience.
+- **Still serves** every other mirror leg, since `source_access.prepare` and the sync's
+  `_syncable` read sign-in and not the setting: the copies of a shared source (a chat
+  source's private channels, a tracker source's private teams, a recording source's
+  meetings), a worker source's kept copy and a source assigned to a worker subject with
+  mirrored access are read through their lists, and their turns run. `access_rule`
+  states each of them as it does with the setting on. Turning the setting off does not
+  clear the latch, so the session refusal holds ([the session rule](#the-session-rule)).
 
 ### A private container in listings
 
@@ -2748,9 +2769,11 @@ the public fallback. No reranking provider receives the provisional pools.
   and the chat route, `POST /v1/assistant/chat/completions`, which carries the flag in
   its stream's first event or its response's first field) is marked and flagged, since
   its answer is model text written from tool results and need not carry the field the
-  tools answered. While mirrored sources are on, both transports refuse every
-  session-content op of a client that does not declare that it honours the flag, with
-  409 `SESSION_PROTECTION_REQUIRED` before the op runs ([the refusal](#the-session-rule);
+  tools answered. While the session refusal holds, from the first time
+  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, whether or
+  not the setting is on, both transports refuse every session-content op of a client
+  that does not declare that it honours the flag, with 409
+  `SESSION_PROTECTION_REQUIRED` before the op runs ([the refusal](#the-session-rule);
   `gates.session_content`, `session_admission.require`). Two legs with the check are
   session-content ops, `knowledge.search` and `context.pack`, so such a client reads
   nothing through them. Every other stored mirror leg answers any signed-in client and
@@ -3058,8 +3081,9 @@ to NULL and keeps the row. It runs last, once no namespace of the `acl-` form ho
 any store, and it refuses while any live process reports the switch on. The check fails
 closed: a process that cannot read the row refuses within 5 seconds of its last read of it
 (below), and the first mirrored `add` waits until every live process reports the switch on,
-as the schema check does. Since the refusal lifts only then, it says nothing of when another
-org's mirrors went.
+as the schema check does, apart from the two adds the setting does not gate ([access follows
+the source](#access-follows-the-source)). Since the refusal lifts only then, it says nothing
+of when another org's mirrors went.
 
 A process with the switch on confirms durable protection before startup can admit
 clients or start workers. Its existing instance heartbeat reasserts that state, so a
@@ -3226,9 +3250,11 @@ started after a request that arrived less than 5 seconds before it ([the session
 rule](#the-session-rule)). The named-session transport alone is not a Keeper proof.
 
 Mirrored sources are off for a deployment until an operator turns them on, after every
-Loom client and hook that sends session content honours the flag. Each pull request that
-adds a mirror leg, writer, client or hook lists what it writes and tests each against
-these rules.
+Loom client and hook that sends session content honours the flag. A chat source's private
+channels kept for their members and a source assigned with mirrored access, which the
+setting does not gate, can make mirrors before then ([access follows the
+source](#access-follows-the-source)). Each pull request that adds a mirror leg, writer,
+client or hook lists what it writes and tests each against these rules.
 
 #### The latch under the Postgres authority
 
@@ -6181,15 +6207,19 @@ statements and census keys against these, and its tests pin each one:
   outside the source. So before a rollback the operator turns transcription off on every
   source, which ends each open job at its next run, and waits until no source media job
   is open ([rolling upgrades](rolling-upgrades.md), rule 801).
-- **Clients.** A client built before `mirrored: true` declares nothing. While mirrored
-  sources are on, [the refusal](#the-session-rule) refuses its session-content ops,
-  `knowledge.search` and `context.pack` included, so it cannot pass on by itself what it
-  read ([threat model](#threat-model)). Every other stored mirror leg answers it with the
-  flag it does not read, and a live search, `knowledge.source.live` and the assistant
-  answer it no mirrored text until it declares. A third-party MCP client, which cannot
-  declare, is answered and refused the same way. Mirrored sources stay off
+- **Clients.** A client built before `mirrored: true` declares nothing. While [the
+  refusal](#the-session-rule) holds, from the first time
+  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until the latch is cleared, it refuses
+  the client's session-content ops, `knowledge.search` and `context.pack` included, so it
+  cannot pass on by itself what it read ([threat model](#threat-model)). Every other
+  stored mirror leg answers it with the flag it does not read, and a live search,
+  `knowledge.source.live` and the assistant answer it no mirrored text until it
+  declares. A third-party MCP client, which cannot declare, is answered and refused the
+  same way. Mirrored sources stay off
   (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`) until the operator has rolled out the
-  plugins, CLI, SDKs and hooks that honour the flag.
+  plugins, CLI, SDKs and hooks that honour the flag. A chat source's private channels
+  kept for their members and a source assigned with mirrored access, which the setting
+  does not gate, can make mirrors before then, and with no latch.
 - **N-1 cannot operate on a source it must not.** N-1 reads `kind`, unseals
   `credential_enc` and reads `config_json`, and knows none of the new columns. A source
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
@@ -6312,7 +6342,10 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 ## Breaks
 
 - Mirrored sources need `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`, which an operator
-  sets once every Loom client and hook honours `mirrored: true`.
+  sets once every Loom client and hook honours `mirrored: true`. A chat source's private
+  channels kept for their members and a source assigned with mirrored access do not need
+  it, and a deployment that holds either with the setting never set has no latch
+  ([access follows the source](#access-follows-the-source)).
 - While [the refusal](#the-session-rule) holds, every session-content op, the hook-sent
   reads included (`context.pack`, `code.search`, `code.impact`, `memory.for_file`,
   `namespace.validate`), refuses a client that does not declare `mirrored: true` in
@@ -6333,7 +6366,7 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once                                                                                                                     |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                                                                                                                         |
 | `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                                                                                                                       |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                                                                                                                      |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added, except a chat source's member-access channels and a mirrored assignment, which it does not gate; set once every Loom client and hook honours `mirrored: true`                     |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`      | 500         | documents one turn of a namespace source fetches, writes and retires; every turn has its own                                                                                                                     |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`             | 4           | sync turns one process that runs them runs at once; 1 to 64                                                                                                                                                      |
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound                                                                                                       |
@@ -6387,7 +6420,10 @@ The redirect URI to register with each store is
   with it.
 - Nothing derived from a mirrored document leaves the mirror except as the four
   exceptions allow, and no mirrored source exists until
-  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set.
+  `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set, except a chat source's private
+  channels kept for their members and a source assigned with mirrored access, which a
+  deployment can hold with no latch ([access follows the
+  source](#access-follows-the-source)).
 - N-1 never operates on a source it cannot honour: such a source is stored with `kind`
   empty.
 - Only a proved turn on an assigned source writes as the sync worker's actor, and that

@@ -329,6 +329,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         "server/knowledge/store/pg_documents.py:drop_purged",
         "server/knowledge/store/pg_documents.py:drop_version",
         "server/knowledge/store/pg_documents.py:_purge_by_uris",
+        "server/knowledge/store/pg_documents.py:drop_unbacked",
     }
 
 
@@ -871,7 +872,7 @@ async def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
     which reads the whole value, is asked only of the rows the bound let in."""
     from server.knowledge.domain import sealed_documents
 
-    table = sealed_documents.HEADS
+    table = sealed_documents.DELIVERIES
     page = content_keys._page(table, None)
     assert f"? '{SEALED}'" not in page
     sealed = f"jsonb_typeof(t.row) = 'object' AND t.row ? '{SEALED}'"
@@ -883,12 +884,15 @@ async def test_a_seal_page_reads_no_document_to_find_its_rows() -> None:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             sent.append((sql, args))
             if sql == page:
-                return [{"org": "o", "namespace": "n", "source_uri": u, "size": 10} for u in "abc"]
+                return [
+                    {"org": "o", "namespace": "n", "source_uri": u, "version": 1, "size": 10}
+                    for u in "abc"
+                ]
             return []  # both rows let in are sealed already
 
     assert await content_keys.seal_plain(_PageConn(), table, None, 1000, 15) == (
         0,
-        ("o", "n", "b"),
+        ("o", "n", "b", 1),
     )
     assert sent[0][1] == (1000,)
-    assert sent[1][1] == (["o", "o"], ["n", "n"], ["a", "b"])
+    assert sent[1][1] == (["o", "o"], ["n", "n"], ["a", "b"], [1, 1])

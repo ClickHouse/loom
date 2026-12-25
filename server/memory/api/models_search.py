@@ -375,10 +375,10 @@ class MemorySearchFields(BaseModel):
     #               constants): the write-time clip is 1,200 chars, enough to
     #               show a lemma's statement but not its proof. Same contract
     #               as code.enclosing include_body.
-    #   "source"  — as "unit", then every fact hit that links to a source
-    #               evidence row (memory_belief_sources → memory_evidence)
-    #               is served that passage instead, once per passage, in the
-    #               order served, within body_budget_tokens (the
+    #   "source"  — as "unit", then every fact hit whose own row links to a
+    #               source evidence row (memory_belief_sources →
+    #               memory_evidence) is served that passage instead, once per
+    #               passage, in the order served, within body_budget_tokens (the
     #               facts index the traces, the traces are what is read).
     bodies: Literal["full", "excerpt", "none", "unit", "source"] = "full"
     # Cap 32,000: a run trace is ~4,000 tokens whole, and a constraint that
@@ -770,7 +770,7 @@ class _MemorySearchHit(
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
     # A record hit's memory as the record names it, private: the deep pass of memory.ask
-    # opens that memory's turns. None on every other plane.
+    # and `bodies="source"` read that memory's turns. None on every other plane.
     _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
@@ -981,8 +981,16 @@ class _MemorySearchHit(
     body_truncated: bool = False
     next: str = ""
     source_resource_id: str = ""
-    # Provenance class: asserted | extracted | observed |
-    # derived | imported | external; '' when unrecorded.
+    # Provenance class of a memory row: asserted | extracted | observed | derived |
+    # imported | external, and `imported` for a row that stores no class or one this
+    # build does not know (`provenance.fenced_class`), so the prompt fence reads its text
+    # as copied. A governed definition names its source's class when that was copied
+    # (`imported` or `external`, `imported` when unread) and '' for Loom's own text; a
+    # shared copy a search at another time serves names `imported`, since the history of
+    # shared copies keeps no class. The hit that carries the derived aggregate names the
+    # copied class of the memories whose facts it counts (`imported` when unread), else
+    # `derived`. '' on another hit of no memory row (a chunk, a session digest, a record,
+    # the computed date interval).
     source_class: str = ""
     # Who may read the row: its namespace's audience label (`public`, `internal`,
     # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row

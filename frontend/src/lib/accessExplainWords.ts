@@ -14,7 +14,7 @@ export const ACCESS_CODE_WORDS: Record<string, string> = {
   identity_ambiguous: "The address belongs to more than one account, so nothing was judged for it.",
   no_verified_email: "The person has no verified email, so no email, domain or group entry can match.",
   copy_withheld:
-    "Reads leave the item out: its source was not verified recently, switched to provider permissions, or is set to withhold and past its deletion bound.",
+    "Reads leave the item out: its source was not verified recently, switched to provider permissions, is set to withhold and past its deletion bound, or this deployment stops its copies: sign-in is off, or an operator turned connected and crawl sources off.",
   list_unread: "A copy has no current access list, so nobody reads it.",
   list_stale: "A copy's access list, or its source's listing, is older than the source allows.",
   anyone: "A copy's access list admits anyone.",

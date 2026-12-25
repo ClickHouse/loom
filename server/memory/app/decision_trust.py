@@ -30,7 +30,6 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
-from server.core.ifc import copied_class
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -56,6 +55,7 @@ from server.memory.domain.lineage import (
     parse_citation,
     pick_cited,
 )
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.quote_turns import (
     flag_quote,
     precision_of,
@@ -816,9 +816,10 @@ def _correction_hashes(records: Sequence[ReviewRecord]) -> list[str]:
 
 class ReviewTexts(NamedTuple):
     """What a decision's review records name by content hash: the decision's statement
-    text at each (`texts`), and the class of each version copied from outside Loom
-    (`copied`, `ifc.copied_class`), which a record of a decision rewritten in Loom since
-    names, so its texts are fenced as that version's."""
+    text at each (`texts`), and the class of each version copied from outside Loom, or
+    `imported` for one that names no class (`copied`, `provenance.copied_of`), which a
+    record of a decision rewritten in Loom since names, so its texts are fenced as that
+    version's."""
 
     texts: dict[str, str | None]
     copied: dict[str, str]
@@ -856,7 +857,7 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTe
             continue
         value = history_row(version, guard).value
         texts[sha] = value if isinstance(value, str) or value is None else json.dumps(value)
-        if cls := copied_class(version.source_class):
+        if cls := copied_of(version.source_class):
             copied[sha] = cls
     return ReviewTexts(texts, copied)
 

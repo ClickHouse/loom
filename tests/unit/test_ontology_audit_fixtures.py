@@ -30,6 +30,7 @@ OLDER = frozenset(
         "derived",
         "reserved",
         "shadowed",
+        "parent_type",
     }
 )
 ROWS = json.loads(
@@ -61,7 +62,8 @@ def test_register_rows_carry_the_writers_keys() -> None:
         if subject["before"] is None:
             subject["before"] = subject["after"]
         # A row an earlier build wrote has no verdict, no `written`, no layer state, no
-        # derived rule and no decision-relation flags; every other key is the writer's.
+        # derived rule, no decision-relation flags and no parent type; every other key is
+        # the writer's.
         older = OLDER if row.get("older_build") else frozenset()
         assert _shape(subject) == _shape(emitted, without=older), row["case"]
 

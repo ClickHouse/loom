@@ -29,6 +29,12 @@ _RUN_LABEL_FIELDS: dict[str, str] = {
     name: proof for name, proof in _LABEL_FIELDS.items() if name != "derived_from"
 }
 
+# The fields each entry of a bulk write declares its derivation with: a server that labels
+# each entry answers `labels_applied`, on a dry run too, whichever of them an entry sent.
+_ENTRY_LABEL_FIELDS: dict[str, str] = {
+    f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
@@ -136,11 +142,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server a release behind stores the entry without its vocabulary fields, or over
-    # whatever is stored without checking a digest, and names them in `ignored_args`.
+    # A server a release behind stores the entry without its vocabulary fields or its
+    # parent type, or over whatever is stored without checking a digest, and names them in
+    # `ignored_args`.
     "namespace.register_ontology": {
         "code_refs": "",
         "if_match_sha256": "",
+        "parent_type": "",
         "transitive": "",
         "usage_notes": "",
     },
@@ -217,8 +225,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.list_org": {"kinds": "", "states": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
-    # `replaces_linked`. `change_note`, `decisions` and `expected_draft_sha256` change no
-    # answer field of every answer: `ignored_args` alone tells.
+    # `replaces_linked`, one that labels each entry `labels_applied` (an entry's
+    # `derived_from` is read by a release behind as well, as a link alone).
+    # `change_note`, `decisions` and `expected_draft_sha256` change no answer field of
+    # every answer: `ignored_args` alone tells.
     "knowledge.add": {
         "change_note": "",
         "decisions": "",
@@ -229,7 +239,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
         "entries[].expected_revision": "outcomes",
+        "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
@@ -401,8 +414,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # poll and a chunk key leave out too: `ignored_args` alone tells.
     "memory.get": {"include_embedding_models": ""},
     # A server a release behind writes each entry with no end, so reads keep serving it,
-    # and answers no `valid_to_written`.
-    "memory.import": {"entries[].valid_to": "valid_to_written"},
+    # and answers no `valid_to_written`; it drops the entries' label fields without naming
+    # them, stores the entries unlabelled and answers no `labels_applied`.
+    "memory.import": {**_ENTRY_LABEL_FIELDS, "entries[].valid_to": "valid_to_written"},
     # A server a release behind answers every hit, whatever its date, any one of `tags`
     # enough and no tag left out, and names the date window and the tag fields in
     # `ignored_args`.
@@ -424,6 +438,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # active record is; `ignored_args` alone tells.
     "memory.record.write": {"if_record_version": ""},
     "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # A release behind drops the entries' label fields without naming them, stores the
+    # entries unlabelled and answers no `labels_applied`.
+    "memory.bulk_set": _ENTRY_LABEL_FIELDS,
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

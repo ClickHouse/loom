@@ -906,11 +906,15 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
     from server.memory.app import handlers, query
 
     version = INSTANTS.record_ns - 1
-    held = _judge(_bounds(version), _head(version), rows=[_row(version, value="the vault code")])
+    # versions written in Loom: the class a field whitelist keeps is the one each stores
+    written = {"source_class": "asserted"}
+    held = _judge(
+        _bounds(version), _head(version), rows=[_row(version, value="the vault code", **written)]
+    )
     deleted = _judge(
         _bounds(version + 5, last_delete=version + 5),
         _head(version + 5, tombstoned_at=NOW),
-        rows=[_row(version, value="kept in history")],
+        rows=[_row(version, value="kept in history", **written)],
     )
     answers = {"copy": replace(held, refused=True), "original": deleted}
     assert (deleted.verdict, deleted.since, deleted.serves_value) == ("value", "deleted", True)
@@ -935,7 +939,7 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
         out = (await query.handle_memory_bulk_get(many)).model_dump(mode="json")
         assert out["coverage"]["namespace"] == "ns"
         dumps = out["results"]
-    shape = {"found": True, "unchanged": False, "source_class": "", "verdict": "value"}
+    shape = {"found": True, "unchanged": False, "source_class": "asserted", "verdict": "value"}
     assert dumps["copy"] == {**shape, "value": None, "withheld": "refused", "since": "current"}
     assert dumps["original"] == {
         **shape,
