@@ -1023,9 +1023,10 @@ appears once a call, and the call is refused with 422 otherwise.
 
 Each entry answers one of `put`'s statuses, `stored`, `unchanged`, `too_large`,
 `over_cap`, `over_budget` or `access_missing`, and for a document type `no_extractor`
-(no extractor of the deployment converts it) or `extraction_failed` (the extractor's
-code is the `reason`). It is decided as a `put` of it alone would be, with one
-difference: a batch never rewrites a copy's row alone. A new revision of a copy's text,
+(no extractor of the deployment converts it, or the one it goes to refuses the server's
+credential) or `extraction_failed` (the extractor's code is the `reason`). It is
+decided as a `put` of it alone would be, with one difference: a batch never rewrites a
+copy's row alone. A new revision of a copy's text,
 or a list due a refresh at the same revision, is written whole and answers `stored`,
 where `put` rewrites the row and answers `unchanged`; its vectors are reused from the
 copy's chunks, so it costs no embedding call. The entries are taken in order and the
@@ -1041,9 +1042,10 @@ The call decides the whole batch before it writes: one keyed read of the copies 
 entries' addresses, the exclusion list and the card's tags once, each entry's access
 list, fields and payload, one read of the person erasures' keep-out entries, one screen
 of every text, and then, entry by entry, the address another writer holds, the
-`unchanged` rule, the source's cap (each new copy of the call counted) and the entry's
-label. A copy a person erasure's keep-out holds is retired when the keep-out entries are
-read, as a `put` retires it before its screen, and stays retired when an earlier entry
+source's cap (each new copy of the call counted, the turn's access probe never, as for
+`put`), the `unchanged` rule and the entry's label. A copy a person erasure's keep-out
+holds is retired when the keep-out entries are read, as a `put` retires it before its
+screen, and stays retired when an earlier entry
 then ends the batch: its entry answers `not_attempted`, and `unchanged` when the worker
 sends it again. The call holds its texts until its write, so the texts of its entries,
 inflated or extracted, hold at most 32,000,000 bytes: the entry past that answers

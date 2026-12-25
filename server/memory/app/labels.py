@@ -1185,8 +1185,10 @@ def bulk_audit_fields(
     run, and by key the other fields (`audit_fields`) of each entry whose label is not
     computed from the writer's reads alone: one it declared, one stored unchecked, one that
     cites a run or items, and each whose `token_run_excluded` is not every entry's.
-    `most`: of the first that many such entries, for a row bounded whatever the call's
-    size."""
+    `most`: of the first that many such entries alone, for a row that names no entry
+    besides them (a source worker's batch). A row that names its first `AUDITED_ENTRIES`
+    entries (knowledge.bulk_add, memory.bulk_set) passes those entries and no bound, so
+    each label it keeps is a named entry's."""
     rows = [(key, audit_fields(label)) for key, label in entries]
     out: dict[str, Any] = {}
     for _, fields in rows:

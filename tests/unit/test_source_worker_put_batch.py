@@ -403,6 +403,30 @@ def test_a_document_type_no_extractor_takes_is_answered_and_the_batch_goes_on(
     )
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        extractors.FormatUnavailable("the extractor for pdf does not declare it"),
+        extractors.ExtractorRefused("the extractor refused the credential"),
+    ],
+    ids=["format_undeclared", "credential_refused"],
+)
+def test_an_extractor_the_deployment_set_wrong_is_answered_and_the_batch_goes_on(
+    world: ops._World, lane: ops._Library, extractor: _Extractor, error: Exception
+) -> None:
+    """Fails when an extractor that does not declare the type, or refuses the server's
+    credential, ends the batch with a wait that never mends it, rather than answering
+    `no_extractor` and going on to the entries after it."""
+    world.assign()
+    claim = ops._claim().claim
+    extractor.error = error
+    answer = _batch(claim, _document("file-1"), _entry("page-1"))
+    assert [(r.status, r.retry_after_s) for r in answer.results] == [
+        ("no_extractor", 0),
+        ("stored", 0),
+    ]
+
+
 def test_one_screen_and_one_read_of_the_copies_serve_the_batch(
     world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

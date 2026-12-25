@@ -2392,6 +2392,43 @@ def same_copy(
     return held["source_revision"] == revision and same_list and not refresh
 
 
+class CopyRoom:
+    """The source's room at `home` for the uploads of one call of the turn, decided as put
+    decides one: the copies held there besides the turn's access probe, counted once on
+    first need, and each new copy the call takes. The access probe takes none of the
+    source's room, and has none of its own to wait for: the turn's last commit retires
+    it."""
+
+    def __init__(self, turn: Turn, home: str) -> None:
+        self._turn, self._home = turn, home
+        self._probe = _probe_uri(turn)
+        self._copies: int | None = None
+
+    async def takes(self, uri: str, held: dict[str, Any] | None) -> bool:
+        """Whether the upload at `uri`, whose copy there is `held` (`store.document_at`),
+        fits: a copy the source holds and the access probe always fit, and a new copy fits
+        while the copies are under the source's cap, and is then counted.
+        SOURCE_ADDRESS_TAKEN when a document the source does not own is at the address."""
+        if held is not None:
+            if held["actor"] != SYNC_WORKER_ACTOR:
+                raise SourceAddressTakenError(
+                    "a document the source does not own is at this document's address"
+                )
+            return True
+        if uri == self._probe:
+            return True
+        if self._copies is None:
+            src = self._turn.src
+            with sequential_reads():  # a replica behind the turn's own writes would say room
+                self._copies = await store.count_assigned_copies(
+                    src.org, self._home, src.source_id, besides=self._probe
+                )
+        if self._copies >= self._turn.config.max_documents:
+            return False
+        self._copies += 1
+        return True
+
+
 async def _store_upload(
     turn: Turn,
     input: KnowledgeSourceWorkerPutInput,
@@ -2446,10 +2483,8 @@ async def _store_upload(
         raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, home, uri)
-        if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
-            raise SourceAddressTakenError(
-                "a document the source does not own is at this document's address"
-            )
+        if not await CopyRoom(turn, home).takes(uri, held):
+            return KnowledgeSourceWorkerPutOutput(status="over_cap")
         # `unchanged` is the server's call: the hash the row builder would write equals
         # that of a copy that can be searched, and either the revision and the list are
         # the copy's too, and nothing is written, or the title, text and tags are, and
@@ -2464,16 +2499,6 @@ async def _store_upload(
             ):
                 await _admitted(turn, uri)
                 return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
-        # The turn's access probe takes none of the source's room, and has none of its own
-        # to wait for: the turn's last commit retires it.
-        probe = _probe_uri(turn)
-        if (
-            held is None
-            and uri != probe
-            and await store.count_assigned_copies(src.org, home, src.source_id, besides=probe)
-            >= turn.config.max_documents
-        ):
-            return KnowledgeSourceWorkerPutOutput(status="over_cap")
     label = await upload_label(src.org, home, declared)
     await write_labels.record_write(src.org, home, label, actor=writer_actor() or "")
     request = KnowledgeUpsertInput(

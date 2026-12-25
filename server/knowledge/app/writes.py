@@ -3676,15 +3676,15 @@ class _Bulk:
     embedder: Embedder
     # Each source's newest row read before the claims.
     priors: dict[str, DocumentRow]
-    plans: dict[str, _Plan]
-    admission: DocumentAdmission
-    outcomes: dict[str, _KnowledgeBulkEntryOutcome]
     # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
     # None: neither sent.
     links: dict[str, LinkPlan | None]
+    plans: dict[str, _Plan] = field(default_factory=dict)
+    admission: DocumentAdmission = NO_NEW_TEXT
+    outcomes: dict[str, _KnowledgeBulkEntryOutcome] = field(default_factory=dict)
     # The turn map of each entry that stores its prior's own turn-mapped text again, read
     # before the claims (`discussion_writes.carried_maps`): its windows snap to it.
-    carried: dict[str, TurnMap]
+    carried: dict[str, TurnMap] = field(default_factory=dict)
     # What the screen made of each entry's text, by source_uri (`_screened_entries`).
     screens: dict[str, screening.Screened] = field(default_factory=dict)
     # The writer's author kind (`writer_author_kind`); None writes none.
@@ -4588,19 +4588,19 @@ async def _bulk_write(
     links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
-    if source is not None:
-        priors = {u: source.priors[u] for u in uris if u in source.priors}
-    else:
-        with _guarded_reads(input.entries):
-            priors = {
-                d.source_uri: d
-                for d in await documents_repo.get_many_by_uris(
-                    org, ns, uris, include_superseded=True
-                )
-            }
+    priors = await _bulk_priors(input, uris, source)
     # A worker's item states no author kind, as its put's write (`handle_knowledge_upsert`).
     kind = await writer_author_kind(stamp, "" if source is not None else None)
-    b = _Bulk(input, stamp, embedder, priors, {}, NO_NEW_TEXT, {}, links, {}, screens, kind, source)
+    b = _Bulk(
+        input=input,
+        stamp=stamp,
+        embedder=embedder,
+        priors=priors,
+        links=links,
+        screens=screens,
+        writer_kind=kind,
+        source=source,
+    )
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
     # The review's refusals come first, as for a single write, and refuse only their entry;
     # the entries it holds as drafts are not embedded.
@@ -4635,6 +4635,22 @@ async def _bulk_write(
             raise
         # The rows are in: the batch's entries are written, as a single write's would be.
     return b, stored
+
+
+async def _bulk_priors(
+    input: KnowledgeBulkAddInput, uris: list[str], source: SourceBatch | None
+) -> dict[str, DocumentRow]:
+    """Each entry's newest row, superseded included, by source_uri: a source worker's
+    batch's own read (`source.priors`), else one read under the entries' guards."""
+    if source is not None:
+        return {u: source.priors[u] for u in uris if u in source.priors}
+    with _guarded_reads(input.entries):
+        return {
+            d.source_uri: d
+            for d in await documents_repo.get_many_by_uris(
+                input.org, input.namespace, uris, include_superseded=True
+            )
+        }
 
 
 async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_KnowledgeBulkEntry]]:

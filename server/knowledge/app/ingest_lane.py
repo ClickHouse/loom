@@ -12,8 +12,8 @@ written whole or not at all. The batch is read and decided before anything is wr
 one keyed read of the copies at the entries' addresses (`store.documents_at`), the
 exclusion list and the card's tags once, each entry planned (its access list, its
 fields, its payload, a document type extracted), one read of the person erasures'
-keep-out entries, one screen of every text to write, then the unchanged rule, the
-address another writer holds, the source's copy cap and each entry's label, as put
+keep-out entries, one screen of every text to write, then the address another
+writer holds, the source's copy cap, the unchanged rule and each entry's label, as put
 decides them. The planned texts hold at most `BATCH_TEXT_BYTES_MAX` bytes, however far
 their payloads inflate: the entry past it answers `failed` with `BATCH_SPLIT`. The
 entries left are written by one chunks insert and one documents commit; a whole-call
@@ -53,7 +53,6 @@ from typing import Any
 from server.core import document_formats
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
-from server.core.diagnostics import codes_only
 from server.core.errors import (
     BACKEND_NOT_NOW,
     ClaimLostError,
@@ -64,7 +63,6 @@ from server.core.errors import (
     ModelCallRefused,
     ProviderUnavailableError,
     SecretRefusedError,
-    SourceAddressTakenError,
     ValidationError,
 )
 from server.core.pg import PostgresUnavailableError
@@ -167,7 +165,6 @@ class _Lane:
         self.held_back: list[HeldDocument] = []  # the one a required suite held
         self._excluded: frozenset[str] | None = None
         self._wanted: card_tags.Wanted | None = None
-        self._copies: int | None = None
         self._private = private
 
     async def enter(self, turn: turns.Turn) -> None:
@@ -206,19 +203,6 @@ class _Lane:
         if self._wanted is None:
             self._wanted = await catalog_tags.wanted_for(self.turn.src)
         return self._wanted
-
-    async def full(self) -> bool:
-        """Whether the source's copies at its home, with each new one the call is to write,
-        reach the source's cap: the count read once, on first need."""
-        if self._copies is None:
-            src = self.turn.src
-            with sequential_reads():  # a replica behind the turn's own writes would say room
-                self._copies = await store.count_assigned_copies(src.org, self.home, src.source_id)
-        return self._copies >= self.turn.config.max_documents
-
-    def add_copy(self) -> None:
-        assert self._copies is not None  # `full` read the count first
-        self._copies += 1
 
     def output(self) -> KnowledgeSourceWorkerPutBatchOutput:
         return KnowledgeSourceWorkerPutBatchOutput(
@@ -405,24 +389,23 @@ async def _extracted(
     data: bytes, fmt: str, media_type: str, title: str
 ) -> tuple[str, hidden_text.HiddenMarks, int]:
     """The extractor's reading of a document type's bytes as Markdown, with the passages
-    the original hid and its size in UTF-8 bytes, as a source's sync reads a file:
-    no_extractor when no extractor of the deployment converts it, extraction_failed with
-    the extractor's code, too_large past the live text bound. An extractor that cannot
-    take it now raises (ExtractorUnavailable)."""
-    name = f"source.{fmt}" if codes_only() else title or fmt
+    the original hid and its size in UTF-8 bytes, as a source's sync reads a file
+    (`extractors.read_source_file`): no_extractor when no extractor of the deployment
+    converts it or the one it goes to refuses the server's credential, both the
+    deployment's configuration, which no wait mends; extraction_failed with the
+    extractor's code; too_large past the live text bound. An extractor that cannot take it
+    now raises (ExtractorUnavailable)."""
     try:
-        artifact = await extractors.extract(
-            data, name=name, media_type=media_type, declared_format=fmt
+        read = await extractors.read_source_file(
+            data, name=title or fmt, fmt=fmt, media_type=media_type
         )
-    except extractors.FormatUnavailable:
+    except (extractors.FormatUnavailable, extractors.ExtractorRefused):
         raise Answered("no_extractor") from None
     except extractors.ExtractionFailed as e:
         raise Answered("extraction_failed", reason=e.code) from None
-    rendered = convert.artifact_markdown(artifact)
-    if (size := len(rendered.content.encode("utf-8"))) > MAX_LIVE_TEXT_BYTES:
+    if (size := len(read.content.encode("utf-8"))) > MAX_LIVE_TEXT_BYTES:
         raise Answered("too_large")
-    checked = artifact.attrs.get("hidden_checked") is True
-    return rendered.content, hidden_text.HiddenMarks(rendered.spans, checked), size
+    return read.content, read.hidden, size
 
 
 async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Screened]:
@@ -456,20 +439,21 @@ async def _decided(
     lane: _Lane, planned: list[Planned], screens: list[screening.Screened]
 ) -> list[_ToWrite]:
     """Put's decision before its write over each screened entry, in order, writing
-    nothing: the address another writer holds (SOURCE_ADDRESS_TAKEN), the copy left as it
-    is (`unchanged`), the source's copy cap (`over_cap`, each new copy of the call
-    counted), then the entry's label from one read of the request's run evidence, its
-    removal entries stored first. The entries to write, up to the first that failed."""
+    nothing: the address another writer holds (SOURCE_ADDRESS_TAKEN) and the source's
+    copy cap (`over_cap`, each new copy of the call counted, the turn's access probe
+    never) as put decides them (`turns.CopyRoom`), the copy left as it is (`unchanged`),
+    then the entry's label from one read of the request's run evidence, its removal
+    entries stored first. The entries to write, up to the first that failed."""
     turn, src = lane.turn, lane.turn.src
+    room = turns.CopyRoom(turn, lane.home)
     out: list[_ToWrite] = []
     with write_labels.one_call():
         for p, seen in zip(planned, screens, strict=False):
             held = lane.held.get(p.uri)
             try:
-                if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
-                    raise SourceAddressTakenError(
-                        "a document the source does not own is at this document's address"
-                    )
+                if not await room.takes(p.uri, held):
+                    lane.results[p.i] = Result(status="over_cap")
+                    continue
                 # A document type's copy also names the bytes it was read from: new bytes
                 # with the same text are written once, so the next batch skips extraction.
                 if (
@@ -481,11 +465,6 @@ async def _decided(
                     lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)
                     lane.admitted.append(p.uri)
                     continue
-                if held is None:
-                    if await lane.full():
-                        lane.results[p.i] = Result(status="over_cap")
-                        continue
-                    lane.add_copy()
                 label = await turns.upload_label(
                     src.org, lane.home, p.declared, op=turns.WORKER_PUT_BATCH
                 )
@@ -663,8 +642,4 @@ def _seconds(wait: object) -> int:
     return math.ceil(wait)
 
 
-__all__ = [
-    "Answered",
-    "Planned",
-    "handle_knowledge_source_worker_put_batch",
-]
+__all__ = ["handle_knowledge_source_worker_put_batch"]
