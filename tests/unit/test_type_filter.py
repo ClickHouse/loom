@@ -136,6 +136,21 @@ async def test_a_budget_reads_its_chunks_and_runs_out_past_its_names(
 
 
 @pytest.mark.asyncio
+async def test_a_name_the_clusters_of_one_read_share_is_counted_once(
+    monkeypatch: pytest.MonkeyPatch, noted: list[Any]
+) -> None:
+    # Each name of one cluster labelled on its own binds the cluster's three names once.
+    # Fails when the budget counts each entity's cluster apart (nine names here).
+    monkeypatch.setattr(type_filter, "LABEL_NAMES_MAX", 3)
+    ch = VoteCH({"a": "service"})
+    budget = _budget(ch)
+    got = await budget.labels({"a": ("a", "b", "c"), "b": ("b", "a", "c"), "c": ("c", "a", "b")})
+    assert dict(got) == {"a": "service", "b": "service", "c": "service"}
+    assert ch.votes == [["a", "b", "c"]]
+    assert not budget.exhausted and noted == []
+
+
+@pytest.mark.asyncio
 async def test_a_budget_runs_out_after_its_reads(
     monkeypatch: pytest.MonkeyPatch, noted: list[Any]
 ) -> None:
@@ -172,15 +187,27 @@ class SetCH:
 
 
 @pytest.mark.asyncio
-async def test_a_type_set_is_none_past_its_bound_or_its_row_cap() -> None:
+async def test_a_type_set_is_none_past_its_bound() -> None:
     f = resolve(TREE, "n", "service")
     rows = [{"namespace": "n", "entity": "checkout"}]
     assert await type_filter.entity_set(SetCH(rows), "o", "n", f) == {"checkout"}
     many = [{"namespace": "n", "entity": f"e{i}"} for i in range(type_filter.TYPE_SET_MAX + 1)]
     assert await type_filter.entity_set(SetCH(many), "o", "n", f) is None
-    assert await type_filter.entity_set(SetCH(CAPPED), "o", "n", f) is None
     with pytest.raises(BackendUnavailableError):
         await type_filter.entity_set(SetCH(RuntimeError("TIMEOUT")), "o", "n", f)
+
+
+@pytest.mark.asyncio
+async def test_a_type_set_past_its_row_cap_is_refused_for_that_cause() -> None:
+    # Fails when the refusal says the type is too broad, which a narrow type in a
+    # namespace of many type rows is not, or names a subtype, which reads the same rows.
+    with pytest.raises(ValidationError) as refused:
+        await type_filter.entity_set(SetCH(CAPPED), "o", "n", resolve(TREE, "n", "service"))
+    assert str(refused.value) == (
+        "Could not read the entities of service in n within the read's row cap; "
+        "add subject, object or entity"
+    )
+    assert refused.value.extra == {"reason": "entity_type_too_broad", "entity_type": "service"}
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ waiting while a new ref waits for its first check, else current (not resolved is
 for an admin, while a ref's code could not be found), and WARN, the number of the term's
 warnings, which `show` prints. Without --status it lists every status; --stale lists the
 possibly stale terms only; --tree lists each entity type under its parent type, its NAME
-indented. --counts adds ENTITIES after PARENT: about how many entities each accepted entity
+indented. --counts adds ENTITIES after STATE: about how many entities each accepted entity
 type holds, each entity counted under the type most of its memories give it; when the
 server could not count them, ENTITIES shows - and standard error says so.
 
@@ -693,9 +693,9 @@ def tree_order(
 
 
 # The line a list with --counts prints on standard error when the server could not count,
-# and where its ENTITIES column goes: after PARENT.
+# and where its ENTITIES column goes: after STATE.
 COUNTS_UNREAD = "Could not count entities per type."
-_ENTITIES_AT = _HEADER.index("PARENT") + 1
+_ENTITIES_AT = _HEADER.index("STATE") + 1
 
 
 def _entities_cell(entry: Mapping[str, Any], counts: object) -> str:
@@ -712,7 +712,7 @@ def render_list(
 ) -> str:
     """The table, then what keeps the namespace's terms from agents, when the answer's
     `delivery` says so; with `tree`, the entity types in `tree_order`, each NAME indented
-    two spaces a parent type above it; with `counts`, an ENTITIES column after PARENT."""
+    two spaces a parent type above it; with `counts`, an ENTITIES column after STATE."""
     entries = [e for e in answer.get("entries") or () if isinstance(e, Mapping)]
     if stale:
         entries = [e for e in entries if e.get("possibly_stale")]

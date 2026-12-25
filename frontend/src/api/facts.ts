@@ -151,17 +151,18 @@ export interface EntityTypeOption {
 export interface EntityTypes {
   /** The namespace's accepted entity types, by name. */
   types: EntityTypeOption[];
-  /** About how many entities each type holds; null when the server could not count them or
-   *  does not count them yet (`countsApplied` false). */
+  /** About how many entities each type holds; null when not asked, when the server could not
+   *  count them, or when it does not count them yet (`countsApplied` false). */
   counts: Record<string, number> | null;
   countsApplied: boolean;
 }
 
-/** The accepted entity types a type filter offers, with about how many entities each holds
- *  (namespace.list_ontology with `counts`). */
+/** The accepted entity types a type filter offers; with `counts`, about how many entities
+ *  each holds (namespace.list_ontology with `counts`, a scan of the namespace's type rows,
+ *  so only a caller that shows them asks). */
 export async function entityTypes(
   id: { org: string; namespace: string },
-  opts: RequestOpts = {},
+  opts: { counts: boolean } & RequestOpts,
 ): Promise<EntityTypes> {
   const r = await post<{
     entries: { name: string; parent_type?: string | null }[];
@@ -169,7 +170,13 @@ export async function entityTypes(
     ignored_args?: string[];
   }>(
     "/v1/namespace.list_ontology",
-    { org: id.org, namespace: id.namespace, kind: "entity_type", status: "accepted", counts: true },
+    {
+      org: id.org,
+      namespace: id.namespace,
+      kind: "entity_type",
+      status: "accepted",
+      ...(opts.counts ? { counts: true } : {}),
+    },
     opts.signal,
   );
   return {

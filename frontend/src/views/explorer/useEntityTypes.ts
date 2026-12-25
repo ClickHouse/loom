@@ -12,9 +12,14 @@ export interface EntityTypesRead {
 }
 
 /** The namespace's accepted entity types, as the Type facet and the Inspector's type select
- *  offer them: read once `wanted` turns true (a first open), so a closed control reads
- *  nothing, and again on `retry` or a namespace switch. */
-export function useEntityTypes(identity: { org: string; namespace: string }, wanted: boolean): EntityTypesRead {
+ *  offer them, with their counts when `counts` (the facet shows them, the select does not):
+ *  read once `wanted` turns true (a first open), so a closed control reads nothing, and
+ *  again on `retry` or a namespace switch. */
+export function useEntityTypes(
+  identity: { org: string; namespace: string },
+  wanted: boolean,
+  { counts }: { counts: boolean },
+): EntityTypesRead {
   const [read, setRead] = useState<EntityTypes | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
@@ -24,13 +29,13 @@ export function useEntityTypes(identity: { org: string; namespace: string }, wan
       setRead(null);
       setError(null);
       try {
-        const r = await entityTypes(identity, { signal });
+        const r = await entityTypes(identity, { counts, signal });
         if (live()) setRead({ ...r, types: treeOrder(r.types).map((p) => p.entry) });
       } catch (e) {
         if (live()) setError(e);
       }
     },
-    [identity.org, identity.namespace, wanted, attempt],
+    [identity.org, identity.namespace, wanted, counts, attempt],
   );
   return { read, error, retry: () => setAttempt((n) => n + 1) };
 }

@@ -83,7 +83,7 @@ describe("entityTypes", () => {
       entries: [{ name: "service" }, { name: "microservice", parent_type: "service" }],
       type_counts: { service: 4, microservice: 12 },
     });
-    expect(await entityTypes(id)).toEqual({
+    expect(await entityTypes(id, { counts: true })).toEqual({
       types: [
         { kind: "entity_type", name: "service", parent_type: "" },
         { kind: "entity_type", name: "microservice", parent_type: "service" },
@@ -100,8 +100,18 @@ describe("entityTypes", () => {
 
   it("says when the server could not count, or does not count yet", async () => {
     post.mockResolvedValueOnce({ entries: [{ name: "service" }], type_counts: null });
-    expect(await entityTypes(id)).toMatchObject({ counts: null, countsApplied: true });
+    expect(await entityTypes(id, { counts: true })).toMatchObject({ counts: null, countsApplied: true });
     post.mockResolvedValueOnce({ entries: [{ name: "service" }], ignored_args: ["counts"] });
-    expect(await entityTypes(id)).toMatchObject({ counts: null, countsApplied: false });
+    expect(await entityTypes(id, { counts: true })).toMatchObject({ counts: null, countsApplied: false });
+  });
+
+  it("asks for no count when the caller shows none", async () => {
+    post.mockResolvedValueOnce({ entries: [{ name: "service" }] });
+    expect(await entityTypes(id, { counts: false })).toMatchObject({ counts: null, countsApplied: true });
+    expect(post).toHaveBeenLastCalledWith(
+      "/v1/namespace.list_ontology",
+      { org: "acme", namespace: "team", kind: "entity_type", status: "accepted" },
+      undefined,
+    );
   });
 });

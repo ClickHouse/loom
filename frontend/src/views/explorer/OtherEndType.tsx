@@ -28,7 +28,7 @@ export function OtherEndType({
   onChange: (type: string) => void;
 }) {
   const [opened, setOpened] = useState(false);
-  const { read, error, retry } = useEntityTypes(identity, opened);
+  const { read, error, retry } = useEntityTypes(identity, opened, { counts: false });
   return (
     <div className="mb-1.5 text-xs">
       <Select

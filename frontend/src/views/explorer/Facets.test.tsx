@@ -109,6 +109,7 @@ describe("Facets Entity type", () => {
     expect(service).toHaveTextContent("serviceabout 30");
     expect(entityTypes).toHaveBeenCalledTimes(1);
     expect(entityTypes.mock.calls[0][0]).toEqual(ID);
+    expect(entityTypes.mock.calls[0][1]).toMatchObject({ counts: true });
     await userEvent.hover(service);
     expect(await screen.findByRole("tooltip")).toHaveTextContent(TYPE_COUNT_TIP);
 
@@ -117,6 +118,13 @@ describe("Facets Entity type", () => {
     await userEvent.click(heading());
     expect(entityTypes).toHaveBeenCalledTimes(1);
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("speaks a type of one entity in the singular", async () => {
+    entityTypes.mockResolvedValue({ ...TYPES, counts: { ...TYPES.counts, team: 1 } });
+    facets();
+    await userEvent.click(heading());
+    expect(await screen.findByRole("button", { name: "team, about 1 entity" })).toBeInTheDocument();
   });
 
   it("sends the picks and says what one pick and more leave unfiltered", async () => {

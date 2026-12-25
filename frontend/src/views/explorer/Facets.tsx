@@ -145,7 +145,8 @@ export function typePicksLine(picks: number): string {
 /** A type chip's spoken name: "microservice, a kind of service, about 12 entities". */
 function typeChipName(t: EntityTypeOption, count: number | undefined): string {
   const kind = t.parent_type ? `, a kind of ${t.parent_type}` : "";
-  return `${t.name}${kind}${count !== undefined ? `, about ${count} entities` : ""}`;
+  const about = count === undefined ? "" : `, about ${count} ${count === 1 ? "entity" : "entities"}`;
+  return `${t.name}${kind}${about}`;
 }
 
 function EntityTypeSection({
@@ -154,7 +155,7 @@ function EntityTypeSection({
   onNodeTypes,
 }: Pick<FacetsProps, "identity" | "nodeTypes" | "onNodeTypes">) {
   const [opened, setOpened] = useState(false);
-  const { read, error, retry } = useEntityTypes(identity, opened);
+  const { read, error, retry } = useEntityTypes(identity, opened, { counts: true });
   const full = nodeTypes.size >= MAX_TYPE_PICKS;
   let body: ReactNode;
   if (error !== null) body = <ListState kind="error" things="entity types" error={error} onRetry={retry} />;

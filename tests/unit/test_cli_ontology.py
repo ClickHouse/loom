@@ -296,7 +296,7 @@ def test_list_counts_prints_about_how_many_entities_each_type_holds(
     assert (code, err) == (0, "")
     assert _sent(server.bodies(LIST)[0]) == {"status": None, "counts": True}
     header, *rows = out.splitlines()
-    assert header.split()[4:6] == ["PARENT", "ENTITIES"]
+    assert header.split()[-3:] == ["STATE", "ENTITIES", "WARN"]
     at = header.index("ENTITIES")
     # An entity type's count, and - for a relation.
     assert [row[at : at + len("about 120")].strip() for row in rows] == [
@@ -313,7 +313,8 @@ def test_a_count_the_server_could_not_make_prints_a_dash_and_says_so(
     real = server._list
     server._list = lambda body: real(body) | {"type_counts": None}  # type: ignore[method-assign]
     code, out, err = _run(capsys, "list", "--counts")
-    assert code == 0 and out.splitlines()[1].split()[5] == "-"
+    header, row = out.splitlines()
+    assert code == 0 and row[header.index("ENTITIES") :].split()[0] == "-"
     assert err.splitlines() == ["Could not count entities per type."]
     # Without --counts there is no ENTITIES column and nothing is said.
     code, out, err = _run(capsys, "list")

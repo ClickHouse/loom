@@ -437,7 +437,7 @@ describe("Explorer type picks", () => {
     await waitFor(() => expect(relatedFacts).toHaveBeenCalledTimes(1));
     expect(lastOpts(relatedFacts)).toMatchObject({ neighbor_type: "service" });
 
-    await pickType("team, about 1 entities");
+    await pickType("team, about 1 entity");
     await waitFor(() => expect(lastOpts(traverseFacts).node_types).toEqual(["service", "team"]));
     expect(screen.getByText("Type picks filter the walk; Expand and Path show every type.")).toBeInTheDocument();
     // The walk read again keeps ledger selected.

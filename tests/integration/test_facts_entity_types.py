@@ -193,3 +193,60 @@ async def test_a_type_filter_keeps_the_type_and_its_subtypes_on_every_read() -> 
         NamespaceListOntologyInput(org=org, namespace=ns, kind="entity_type", counts=True)
     )
     assert listed.type_counts == {"microservice": 1, "service": 1, "team": 1, "worker": 1}
+
+
+async def test_an_anchored_filter_reads_a_type_an_unanchored_one_is_refused_for() -> None:
+    # Fails when the anchored read goes through the type set, which a type of more than
+    # 10,000 entities cannot bind, or when the unanchored one is not refused.
+    from server.core.ch import get_client
+    from server.core.errors import ValidationError
+    from server.memory.app import after_write
+    from server.memory.app.type_filter import TYPE_SET_MAX
+    from server.memory.store import entity_type_rows
+
+    org = unique_org("facts-type-broad")
+    ns = f"broad-{uuid.uuid4().hex[:8]}"
+    await _register(org, ns, "entity_type", "service")
+    await _register(org, ns, "entity_type", "microservice", parent_type="service")
+    await handle_memory_bulk_set(
+        MemoryBulkSetInput(
+            org=org, namespace=ns, agent=AGENT, entries=[_entry("typed", "billing api uses ledger")]
+        ),
+        entity_types={"typed": {"billing api": "service"}},
+    )
+    await after_write.drain()
+    # The type rows of more services than an unanchored filter binds, with no memory row
+    # behind them: the set read counts type rows, the vote checks each row's holder.
+    await entity_type_rows.insert_rows(
+        get_client(),
+        [
+            {
+                "org": org,
+                "namespace": ns,
+                "entity": f"svc-{i}",
+                "entity_type": "service",
+                "memory_id": uuid.uuid4(),
+                "user_id": "-",
+                "content_sha256": "0" * 64,
+                "agent": AGENT,
+                "session_id": "-",
+                "memory_key": f"svc-{i}",
+            }
+            for i in range(TYPE_SET_MAX + 1)
+        ],
+    )
+    assert await _subject_type(org, ns, "service") == "service"
+
+    with pytest.raises(ValidationError) as refused:
+        await handle_facts_list(FactsListInput(org=org, namespace=ns, subject_type="service"))
+    assert refused.value.extra == {"reason": "entity_type_too_broad", "entity_type": "service"}
+    assert str(refused.value).endswith("or name a subtype (microservice)")
+
+    for anchor in ({"subject": "billing api"}, {"entity": "billing api"}):
+        out = await handle_facts_list(
+            FactsListInput(org=org, namespace=ns, subject_type="service", **anchor)
+        )
+        assert [(r.subject, r.relation, r.object, r.subject_type) for r in out.rows] == [
+            ("billing api", "depend_on", "ledger", "service")
+        ], anchor
+        assert not out.truncated

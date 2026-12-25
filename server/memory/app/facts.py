@@ -283,8 +283,9 @@ class _TypedList:
         params: dict[str, Any],
     ) -> list[tuple[str, str]] | None:
         """Narrow the read before it runs. A side anchor serves itself on its own side in
-        every row, so a filter of that side is decided once, by the anchor's label, and
-        dropped (None: outside the set, and no fact is read). An unanchored read binds each
+        every row, so a filter of that side is decided before the read, by the labels of
+        the stored names the anchor matches: the read binds those in the set and the filter
+        is dropped (None: none is, and no fact is read). An unanchored read binds each
         filter's entities on the end it is served on, as tests of `where`, or of each half
         of an oriented read (returned); None when no entity has the type. Refuses a type
         whose entities it cannot bind (`entity_type_too_broad`)."""
@@ -294,15 +295,22 @@ class _TypedList:
             return await self._bind_sets(input, oriented, where, params)
         if anchor != "side":
             return []
-        raw = input.subject if input.subject is not None else input.object
-        own = self.subject if input.subject is not None else self.object
+        raw, own, bound = (
+            (input.subject, self.subject, "subj")
+            if input.subject is not None
+            else (input.object, self.object, "obj")
+        )
         if own is None or raw is None:
             return []
-        asked = identity.matching(raw)  # not empty: the read's filters bound it
-        label = (await self.budget.labels({asked[0]: asked})).get(asked[0])
-        if not own.admits(label):
+        # Each stored name on its own cluster, as `_page_types` labels a row's end: "repo"
+        # and "repos" stored as two entities can be of two types.
+        asked = params[bound]
+        labels = await labels_of(self.budget, asked, identity)
+        kept = [n for n in asked if own.admits(labels.get(n))]
+        if not kept:
             return None
-        if input.subject is not None:
+        params[bound] = kept
+        if bound == "subj":
             self.subject = None
         else:
             self.object = None
@@ -468,7 +476,10 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             else None
         ),
     )
-    has_more = len(rows) > input.limit or refill_cut
+    # Labels that ran out before the read left anchor names out of it.
+    has_more = (
+        len(rows) > input.limit or refill_cut or (typed is not None and typed.budget.exhausted)
+    )
     page = rows[: input.limit]
 
     types = await _page_types(ch, input, page, identity, typed)

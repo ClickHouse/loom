@@ -66,9 +66,10 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TypedCH:
-    """Answers a page of relations, a neighbour list or a hop with `rows`, a vote with
-    each asked name's label in `LABELS` among the accepted types, a type set with
-    `members` or the entities `LABELS` gives one of its types; `fail` raises from every
+    """Answers a page of relations, a neighbour list or a hop with `rows` (a page bound to
+    `subj` or `obj` with the rows whose stored subject or object it binds), a vote with
+    each asked name's label in `labels` among the accepted types, a type set with
+    `members` or the entities `labels` gives one of its types; `fail` raises from every
     vote. Records every statement."""
 
     def __init__(
@@ -77,10 +78,12 @@ class TypedCH:
         *,
         members: list[str] | None = None,
         fail: Exception | None = None,
+        labels: dict[str, str] = LABELS,
     ) -> None:
         self.rows = rows
         self.members = members
         self.fail = fail
+        self.labels = labels
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(
@@ -92,16 +95,25 @@ class TypedCH:
             if self.fail is not None:
                 raise self.fail
             return [
-                {"entity": n, "entity_type": LABELS[n], "rows": 1}
+                {"entity": n, "entity_type": self.labels[n], "rows": 1}
                 for n in at["entities"]
-                if n in LABELS and LABELS[n] in at["acc"]
+                if n in self.labels and self.labels[n] in at["acc"]
             ]
         if "SELECT namespace, entity" in sql:
             if self.members is not None:
                 return [{"namespace": "n", "entity": e} for e in self.members]
-            return [{"namespace": "n", "entity": n} for n, t in LABELS.items() if t in at["t0"]]
+            return [
+                {"namespace": "n", "entity": n} for n, t in self.labels.items() if t in at["t0"]
+            ]
         read = "{frontier:" in sql or ("loom.entity_triples" in sql and "{lim:UInt32}" in sql)
-        return [dict(r) for r in self.rows] if read else []
+        if not read:
+            return []
+        return [
+            dict(r)
+            for r in self.rows
+            if r.get("subject") in at.get("subj", [r.get("subject")])
+            and r.get("object") in at.get("obj", [r.get("object")])
+        ]
 
     def reads(self, part: str) -> list[tuple[str, dict[str, Any]]]:
         return [(s, p) for s, p in self.calls if part in s]
@@ -193,6 +205,70 @@ async def test_an_anchors_own_type_is_decided_once_by_its_label(
     assert _triples(out) == [("checkout", "depend_on", "postgres")]
     (vote, *_) = ch.reads("WITH voting")
     assert vote[1]["entities"] == ["checkout"]
+
+
+@pytest.mark.asyncio
+async def test_an_anchor_stored_as_two_entities_is_labelled_name_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `repo` and `repos` are two stored entities, a service and a team, and `subject="repo"`
+    # matches both. Fails when one vote over both names decides the whole page, or when
+    # that vote labels the rows of either name.
+    labels = {**LABELS, "repo": "service", "repos": "team"}
+    rows = [_stored("repo", "depend_on", "postgres"), _stored("repos", "depend_on", "ledger")]
+    for asked, kept, served in (
+        ("service", ["repo"], [("repo", "depend_on", "postgres", "service")]),
+        ("team", ["repos"], [("repos", "depend_on", "ledger", "team")]),
+    ):
+        ch = TypedCH(rows, labels=labels)
+        out = await _list(monkeypatch, ch, subject="repo", subject_type=asked)
+        assert [(r.subject, r.relation, r.object, r.subject_type) for r in out.rows] == served
+        (_, page), *_ = ch.reads("loom.entity_triples")
+        assert page["subj"] == kept
+        assert not out.truncated
+    # The unfiltered read labels each row the same way.
+    plain = await _list(monkeypatch, TypedCH(rows, labels=labels), subject="repo")
+    assert {(r.subject, r.subject_type) for r in plain.rows} == {
+        ("repo", "service"),
+        ("repos", "team"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_an_anchor_name_its_labels_ran_out_on_is_left_out_and_the_page_says_so(
+    monkeypatch: pytest.MonkeyPatch, noted: list[str]
+) -> None:
+    from server.memory.app import type_filter
+
+    monkeypatch.setattr(type_filter, "LABEL_NAMES_MAX", 1)
+    labels = {**LABELS, "repo": "service", "repos": "service"}
+    rows = [_stored("repo", "depend_on", "postgres"), _stored("repos", "depend_on", "ledger")]
+    ch = TypedCH(rows, labels=labels)
+    out = await _list(monkeypatch, ch, subject="repo", subject_type="service")
+    assert _triples(out) == [("repo", "depend_on", "postgres")] and out.truncated is True
+    assert noted == ["entity_types_capped"]
+
+
+@pytest.mark.asyncio
+async def test_a_pair_anchor_tests_each_row_on_its_served_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `checkout own_by payments` is served `payments owns checkout`, so a pair is no side
+    # anchor: its subject is not on the subject side of every row. Fails when the pair is
+    # decided once by the label of `checkout`, the subject asked.
+    rows = [
+        _stored("checkout", "depend_on", "payments"),
+        _stored("checkout", "own_by", "payments"),
+    ]
+    ch = TypedCH(rows)
+    out = await _list(monkeypatch, ch, subject="checkout", object="payments", subject_type="team")
+    assert _triples(out) == [("payments", "owns", "checkout")]
+    assert (out.rows[0].subject_type, out.rows[0].object_type) == ("team", "microservice")
+    # One vote, for the rows read: both ends at once, no pre-read of one anchor.
+    assert [p["entities"] for _, p in ch.reads("WITH voting")] == [["checkout", "payments"]]
+    plain = await _list(monkeypatch, TypedCH(rows), subject="checkout", object="payments")
+    served = {(r.subject, r.relation): r.subject_type for r in plain.rows}
+    assert served[("payments", "owns")] == "team"
 
 
 @pytest.mark.asyncio

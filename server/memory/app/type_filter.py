@@ -28,18 +28,19 @@ from server.observability import degradations
 # (`entity_type_too_broad`), since its set would not bind as a filter a statement carries.
 # not a setting: the product's bound on a set a statement binds
 TYPE_SET_MAX: Final = 10_000
-# The label budget of one request: vote reads, the stored names they label (each
-# entity's cluster names counted), and the names one read takes. A filtered facts.list
-# reads at most three pages (`facts.REFILLS`), each labelled once.
-# not settings: the bound of the reads one filtered request adds
+# The label budget of one request: vote reads, the stored names they bind (each entity's
+# cluster names counted, a name once a read), and the names one read binds. A filtered
+# facts.list reads at most three pages (`facts.REFILLS`), each labelled once.
+# not a setting: the bound of the reads one filtered request adds
 LABEL_READS_MAX: Final = 4
-LABEL_NAMES_MAX: Final = 4_000
+LABEL_NAMES_MAX: Final = 4_000  # not a setting: as LABEL_READS_MAX
 LABEL_CHUNK: Final = 1_000
 # The accepted types an `entity_type_unknown` or `entity_type_pending` refusal lists.
 LISTED_TYPES: Final = 20
 # A refusal's call that lists every accepted type.
 _LISTING = 'namespace.list_ontology {kind: "entity_type"} lists them all'
 # The waits the two refusals of an unread filter ask for.
+# not a setting: the wait their text names, part of the wire answer
 _RETRY_S: Final = 10
 
 
@@ -118,9 +119,18 @@ def too_broad(f: TypeFilter, namespace: str) -> ValidationError:
     return ValidationError(text, reason="entity_type_too_broad", entity_type=f.asked)
 
 
+def _set_unread(f: TypeFilter, namespace: str) -> ValidationError:
+    """The refusal of an unanchored read whose type set passed its row cap: the read scans
+    the namespace's type rows of every type, so a subtype would not fit either."""
+    text = f"Could not read the entities of {f.asked} in {namespace} within the read's row "
+    text += "cap; add subject, object or entity"
+    return ValidationError(text, reason="entity_type_too_broad", entity_type=f.asked)
+
+
 class LabelBudget:
     """The labels one filtered request reads, each name once: at most `LABEL_READS_MAX`
-    vote reads of at most `LABEL_CHUNK` stored names, `LABEL_NAMES_MAX` in all. Once a read
+    vote reads of at most `LABEL_CHUNK` stored names, `LABEL_NAMES_MAX` in all, a name the
+    clusters of a read's entities share counted once, as the read binds it. Once a read
     would pass a bound, or a vote passes its row cap (code 158), the budget is `exhausted`:
     the request serves the rows it labelled, says its answer is cut and records
     `entity_types_capped`. Any other failed vote refuses the request (503
@@ -154,26 +164,28 @@ class LabelBudget:
         return self._labels
 
     def _next_chunk(self, pending: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
-        """The next read's entities, taken from `pending`: as many as `LABEL_CHUNK` names
-        hold (a larger cluster alone), within the names and reads left; none once either
-        is spent."""
+        """The next read's entities, taken from `pending`: as many as `LABEL_CHUNK` distinct
+        names hold (a larger cluster alone), within the names and reads left; none once
+        either is spent. Every name of one cluster labelled each on its own reads the
+        cluster's names once."""
         chunk: dict[str, tuple[str, ...]] = {}
         if self._reads >= LABEL_READS_MAX:
             return chunk
-        size = 0
+        bound: set[str] = set()
         for entity, names in list(pending.items()):
-            if self._names + size + len(names) > LABEL_NAMES_MAX:
+            size = len(bound) + sum(1 for n in names if n not in bound)
+            if self._names + size > LABEL_NAMES_MAX:
                 break
-            if chunk and size + len(names) > LABEL_CHUNK:
+            if chunk and size > LABEL_CHUNK:
                 break
             chunk[entity] = names
-            size += len(names)
+            bound.update(names)
             del pending[entity]
         return chunk
 
     async def _vote(self, chunk: dict[str, tuple[str, ...]]) -> None:
         self._reads += 1
-        self._names += sum(len(names) for names in chunk.values())
+        self._names += len({n for names in chunk.values() for n in names})
         try:
             with query_step_tag("facts.type_labels"):
                 got = await entity_type_rows.entity_types(
@@ -184,7 +196,7 @@ class LabelBudget:
                     accepted=self._accepted,
                     clusters=chunk,
                 )
-        except Exception as e:
+        except Exception as e:  # past its row cap the rows labelled are served; else refuse
             if error_code(e) != TOO_MANY_ROWS_CODE:
                 raise EntityTypesUnread() from e
             self._run_out(e)
@@ -199,15 +211,15 @@ class LabelBudget:
 
 async def entity_set(ch: Any, org: str, namespace: str, f: TypeFilter) -> frozenset[str] | None:
     """The stored names a type row of `namespace` gives a type of `f`; None when more than
-    `TYPE_SET_MAX` are, or the read passes its row cap. Refuses (503
-    `entity_types_unread`) on any other failure."""
+    `TYPE_SET_MAX` are. Refuses (422 `entity_type_too_broad`) when the read passes its
+    row cap, and (503 `entity_types_unread`) on any other failure."""
     sql, params = entity_type_rows.type_set_sql(org, {namespace: f.names}, most=TYPE_SET_MAX + 1)
     try:
         with query_step_tag("facts.type_set"):
             rows = await ch.query_all(sql, params=params)
-    except Exception as e:
+    except Exception as e:  # every failure refuses, a row cap with its own cause
         if error_code(e) == TOO_MANY_ROWS_CODE:
-            return None
+            raise _set_unread(f, namespace) from e
         raise EntityTypesUnread() from e
     if len(rows) > TYPE_SET_MAX:
         return None

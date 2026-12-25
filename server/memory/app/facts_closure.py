@@ -135,7 +135,8 @@ async def _hop(
     none), that chunk alone is read again with twice the cap. A chunk whose
     own names make more already holds more nodes than the hop keeps, each stronger than
     any row it cut, so the nodes the walk keeps and `truncated` are those of the whole
-    hop."""
+    hop. Once `gate`'s labels run out no new name can be admitted, so nothing is read
+    again: the label budget bounds a filtered hop's reads, and the walk ends `truncated`."""
     # The visited names past one parameter are not bound: `cap` counts them.
     bound = fitting(walk.visited())
     at = {**setup.params, "visited": bound}
@@ -152,9 +153,10 @@ async def _hop(
         asked.update(new)
         visible = await setup.see(new)
         seen |= await gate.admit(visible) if gate is not None else visible
+        spent = gate is not None and gate.budget.exhausted
         again = []
         for part, got in zip(pending, found, strict=True):
-            if len(got) == cap and not walk.overflows(got, seen):
+            if len(got) == cap and not spent and not walk.overflows(got, seen):
                 again.append(part)
             else:
                 rows += got

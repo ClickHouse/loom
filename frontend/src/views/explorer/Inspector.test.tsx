@@ -523,6 +523,8 @@ describe("Inspector other end's type", () => {
     await pick("microservice");
     expect(item("microservice")).toBeNull();
     expect(entityTypes).toHaveBeenCalledTimes(before + 1);
+    // The select shows no count, so it asks for none.
+    expect(vi.mocked(entityTypes).mock.lastCall?.[1]).toMatchObject({ counts: false });
     expect(await screen.findByRole("button", { name: "keeper" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "zookeeper" })).toBeInTheDocument();
     const reads = vi.mocked(listFacts).mock.calls.map(([, opts]) => opts);
