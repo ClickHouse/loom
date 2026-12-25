@@ -411,7 +411,8 @@ def _candidate(
     input: LiveSourceAddInput, a: EngineAdapter, engine: str, *, sent: AbstractSet[str]
 ) -> Candidate:
     """The candidate a merged add would store, refused before any connection when the
-    engine does not take it. `sent`: the fields the caller wrote, before the merge."""
+    engine does not take it or this deployment cannot serve it (`EngineAdapter.admits`).
+    `sent`: the fields the caller wrote, before the merge."""
     mode: str = input.credential_mode
     if a.mode_of is not None:
         mode = a.mode_of(input)
@@ -437,7 +438,7 @@ def _candidate(
                 f"required filter on {obj}: the table is not one of objects; send "
                 "required_filters without it"
             )
-    return Candidate(
+    candidate = Candidate(
         org=input.org,
         engine=engine,
         credential_mode=mode,
@@ -453,6 +454,9 @@ def _candidate(
         limits=Limits(**input.limits.model_dump()),
         attested_objects=tuple(input.attested_objects or ()),
     )
+    if a.admits is not None:
+        a.admits(candidate)
+    return candidate
 
 
 def _secret(input: LiveSourceAddInput, old: SourceRow | None, needed: bool, *, moved: bool) -> str:
@@ -585,8 +589,6 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         raise ValidationError(f"`{refused[0]}` is not an option of a {engine} source")
     merged = _merged(input, sent, live, a)
     candidate = _candidate(merged, a, engine, sent=sent)
-    if a.admits is not None:
-        a.admits(candidate)
     if candidate.credential_mode == "obo" and merged.credential is not None:
         raise ValidationError(_OBO_CREDENTIAL)
     # The switch keeps its own rule: left out, it keeps the stored role, which the merge
