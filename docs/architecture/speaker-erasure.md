@@ -640,6 +640,18 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
+Under the Postgres authority a removal the privacy removal funnel refuses over a head at a
+version ClickHouse does not hold fails its step with `SpeakerHeadsUnpublished`, as
+`speaker.rewrite` fails before it records a listed document: `speaker.derived` and
+`speaker.added` for a document they erase whole, `speaker.purge_versions` for a deleted
+document it removes for good, each of the three also for a restored head its purge deletes
+again, and `speaker.rewrite` for a deleted document it removes for good when the head is
+written after its own check. The ledger's `failure_reason` and the `erasure.failed` audit
+row name the step and that kind, and the server log counts the documents and names their
+namespace. The same reconcile publishes or deletes the head, and the erasure completes
+when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume`
+does once recovery has stopped retrying it.
+
 `speaker.suppress` first copies the preview record under the erasure's id, so the ledger
 row covers it under either authority and every step reads it as the saga's own. It reads
 the record a page at a time, one kind of row after another (the run hashes 20 rows a
@@ -1525,6 +1537,10 @@ the caller administers, and never names or counts a kept one or one marked `kept
 receipt of a saga that ran `speaker.derived` carries `held_sentence`, the same words for
 every person; one that has not run it (a saga an earlier build ran, or one that has not
 reached the step) answers no derived field.
+Under the Postgres authority a release whose removal the privacy removal funnel refuses
+over a head at a version ClickHouse does not hold fails that call of the runner with
+`SpeakerHeadsUnpublished` ([steps](#steps)), and the rows of the call stay waiting for
+the next pass; the same holds for the release of a row added from the identifier search.
 
 A purge confirms a key only once its rows are gone, and the history and entity mutations
 it sends are not waited for, so a decision with history takes two or three purge calls:

@@ -207,6 +207,8 @@ async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     if input.prefix is not None:
+        if input.expected_commit:
+            raise ValidationError("expected_commit needs source ranges")
         bounds = (input.path, input.start_line, input.end_line)
         if input.ranges or any(value is not None for value in bounds):
             raise ValidationError(
@@ -223,8 +225,13 @@ async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:
     ]
     repo = CodeRepo()
     across = await as_of_watch(repo, org, ns, beside=True)
-    await fill_verified_ranges(repo, org, ns, results)
+    pins = {r.path: input.expected_commit for r in results} if input.expected_commit else None
+    await fill_verified_ranges(repo, org, ns, results, expected_revisions=pins)
     as_of = await across.after()
+    if input.expected_commit and any(r.indexed_commit != input.expected_commit for r in results):
+        raise ValidationError(
+            "The indexed file revision changed or is unavailable. Resolve the edit again."
+        )
     if any(result.status == "unavailable" for result in results):
         # The mirror is the only source of the text: an indexed range a host without
         # it leaves `unavailable` says why. The read starts no clone.

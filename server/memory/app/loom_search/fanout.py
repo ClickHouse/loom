@@ -648,6 +648,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=plan.input.reviewed_only,
+        include_superseded=plan.input.include_superseded,
         since=plan.input.since,
         until=plan.input.until,
         exclude_keys=list(plan.exclude.keys),
@@ -717,6 +718,7 @@ async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
                 tags_every=plan.input.tags_every,
                 exclude_tags=list(plan.input.exclude_tags),
                 exclude_keys=list(plan.exclude.keys),
+                include_superseded=plan.input.include_superseded,
                 **_memory_mode(plan.input),
                 **memory_shaping(plan.input),
             ),
