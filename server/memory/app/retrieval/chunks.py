@@ -913,6 +913,37 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
     )
 
 
+def _chunk_primary_hits(
+    rows: list[dict[str, Any]], q: SearchQuery, q_tokens: set[str]
+) -> list[SearchHit]:
+    """Stage 2's rows as hits in rank order: each row's cosine, its parent's entity boost
+    (`_chunk_parent_boosts`), its token density and, under the lexical modes, its lexical
+    score (`_chunk_primary_hit`)."""
+    parent_boost = _chunk_parent_boosts(rows)
+
+    _parity = q.search_mode in ("lexical", "hybrid", "bm25_hybrid", "rrf")
+    # Digit runs (PR/issue/test numbers) count as tokens for
+    # the parity score: the alpha-only tokenizer above drops them, so a chunk
+    # that cites "107585" would get no credit while the fact leg pins the number.
+    q_tokens_all = q_tokens | set(re.findall(r"\d{4,}", q.query_text or ""))
+    _alpha = float(q.alpha or 0.5)
+
+    primary_hits = [
+        _chunk_primary_hit(
+            r,
+            q,
+            q_tokens,
+            q_tokens_all,
+            boost=parent_boost.get(r.get("parent_memory_key") or "", 0.0),
+            parity=_parity,
+            alpha=_alpha,
+        )
+        for r in rows
+    ]
+    primary_hits.sort(key=hit_sort_key)
+    return primary_hits
+
+
 async def _search_memory_chunks(
     ch: _CHClient,
     q: SearchQuery,
@@ -1067,28 +1098,7 @@ async def _search_memory_chunks(
     if not rows:
         return []
 
-    parent_boost = _chunk_parent_boosts(rows)
-
-    _parity = q.search_mode in ("lexical", "hybrid", "bm25_hybrid", "rrf")
-    # Digit runs (PR/issue/test numbers) count as tokens for
-    # the parity score: the alpha-only tokenizer above drops them, so a chunk
-    # that cites "107585" would get no credit while the fact leg pins the number.
-    q_tokens_all = q_tokens | set(re.findall(r"\d{4,}", q.query_text or ""))
-    _alpha = float(q.alpha or 0.5)
-
-    primary_hits = [
-        _chunk_primary_hit(
-            r,
-            q,
-            q_tokens,
-            q_tokens_all,
-            boost=parent_boost.get(r.get("parent_memory_key") or "", 0.0),
-            parity=_parity,
-            alpha=_alpha,
-        )
-        for r in rows
-    ]
-    primary_hits.sort(key=hit_sort_key)
+    primary_hits = _chunk_primary_hits(rows, q, q_tokens)
 
     # Neighbor expansion: for the top-3 anchors, fetch ±1 chunk_index
     # neighbors from the same session, ranked below their anchor.
