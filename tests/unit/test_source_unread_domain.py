@@ -84,22 +84,22 @@ def test_counts_with_no_address_never_truncate_the_sample() -> None:
 
 def test_holds_count_a_document_once_under_excluded_and_once_on_each_entry() -> None:
     t = Tally()
-    t.hold("docs", "sx_a", "https://docs.example.com/1")
-    t.hold("docs", "sx_a", "https://docs.example.com/1")  # held twice in one listing
-    t.hold("docs", "sx_b", "https://docs.example.com/1")  # held by a second entry
-    t.hold("docs", "sx_a", "https://docs.example.com/2")
+    t.hold("sx_a", "https://docs.example.com/1")
+    t.hold("sx_a", "https://docs.example.com/1")  # held twice in one listing
+    t.hold("sx_b", "https://docs.example.com/1")  # held by a second entry
+    t.hold("sx_a", "https://docs.example.com/2")
     assert t.counts == {"excluded": 2}
-    assert t.held == {("docs", "sx_a"): 2, ("docs", "sx_b"): 1}
+    assert t.held == {"sx_a": 2, "sx_b": 1}
     assert t.per_reason == {} and not t.cut  # a hold is never sampled
 
 
 def test_lines_keep_the_entries_with_the_most_holds_dated_oldest_first() -> None:
-    held = {("docs", f"sx_{i:04}"): i + 1 for i in range(PERSON_LINES_MAX + 5)}
+    held = {f"sx_{i:04}": i + 1 for i in range(PERSON_LINES_MAX + 5)}
     lined = lined_entries(held)
-    assert len(lined["docs"]) == PERSON_LINES_MAX
-    assert "sx_0000" not in lined["docs"]  # the fewest holds lose their line
-    dated = {("docs", "sx_0204"): "2026-02-01T00:00:00+00:00", ("docs", "sx_0201"): ""}
-    dated[("docs", "sx_0202")] = "2026-01-01T00:00:00+00:00"
+    assert len(lined) == PERSON_LINES_MAX
+    assert "sx_0000" not in lined  # the fewest holds lose their line
+    dated = {"sx_0204": "2026-02-01T00:00:00+00:00", "sx_0201": ""}
+    dated["sx_0202"] = "2026-01-01T00:00:00+00:00"
     lines = Tally().part(person=person_lines(held, dated)).person
     assert [line.entry_id for line in lines] == ["sx_0202", "sx_0204", "sx_0201"]
     assert lines[-1] == PersonLine("sx_0201", "", 202)  # a date that could not be read last

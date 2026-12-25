@@ -1293,7 +1293,15 @@ async def handle_knowledge_source_list(
         sync_block_shown=synced,
         side=side,
     )
-    await _fill_unread(found, entries, parsed, viewer, side=side, op="knowledge.source.list")
+    await _fill_unread(
+        found,
+        entries,
+        parsed,
+        viewer,
+        platform_admin=platform_admin,
+        side=side,
+        op="knowledge.source.list",
+    )
     return KnowledgeSourceListOutput(
         accepts_sources=await place_refusal(input.org, input.namespace) is None,
         sources=entries,
@@ -1309,18 +1317,19 @@ async def _fill_unread(
     details: Mapping[str, dict[str, Any]],
     viewer: _WorkerViewer,
     *,
+    platform_admin: bool,
     side: source_passes.MirrorSide,
     op: str,
     rows: bool = False,
 ) -> None:
     """Each entry's `unread` (`source_unread.answers`), from the sources' sync states
     `details` by name and the mirror's (`side`), to a caller who administers their
-    namespace; with `rows` (inspect) the sampled items too."""
+    namespace, a platform admin or not; with `rows` (inspect) the sampled items too."""
     answered = await source_unread.answers(
         found,
         details,
         admin=viewer.admin,
-        platform_admin=authz.is_platform_admin(current_auth()),
+        platform_admin=platform_admin,
         side=side,
         op=op,
         rows=rows,
@@ -1656,10 +1665,10 @@ async def _fill_inspected_coverage(
     """Inspect's `progress`, `last_good_pass` and `unread` (with its sampled items) of
     `src`, from the sync-state `detail` the handler read (`read`), with sequential
     consistency as that read: inspect right after a turn shows the pass it recorded and
-    the listing it wrote. A state the handler did not read is read here once, only for a
-    caller shown the source's counts or one whose unread record that row holds (an
-    administrator of the namespace, of a source not every item of which is private). A
-    platform admin's mirror is read once for both."""
+    the listing it wrote, with the rows it sampled. A state the handler did not read is
+    read here once, only for a caller shown the source's counts or one whose unread record
+    that row holds (an administrator of the namespace, of a source not every item of which
+    is private). A platform admin's mirror is read once for both."""
     platform_admin = authz.is_platform_admin(current_auth())
     reread = not read and (
         platform_admin
@@ -1684,15 +1693,16 @@ async def _fill_inspected_coverage(
             sync_block_shown={src.name} if _sync_block_shown(src, details) else (),
             side=side,
         )
-    await _fill_unread(
-        [src],
-        [output],
-        {src.name: detail},
-        viewer,
-        side=side,
-        op="knowledge.source.inspect",
-        rows=True,
-    )
+        await _fill_unread(
+            [src],
+            [output],
+            {src.name: detail},
+            viewer,
+            platform_admin=platform_admin,
+            side=side,
+            op="knowledge.source.inspect",
+            rows=True,
+        )
 
 
 async def _list_rates(

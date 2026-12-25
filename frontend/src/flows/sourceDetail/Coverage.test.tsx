@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "../../test/rtl";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
 import {
   ALL_READ,
@@ -9,6 +9,8 @@ import {
   type KnowledgeSourceUnread,
 } from "../../lib/sourceUnread";
 import { axeViolations } from "../../test/axe";
+import { renderAsRoles, ROLE_NAMESPACE } from "../../test/renderAsRoles";
+import { SourceDetailsDialog } from "../SourceDetailsDialog";
 import { Coverage } from "./Coverage";
 
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -131,5 +133,65 @@ describe("Coverage, Not read", () => {
     cleanup();
     show({ ...DETAIL, unread: UNREAD }, READER);
     expect(heading()).toBeNull();
+  });
+});
+
+describe("Coverage, Not read, in a source's details", () => {
+  const INSPECT = "/v1/knowledge.source.inspect";
+  // The inspect answer, or when null a failure carrying a request id; any other path is an
+  // op the server does not know.
+  let inspected: KnowledgeSourceDetail | null = null;
+  const fetchMock = vi.fn(async (path: string, _init?: RequestInit) => {
+    const json = (body: unknown, status: number, headers: Record<string, string> = {}) =>
+      new Response(JSON.stringify(body), { status, headers });
+    if (path !== INSPECT) return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    if (inspected) return json(inspected, 200);
+    return json({ detail: { code: "INTERNAL_ERROR", message: "internal error" } }, 500, { "X-Request-Id": "rq-7f3a" });
+  });
+  const details = (caller: SourceCaller) => () => (
+    <SourceDetailsDialog
+      org="dev"
+      namespace={ROLE_NAMESPACE}
+      name={DETAIL.name}
+      noun="namespace"
+      caller={caller}
+      onChanged={() => {}}
+      onClose={() => {}}
+    />
+  );
+
+  beforeEach(() => {
+    fetchMock.mockClear();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // Fails when the Not read section makes a request of its own, or an admin's details read
+  // more than a viewer's to draw it.
+  it("reads the one inspect answer for a viewer as for an admin, and nothing else", async () => {
+    inspected = { ...DETAIL, unread: UNREAD };
+    for (const [role, caller] of [
+      ["viewer", READER],
+      ["admin", ADMIN],
+    ] as const) {
+      fetchMock.mockClear();
+      await renderAsRoles(details(caller), [role], async (_role, view) => {
+        await view.findByRole("heading", { name: "Coverage" });
+        expect(view.queryByRole("heading", { name: /Not read/ }) !== null, role).toBe(role === "admin");
+        expect(
+          fetchMock.mock.calls.map(([path]) => path),
+          role,
+        ).toEqual([INSPECT]);
+      });
+    }
+  });
+
+  // Fails when a failed inspect loses its request id, or draws a Not read section.
+  it("shows a failed inspect's request id and no Not read section", async () => {
+    inspected = null;
+    await renderAsRoles(details(ADMIN), ["admin"], async (_role, view) => {
+      expect(await view.findByRole("alert")).toHaveTextContent("Request id rq-7f3a");
+      expect(view.queryByRole("heading", { name: /Not read/ })).toBeNull();
+    });
   });
 });

@@ -1756,6 +1756,11 @@ def _print_progress(out: dict[str, Any]) -> None:
                 ended or "—",
             )
         )
+    _print_table(rows)
+
+
+def _print_table(rows: Sequence[Sequence[str]]) -> None:
+    """`rows`, the first its header, as columns aligned to their widest cell."""
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
         print(
@@ -1780,11 +1785,7 @@ def _print_unread(out: dict[str, Any]) -> None:
                 unread_counts(unread) if unread else "—",
             )
         )
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
-    for row in rows:
-        print(
-            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
-        )
+    _print_table(rows)
 
 
 # What an admin below platform admin is told of a source whose every item is private.

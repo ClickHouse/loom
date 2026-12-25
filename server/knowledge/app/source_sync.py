@@ -2779,8 +2779,7 @@ async def write_document(
     suppress = suppressor or await discussion_writes.turn_suppressor(src)
     if held := await suppress.holders(uri, title, content):
         for entry in held:
-            # The suppressor holds the entries of the source's namespace, whatever its home.
-            source_unread.note_kept_out(entry.entry_id, uri, namespace=src.namespace)
+            source_unread.note_kept_out(entry.entry_id, uri)
         await _retire_kept_out(src, uri)
         return False
     pass_context.check_stop()  # a stopped pass or a lost lease writes nothing

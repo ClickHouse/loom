@@ -73,8 +73,8 @@ QUERY_TAG = "knowledge.source.unread"
 @dataclass(slots=True)
 class Collector:
     """One listing's notes, in two parts: `private` takes every note of a source whose
-    every item is a private entry (`all_private`), a private item's, and a hold in a
-    namespace other than the source's own; `shared` the rest."""
+    every item is a private entry (`all_private`) and a private item's; `shared` the
+    rest."""
 
     src: KnowledgeSource
     all_private: bool
@@ -97,9 +97,8 @@ class Collector:
     def note_counts(self, counts: Mapping[str, int]) -> None:
         (self.private if self.all_private else self.shared).add(counts)
 
-    def note_kept_out(self, entry_id: str, address: str, *, namespace: str) -> None:
-        private = self.all_private or namespace != self.src.namespace
-        (self.private if private else self.shared).hold(namespace, entry_id, address)
+    def note_kept_out(self, entry_id: str, address: str) -> None:
+        (self.private if self.all_private else self.shared).hold(entry_id, address)
 
 
 def all_private(src: KnowledgeSource) -> bool:
@@ -135,12 +134,13 @@ def note(
         col.note(reason, address, item_key=item_key, rule_id=rule_id, item_private=item_private)
 
 
-def note_kept_out(entry_id: str, address: str, *, namespace: str) -> None:
-    """A document the keep-out entry `entry_id` of `namespace` kept out of the bound
-    listing whole; nothing outside `collecting()`. The address is never written or
-    logged."""
+def note_kept_out(entry_id: str, address: str) -> None:
+    """A document the keep-out entry `entry_id` kept out of the bound listing whole;
+    nothing outside `collecting()`. The entry is one of the source's namespace, whose
+    entries every write of the source applies, also where its copies live in the mirror.
+    The address is never written or logged."""
     if (col := _CURRENT.get()) is not None:
-        col.note_kept_out(entry_id, address, namespace=namespace)
+        col.note_kept_out(entry_id, address)
 
 
 def _iso(at: datetime) -> str:
@@ -159,8 +159,8 @@ async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
     with query_tag(QUERY_TAG):
         uncounted = await _stale_copies(col, mirror, now)
         await _insert(col, listing_id, mirror, now)
-        shared = col.shared.part(person=await _lines(src.org, col.shared))
-        private = col.private.part(uncounted=uncounted, person=await _lines(src.org, col.private))
+        shared = col.shared.part(person=await _lines(src, col.shared))
+        private = col.private.part(uncounted=uncounted, person=await _lines(src, col.private))
     summary = Summary(listing_id, _iso(now), shared, private)
     log.info(
         "source.unread recorded: source %s listing %s counts %s",
@@ -209,19 +209,19 @@ async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -
     await store.insert(rows)
 
 
-async def _lines(org: str, tally: Tally) -> list[PersonLine]:
-    """The part's keep-out lines: each lined entry dated by one read per namespace, an
-    entry removed since its holds left out; a namespace whose dates could not be read
-    keeps its lines with no date."""
-    dated: dict[tuple[str, str], str] = {}
-    for namespace, ids in lined_entries(tally.held).items():
-        try:
-            found = await speaker_entries.created_at_of(org, namespace, ids)
-        except Exception as e:  # noqa: BLE001 — a line with no date is still served
-            log.warning("source.unread: keep-out dates unread: %s", type(e).__name__)
-            dated.update(((namespace, i), "") for i in ids)
-            continue
-        dated.update(((namespace, i), _iso(at)) for i, at in found.items())
+async def _lines(src: KnowledgeSource, tally: Tally) -> list[PersonLine]:
+    """The part's keep-out lines: its lined entries dated by one read of the source's
+    namespace, an entry removed since its holds left out; dates that could not be read
+    leave the lines undated."""
+    ids = lined_entries(tally.held)
+    if not ids:
+        return []
+    try:
+        found = await speaker_entries.created_at_of(src.org, src.namespace, ids)
+        dated = {entry_id: _iso(at) for entry_id, at in found.items()}
+    except Exception as e:  # noqa: BLE001 — a line with no date is still served
+        log.warning("source.unread: keep-out dates unread: %s", type(e).__name__)
+        dated = dict.fromkeys(ids, "")
     return person_lines(tally.held, dated)
 
 

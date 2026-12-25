@@ -219,25 +219,25 @@ sync gate or a keep-out entry kept out only those that turn saw, so a Slack reco
 `excluded` count is a lower bound. A worker source's commit that ends a complete full
 listing records the counts it carried, with no address (`counted`).
 
-The record has three parts. The summary lives in the source's sync state under `unread`,
-in the namespace row or, for a source whose sync state lives in the mirror, in the mirror
-row: the listing's id (its pass id), when it was recorded, and two parts, `shared` and
-`private`, each with exact counts by reason, the reasons whose count could not be read
-(`uncounted`), whether the sample left an address out (`truncated`) and the keep-out lines.
-A sample of at most 500 addresses a part, drawn round robin across the reasons so none
-crowds out another, goes into `loom.knowledge_source_unread`, the shared part's rows under
-the source's namespace and the private part's under its mirror; the rows expire after 30
-days. Each keep-out entry that held a document gets one line in its part, at most 200 a
-part: the entry's id, its date and how many documents it held, never an address, a title
-or the person. `write_document` notes a hold under the source's namespace, whose entries
-every write of the source applies, also where its copies live in the mirror, and the line
-is dated from that namespace's entry. A held document the turn did not fetch, past the
-source's or the org's document bound, is not in the count.
+A record is a summary in the source's sync state and a sample of its addresses in a table.
+The summary lives under `unread`, in the namespace row or, for a source whose sync state
+lives in the mirror, in the mirror row: the listing's id (its pass id), when it was
+recorded, and two parts, `shared` and `private`, each with exact counts by reason, the
+reasons whose count could not be read (`uncounted`), whether the sample left an address out
+(`truncated`) and the keep-out lines. The sample, at most 500 addresses a part, drawn round
+robin across the reasons so none crowds out another, goes into
+`loom.knowledge_source_unread`, the shared part's rows under the source's namespace and the
+private part's under its mirror; the rows expire after 30 days. Each keep-out entry that
+held a document gets one line in its part, at most 200 a part: the entry's id, its date and
+how many documents it held, never an address, a title or the person. The entries are those
+of the source's namespace, whose entries every write of the source applies, also where its
+copies live in the mirror, and the lines are dated from that namespace's entries. A held
+document the turn did not fetch, past the source's or the org's document bound, is not in
+the count.
 
 An entry is private when every item of its source is a private entry (a source whose
 copies are not shown to every reader of its namespace, or live in the mirror:
-`all_private`), when the item itself is private (a private channel), or, for a keep-out
-line, when its entry belongs to a namespace other than the source's.
+`all_private`), or when the item itself is private (a private channel).
 `knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a namespace admin
 alone (`answers`): a platform admin sees both parts summed, and any other admin the shared
 part alone, byte-identical whether or not the listing noted private entries, so nothing

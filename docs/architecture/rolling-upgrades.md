@@ -13018,11 +13018,13 @@ in ClickHouse as before.
      table. Before the mark inspect answers the summary's counts and keep-out lines with
      no sampled row. N-1 copies the `unread` key it does not know when it rewrites a state
      and never moves it, so while both builds run a source shows the last listing a turn
-     on N recorded; N-1 answers no `unread` field, which the dashboard shows as not
-     counted yet. A rollback leaves rows nothing reads, which the table's 30-day TTL
+     on N recorded; N-1 answers no `unread` field, and the dashboard then draws no Not
+     read section. A rollback leaves rows nothing reads, which the table's 30-day TTL
      removes; erasing a namespace on N-1 leaves its rows until then.
-     `tests/unit/test_knowledge_source_sync.py` checks the gate; the mixed-version gate
-     does not check this rule.
+     `tests/unit/test_knowledge_source_sync.py` checks the gate. The mixed-version gate
+     does not check this rule: N-1 keeps the key because its turn and commit update the
+     state they read in place, and a complete full listing there comes only from a
+     worker source, whose listing writes no row on either build.
 
 ## What checks them
 

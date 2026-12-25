@@ -1,8 +1,8 @@
 """The documents a person erasure's keep-out entry keeps out of a full listing: each entry
 gets one line with its date and how many documents it held, each document counts once
-under `excluded` however many entries hold it, a hold in the mirror or of a mirrored source
-is private, and no held address is written, summarised or logged. `write_document` notes
-each hold under the namespace whose entries the turn's suppressor holds; a held page the
+under `excluded` however many entries hold it, a hold of a mirrored source is private, and
+no held address is written, summarised or logged. `write_document` notes each hold, dated
+from the source's namespace, whose entries the turn's suppressor holds; a held page the
 turn never fetches, past a document bound, and a write whose turns an entry dropped add
 nothing."""
 
@@ -81,17 +81,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-async def _record(src: KnowledgeSource, *holds: tuple[str, str, str]) -> Any:
+async def _record(src: KnowledgeSource, *holds: tuple[str, str]) -> Any:
     with source_unread.collecting(src) as col:
-        for entry_id, address, namespace in holds:
-            source_unread.note_kept_out(entry_id, address, namespace=namespace)
+        for entry_id, address in holds:
+            source_unread.note_kept_out(entry_id, address)
     return await source_unread.flush(col, listing_id="pass-1", mirror="")
 
 
 async def test_two_held_pages_give_one_line_of_two_and_two_excluded(
     world: dict[str, Any],
 ) -> None:
-    summary = await _record(_src(), ("e-old", PAGE, "handbook"), ("e-old", OTHER, "handbook"))
+    summary = await _record(_src(), ("e-old", PAGE), ("e-old", OTHER))
     assert summary.shared.counts == {"excluded": 2}
     assert summary.shared.person == (PersonLine("e-old", "2026-01-05T09:00:00+00:00", 2),)
     assert summary.private.counts == {} and summary.private.person == ()
@@ -99,7 +99,7 @@ async def test_two_held_pages_give_one_line_of_two_and_two_excluded(
 
 
 async def test_a_page_held_twice_in_one_listing_counts_once(world: dict[str, Any]) -> None:
-    summary = await _record(_src(), ("e-old", PAGE, "handbook"), ("e-old", PAGE, "handbook"))
+    summary = await _record(_src(), ("e-old", PAGE), ("e-old", PAGE))
     assert summary.shared.counts == {"excluded": 1}
     assert [line.count for line in summary.shared.person] == [1]
 
@@ -107,7 +107,7 @@ async def test_a_page_held_twice_in_one_listing_counts_once(world: dict[str, Any
 async def test_two_entries_holding_one_page_each_get_a_line_and_the_page_counts_once(
     world: dict[str, Any],
 ) -> None:
-    summary = await _record(_src(), ("e-new", PAGE, "handbook"), ("e-old", PAGE, "handbook"))
+    summary = await _record(_src(), ("e-new", PAGE), ("e-old", PAGE))
     assert summary.shared.counts == {"excluded": 1}
     # Oldest entry first.
     assert [(line.entry_id, line.count) for line in summary.shared.person] == [
@@ -116,23 +116,18 @@ async def test_two_entries_holding_one_page_each_get_a_line_and_the_page_counts_
     ]
 
 
-async def test_a_hold_in_another_namespace_or_of_a_mirrored_source_is_private(
+async def test_a_hold_of_a_mirrored_source_is_private_and_dated_from_its_namespace(
     world: dict[str, Any],
 ) -> None:
-    summary = await _record(_src(), ("e-old", mirror_uri(PAGE, SID), MIRROR))
+    summary = await _record(_src(access=MIRRORED_ACCESS), ("e-new", mirror_uri(PAGE, SID)))
     assert summary.shared.counts == {} and summary.shared.person == ()
     assert summary.private.counts == {"excluded": 1}
-    assert [line.entry_id for line in summary.private.person] == ["e-old"]
-    assert world["reads"] == [(MIRROR, ["e-old"])]
-
-    mirrored = _src(access=MIRRORED_ACCESS)
-    summary = await _record(mirrored, ("e-new", PAGE, "handbook"))
-    assert summary.shared.counts == {}
-    assert summary.private.counts == {"excluded": 1}
+    assert [line.entry_id for line in summary.private.person] == ["e-new"]
+    assert world["reads"] == [("handbook", ["e-new"])]
 
 
 def test_a_hold_outside_a_listing_is_not_noted() -> None:
-    source_unread.note_kept_out("e-old", PAGE, namespace="handbook")
+    source_unread.note_kept_out("e-old", PAGE)
     with source_unread.collecting(_src()) as col:
         pass
     assert not col.shared.held and not col.private.held
@@ -141,7 +136,7 @@ def test_a_hold_outside_a_listing_is_not_noted() -> None:
 async def test_an_entry_removed_since_its_holds_has_no_line_and_its_page_stays_counted(
     world: dict[str, Any],
 ) -> None:
-    summary = await _record(_src(), ("e-gone", PAGE, "handbook"), ("e-new", OTHER, "handbook"))
+    summary = await _record(_src(), ("e-gone", PAGE), ("e-new", OTHER))
     assert summary.shared.counts == {"excluded": 2}
     assert [line.entry_id for line in summary.shared.person] == ["e-new"]
 
@@ -149,10 +144,10 @@ async def test_an_entry_removed_since_its_holds_has_no_line_and_its_page_stays_c
 async def test_lines_sort_oldest_first_and_a_failed_date_read_keeps_them_undated(
     world: dict[str, Any],
 ) -> None:
-    summary = await _record(_src(), ("e-new", PAGE, "handbook"), ("e-old", OTHER, "handbook"))
+    summary = await _record(_src(), ("e-new", PAGE), ("e-old", OTHER))
     assert [line.entry_id for line in summary.shared.person] == ["e-old", "e-new"]
     world["fail"] = True
-    summary = await _record(_src(), ("e-new", PAGE, "handbook"))
+    summary = await _record(_src(), ("e-new", PAGE))
     assert summary.shared.person == (PersonLine("e-new", "", 1),)
 
 
@@ -162,11 +157,12 @@ async def test_no_held_address_is_written_summarised_or_logged(
     world: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.DEBUG):
-        summary = await _record(
-            _src(), ("e-old", PAGE, "handbook"), ("e-new", mirror_uri(OTHER, SID), MIRROR)
-        )
+        summaries = [
+            await _record(_src(), ("e-old", PAGE), ("e-new", OTHER)),
+            await _record(_src(access=MIRRORED_ACCESS), ("e-new", mirror_uri(OTHER, SID))),
+        ]
     assert world["ch"].inserted(unread_store.TABLE) == []
-    stored = json.dumps(summary.stored())
+    stored = json.dumps([summary.stored() for summary in summaries])
     for address in (PAGE, OTHER, mirror_uri(OTHER, SID)):
         assert address not in stored
         assert address not in caplog.text

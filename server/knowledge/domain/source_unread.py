@@ -2,9 +2,9 @@
 
 A full listing notes each item it saw and did not read, with its reason (`Entry`), into
 two parts that share no field (`Tally`, then `Part`): `private` holds every entry of a
-source whose copies are mirrored, of a private channel, and of the mirror's copies and
-holds, and is served to platform admins alone; `shared` holds the rest and is served to
-every namespace admin. So nothing an admin below platform admin is shown is computed from
+source whose every item is private and each private item's, such as a private channel's,
+and is served to platform admins alone; `shared` holds the rest and is served to every
+namespace admin. So nothing an admin below platform admin is shown is computed from
 a private entry, and that admin's answer is the same with or without one. The source's
 sync state keeps the listing's exact counts per reason (`Summary`, under `SUMMARY_KEY`);
 the store keeps a sample of the addresses, at most `UNREAD_SAMPLE_MAX` a part, drawn
@@ -164,13 +164,13 @@ def _line_order(line: PersonLine) -> tuple[bool, str, str]:
 class Tally:
     """One part while its listing runs: exact counts per reason; each reason's first
     `UNREAD_SAMPLE_MAX` entries; whether a noted address missed them (`cut`); and the
-    documents each keep-out entry held, by (namespace, entry id). A repeated (reason,
-    address) counts once while the part remembers fewer than `SEEN_MAX` of them."""
+    documents each keep-out entry held, by entry id. A repeated (reason, address) counts
+    once while the part remembers fewer than `SEEN_MAX` of them."""
 
     counts: Counter[str] = field(default_factory=Counter)
     per_reason: dict[str, list[Entry]] = field(default_factory=dict)
     cut: bool = False
-    held: Counter[tuple[str, str]] = field(default_factory=Counter)
+    held: Counter[str] = field(default_factory=Counter)
     _seen: set[tuple[str, ...]] = field(default_factory=set)
 
     def _first(self, key: tuple[str, ...]) -> bool:
@@ -201,12 +201,12 @@ class Tally:
             if n > 0:
                 self.counts[reason] += n
 
-    def hold(self, namespace: str, entry_id: str, address: str) -> None:
-        """One document the keep-out entry `entry_id` of `namespace` kept out whole at
-        `address`: once on the entry's line, and once under `excluded` however many
-        entries hold it. The address is only remembered, never kept."""
-        if self._first(("held", namespace, entry_id, address)):
-            self.held[(namespace, entry_id)] += 1
+    def hold(self, entry_id: str, address: str) -> None:
+        """One document the keep-out entry `entry_id` kept out whole at `address`: once on
+        the entry's line, and once under `excluded` however many entries hold it. The
+        address is only remembered, never kept."""
+        if self._first(("held", entry_id, address)):
+            self.held[entry_id] += 1
         if self._first((PERSON_REASON, address)):
             self.counts[PERSON_REASON] += 1
 
@@ -231,24 +231,22 @@ def sample(
     return list(itertools.islice(drawn, limit))
 
 
-def lined_entries(held: Mapping[tuple[str, str], int]) -> dict[str, list[str]]:
-    """By namespace, the ids of the keep-out entries a part gives a line: the
-    `PERSON_LINES_MAX` that held the most documents."""
-    busiest = sorted(held, key=lambda key: (-held[key], key))[:PERSON_LINES_MAX]
-    out: dict[str, list[str]] = {}
-    for namespace, entry_id in busiest:
-        out.setdefault(namespace, []).append(entry_id)
-    return out
+def lined_entries(held: Mapping[str, int]) -> list[str]:
+    """The ids of the keep-out entries a part gives a line: the `PERSON_LINES_MAX` that
+    held the most documents."""
+    return sorted(held, key=lambda entry_id: (-held[entry_id], entry_id))[:PERSON_LINES_MAX]
 
 
-def person_lines(
-    held: Mapping[tuple[str, str], int], dated: Mapping[tuple[str, str], str]
-) -> list[PersonLine]:
-    """One line per entry `dated` names, by (namespace, entry id), with its date ('' for
-    one that could not be read) and the documents it held: an entry it does not name
-    (removed since its holds, or past the line bound) has no line, though its documents
-    stay counted under `excluded`."""
-    return [PersonLine(key[1], dated[key], n) for key, n in held.items() if key in dated]
+def person_lines(held: Mapping[str, int], dated: Mapping[str, str]) -> list[PersonLine]:
+    """One line per entry `dated` names, by id, with its date ('' for one that could not
+    be read) and the documents it held: an entry it does not name (removed since its
+    holds, or past the line bound) has no line, though its documents stay counted under
+    `excluded`."""
+    return [
+        PersonLine(entry_id, dated[entry_id], n)
+        for entry_id, n in held.items()
+        if entry_id in dated
+    ]
 
 
 def merged(a: Part, b: Part) -> Part:

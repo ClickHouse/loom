@@ -35,7 +35,7 @@ export const UNREAD_REASON_WORDS = {
   pending_notice: "waiting for confirmation",
   acl_stale: "stale access",
   shared_channel: "shared channel",
-  over_cap: "over the follow cap",
+  over_cap: "over the source's limit",
   too_large: "too large",
   over_budget: "over budget",
 } as const;
