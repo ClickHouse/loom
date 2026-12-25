@@ -479,8 +479,8 @@ instead of replacing:
   `moved`). A later run of the same absorb reads that row and copies nothing: a copy then
   would bring the source's fence along. A run of every org the source holds that finds a
   landed `*` absorb refuses the orgs it did not bring, which the source took on since (a
-  released source serves again: it is released once this deployment no longer serves the
-  absorbed orgs, or to take on others, with the absorbed ones suspended and deleted there,
+  released source serves again: under the ClickHouse authority it is released to take on
+  others, its absorbed orgs deleted there, or once this deployment no longer serves them,
   so that one deployment serves each org), naming them; each comes by its own run with
   `--org`, or, under the Postgres authority, where an absorb takes the whole source, by
   `loom instance merge`.
@@ -503,20 +503,25 @@ instead of replacing:
   Postgres authority once its Postgres copy committed, the orgs act here and it refuses.
 - **Fencing the source.** Once no active org of the source is left, the source's
   `deployment_moves` takes the row a move writes (role `source`, state `moved`), and its
-  boot refuses. When it keeps other orgs, the absorbed ones are suspended in its own org
-  directory (`loom.org_directory`, as `org.update` would write them), which its gate and
-  workers already refuse with auth on, and its row takes state `copied`, which no boot
-  reads. An org of the source suspended there counts as given away only when this
-  deployment holds it; one suspended for another reason keeps the source serving its rows,
-  and so does an active org of its directory with no namespace yet. Either is written
-  after this deployment's record, so a run that stopped between the two finishes the
-  fence on its rerun. A rerun of an absorb that recorded the source `copied` judges the
-  absorbed orgs too, so one reactivated there keeps it serving, and fences it whole once
-  no org is left, unless the source was released since
+  boot refuses; under the ClickHouse authority the absorbed orgs are suspended in its own
+  org directory first, so a release (`--release-source`) serves none of them until each is
+  deleted there or, once this deployment no longer serves it, reactivated (the refusal and
+  the release say so; under the Postgres authority, with no directory on either side, the
+  refusal offers a release only once this deployment is gone). When it keeps other orgs,
+  the absorbed ones are suspended in its own org directory (`loom.org_directory`, as
+  `org.update` would write them), which its gate and workers already refuse with auth on,
+  and its row takes state `copied`, which no boot reads. An org of the source suspended
+  there counts as given away only when this deployment holds it; one suspended for another
+  reason keeps the source serving its rows, and so does an active org of its directory
+  with no namespace yet. Either is written after this deployment's record, so a run that
+  stopped between the two finishes the fence on its rerun. A rerun of an absorb that
+  recorded the source `copied` judges the absorbed orgs too, so one reactivated there
+  (once this deployment let it go, one deployment serving each org) keeps it serving, and
+  fences it whole once no org is left, unless the source was released since
   (`instance_absorb._released_since`); a source this absorb fenced whole, or released
-  since, is left as it stands. The source's row is keyed by the absorb's key, which
-  every deployment gives an absorb of that source alike, so the row's target and start
-  tell whose it is (`instance_absorb._same_absorb`). Another deployment's row that reads
+  since, is left as it stands. The source's row is keyed by the absorb's key, which every
+  deployment gives an absorb of that source alike, so the row's target and start tell
+  whose it is (`instance_absorb._same_absorb`). Another deployment's row that reads
   `moved` is that deployment's fence, whenever it was written, and refuses: both
   deployments then serve the orgs, and the refusal says to keep them on one and delete
   them on the other with `org.delete`. One that reads `released` or `copied` is fenced
@@ -530,19 +535,19 @@ instead of replacing:
   deployment's fence is refused before it lands. That refusal names the absorb's abandon
   until a last pass committed its Postgres copy here; from then the orgs are served here,
   which no abandon undoes, and it says that both deployments serve them. A run of an
-  absorb that landed here, whose key another deployment's fence names, is refused the
-  same way. Any refusal of orgs another deployment took says so, naming those of them that
-  an absorb of the source that landed here before the source's row of it was written
-  brought, whatever that absorb's key, or that the pass's committed Postgres copy brought
+  absorb that landed here, whose key another deployment's fence names, is refused the same
+  way. Any refusal of orgs another deployment took says so, naming those of them that an
+  absorb of the source that landed here before the source's row of it was written brought,
+  whatever that absorb's key, or that the pass's committed Postgres copy brought
   (`instance_absorb._served_from`). An absorb that landed after that row read the stores
-  the source moved to, unless the row is another deployment's `moved` fence under its
-  key: that landing passed its last check before the fence was written. One whose
-  `copied` fence the source holds left the source refusing its orgs, except those an
-  admin reactivated in the source's directory since. The source served none of the
-  others' orgs when it was taken, so none of them is named. A refusal of the whole source
-  keeps its own advice for the source's other orgs, which are absorbed from where they
-  went: those of no absorb that landed here, whenever it landed, the first 20 named
-  (`_landed_records`).
+  the source moved to, unless the row is another deployment's `moved` fence under its key:
+  that landing passed its last check before the fence was written. One whose `copied`
+  fence the source holds left the source refusing its orgs, except those an admin
+  reactivated in the source's directory since, once this deployment let them go. The
+  source served none of the others' orgs when it was taken, so none of them is named. A
+  refusal of the whole source keeps its own advice for the source's other orgs, which are
+  absorbed from where they went: those of no absorb that landed here, whenever it landed,
+  the first 20 named (`_landed_records`).
 - **Under the Postgres authority** (`server/cli/consolidate_pg.py`), both sides run it,
   the source's orgs are read from its Postgres `loom.namespaces` (its ClickHouse holds a
   mirror a delivery behind), and the last pass also copies the orgs' Postgres rows, after

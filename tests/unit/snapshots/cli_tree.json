@@ -64473,7 +64473,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "let this deployment's stores serve again after they were moved away from",
+           "help": "let this deployment's stores serve again after they were moved away from or an absorb took every org they held; the refusal they answer says when",
            "metavar": null
           },
           {

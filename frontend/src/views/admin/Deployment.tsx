@@ -81,7 +81,7 @@ function moveKind(m: DeploymentMove): string {
 
 function MovesTable({ moves }: { moves: DeploymentMove[] }) {
   if (moves.length === 0) {
-    return <p className="text-sm text-text-muted">These stores have taken part in no move.</p>;
+    return <p className="text-sm text-text-muted">These stores have taken part in no move or absorb.</p>;
   }
   return (
     <Table
@@ -203,10 +203,10 @@ function BringIn({ status }: { status: DeploymentStatus }) {
 }
 
 /**
- * A platform admin's view of the deployment's stores and moves (`deployment.status`): the
- * shape, each store, the memory authority, the moves its stores took part in, and the
- * commands of the moves open to it. A move runs from the CLI with every process stopped,
- * so this page starts none.
+ * A platform admin's view of the deployment's stores, moves and absorbs (`deployment.status`):
+ * the shape, each store, the memory authority, the moves and absorbs its stores took part
+ * in, the absorbs begun here with their abandon, and the commands of the moves open to it.
+ * A move runs from the CLI with every process stopped, so this page starts none.
  */
 export function Deployment() {
   const whoami = useStore((s) => s.whoami);
@@ -232,7 +232,7 @@ export function Deployment() {
         <EmptyState
           icon="secure"
           title="Platform admins only"
-          description="The deployment's stores and moves concern every org, so only a platform admin token reads them."
+          description="The deployment's stores, moves and absorbs concern every org, so only a platform admin token reads them."
         />
       </PageContainer>
     );

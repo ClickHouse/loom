@@ -10,10 +10,12 @@ behind. `--apply --live` copies while the source still serves, holding back acco
 grants and sign-in links, and under the Postgres authority Postgres and the originals' rows;
 run it as often as wanted. The last run, `--apply` with every
 process of the source stopped, copies what changed since, lands those, and fences the
-source, which then refuses to start (`loom deployment move --release-source` undoes it,
-so that one deployment serves each org: once this deployment no longer serves the orgs, or
-to reuse the source for other orgs, whose absorbed ones are then deleted there);
-a source that keeps other orgs serves them and refuses the absorbed ones.
+source, which then refuses to start, under the ClickHouse authority with the orgs it gave
+suspended in its directory; a source that keeps other orgs serves them and refuses the
+absorbed ones. One deployment serves each org: `loom deployment move --release-source`
+undoes the fence to reuse the source, whose absorbed orgs are then deleted there, or once
+this deployment no longer serves them, which are then reactivated there; under the Postgres
+authority, where neither deployment lets an org go, only once this deployment is gone.
 `--abandon <id> --apply` undoes an absorb begun here that has not landed: it deletes what
 its passes copied here, then its record and its claim (`abandon`).
 
@@ -765,8 +767,8 @@ def _landed_apart(checked: _Checked, key: str, orgs: list[str]) -> bool:
 
 
 def _refuse_taken_on(brought: list[str], orgs: list[str], *, postgres: bool) -> None:
-    """Refuse orgs a landed absorb of every org the source held did not bring: the source
-    took them on since (a released source serves again). Each comes by its own absorb, or
+    """Refuse orgs a landed absorb of every org the source held did not bring: the source,
+    released to be reused, took them on since. Each comes by its own absorb, or
     under the Postgres authority, where an absorb brings every org the source holds and
     those it brought are held here, by a merge."""
     if taken := sorted(set(orgs) - set(brought)):
@@ -2182,23 +2184,25 @@ class _Fence:
 
     def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
         """The whole source when no org of it is left (it then refuses to start), else each
-        absorbed org, which the source's own org directory suspends. An org left counts
-        unless it is suspended there and held here, given by an earlier absorb: one
-        suspended for another reason keeps its rows where they are served from, and an
-        active one in its directory with no namespace yet counts too; under the Postgres
-        authority the source has no directory, and every org it holds is absorbed. A rerun
-        after a crash between the target's record and this finishes it. A rerun after the
-        source was recorded `copied` judges the absorbed orgs as well, so one reactivated
-        there keeps it serving, and fences it whole once no org is left, unless it was
-        released since; a source this absorb fenced whole, or released since, stays as it
-        is. Every deployment keys an absorb of a source alike. Another deployment's row
-        under the key that reads `moved` is that deployment's fence, whenever it was
-        written: both serve the orgs, and it is refused (`_Landing.refuse_taken_meanwhile`
-        checks for it just before the landing). One that reads `released` or `copied` is
-        fenced over when it was written before this absorb landed, and stays and is named
-        when written after, that deployment's own. The two times are stamped by the hosts
-        of two deployments, so their order holds while their clocks agree to within the
-        time between the two writes."""
+        absorbed org, which the source's own org directory suspends; it suspends them in the
+        whole source's case too, before its record, so that a release serves none of them.
+        An org left counts unless it is suspended there and held here, given by an earlier
+        absorb: one suspended for another reason keeps its rows where they are served from,
+        and an active one in its directory with no namespace yet counts too; under the
+        Postgres authority the source has no directory, and every org it holds is absorbed.
+        A rerun after a crash between the target's record and this finishes it. A rerun
+        after the source was recorded `copied` judges the absorbed orgs as well, so one
+        reactivated there (once deleted here, one deployment serving each org) keeps it
+        serving, and fences it whole once no org is left, unless it was released since; a
+        source this absorb fenced whole, or released since, stays as it is. Every deployment
+        keys an absorb of a source alike. Another deployment's row under the key that reads
+        `moved` is that deployment's fence, whenever it was written: both serve the orgs,
+        and it is refused (`_Landing.refuse_taken_meanwhile` checks for it just before the
+        landing). One that reads `released` or `copied` is fenced over when it was written
+        before this absorb landed, and stays and is named when written after, that
+        deployment's own. The two times are stamped by the hosts of two deployments, so
+        their order holds while their clocks agree to within the time between the two
+        writes."""
         from server.cli import consolidate_ch as cc
 
         (src, database), (dst, here_db), say = self.there, self.here, self.say
@@ -2242,6 +2246,10 @@ class _Fence:
         ]
         row = {**landed, "role": "source", "updated_at": datetime.now(UTC)}
         if not left:
+            if self.directory:
+                # First, so a release serves none of them until each is deleted there or
+                # reactivated once this deployment no longer serves it.
+                _suspend(src, database, orgs, states)
             _record_move(src, database, {**row, "state": "moved"}, say)
             say("✓ absorbed. The source now refuses to start: its orgs are served here")
         elif written is not None:

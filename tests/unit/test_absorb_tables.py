@@ -585,6 +585,17 @@ def test_a_source_with_no_active_org_left_is_fenced_whole() -> None:
         "moved",
         _LANDED["move_id"],
     )
+    # The orgs it gave are suspended first, so a release serves none of them; hooli,
+    # suspended already, is left as it is.
+    (suspended,) = src.inserts["org_directory"]
+    assert (suspended["org"], suspended["state"]) == ("initech", "suspended")
+
+
+def test_a_source_under_the_postgres_authority_is_fenced_whole_with_no_directory() -> None:
+    src = _Source(["initech"], {})
+    _fence(src, ["initech"], postgres=True)
+    (moved,) = src.inserts["deployment_moves"]
+    assert (moved["role"], moved["state"]) == ("source", "moved")
     assert "org_directory" not in src.inserts
 
 

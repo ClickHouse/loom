@@ -109,7 +109,8 @@ def add_move_parser(dsub: Any) -> None:
     p.add_argument(
         "--release-source",
         action="store_true",
-        help="let this deployment's stores serve again after they were moved away from",
+        help="let this deployment's stores serve again after they were moved away from or "
+        "an absorb took every org they held; the refusal they answer says when",
     )
     p.add_argument(
         "--abandon",
@@ -269,7 +270,11 @@ def check_not_moved_away(source: Side) -> None:
         )
         raise MoveRefused(
             moved_away.refusal(
-                str(last["move_id"]), str(last["target"]), last["updated_at"], release
+                str(last["move_id"]),
+                str(last["target"]),
+                last["updated_at"],
+                release,
+                postgres=last["from_shape"] == POSTGRES,
             )
         )
 
@@ -481,7 +486,7 @@ def _run(step: list[str], env: Mapping[str, str], what: str) -> None:
 def _moves(client: Any, database: str) -> list[dict[str, Any]]:
     try:
         rows = client.query(
-            f"SELECT move_id, role, source, target, state, updated_at FROM "
+            f"SELECT move_id, role, source, target, from_shape, state, updated_at FROM "
             f"`{database}`.{MOVES_TABLE} FINAL ORDER BY started_at"
         ).named_results()
     except Exception as e:  # a store without the table or database holds no move
@@ -616,13 +621,21 @@ def _release_source() -> int:
             column_names=list(MOVE_COLUMNS),
             settings={"async_insert": 0},
         )
-        if str(m["move_id"]).startswith(ABSORB_PREFIX):
+        if not str(m["move_id"]).startswith(ABSORB_PREFIX):
+            print(f"✓ released: this copy serves again (it moved to {m['target']})")
+        elif m["from_shape"] == POSTGRES:
             print(
-                "✓ released: this copy serves again (its orgs were absorbed into the "
-                f"deployment on {m['target']})"
+                "✓ released: this copy serves again, its orgs too, which the deployment on "
+                f"{m['target']} took: stop that deployment for good, as one deployment serves "
+                "each org"
             )
         else:
-            print(f"✓ released: this copy serves again (it moved to {m['target']})")
+            print(
+                "✓ released: this copy serves again, but not the orgs absorbed into the "
+                f"deployment on {m['target']}, suspended here: delete them with org.delete to "
+                "reuse these stores, or, once that deployment no longer serves them "
+                "(org.update, then org.delete there), reactivate each with org.update"
+            )
     return 0
 
 

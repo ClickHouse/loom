@@ -18,7 +18,7 @@ from server.core.lite_command import lite_flags, lite_move, named
 from server.settings import settings
 
 _MOVED = (
-    "SELECT move_id, target, updated_at FROM loom.deployment_moves FINAL "
+    "SELECT move_id, target, from_shape, updated_at FROM loom.deployment_moves FINAL "
     "WHERE role = 'source' AND state = 'moved' ORDER BY updated_at DESC LIMIT 1"
 )
 
@@ -33,18 +33,36 @@ def lite_release(path: str) -> str:
     return named(lite_move(lite_flags(path), " --release-source"))
 
 
-def refusal(move_id: str, target: str, moved_at: Any, release: str) -> str:
-    """Why stores a move or an absorb fenced refuse: an absorb's (`move_id` an absorb id)
-    names the deployment that serves the orgs now, whose stores are not this one's."""
+# An absorb's rows name the shape of both deployments, this one under the Postgres
+# authority (`deployment_shapes.POSTGRES`), where neither has an org directory.
+_POSTGRES_SHAPE = "clickhouse+postgres"
+
+
+def refusal(move_id: str, target: str, moved_at: Any, release: str, *, postgres: bool) -> str:
+    """Why stores a move or an absorb fenced refuse. An absorb's (`move_id` an absorb id)
+    names the deployment that serves the orgs now, whose stores are not this one's, and when
+    a release keeps one deployment serving each org: under the ClickHouse authority the
+    absorb suspended the orgs in this directory, so a release serves none until each is
+    deleted here or reactivated; under the Postgres authority (`postgres`) no directory
+    lets an org go on either deployment."""
     if move_id.startswith(ABSORB_PREFIX):
-        return (
+        absorbed = (
             f"this deployment's orgs were absorbed into the deployment on {target} at "
             f"{iso_utc_ms(moved_at)}, which serves them: these stores hold their copy of that "
-            f"time. Retire this deployment, whose people sign in there. {release} lets this "
-            "copy serve again, so that one deployment serves each org: run it once that "
-            "deployment no longer serves those orgs (org.delete there), or to reuse these stores "
-            "for other orgs, then suspend and delete those orgs here (org.update, org.delete) "
-            "before anyone uses them"
+            "time"
+        )
+        if postgres:
+            return (
+                f"{absorbed}. Retire this deployment, whose people sign in there. Under the "
+                "Postgres authority neither deployment lets an org go, so run "
+                f"{release} only once that deployment is gone: one deployment serves each org"
+            )
+        return (
+            f"{absorbed}, those orgs suspended in its directory. Retire this deployment, whose "
+            f"people sign in there. Run {release} only to reuse these stores for other orgs, "
+            "then delete those orgs here (org.delete), or once that deployment no longer "
+            "serves them (org.update, then org.delete there), then reactivate them here "
+            "(org.update): one deployment serves each org"
         )
     return (
         f"this deployment moved to {target} at {iso_utc_ms(moved_at)}: these stores hold its "
@@ -65,4 +83,7 @@ async def moved_refusal(ch: Any) -> str | None:
     if not row:
         return None
     release = lite_release(settings.chdb_path) if settings.storage == "chdb" else RELEASE
-    return refusal(str(row["move_id"]), str(row["target"]), row["updated_at"], release)
+    postgres = row["from_shape"] == _POSTGRES_SHAPE
+    return refusal(
+        str(row["move_id"]), str(row["target"]), row["updated_at"], release, postgres=postgres
+    )

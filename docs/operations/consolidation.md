@@ -148,45 +148,48 @@ loom instance absorb --from-clickhouse https://loom@team-a-ch:8443/loom --source
   with the same `--org` deletes what earlier runs copied and copies nothing, and once the
   source holds no org, a run without `--org` goes on with an absorb of every org begun
   here: it deletes what was copied, or, once that absorb landed, records that the source
-  moved. Once an absorb of every org landed, an org the
+  moved. Under the ClickHouse authority, once an absorb of every org landed, an org the
   team creates after (with the source released for reuse and the absorbed orgs deleted
-  there) comes with `--org`, and a run without
-  `--org` names it; once the source holds none of the orgs that absorb brought, a run
-  brings the orgs it holds, with `--org` or without. Under the Postgres authority an
-  absorb takes the whole source, so such an org comes with `loom instance merge` instead.
+  there) comes with `--org`, and a run without `--org` names it; once the source holds
+  none of the orgs that absorb brought, a run brings the orgs it holds, with `--org` or
+  without. Under the Postgres authority an absorb takes the whole source, and an org it
+  holds that no absorb brought comes with `loom instance merge` instead.
 - **The cutover.** With every process of the source stopped (the check reads the
   heartbeats, which a `loom` command does not write: run none that writes to the source
-  until the cutover ends), `--apply` waits for the source's roll-ups (costs, spend,
-  search statistics, service levels) to fold what it took last, copies what changed since
-  the last run, lands the accounts, bots, grants and sign-in links, and checks each
-  table's rows of the orgs by count and hash against the source's.
-  The wait lasts as long as the cost, spend and service-level roll-ups gain on the
-  source's last request, a minute for each hour they fell behind, and refuses the run if
-  one stops gaining short of it: this deployment counts the orgs' copied requests only
-  through those roll-ups. Read the source's `system.view_refreshes` for the failing
-  refresh, let the views catch up, and run again. A run that stops resumes where it
-  stopped; a run after the cutover copies nothing. Once no active org of the source is
-  left, the source records that it moved and refuses to start
-  (`this deployment's orgs were absorbed into the deployment on <target> at <time>`); a
+  until the cutover ends), `--apply` waits for the source's roll-ups (costs, spend, search
+  statistics, service levels) to fold what it took last, copies what changed since the
+  last run, lands the accounts, bots, grants and sign-in links, and checks each table's
+  rows of the orgs by count and hash against the source's. The wait lasts as long as the
+  cost, spend and service-level roll-ups gain on the source's last request, a minute for
+  each hour they fell behind, and refuses the run if one stops gaining short of it: this
+  deployment counts the orgs' copied requests only through those roll-ups. Read the
+  source's `system.view_refreshes` for the failing refresh, let the views catch up, and
+  run again. A run that stops resumes where it stopped; a run after the cutover copies
+  nothing. Once no active org of the source is left, the source records that it moved and
+  refuses to start
+  (`this deployment's orgs were absorbed into the deployment on <target> at <time>`);
+  under the ClickHouse authority it first suspends those orgs in its own directory. A
   build without `loom deployment move` does not read that record, so keep its servers
-  stopped rather than start an older image on its stores.
-  `loom deployment move --release-source` on it undoes that, so that one deployment serves
-  each org: run it once this deployment no longer serves those orgs (`org.delete` here), or
-  to reuse the source for other orgs, then suspend and delete the absorbed orgs there
-  (`org.update`, then `org.delete`) before anyone uses them. The orgs' copied request
-  rows read `ingested_at` 1970-01-01 here, in `sql_v1_agent_events` too: this deployment
-  takes them at the epoch so that its own roll-ups do not count them a second time.
+  stopped rather than start an older image on its stores. One deployment serves each org,
+  so `loom deployment move --release-source` undoes the fence only to reuse the source for
+  other orgs, whose absorbed orgs, still suspended, are then deleted there (`org.delete`),
+  or once this deployment no longer serves those orgs (`org.update`, then `org.delete`
+  here), after which they are reactivated there (`org.update`); under the Postgres
+  authority, where neither deployment lets an org go, only once this deployment is gone.
+  The orgs' copied request rows read `ingested_at` 1970-01-01 here, in
+  `sql_v1_agent_events` too: this deployment takes them at the epoch so that its own
+  roll-ups do not count them a second time.
 - **One org at a time.** With `--org`, the source keeps serving its other orgs after the
   cutover. Its own org directory then holds each absorbed org suspended, so with auth on
   its processes answer 403 `ORG_SUSPENDED` for it and its workers take none of its items;
   nothing of it is deleted there. Once this deployment serves the org, delete the source's
   copy with `org.delete`; to serve it there again instead, delete it here first
-  (`org.delete`), then reactivate it there with `org.update`, so that one deployment serves
-  it. The
-  absorb that takes the source's last active org records that the source moved, and the
-  source refuses to start. When its other orgs are deleted there instead, run one of its
-  absorbs again once their deletion finishes to record it; a source released since, or
-  one serving an absorbed org reactivated there, is left serving.
+  (`org.update`, then `org.delete`), then reactivate it there with `org.update`, so that
+  one deployment serves it. The absorb that takes the source's last active org records
+  that the source moved, and the source refuses to start. When its other orgs are deleted
+  there instead, run one of its absorbs again once their deletion finishes to record it; a
+  source released since, or one serving an absorbed org reactivated there, is left
+  serving.
 - **Under the Postgres authority.** Name the team's Postgres too, and absorb every org it
   holds: with no org directory, a source of this shape cannot refuse the orgs it gave
   away, nor let one go. So the team takes on no org (no token is minted for a new one)

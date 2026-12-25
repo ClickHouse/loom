@@ -176,8 +176,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "instance.transfer.delete",
         "instance.bundle.put_part",
         "instance.bundle.get_part",
-        # A platform admin's view of the deployment's stores and moves, which run from the
-        # CLI with the deployment stopped.
+        # A platform admin's view of the deployment's stores, moves and absorbs, which run
+        # from the CLI with the deployment stopped.
         "deployment.status",
         # A platform admin's org administration, from the API or an SDK, never an agent's.
         "org.create",

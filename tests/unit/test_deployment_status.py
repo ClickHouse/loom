@@ -284,15 +284,15 @@ async def test_loom_deployment_status_names_each_absorb_begun_here_with_its_aban
     assert (args.abandon, args.dry_run) == ("absorb:d-2:*", True)
 
 
-def test_loom_deployment_status_names_an_absorb_s_rows_as_the_dashboard_does(
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.asyncio
+async def test_loom_deployment_status_names_an_absorb_s_rows_as_the_dashboard_does(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """An absorb's rows read as orgs absorbed, not as a move between two shapes."""
-    from types import SimpleNamespace
-
     from server.cli.deployment import _print_status
-    from server.identity.api.models_deployment import DeploymentMove
 
+    _Fakes(monkeypatch)
+    monkeypatch.setattr(type(ds.settings), "auth_actually_required", lambda self: False)
     at = datetime(2030, 1, 2, 3, 4, tzinfo=UTC)
     row = {
         "source": "team:8443/loom",
@@ -303,26 +303,16 @@ def test_loom_deployment_status_names_an_absorb_s_rows_as_the_dashboard_does(
         "updated_at": at,
         "actor": "process:cli:instance",
     }
-    moves = [
-        DeploymentMove(move_id="absorb:d-2:acme", role="source", state="copied", **row),
-        DeploymentMove(move_id="absorb:d-2:acme", role="target", state="moved", **row),
-        DeploymentMove(move_id="m-1", role="source", state="moved", **row),
-    ]
-    status = SimpleNamespace(
-        authority="clickhouse",
-        authority_epoch=0,
-        shape="clickhouse",
-        version="1",
-        build_commit="",
-        deployment_id="",
-        clickhouse=None,
-        postgres=None,
-        moves=moves,
-        absorbs=[],
-        next_moves=[],
-        bring_in=[],
-    )
-    _print_status(status)
+
+    async def recent(limit: int, *, ch: Any = None) -> list[dict[str, Any]]:
+        return [
+            row | {"move_id": "absorb:d-2:acme", "role": "source", "state": "copied"},
+            row | {"move_id": "absorb:d-2:acme", "role": "target", "state": "moved"},
+            row | {"move_id": "m-1", "role": "source", "state": "moved"},
+        ]
+
+    monkeypatch.setattr(ds.store, "recent", recent)
+    _print_status(await ds.handle_deployment_status(DeploymentStatusInput()))
     out = capsys.readouterr().out
     assert "moves and absorbs:\n" in out
     assert "  2030-01-02 03:04 orgs absorbed elsewhere, copied\n" in out

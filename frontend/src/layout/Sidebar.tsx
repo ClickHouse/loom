@@ -274,7 +274,7 @@ export const ADMIN_OPERATOR_ONLY: NavItem[] = [{ id: "admin:users", label: "User
 const ORGS_ITEM: NavItem = { id: "admin:orgs", label: "Orgs", icon: "building", scope: "deployment" };
 /** Platform-admin-only items: the deployment's orgs; its own settings, which apply to every
  *  org and which `/v1/admin/settings.*` serves to a platform admin alone; its instance
- *  transfers, which move whole orgs; and its stores and moves (`deployment.status`). */
+ *  transfers, which move whole orgs; and its stores, moves and absorbs (`deployment.status`). */
 export const ADMIN_PLATFORM_ONLY: NavItem[] = [
   ORGS_ITEM,
   { id: "admin:settings", label: "Deployment settings", icon: "settings", scope: "deployment" },

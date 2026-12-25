@@ -70,7 +70,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
         _print_status(status)
         return 0
 
-    return run_connected(_go, org_free=reads("the deployment's stores and moves"))
+    return run_connected(_go, org_free=reads("the deployment's stores, moves and absorbs"))
 
 
 def _print_status(status: Any) -> None:
