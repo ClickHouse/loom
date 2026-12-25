@@ -116,11 +116,6 @@ _WRITER_TESTED = (
     "keeps to the heads `_served` admits, which tests each writer's memory head under the "
     "condition; its own read of the writer's live row only sets `proposed`"
 )
-_SAMPLED = (
-    "draws the addresses of a source's copies for a profile preview and serves no row: "
-    "`source_profile._readable` keeps an item only where the visibility check of a links "
-    "read (`item_links_read.visible`) admits it"
-)
 _PAIR = (
     "pair read for supersession: a row outside the request's scope is never served, "
     "compared or counted"
@@ -762,7 +757,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "read and the confirmation read none of a namespace whose rows the request's label "
         "scope may leave out (`LabelScope.leaves_out`)"
     ),
-    "server.knowledge.store.sources:sample_source_uris": _SAMPLED,
     **dict.fromkeys(
         (
             "server.memory.store.graph_support:support_sql",

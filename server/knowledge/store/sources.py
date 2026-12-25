@@ -48,6 +48,7 @@ from clickhouse_connect.driver.external import ExternalData
 from server.core import (
     ch_params,
     governance_journal,
+    label_scope,
     leases,
     pg,
     pg_cursors,
@@ -2700,14 +2701,19 @@ async def sample_source_uris(
     org: str, namespace: str, tag: str, n: int, *, ch: _CHClient | None = None
 ) -> list[str]:
     """At most `n` addresses of the live documents the sync wrote under `tag`, by the hash
-    of the address: a stable sample of the source's items, whatever their age. The
-    filters of `source_documents`."""
+    of the address: a stable sample of the source's items, whatever their age, drawn
+    among the copies the caller's label scope admits (`label_scope.where`), so a copy it
+    leaves out takes none of the `n` places. Callers whose scopes differ can draw
+    different samples: one kept for later requests is keyed by the scope
+    (`LabelScope.cache_key`)."""
+    params: dict[str, Any] = {"org": org, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+        f"WHERE org = {{org:String}} AND {names} AND has(tags, {{tag:String}}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
         "ORDER BY cityHash64(source_uri), source_uri LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR, "n": n},
+        params=params,
     )
     return [str(r["source_uri"]) for r in rows]
 

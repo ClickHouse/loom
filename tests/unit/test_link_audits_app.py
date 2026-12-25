@@ -38,7 +38,7 @@ from typing import Any
 import pytest
 
 from server.auth import reach
-from server.core import ch_params, per_item_scope
+from server.core import ch_params, label_scope, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -591,6 +591,28 @@ async def test_a_draw_spreads_its_samples_over_the_starts(world: World) -> None:
     assert [s.owner.address for s in second.samples] == [*owners[4:], *owners[:2]]
     # One arm a sample, in one statement a draw.
     assert [len(c["arms"]) for c in world.candidate_calls] == [4, 4]
+
+
+async def test_the_starts_of_a_draw_are_kept_for_one_label_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The starts read takes its caller's label condition, so the starts kept for the hour
+    are those of one label scope: a draw under the same scope reads none again, and a draw
+    under a scope that leaves out other rows reads its own. Fails when the starts are kept
+    by the source alone."""
+    held = [LabelScope(targets=(NS,))]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(held[0], targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    tag = "source:tickets"
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    world.starts = [B, C]  # what the read answers a scope that leaves out the first row
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    held[0] = LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)})
+    assert await link_audits._draw_starts(SRC, NS, tag) == (B, C)
+    assert world.starts_reads == [(NS, tag), (NS, tag)]
 
 
 async def test_a_draw_reads_on_past_the_links_it_left_out(world: World) -> None:

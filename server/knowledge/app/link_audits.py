@@ -34,7 +34,7 @@ from itertools import batched, islice
 from typing import Any, Final
 
 from server.auth.context import current_auth, org_quota_key
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import query_tag, sequential_reads, set_quota_key
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.core.single_flight import SingleFlight
@@ -122,9 +122,10 @@ _serving_reads: SingleFlight[str, ServingIndex] = SingleFlight()
 _failed: TtlCache[str, bool] = TtlCache(
     60, name="knowledge.extractor_serving_failed", maxsize=1_024
 )
-# A source's draw starts by (org, owner namespace, source key), read once an hour: an item
-# added since is read by the arm of the start before it.
-_starts: TtlCache[tuple[str, str, str], tuple[str, ...]] = TtlCache(
+# A source's draw starts by (org, owner namespace, source key) and the label scope of the
+# caller that read them (`LabelScope.cache_key`), read once an hour: an item added since
+# is read by the arm of the start before it.
+_starts: TtlCache[tuple[str, str, str, tuple[Any, ...]], tuple[str, ...]] = TtlCache(
     3_600, name="knowledge.link_audit_starts", maxsize=1_024
 )
 
@@ -849,8 +850,11 @@ async def _draw(
 
 async def _draw_starts(src: KnowledgeSource, owner_namespace: str, tag: str) -> tuple[str, ...]:
     """The addresses a source's draws start from: a stable sample of its items in hash
-    order, read once an hour."""
-    cache_key = (src.org, owner_namespace, item_links_write.record_key(src))
+    order, read once an hour. The read takes the caller's label condition
+    (`sample_source_uris`), so the starts are kept for callers whose label scope renders
+    that condition."""
+    labels = await label_scope.scope(src.org, [owner_namespace])
+    cache_key = (src.org, owner_namespace, item_links_write.record_key(src), labels.cache_key)
     if (hit := _starts.get(cache_key)) is not None:
         return hit
     starts = tuple(await sources_store.sample_source_uris(src.org, owner_namespace, tag, STARTS))
