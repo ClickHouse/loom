@@ -586,6 +586,12 @@ def test_list_every_namespace_of_another_org_asks_for_a_namespace_of_it(
     assert wire.calls == []
 
 
+def test_the_refusal_escapes_each_org_name() -> None:
+    assert cli_holds._why_no_namespace("glo\nbex", "ac\x1bme") == (
+        cli_holds._DEFAULT_ELSEWHERE.format(home="ac\\x1bme", org="glo\\nbex")
+    )
+
+
 def test_list_every_namespace_of_another_org_is_checked_on_the_namespace_given(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

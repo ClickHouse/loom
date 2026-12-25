@@ -141,7 +141,7 @@ async def _take_default(
     except AuthInsufficient:  # a token the route does not serve, such as an end user's
         why = "this token may not ask the server for its default namespace"
     answered = str(answer.get("org") or "")
-    # A token with no default namespace is still answered an org, which holds none of it.
+    # The route names an org for a token with no default namespace too: record none then.
     _DEFAULT_ORGS[agent] = answered if answer.get("namespace") else ""
     switched = switches and bool(answered) and answered != agent.org
     if switched:

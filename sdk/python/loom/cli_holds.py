@@ -4,7 +4,7 @@
   loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-repository REPO]... [--remove-repository REPO]... [--add-document ADDRESS_OR_LINK]... [--remove-document ADDRESS_OR_LINK]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds show H-7 --namespace eng [--documents] [--waiting] [--if-removed-source N]... [--if-removed-repository REPO]... [--if-removed-document ADDRESS_OR_LINK]... [--limit N] [--cursor C]
-  loom holds list (--namespace eng | --all-namespaces) [--include-released] [--limit N] [--cursor C]
+  loom holds list (--namespace eng | --all-namespaces [--namespace eng]) [--include-released] [--limit N] [--cursor C]
 
 A legal hold keeps a source's documents, a repository's document set, or named documents,
 from being deleted or moved until a namespace admin releases it. A hold on a source synced
