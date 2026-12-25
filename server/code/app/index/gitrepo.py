@@ -1713,8 +1713,7 @@ def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
     author, _, when = rest.partition("\x1f")
-    # A line that is the rest of a file name holds any text where the time stands.
-    seconds = unix_time(when)
+    seconds = unix_time(when)  # a commit may hold a time that is no Unix time
     if not sha or seconds is None:
         return None
     return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
@@ -1807,13 +1806,15 @@ async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[s
 
 # The first-parent log of the commits that changed some named paths, each with the names
 # it changed: a merge counts on its first parent, a rename as its old and its new path.
+# A NUL opens each commit line, so two NULs in a row stand only between two commits: a
+# name is never empty and holds no NUL, whatever else it holds.
 _NAMED_LOG = (
     "--literal-pathspecs",
     "log",
     "--first-parent",
     "--diff-merges=first-parent",
     "--no-renames",
-    f"--format=%x1e{_COMMIT_FORMAT}",
+    f"--format=%x00{_COMMIT_FORMAT}",
     "--name-only",
     "-z",
 )
@@ -1822,7 +1823,7 @@ _NAMED_LOG = (
 def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
     """Each commit of a `_NAMED_LOG` output, newest first, with the names it changed:
     each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
-    for block in text.split("\x1e"):
+    for block in text.removeprefix("\0").split("\0\0"):
         head_line, _, names = block.partition("\0")
         ref = _commit_ref(head_line.strip())
         if ref is not None:

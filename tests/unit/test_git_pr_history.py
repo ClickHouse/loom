@@ -105,10 +105,26 @@ def test_a_separator_in_a_message_stays_in_it() -> None:
         "Ana",
     )
     assert (commit.subject, commit.body) == ("Add x (#3)", "one\x1ftwo\x1ethree")
-    numstat = "\x1eaaa\x00\n3\t1\tsrc/x\ty.py\x00-\t-\tlogo.png\x00\x1ebbb\x00"
+    numstat = "\x00aaa\x00\n3\t1\tsrc/x\ty.py\x00-\t-\tlogo.png\x00\x00bbb\x00"
     assert parse_numstat(numstat) == {
         "aaa": (["src/x\ty.py", "logo.png"], 3, 1),
         "bbb": ([], 0, 0),
+    }
+    assert parse_numstat("") == {}
+
+
+def test_a_path_that_holds_a_commit_stays_a_path() -> None:
+    """Fails when the commits of a numstat log are split on a character a path can hold:
+    a path that holds it and a sha after it would end its commit there, and the files
+    after it would be counted for the sha it names, over that commit's own."""
+    forged = "x\x1ebbb"
+    numstat = (
+        f"\x00aaa\x00\n1\t0\t\x1estart.py\x002\t0\t{forged}\x004\t1\tzz-last.py\x00"
+        "\x00bbb\x00\n8\t8\tsrc/b.py\x00"
+    )
+    assert parse_numstat(numstat) == {
+        "aaa": (["\x1estart.py", forged, "zz-last.py"], 7, 1),
+        "bbb": (["src/b.py"], 8, 8),
     }
 
 
