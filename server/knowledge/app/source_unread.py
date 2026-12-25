@@ -4,17 +4,18 @@ runs, recorded once it ends, and served to namespace admins
 
 A native sync turn binds one `Collector` (`collecting`), and the producers note into it:
 the sync gate each item a rule or the retention kept out, a chat turn each channel it does
-not read, and `write_document` each document a person erasure's keep-out entry keeps out
-whole. Outside `collecting()` a note does nothing. Only the turn that ends a complete full
-listing records it (`flush`): a delta turn's notes are partial, and dropped. A Slack
-listing spans many turns, and the one that ends it records every channel's reason but,
-of the items a rule, the retention or a keep-out entry kept out, only its own; when its
-channel listing failed or stopped at its page limit, `excluded` is uncounted
-(`note_uncounted`). The record is a sample of the addresses in
-`loom.knowledge_source_unread` and the summary the source's sync state keeps, in its
-namespace row or, for a source whose sync state lives in the mirror, in its mirror row. A
-worker source's last commit of a complete full listing records the counts it carried,
-with no address (`counted`), `acl_stale` among them. A native listing counts no copy
+not read, a code host turn each issue an ignored label keeps out, a page store workspace
+turn each page an excluded creator made, and `write_document` each document a person
+erasure's keep-out entry keeps out whole. Outside `collecting()` a note does nothing. Only
+the turn that ends a complete full listing records it (`flush`): a delta turn's notes are
+partial, and dropped. A Slack, workspace or code host listing spans many turns, and the
+one that ends it records, of the items kept out one by one, only its own; a Slack one
+records every channel's reason, and when its channel listing failed or stopped at its
+page limit, `excluded` is uncounted (`note_uncounted`). The record is a sample of the
+addresses in `loom.knowledge_source_unread` and the summary the source's sync state
+keeps, in its namespace row or, for a source whose sync state lives in the mirror, in its
+mirror row. A worker source's last commit of a complete full listing records the counts
+it carried, with no address (`counted`), `acl_stale` among them. A native listing counts no copy
 under `acl_stale`: the access lists its sync reads carry no read time of their own, their
 evidence being the listing's time, and a recorded listing has just completed.
 
@@ -70,8 +71,8 @@ QUERY_TAG = "knowledge.source.unread"
 @dataclass(slots=True)
 class Collector:
     """One listing's notes, in two parts: `private` takes every note of a source whose
-    every item is a private entry (`all_private`) and a private item's; `shared` the
-    rest. `uncounted`: the reasons the listing could not note whole, uncounted in both
+    every item is a private entry (`all_private`), `shared` every note of any other
+    source. `uncounted`: the reasons the listing could not note whole, uncounted in both
     parts."""
 
     src: KnowledgeSource
@@ -80,18 +81,9 @@ class Collector:
     private: Tally = field(default_factory=Tally)
     uncounted: set[Reason] = field(default_factory=set)
 
-    def note(
-        self,
-        reason: Reason,
-        address: str,
-        *,
-        item_key: str = "",
-        rule_id: str = "",
-        item_private: bool = False,
-    ) -> None:
-        private = item_private or self.all_private
-        entry = Entry(reason, address, item_key, rule_id, private)
-        (self.private if private else self.shared).note(entry)
+    def note(self, reason: Reason, address: str, *, item_key: str = "", rule_id: str = "") -> None:
+        entry = Entry(reason, address, item_key, rule_id, self.all_private)
+        (self.private if self.all_private else self.shared).note(entry)
 
     def note_counts(self, counts: Mapping[str, int]) -> None:
         (self.private if self.all_private else self.shared).add(counts)
@@ -121,17 +113,10 @@ def collecting(src: KnowledgeSource) -> Iterator[Collector]:
         _CURRENT.reset(token)
 
 
-def note(
-    reason: Reason,
-    address: str,
-    *,
-    item_key: str = "",
-    rule_id: str = "",
-    item_private: bool = False,
-) -> None:
+def note(reason: Reason, address: str, *, item_key: str = "", rule_id: str = "") -> None:
     """An item the bound listing saw and did not read; nothing outside `collecting()`."""
     if (col := _CURRENT.get()) is not None:
-        col.note(reason, address, item_key=item_key, rule_id=rule_id, item_private=item_private)
+        col.note(reason, address, item_key=item_key, rule_id=rule_id)
 
 
 def note_uncounted(reason: Reason) -> None:
@@ -177,7 +162,7 @@ async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
         "source.unread recorded: source %s listing %s counts %s",
         src.source_id,
         listing_id,
-        dict(shared.counts),
+        dict(merged(shared, private).counts),
     )
     return summary
 
@@ -263,26 +248,30 @@ async def _view(
 ) -> KnowledgeSourceUnread | None:
     """The summary the sync-state `detail` holds, to an admin shown every item (`whole`:
     both parts merged) or not (the shared part alone); None before a listing was
-    recorded. With `rows` (inspect), the sampled rows follow the lines: the private ones,
-    in `mirror` ('' for a source whose listing does not live there), only `whole`.
+    recorded. With `rows` (inspect), the sampled rows follow the lines: those of the
+    source's namespace, which holds the shared part's alone, and only `whole` those of
+    `mirror`, the private part's ('' for a source whose listing does not live there). A
+    read that finds fewer rows than the part stored (they expired) answers truncated.
     Raises when the rows cannot be read."""
     summary = Summary.of(detail.get(SUMMARY_KEY))
     if summary is None:
         return None
     part = merged(summary.shared, summary.private) if whole else summary.shared
     items = _kept_out_items(part)
+    truncated = part.truncated
     if rows:
         reads_mirror = whole and bool(mirror)
         namespaces = [src.namespace, mirror] if reads_mirror else [src.namespace]
         with query_tag(QUERY_TAG), private_work() if reads_mirror else nullcontext():
             found = await store.read_listing(src.org, namespaces, src.source_id, summary.listing_id)
-        items += [_row_item(r) for r in found if whole or not r["item_private"]]
+        items += map(_row_item, found)
+        truncated = truncated or len(found) < part.stored_rows
     return KnowledgeSourceUnread(
         listing_id=summary.listing_id,
         at=summary.at,
         counts=dict(part.counts),
         uncounted=list(part.uncounted),
-        truncated=part.truncated,
+        truncated=truncated,
         items=items,
     )
 

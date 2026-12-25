@@ -14442,15 +14442,15 @@ export interface KnowledgeSourcePass {
 }
 
 export interface KnowledgeSourceUnread {
-  /** The id of the pass that made the listing. */
+  /** The id of the pass that made the listing; '' on a `private_only` answer. */
   listing_id: string;
-  /** When the listing was recorded, ISO UTC. */
+  /** When the listing was recorded, ISO UTC; '' on a `private_only` answer. */
   at: string;
-  /** Items not read, by reason, only of the reasons counted: exact, except a Slack source's `excluded`, which counts only what the turn that ended its listing kept o */
+  /** Items not read, by reason, only of the reasons counted: exact, except where a listing spans many turns (a Slack source's, a `notion` workspace's, a `github` sou */
   counts?: Record<string, number>;
   /** The reasons whose count could not be read. */
   uncounted?: string[];
-  /** Whether the sample leaves out an address the listing noted; counts with no address never set it. */
+  /** Whether the sample leaves out an address the listing noted, or on inspect its rows expired; counts with no address never set it. */
   truncated?: boolean;
   /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
   items?: UnreadItem[];
@@ -14459,11 +14459,11 @@ export interface KnowledgeSourceUnread {
 }
 
 export interface UnreadItem {
-  /** Why the item was not read: `excluded`, `not_member`, `pending_notice`, `acl_stale`, `shared_channel`, `over_cap`, `too_large` or `over_budget`. */
+  /** Why the item was not read: `excluded`, `not_member`, `pending_notice`, `acl_stale`, `ignored_label`, `creator_excluded`, `shared_channel`, `over_cap`, `too_larg */
   reason: string;
   /** The item's address as its source names it; '' on a keep-out line. */
   address?: string;
-  /** The rule that kept the item out: a rule id, `retention`, `follow_exclude`, or `person` on a keep-out line; '' for a reason no rule gives. */
+  /** The rule that kept the item out: a rule id, `retention`, `follow_exclude`, `label:<name>` for an ignored label, `creator:<index>` for the source item at that in */
   rule_id?: string;
   /** The source item the address belongs to, such as `channel:<id>`. */
   item_key?: string;

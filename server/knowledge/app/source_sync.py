@@ -1915,7 +1915,11 @@ async def _ended_full_listing(
     """`_ends_full_listing` against the row `_date_full_listings` tests, the one the turn's
     sync state is written to: the namespace row `state`, or a mirrored source's mirror
     row, read only when a walk time decides it. A mirrored turn that knew no mirror
-    records no listing (`_write_mirrored_state`)."""
+    records no listing (`_write_mirrored_state`). A kind that lists each item whole at its
+    own times (github) ends one with a complete turn that ends an item's listing once every
+    item has had one (`listed_whole`)."""
+    if turn.listed_whole and turn.complete:
+        return True
     if not _mirrored(src):
         return _ends_full_listing(turn, json_object(state.get("detail", "")))
     if not turn.mirror:

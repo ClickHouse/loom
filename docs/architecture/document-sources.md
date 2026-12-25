@@ -339,17 +339,21 @@ listing saw and did not read, with a reason (`server/knowledge/domain/source_unr
 | `pending_notice`           | a Slack turn, for a followed channel waiting for its notice                                                                                                                                                                                                                |
 | `over_cap`                 | a Slack turn, for a channel past the follow limit; a worker's commit, from its count                                                                                                                                                                                       |
 | `acl_stale`                | a worker's commit, from its count of documents whose access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`                                                                      |
+| `ignored_label`            | a `github` turn, for a listed issue or pull request one of whose labels the repository item's `ignore_labels` names (`label:<name>`, the label as the list holds it)                                                                                                       |
+| `creator_excluded`         | a `notion` workspace turn, for a page whose creator an `exclude_creator` item names (`creator:<index>`, the item's index in the source's items, never the creator's id)                                                                                                    |
 | `too_large`, `over_budget` | a worker's commit, from its counts                                                                                                                                                                                                                                         |
 
 Outside the collector a note does nothing, and a repeated (reason, address) counts once
 while the part remembers fewer than 2,000 of them. Only the turn that ends a complete full
 listing records it, at its end and before its state is written (`flush`): a full turn that
-completed, or a Slack turn that dates a new `full_listed_at`. A delta turn's notes are
-partial and are dropped, so the record always describes the last complete full listing. A
-Slack listing spans many turns, each walking some channels: the turn that ends it notes
-every channel's reason, but of the items the sync gate or a keep-out entry kept out only
-those that turn saw, so a Slack record's `excluded` count is a lower bound. When that
-turn's channel listing for the follow item failed or stopped at its page limit, the
+completed, a Slack or `notion` workspace turn that dates a new `full_listed_at`, or a
+complete `github` turn that ends a repository's listing once every repository has had one
+(`listed_whole`). A delta turn's notes are partial and are dropped, so the record always
+describes the last complete full listing. Those three listings span many turns. The turn
+that ends a Slack listing notes every channel's reason, but each kind's record holds, of
+the items kept out one by one (by the sync gate, a keep-out entry, an ignored label or an
+excluded creator), only those that turn saw, so those counts are a lower bound. When that
+Slack turn's channel listing for the follow item failed or stopped at its page limit, the
 channels its patterns refuse are not all known, and the record names `excluded` in
 `uncounted` (`note_uncounted`). A worker source's commit that ends a complete full listing
 records the counts it carried, with no address (`counted`).
@@ -364,7 +368,8 @@ robin across the reasons so none crowds out another, goes into
 `loom.knowledge_source_unread`, the shared part's rows under the source's namespace and the
 private part's under its mirror; the rows expire after 30 days. A part is `truncated` when
 an address it noted is not stored: past the sample's bound, in the private part of a source
-with no mirror, or while the rows are not inserted yet (below). Each keep-out entry that
+with no mirror, or while the rows are not inserted yet (below). The part keeps how many rows
+it stored, and an inspect that reads fewer, once they expired, answers `truncated` too. Each keep-out entry that
 held a document gets one line in its part, at most 200 a part: the entry's id, its date and
 how many documents it held, never an address, a title or the person. The entries are those
 of the source's namespace, whose entries every write of the source applies, also where its
@@ -374,7 +379,7 @@ the count.
 
 An entry is private when every item of its source is a private entry (a source whose copies
 are not shown to every reader of its namespace, live in the mirror, or that reads private
-chat channels: `all_private`), or when the item itself is private (a private channel). `knowledge.source.list` and
+chat channels: `all_private`); only such a source lists private items. `knowledge.source.list` and
 `knowledge.source.inspect` answer `unread` to a namespace admin alone (`answers`): a
 platform admin sees both parts summed, and any other admin the shared part alone,
 byte-identical whether or not the listing noted private entries, so nothing such an admin
@@ -382,7 +387,7 @@ receives is computed from one. For a source whose every item is private that adm
 `private_only: true` with no counts, from the source's configuration and with no read, so
 it is never told that the listing read everything. List and inspect both carry the keep-out
 lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a platform
-admin. Only a platform admin's request reads the mirror, once for the progress and the
+admin; the source's namespace holds no private row. Only a platform admin's request reads the mirror, once for the progress and the
 record of every source whose sync state lives there (`source_passes.mirror_side`). A failed
 read answers `unread: null` and names `unread_failed` in `degraded`.
 

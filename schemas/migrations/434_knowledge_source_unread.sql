@@ -2,12 +2,14 @@
 -- read, each with its reason (docs/architecture/document-sources.md, What Loom has not
 -- read). At most 500 addresses a listing and part; the exact counts per reason live in the
 -- source's sync state. `namespace` is where the item's copies would be: the source's home
--- namespace, or for a mirrored source's item and a private channel the mirror, so nothing
--- derived from a mirrored item leaves it. Addresses, reasons and rule ids: no content and no
--- person (a rule id is the rule's, never the value it matches). A document a person
--- erasure's keep-out entry holds is never written here. Written only once every live
--- replica runs this migration (source_unread.flush), so every build that erases a
--- namespace deletes its rows. Kept 30 days.
+-- namespace, or for a source whose every item is private (a mirrored source, one that reads
+-- private channels) its mirror, so nothing derived from a private item leaves it.
+-- Addresses, reasons and rule ids: no content and no person (a rule id names the rule, an
+-- ignored label or the index of the source item that excludes a creator, never a person or
+-- the value an exclusion rule matches). A document a person erasure's keep-out entry holds
+-- is never written here. Written only once every live replica runs this migration
+-- (source_unread.flush), so every build that erases a namespace deletes its rows. Kept 30
+-- days.
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_unread
 (
     `org` LowCardinality(String),
@@ -19,8 +21,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_unread
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    -- excluded | not_member | pending_notice | acl_stale | shared_channel | over_cap
-    -- | too_large | over_budget
+    -- excluded | not_member | pending_notice | acl_stale | ignored_label | creator_excluded
+    -- | shared_channel | over_cap | too_large | over_budget
     `reason` LowCardinality(String),
     `rule_id` String DEFAULT '',
     `address` String,

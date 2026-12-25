@@ -2,13 +2,14 @@
 
 A full listing notes each item it saw and did not read, with its reason (`Entry`), into
 two parts that share no field (`Tally`, then `Part`): `private` holds every entry of a
-source whose every item is private and each private item's, such as a private channel's,
-and is served to platform admins alone; `shared` holds the rest and is served to every
-namespace admin. So nothing an admin below platform admin is shown is computed from
-a private entry, and that admin's answer is the same with or without one. The source's
-sync state keeps the listing's exact counts per reason (`Summary`, under `SUMMARY_KEY`);
-the store keeps a sample of the addresses, at most `UNREAD_SAMPLE_MAX` a part, drawn
-round robin across the reasons (`sample`), each part apart.
+source whose every item is private, such as a mirrored source's or one that reads private
+chat channels, and is served to platform admins alone; `shared` holds every entry of any
+other source and is served to every namespace admin. So nothing an admin below platform
+admin is shown is computed from a private entry, and that admin's answer is the same with
+or without one. The source's sync state keeps the listing's exact counts per reason
+(`Summary`, under `SUMMARY_KEY`); the store keeps a sample of the addresses, at most
+`UNREAD_SAMPLE_MAX` a part, drawn round robin across the reasons (`sample`), each part
+apart, and how many rows it kept (`Part.stored_rows`).
 
 A document a person erasure's keep-out entry kept out whole is counted per entry
 (`PersonLine`): the entry's id, its date and how many documents, never an address, a
@@ -27,6 +28,8 @@ Reason = Literal[
     "not_member",
     "pending_notice",
     "acl_stale",
+    "ignored_label",
+    "creator_excluded",
     "shared_channel",
     "over_cap",
     "too_large",
@@ -56,9 +59,11 @@ def ordered(reasons: Iterable[str]) -> list[str]:
 
 @dataclass(frozen=True, slots=True)
 class Entry:
-    """One item a listing saw and did not read. `rule_id`: the rule's id, `retention` or
-    `follow_exclude`, never a person or a value a rule matches. `item_private`: the entry
-    is the private part's."""
+    """One item a listing saw and did not read. `rule_id`: an exclusion rule's id,
+    `retention`, `follow_exclude`, `label:<name>` for an ignored label, or
+    `creator:<index>` for the source item at that index that excludes a creator; never a
+    person or the value an exclusion rule matches. `item_private`: the entry is the private
+    part's."""
 
     reason: Reason
     address: str
@@ -84,12 +89,14 @@ class Part:
     their sum is a total; `uncounted`: the reasons whose count could not be read, never in
     `counts`; `truncated`: the sample left out an address the listing noted; `person`: one
     line per keep-out entry, oldest first, each line's documents counted under
-    `excluded`."""
+    `excluded`; `stored_rows`: how many sampled rows the store kept, so a read that finds
+    fewer (they expired) answers truncated."""
 
     counts: Mapping[str, int] = field(default_factory=dict)
     uncounted: tuple[str, ...] = ()
     truncated: bool = False
     person: tuple[PersonLine, ...] = ()
+    stored_rows: int = 0
 
     @classmethod
     def of(cls, raw: Any) -> Part:
@@ -99,6 +106,7 @@ class Part:
         counts = raw.get("counts")
         uncounted = raw.get("uncounted")
         person = raw.get("person")
+        stored_rows = raw.get("stored_rows")
         return cls(
             counts={
                 r: n
@@ -112,6 +120,7 @@ class Part:
             person=tuple(line for p in person or () if (line := _line(p)) is not None)
             if isinstance(person, list | tuple)
             else (),
+            stored_rows=stored_rows if _count(stored_rows) else 0,
         )
 
 
@@ -226,6 +235,7 @@ class Tally:
             uncounted=tuple(ordered(uncounted)),
             truncated=self.cut or sampled > stored,
             person=tuple(sorted(person, key=_line_order)),
+            stored_rows=stored,
         )
 
 
@@ -261,7 +271,7 @@ def person_lines(held: Mapping[str, int], dated: Mapping[str, str]) -> list[Pers
 def merged(a: Part, b: Part) -> Part:
     """`a` and `b` as a platform admin is shown them: a reason uncounted in either is
     uncounted and left out of the counts, every other reason's counts summed, truncated
-    when either is, and the lines of both, oldest first."""
+    when either is, the lines of both, oldest first, and the rows both stored."""
     uncounted = set(a.uncounted) | set(b.uncounted)
     counts = {
         r: a.counts.get(r, 0) + b.counts.get(r, 0)
@@ -273,6 +283,7 @@ def merged(a: Part, b: Part) -> Part:
         uncounted=tuple(ordered(uncounted)),
         truncated=a.truncated or b.truncated,
         person=tuple(sorted((*a.person, *b.person), key=_line_order)),
+        stored_rows=a.stored_rows + b.stored_rows,
     )
 
 

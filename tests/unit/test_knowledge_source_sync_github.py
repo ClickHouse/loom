@@ -1047,6 +1047,39 @@ def test_an_issue_an_ignored_label_leaves_out_is_retired_by_the_rule_and_written
     assert address in world.docs
 
 
+def test_the_turn_that_lists_every_repository_whole_records_an_ignored_label_s_issue(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn that ends a repository's listing, every repository listed whole,
+    records no issue an ignored label left out, records it under another rule than the
+    label as the item's list holds it, or a turn that ends no listing records again."""
+    from server.knowledge.app import source_unread
+
+    rows: list[dict[str, Any]] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    async def insert(found: list[dict[str, Any]]) -> None:
+        rows.extend(found)
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.store, "insert", insert)
+    world.sources = [
+        dataclasses.replace(world.sources[0], items=[_item(API, ignore_labels=["wontfix"])])
+    ]
+    hub.issue(API, 1, updated=10, labels=("WontFix",))
+    hub.issue(API, 2, updated=10)
+    _sync()
+    recorded = _detail(world)["unread"]
+    assert recorded["shared"]["counts"] == {"ignored_label": 1}
+    assert [(r["reason"], r["rule_id"], r["address"]) for r in rows] == [
+        ("ignored_label", "label:wontfix", github.address(API, 1))
+    ]
+    _sync()
+    assert _detail(world)["unread"] == recorded and len(rows) == 1
+
+
 def test_an_ignored_commenter_loses_only_comments_and_an_ignored_author_loses_issues(
     world: _World, hub: FakeGitHub
 ) -> None:

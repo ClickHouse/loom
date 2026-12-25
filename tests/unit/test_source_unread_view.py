@@ -166,7 +166,6 @@ async def test_an_admin_sees_the_shared_part_byte_identical_with_and_without_pri
 ) -> None:
     before = _dump(await _answers([WIKI], {"wiki": _detail()}, rows=True))
     world["rows"][MIRROR] = [_row("https://docs.example.com/private", private=True)]
-    world["rows"]["handbook"].append(_row("https://docs.example.com/p2", private=True))
     after = _dump(await _answers([WIKI], {"wiki": _detail(PRIVATE)}, rows=True))
     assert after == before
     out = json.loads(after["wiki"])
@@ -242,6 +241,20 @@ async def test_a_failed_mirror_read_answers_null_noted_and_leaves_other_sources(
     assert found["drive"] is None
     assert found["wiki"] is not None
     assert any("unread_failed" in n for n in noted)
+
+
+async def test_an_inspect_that_reads_fewer_rows_than_the_listing_stored_answers_truncated(
+    world: dict[str, Any],
+) -> None:
+    """Fails when inspect answers a record whose rows expired, 30 days after its listing,
+    as a sample that leaves nothing out."""
+    detail = _detail(shared=Part(counts={"excluded": 2}, stored_rows=1))
+    found = await _answers([WIKI], {"wiki": detail}, rows=True)
+    assert found["wiki"] is not None and found["wiki"].truncated is False
+    world["rows"]["handbook"] = []
+    found = await _answers([WIKI], {"wiki": detail}, rows=True)
+    assert found["wiki"] is not None and found["wiki"].truncated is True
+    assert found["wiki"].counts == {"excluded": 2} and found["wiki"].items == []
 
 
 async def test_before_a_listing_was_recorded_an_admin_gets_null(world: dict[str, Any]) -> None:

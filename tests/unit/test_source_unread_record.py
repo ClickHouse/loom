@@ -1,23 +1,34 @@
 """A full listing's record says a part is truncated exactly when an address it noted is
 not stored: past the sample's bound across reasons, in the private part of a source with
 no mirror, and before every live replica runs the table's migration; a part whose every
-noted address is stored is not. A mirrored source's record holds what its listing noted,
-in the mirror, and counts no copy under `acl_stale`, and a source that reads private
-channels notes every item private. A reason the listing could not note whole is uncounted
-in both parts, and a listing that noted no address reads no fleet mark."""
+noted address is stored is not, and keeps how many rows it stored. A mirrored source's
+record holds what its listing noted, in the mirror, and counts no copy under `acl_stale`,
+and a source that reads private channels notes every item private. A reason the listing
+could not note whole is uncounted in both parts, a listing that noted no address reads no
+fleet mark, and each stored row is its table's columns."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from server.knowledge.app import source_unread
-from server.knowledge.domain.source_unread import UNREAD_SAMPLE_MAX, Part, Reason, Summary
+from server.knowledge.domain.source_unread import (
+    UNREAD_SAMPLE_MAX,
+    Entry,
+    Part,
+    Reason,
+    Summary,
+)
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import source_unread as store
+from tests.unit.schema_ddl import column_names
 
 MIRROR = "acl-0123456789abcdef01234567"
+SEEN_AT = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
 
 
 def _src(**over: Any) -> KnowledgeSource:
@@ -54,20 +65,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 
 async def _record(
-    src: KnowledgeSource,
-    noted: Mapping[Reason, Sequence[str]],
-    *,
-    private: Sequence[str] = (),
-    mirror: str = "",
+    src: KnowledgeSource, noted: Mapping[Reason, Sequence[str]], *, mirror: str = ""
 ) -> Summary:
-    """Flush a listing of `src` that noted each address of `noted` under its reason, and
-    each of `private` under `excluded` as a private item's."""
+    """Flush a listing of `src` that noted each address of `noted` under its reason."""
     with source_unread.collecting(src) as col:
         for reason, addresses in noted.items():
             for address in addresses:
                 source_unread.note(reason, address)
-        for address in private:
-            source_unread.note("excluded", address, item_private=True)
     return await source_unread.flush(col, listing_id="pass-1", mirror=mirror)
 
 
@@ -89,6 +93,7 @@ async def test_a_part_whose_every_address_is_stored_is_not_truncated(
 ) -> None:
     summary = await _record(_src(), {"excluded": _pages("excluded", 3)})
     assert len(world["rows"]) == 3 and not summary.shared.truncated
+    assert (summary.shared.stored_rows, summary.private.stored_rows) == (3, 0)
 
 
 async def test_a_listing_that_noted_no_address_asks_nothing_of_the_fleet(
@@ -126,7 +131,7 @@ async def test_a_mirrored_source_s_record_holds_what_its_listing_noted_and_no_st
     summary = await _record(
         _src(access=MIRRORED_ACCESS), {"excluded": _pages("excluded", 2)}, mirror=MIRROR
     )
-    assert summary.private == Part(counts={"excluded": 2})
+    assert summary.private == Part(counts={"excluded": 2}, stored_rows=2)
     assert summary.shared == Part()
     assert [(r["namespace"], r["item_private"]) for r in world["rows"]] == [(MIRROR, True)] * 2
 
@@ -134,14 +139,12 @@ async def test_a_mirrored_source_s_record_holds_what_its_listing_noted_and_no_st
 async def test_the_private_part_of_a_source_with_no_mirror_stores_no_row_and_is_truncated(
     world: dict[str, Any],
 ) -> None:
-    """Fails when a private item's address of a source with no mirror, which no row
-    keeps, leaves its part saying nothing was left out, or truncates the shared part."""
-    summary = await _record(
-        _src(), {"excluded": _pages("excluded", 2)}, private=_pages("private", 1)
-    )
-    assert [r["item_private"] for r in world["rows"]] == [False, False]
-    assert summary.private.counts == {"excluded": 1} and summary.private.truncated
-    assert not summary.shared.truncated
+    """Fails when a mirrored source whose turn knew no mirror stores its private addresses
+    outside one, or leaves its part saying nothing was left out."""
+    summary = await _record(_src(access=MIRRORED_ACCESS), {"excluded": _pages("excluded", 2)})
+    assert world["rows"] == [] and summary.shared == Part()
+    assert summary.private.counts == {"excluded": 2} and summary.private.truncated
+    assert summary.private.stored_rows == 0
 
 
 async def test_before_every_replica_runs_the_migration_a_part_with_addresses_is_truncated(
@@ -162,7 +165,6 @@ async def test_a_reason_the_listing_could_not_note_whole_is_uncounted_in_both_pa
         with source_unread.collecting(src) as col:
             source_unread.note("excluded", "https://docs.example.com/a")
             source_unread.note("not_member", "https://docs.example.com/b")
-            source_unread.note("excluded", "https://docs.example.com/c", item_private=True)
             source_unread.note_uncounted("excluded")
         return await source_unread.flush(col, listing_id="pass-1", mirror=MIRROR)
 
@@ -174,3 +176,12 @@ async def test_a_reason_the_listing_could_not_note_whole_is_uncounted_in_both_pa
     assert summary.private.counts == {"not_member": 1}
     assert summary.private.uncounted == summary.shared.uncounted == ("excluded",)
     assert summary.shared.counts == {}
+
+
+def test_each_row_is_its_tables_columns() -> None:
+    """FINAL serves a row's newest version whole: a column the builder leaves out lands its
+    DEFAULT over the stored value."""
+    entry = Entry("excluded", "https://docs.example.com/a", "channel:C1", "r-1", True)
+    row = store.unread_row(_src(), "pass-1", entry, namespace=MIRROR, at=SEEN_AT)
+    schema = set(column_names("knowledge_source_unread")) - {"version"}
+    assert set(row) == schema, set(row) ^ schema

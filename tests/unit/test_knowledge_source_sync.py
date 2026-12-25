@@ -4141,8 +4141,13 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     full.update(insert_fails=False, fleet=False)
     turn, detail = _run()
     assert detail["unread"]["listing_id"] == turn.pass_id != recorded["listing_id"]
-    assert detail["unread"]["shared"] == {**recorded["shared"], "truncated": True}
-    assert not recorded["shared"]["truncated"] and len(inserted) == 2
+    assert detail["unread"]["shared"] == {
+        **recorded["shared"],
+        "truncated": True,
+        "stored_rows": 0,
+    }
+    assert not recorded["shared"]["truncated"] and recorded["shared"]["stored_rows"] == 2
+    assert len(inserted) == 2
     assert counted == [recorded["listing_id"], turn.pass_id]
     # A source removed during the turn writes no state, so its record counts nothing.
     full.update(fleet=True, removed=True)

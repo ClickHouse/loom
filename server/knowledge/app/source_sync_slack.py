@@ -1496,7 +1496,6 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
                     slack_domain.channel_prefix(t.auth.team_id, c.channel_id),
                     item_key=f"channel:{c.channel_id}",
                     rule_id="follow_exclude",
-                    item_private=c.private,
                 )
         held = {
             cid: e

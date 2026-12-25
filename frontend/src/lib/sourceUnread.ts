@@ -34,6 +34,8 @@ export const UNREAD_REASON_WORDS = {
   not_member: "not a member",
   pending_notice: "waiting for confirmation",
   acl_stale: "stale access",
+  ignored_label: "ignored label",
+  creator_excluded: "creator excluded",
   shared_channel: "shared channel",
   over_cap: "over the source's limit",
   too_large: "too large",
