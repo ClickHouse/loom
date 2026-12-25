@@ -35,8 +35,9 @@ a run. The reply's `capture_demote_days` gives the interval from receipt
 every server and worker to upgrade before relying on it.
 
 The expiry sweep lowers confidence once. The observation remains readable. An edit to
-the text, a pin, verification or an explicit change to expiry cancels the timer. It
-never sets `expires_at`, so a [table deletion window](#configured-retention) keeps its
+the text, a pin, verification or an explicit change to expiry cancels the timer.
+Only the original observation has the timer. A copy, a summary and a restored
+snapshot start without one. The timer never sets `expires_at`, so a [table deletion window](#configured-retention) keeps its
 own deadline even if an admin changes the window after capture.
 
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
