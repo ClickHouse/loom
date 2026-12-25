@@ -9,13 +9,15 @@ imports the knowledge models, which import `models_crud`.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
-from typing import Annotated, Any, Literal
+from datetime import date, datetime
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
 from server.memory.api.models_kinds import without_unset_kind
+from server.memory.domain.decision_people import People
+from server.memory.domain.decision_schema import Basis
 from server.memory.domain.quote_turns import LinkKind
 
 # Defined with the folds that build them; the redundant aliases mark explicit re-exports.
@@ -25,7 +27,7 @@ from server.memory.domain.review_state import MarkedWrong as MarkedWrong
 from server.memory.domain.review_state import ReviewRecord
 
 # Where a decision came from (lineage.ORIGINS).
-Origin = Literal["meeting", "chat", "document", "recorded"]
+Origin = Literal["meeting", "chat", "email", "issue", "document", "recorded"]
 
 
 class QuoteOut(BaseModel):
@@ -154,12 +156,59 @@ class ReviewEntry(BaseModel):
         )
 
 
-class DecisionTrustOut(BaseModel):
+# The people fields a decision row serves beside `decision_maker`, each left out of the
+# answer when it holds nothing.
+PEOPLE_WIRE: Final = ("decision_maker_basis", "owner", "owner_basis", "due", "due_basis")
+
+
+class DecisionPeopleOut(BaseModel):
+    """Who decided, who carries the decision out and when it is due, as the decision's
+    record holds them, each with how it is known: `stated` (a source quotes it), `field`
+    (a source's own field names it), `asserted` (sent with no support), `reviewed` (set by
+    a person signed in) or `self` (the writing agent or person, for the decision maker
+    only). The server sets every basis."""
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_people(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in PEOPLE_WIRE:
+            if getattr(self, name) in (None, ""):
+                data.pop(name, None)
+        # A decision row's count of folded sources is left out at 0.
+        if data.get("lineage_folded") == 0:
+            data.pop("lineage_folded")
+        return data
+
+    # Who decided, a person or an agent, as stored; '' when no one is known.
+    decision_maker: str = ""
+    # How the decision maker is known; left out with no decision maker.
+    decision_maker_basis: Basis | None = None
+    # Who carries the decision out, as stored; left out when no one is named.
+    owner: str = ""
+    # How the owner is known; left out with no owner.
+    owner_basis: Basis | None = None
+    # The date the owner committed to, as stated: no overdue state is kept; left out when
+    # none is.
+    due: date | None = None
+    # How the due date is known; left out with no due date.
+    due_basis: Basis | None = None
+
+    def set_people(self, people: People) -> None:
+        """Set the people fields from `people`, a record's as `read_people` serves them."""
+        maker, owner = people.decision_maker, people.owner
+        self.decision_maker = maker.name if maker is not None else ""
+        self.decision_maker_basis = people.decision_maker_basis
+        self.owner = owner.name if owner is not None else ""
+        self.owner_basis = people.owner_basis
+        self.due, self.due_basis = people.due, people.due_basis
+
+
+class DecisionTrustOut(DecisionPeopleOut):
     """The fields every decision row carries."""
 
     # Where the decision came from: meeting (a meeting transcript), chat (a Slack thread or
-    # channel-day), document (any other document), recorded (decision.record by an agent or
-    # a person).
+    # channel-day), email (an email thread), issue (an issue thread), document (any other
+    # document), recorded (decision.record by an agent or a person).
     origin: Origin = "recorded"
     # Whether a person stands behind the decision at its current content, folded from its
     # review records.
@@ -195,8 +244,8 @@ class DecisionTrustOptional(BaseModel):
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         return without_unset_trust(handler(self), self)
 
-    # A decision's origin, as DecisionRow's: meeting, chat, document or recorded; left out
-    # for a row that is no decision.
+    # A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or
+    # recorded; left out for a row that is no decision.
     origin: Origin | None = None
     # Whether a person stands behind a decision at its current content, as DecisionRow's;
     # left out for a row that is no decision.

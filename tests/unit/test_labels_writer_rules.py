@@ -9,7 +9,7 @@ in place of itself."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any, get_args
 
@@ -57,7 +57,7 @@ AGENT = principal_of(
 PUBLIC_CLIENT = principal_of(
     Claims("p1@example.com", token_id="jti-c", act="sa:app", credential_kind="public_client")
 )
-STABLE = SimpleNamespace(name="memory.set", maturity="stable")
+STABLE = SimpleNamespace(name="memory.set", maturity="stable", ingest=False)
 
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in WRITER_RULE_CASES])
@@ -138,7 +138,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def reads_of(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def reads_of(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         return dataclasses.replace(w.records.get(key, _reads()), begin=w.begins.get(key))
 
     async def begin_of(org: str, key: str) -> BeginRow | None:
@@ -202,7 +204,7 @@ async def _label(p: Any = BOT, *, audience: str = "", auth: Any = None, **declar
 
 
 def _bot_token(**flags: Any) -> Any:
-    return SimpleNamespace(bot_flags=BotFlags(**flags), act="")
+    return SimpleNamespace(bot_flags=BotFlags(**flags), act="", session_id="", token_id="")
 
 
 async def test_a_bot_registered_to_declare_labels_its_write_from_its_declarations(

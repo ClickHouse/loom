@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import ast
 import re
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from tests.unit._insert_sites import ROOT, server_sites
+
 WRITES = "server/knowledge/app/chunk_writes.py"
 
 # (file, function) of each statement, and why no chunk it makes live lacks an index row.
@@ -51,59 +51,12 @@ CALLERS = {name: WRITES for _, name in SITES} | {
     "_purge_slice": "server/knowledge/store/document_purge.py",
 }
 
-_INSERT = re.compile(r"\bINSERT\s+INTO\s+loom\.chunks\b")
 _UNRETIRE = re.compile(r"\bDELETE\s+FROM\s+(?:loom\.chunk_supersessions|\{SUPERSESSIONS_TABLE\})")
 
 
-def _text(node: ast.AST) -> str:
-    """A string literal's text, an f-string's with each expression as `{source}`."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr):
-        return "".join(
-            str(part.value)
-            if isinstance(part, ast.Constant)
-            else "{" + ast.unparse(part.value) + "}"  # type: ignore[attr-defined]
-            for part in node.values
-        )
-    return ""
-
-
-def _writes_chunks(node: ast.AST) -> bool:
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Attribute) and func.attr == "insert" and node.args:
-            return _text(node.args[0]) == "loom.chunks"
-        return False
-    text = _text(node)
-    return bool(_INSERT.search(text) or _UNRETIRE.search(text))
-
-
-def _sites(path: Path) -> set[tuple[str, str]]:
-    """The functions of `path` that hold a statement which makes a chunk live; a
-    statement at module level is reported under ''."""
-    tree = ast.parse(path.read_text())
-    rel = str(path.relative_to(ROOT))
-    found: set[tuple[str, str]] = set()
-
-    def visit(node: ast.AST, function: str) -> None:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            function = node.name
-        if _writes_chunks(node):
-            found.add((rel, function))
-        if isinstance(node, ast.JoinedStr):
-            return  # its parts are fragments of the one statement
-        for child in ast.iter_child_nodes(node):
-            visit(child, function)
-
-    visit(tree, "")
-    return found
-
-
 def test_every_insert_into_loom_chunks_is_listed() -> None:
-    found: set[tuple[str, str]] = set()
-    for path in sorted((ROOT / "server").rglob("*.py")):
-        found |= _sites(path)
+    found, unresolved = server_sites({"loom.chunks"}, statement=_UNRETIRE)
+    assert unresolved == set(), "list each client insert of an unnamed table in UNRESOLVED"
     assert found == set(SITES)
     assert all(reason for reason in SITES.values())
 

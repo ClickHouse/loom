@@ -2252,7 +2252,7 @@ def test_a_default_answer_set_waits_for_the_fleet(
         ("N", "namespace.get", token),
     ]
     # A base build that carries the migration is at it: nothing is asked.
-    (migrations / "408_namespace_answer_defaults.sql").write_text("SELECT 1;\n")
+    (migrations / "412_namespace_answer_defaults.sql").write_text("SELECT 1;\n")
     sent.clear()
     scenario.answer_defaults_across()
     assert sent == []

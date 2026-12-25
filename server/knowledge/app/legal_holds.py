@@ -226,6 +226,16 @@ async def held_documents(
     return _covered(held, uris, presence)
 
 
+async def held_now(
+    org: str, namespace: str, uris: Sequence[str]
+) -> tuple[HeldSet, dict[str, tuple[int, ...]]]:
+    """The namespace's held set and the held ones of `uris` it covers now
+    (`held_documents`): what an erasure passes to its removals, and what it leaves for
+    the holds' release. HoldsUnreadable."""
+    held = await held_set(org, namespace)
+    return held, await held_documents(org, namespace, uris, held=held)
+
+
 async def erasure_owed(org: str, namespaces: Sequence[str], uris: Sequence[str]) -> set[str]:
     """The ones of `uris` an erasure waits on in any of `namespaces`: a hold covered the
     document when the erasure ran, and the release leg runs the erasure's steps for it

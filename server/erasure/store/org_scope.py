@@ -186,6 +186,10 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch("loom.label_sets", (("namespace", "text"), ("label_set_id", "bigint"))),
     Batch(
+        "loom.label_item_sets",
+        (("item_set_id", "bigint"), ("mirror", "text"), ("source_uri", "text")),
+    ),
+    Batch(
         "loom.label_removals",
         (
             ("namespace", "text"),
@@ -397,6 +401,21 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_types", (("namespace", "text"), ("memory_type", "text"))),
     Batch("loom.org_retention", ()),
     Batch("loom.sql_access", (("namespace", "text"), ("user_name", "text"))),
+    Batch(
+        "loom.run_read_items",
+        (
+            ("run_key", "text"),
+            ("kind", "text"),
+            ("namespace", "text"),
+            ("item", "text"),
+            ("reader_person", "text"),
+            ("delegator", "text"),
+            ("incarnation", "bigint"),
+            ("audience", "text"),
+            ("user_id", "text"),
+            ("session_id", "text"),
+        ),
+    ),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

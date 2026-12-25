@@ -1301,6 +1301,11 @@ settings:
   # their expiry from the write, so a change applies to rows written after it. [live]
   # run_reads_retention_days: 30
 
+  # Seconds a per-item read counts toward the writes of its reader's sign-in session,
+  # bot or token outside the runs that read it. A run counts its reads while it lasts.
+  # [live]
+  # labels_token_run_window_s: 28800
+
   # Namespaces one write's label may name after its removals (the target, its default
   # label, what the public or everyone in the org reaches); a person entry counts as
   # one. A wider label is refused (label_too_wide) rather than stored for almost nobody.
@@ -3227,9 +3232,9 @@ settings:
   # timeout leaves the saga retryable. Must be positive and finite. [restart]
   # erasure_event_drain_timeout_s: 5.0
 
-  # Bytes of conversation text after which `erasure.export` stops its `conversations`
-  # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
-  # [live]
+  # Bytes of text after which an `erasure.export` page ends its `conversations`,
+  # `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the
+  # row that crosses it. [live]
   # erasure_export_conversation_max_bytes: 67108864
 
   # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres
@@ -5371,6 +5376,11 @@ settings:
   # Closest decision keys a candidate is checked against for a pinned or attested
   # restatement under another key (cosine only); the fetch caps at 500 rows. [live]
   # memory_decision_extract_restatement_top_k: 20
+
+  # Sources a mined decision keeps unfolded: past it, the first and latest by said time
+  # stay and the earliest restating sources in between fold (their quotes emptied in
+  # place). [live]
+  # memory_decision_lineage_max_sources: 50
 
   # --- fact-leg reads of memory_embeddings ---
 

@@ -79,6 +79,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   filters the other system had, and check the result before cut-over.
 - [Read Slack channels into a namespace](slack-channels.md). Create an internal app,
   invite it to named public channels, post the notice Loom writes, and add the source.
+- [Find a person's words outside the sources a preview reads](identifier-search.md).
+  Search every namespace for the forms that name the person and add what the search
+  finds to their erasure.
 - [Upload a meeting transcript](transcript-uploads.md). Convert a speech-to-text
   service's output to a `.transcript.json` or `.vtt` file, so cited passages name who
   spoke and the words heard with low confidence.

@@ -210,7 +210,13 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "replaces an item whole",
     ),
     "speaker_suppressions": ("builder", "test_erasure_suppressions.py"),
+    "speaker_outside_rows": ("builder", "test_outside_rows.py"),
     "label_removals": ("builder", "test_label_upkeep_recount.py"),
+    "label_item_sets": (
+        "insert_once",
+        "every column but its version first_at is in the sort key, and a set's id is the "
+        "hash of its items: a re-insert of a key is the same row",
+    ),
     "idempotency": ("gap", "platform"),
     "learnings_queue": ("gap", "memory"),
     "llm_response_cache": ("gap", "platform"),

@@ -356,6 +356,11 @@ times the entities asked for, reads the identity of those names and keeps the st
 them adds nothing to its cluster's count. A taxonomy community leaves hidden names out of its top entities, and one
 whose label is hidden takes its first remaining top entity as its label, or is left out when none remains.
 
+The entity extractor never sends a labelled row, a row of a derived shadow, to its model, and the communities pass
+skips derived shadows, so no entity or community comes from a row a reader may not see. A community carries no
+removals, so a reader for whom a removal of the namespace lapsed is served none of its communities
+([labels](../architecture/labels.md#derived-rows)).
+
 The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
 every join of the alias map and every decision in force, the decisions read with sequential consistency in the
 read-your-writes window after a decision. The communities pass reads each pair between the display names of its two

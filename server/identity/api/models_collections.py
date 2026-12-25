@@ -14,6 +14,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.identity.api.models import (
     AnswerDefaultsField,
     ArchivedOnField,
+    DecisionCategoriesField,
     DownRankFactorField,
     PreferredNamespacesField,
 )
@@ -178,15 +179,16 @@ class CollectionBudgetSetOutput(BaseModel):
 class CollectionSettingsSetInput(BaseModel):
     """Change only the settings sent of a collection: its archive (the date it is archived
     from, the namespaces that replace it and the factor a down-ranked search multiplies its
-    hits by), its default answer set, its attribution opt-out list and its label settings,
-    a change of the list, the default label or the bots it works for previewed then
-    confirmed."""
+    hits by), the categories its mined decisions take, its default answer set, its
+    attribution opt-out list and its label settings, a change of the list, the default
+    label or the bots it works for previewed then confirmed."""
 
     org: str
     namespace: str
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    decision_categories: DecisionCategoriesField = None
     assistant_default_namespaces: AnswerDefaultsField = None
     attribution_opt_out_add: OptOutAddField = None
     attribution_opt_out_remove: OptOutRemoveField = None
@@ -214,6 +216,10 @@ class CollectionSettingsSetOutput(BaseModel):
     archived_down_rank_factor: float | None = Field(
         default=None,
         description="The stored down-rank factor; null uses the server's setting.",
+    )
+    decision_categories: list[str] = Field(
+        default_factory=list,
+        description="The stored decision categories; [] mines into the defaults.",
     )
     attribution_preview: AttributionPreviewField = None
     label_preview: LabelPreviewField = None
@@ -302,6 +308,9 @@ class _CollectionEntry(BaseModel):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; null
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults.
+    decision_categories: list[str] = Field(default_factory=list)
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the collection outside a narrowed audience, else only those the caller reaches.
     assistant_default_namespaces: list[str] = Field(default_factory=list)

@@ -935,6 +935,8 @@ ENTITY_SUMMARY_PERSISTED_COLS: dict[str, Any] = {
     "created_at": None,
     "tombstoned_at": None,
     "version": 0,
+    "label_set_id": 0,
+    "reach_removed": [],
 }
 
 

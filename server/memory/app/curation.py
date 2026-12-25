@@ -70,8 +70,8 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
+from server.memory.app import entity_communities, webhooks
 from server.memory.app import identity as identity_app
-from server.memory.app import webhooks
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
@@ -292,14 +292,8 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
         hubs = [_OutlineHub(entity=str(r["entity"]), degree=int(r.get("degree") or 0)) for r in deg]
     communities: list[_OutlineCommunity] = []
     if int(input.communities_limit) > 0:
-        comms = await ch.query_all(
-            "SELECT community_id, any(label) AS label, max(size) AS size, "
-            "toString(max(computed_at)) AS last_computed FROM loom.entity_communities "
-            "WHERE org = {o:String} AND namespace = {n:String} AND level = 0 "
-            "AND computed_at = (SELECT max(computed_at) FROM loom.entity_communities "
-            "WHERE org = {o:String} AND namespace = {n:String}) "
-            "GROUP BY community_id ORDER BY size DESC, community_id LIMIT {lim:UInt32}",
-            {**base, "lim": int(input.communities_limit)},
+        comms = await entity_communities.outline_communities(
+            ch, org=input.org, namespace=input.namespace, limit=int(input.communities_limit)
         )
         communities = [
             _OutlineCommunity(
@@ -857,13 +851,15 @@ async def redact_version(
     reason: str,
     redacted_by: str,
     gated: bool = True,
+    keep_records: bool = False,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, the link and kind suggestions bound to its text, and the caches and precedents
-    quoting them. With `gated` False (`loom reconcile` running a recorded redaction again)
-    no lock refuses it: the redaction was allowed when it was made. The live head is
-    refused either way."""
+    quoting them. With `gated` False (`loom reconcile` running a recorded redaction again,
+    a person erasure) no lock refuses it: the redaction was allowed when it was made. With
+    `keep_records` the version's typed records stay: a person erasure rewrites a scrubbed
+    decision version's record itself and keeps it. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -924,6 +920,7 @@ async def redact_version(
             through=through,
             reason=reason,
             redacted_by=redacted_by,
+            keep_records=keep_records,
         )
 
 
@@ -939,6 +936,7 @@ async def _scrub_version(
     through: int,
     reason: str,
     redacted_by: str,
+    keep_records: bool = False,
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -973,7 +971,9 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
-    records = await _purge_kind_records(org, target, [version, *copies], head_now)
+    records = (
+        0 if keep_records else await _purge_kind_records(org, target, [version, *copies], head_now)
+    )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,

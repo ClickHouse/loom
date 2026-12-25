@@ -59,6 +59,8 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
+  /** The categories its mined decisions take; [] while it holds none. */
+  decision_categories?: string[];
   /** Its label settings; null while each holds its default. */
   label_settings?: LabelSettings | null;
 }
@@ -71,6 +73,7 @@ export interface CollectionSettingsResult {
   archived_on: string | null;
   preferred_namespaces: string[];
   archived_down_rank_factor: number | null;
+  decision_categories?: string[];
   attribution_preview?: AttributionPreview | null;
   label_preview?: LabelPreview | null;
   label_settings?: LabelSettings | null;

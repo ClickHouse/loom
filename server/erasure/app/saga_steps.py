@@ -40,8 +40,8 @@ from server.core.vectors.index.domain import (
 )
 from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
+from server.erasure.store import outside_rows, speaker_suppressions
 from server.erasure.store import refusals as refusal_steps
-from server.erasure.store import speaker_suppressions
 from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
@@ -270,6 +270,14 @@ async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
 async def _step_delete_pg_run_reads_by_user(org: str, user_id: str) -> int:
     """`_step_delete_run_reads_by_user` under the Postgres authority."""
     return await pg_steps.delete_pg_run_reads_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_pg_run_read_items_by_user(org: str, user_id: str) -> int:
+    """The item entries of the runs' reads that name the user in `subjects`, as
+    `_step_delete_pg_run_reads_by_user` matches them."""
+    return await pg_steps.delete_pg_run_read_items_by_user(
         org, user_id, await folded_spellings(org, user_id)
     )
 
@@ -1401,6 +1409,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("read_receipts.delete", ledger_steps.delete_read_receipts_by_namespace),
     ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
     ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
+    ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -1408,6 +1417,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_gaps.delete", ledger_steps.delete_knowledge_gaps_by_namespace),
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
+    ("speaker_outside_rows.delete", outside_rows.delete_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
     # Under the Postgres authority, the reports' and the corrections' heads.
     ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),
@@ -1446,6 +1456,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("read_receipts.delete", _step_delete_read_receipts_by_user),
     ("run_reads.delete", _step_delete_run_reads_by_user),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
+    ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
@@ -1505,6 +1516,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_person_aliases.delete",
         "pg_label_state.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     }
 )
 
@@ -1849,6 +1861,7 @@ SESSION_STEPS: tuple[SessionStep, ...] = (
     ("run_ledger.delete", ledger_steps.delete_run_ledger_by_session),
     ("run_reads.delete", ledger_steps.delete_run_reads_by_session),
     ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_session),
+    ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_session),
     ("instance_transfers.drop", _step_drop_transfers_of_session),
 )
 

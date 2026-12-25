@@ -73,6 +73,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     capture_switches,
+    decision_categories,
     label_settings,
     namespace_kinds,
     namespace_lifecycle,
@@ -376,6 +377,9 @@ def registry_row(
         # An omitted lifecycle field keeps the stored column (`namespace_lifecycle.patch_of`).
         **namespace_lifecycle.stored(existing),
         **namespace_lifecycle.patch_of(input),
+        # An omitted list keeps the stored one (`decision_categories.patch_of`).
+        **decision_categories.stored(existing),
+        **decision_categories.patch_of(input),
         # An omitted set keeps the stored one; [] clears it.
         answer_defaults.FIELD: _set_or_stored(
             answer_defaults.sent(input), existing, answer_defaults.FIELD, []
@@ -963,6 +967,7 @@ async def handle_namespace_register(
             row.update(opt_out.column())
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
+        await decision_categories.admit(decision_categories.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
@@ -1325,6 +1330,7 @@ _GET_COLUMNS = (
     "preferred_namespaces",
     "archived_down_rank_factor",
     "attribution_opt_out",
+    "decision_categories",
     "assistant_default_namespaces",
     "created_at",
     "updated_at",
@@ -1365,7 +1371,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                link_suggestions,
                toString(classification) AS classification,
                archived_on, preferred_namespaces, archived_down_rank_factor,
-               attribution_opt_out,
+               attribution_opt_out, decision_categories,
                assistant_default_namespaces,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
@@ -1474,6 +1480,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        decision_categories=list(row.get("decision_categories") or []),
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),

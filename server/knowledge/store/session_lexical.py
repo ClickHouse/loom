@@ -823,14 +823,21 @@ async def thread_titles(
     if not pairs:
         return {}
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "pairs": sorted(set(pairs))}
+    # A title carries the removals of the turns it was written from: the condition is
+    # tested on each thread's newest version.
+    names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
     rows = await ch.query_all(
-        """
-        SELECT namespace, thread_id, argMax(title, updated_at) AS title
+        f"""
+        SELECT namespace, thread_id, argMax(title, updated_at) AS title,
+               argMax(reach_removed, updated_at) AS reach_removed,
+               argMax(label_set_id, updated_at) AS label_set_id
         FROM loom.conversation_threads
-        WHERE org = {org:String}
-          AND (namespace, thread_id) IN {pairs:Array(Tuple(String, String))}
+        WHERE org = {{org:String}}
+          AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}}
         GROUP BY namespace, thread_id
+        HAVING {names}
         """,
-        params={"org": org, "pairs": sorted(set(pairs))},
+        params=params,
     )
     return {(str(r["namespace"]), str(r["thread_id"])): str(r["title"] or "") for r in rows}

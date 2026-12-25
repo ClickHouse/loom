@@ -58,10 +58,12 @@ async def _all_steps(run: speaker_saga.SpeakerRun) -> None:
         await step(run)
 
 
-def test_the_steps_run_suppress_decisions_rewrite_receipts_then_purge() -> None:
+def test_the_steps_run_suppress_decisions_derived_added_rewrite_receipts_then_purge() -> None:
     assert [n for n, _ in speaker_saga.SPEAKER_STEPS] == [
         "speaker.suppress",
         "speaker.decisions",
+        "speaker.derived",
+        "speaker.added",
         "speaker.rewrite",
         "speaker.receipts",
         "speaker.purge_versions",
@@ -721,7 +723,12 @@ async def test_the_record_copy_reads_and_inserts_in_bounded_batches_its_marker_l
     runs = speaker_items.dumps({"runs": ["0" * 64] * 4})
     for u in uris:
         world.item_store[(sw.PREVIEW_ID, speaker_items.PREVIEW_RUNS, NS, u)] = runs
-    record = {k: v for k, v in world.item_store.items() if k[0] == sw.PREVIEW_ID}
+    # The person-keys row stays in the record: the scope holds its keys.
+    record = {
+        k: v
+        for k, v in world.item_store.items()
+        if k[0] == sw.PREVIEW_ID and k[1] != speaker_items.PREVIEW_PERSON_KEYS
+    }
     bound = 2 * max(len(v) for v in record.values())
     monkeypatch.setattr(speaker_items, "WRITE_BYTES", bound)
     monkeypatch.setattr(speaker_items, "RUNS_PAGE", 2)

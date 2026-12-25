@@ -394,6 +394,7 @@ def _bot(updated_by: str) -> Any:
         "require_audience": False,
         "companion_writer": "",
         "declares_derivation": False,
+        "isolates_contexts": False,
         "delegation": "",
         "public_client": False,
         "client_id_url": "",

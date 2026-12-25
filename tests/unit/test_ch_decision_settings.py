@@ -21,15 +21,33 @@ from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
+from server.auth import (
+    alias_rows,
+    aliases,
+    authz,
+    consent,
+    namespace_labels,
+    revocation,
+    scim,
+    scim_people,
+)
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
+from server.cli import instance_export
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
-from server.erasure.app import org_delete, speaker_entries, speaker_saga
+from server.core.label_scope import ItemRef
+from server.erasure.app import (
+    hold_waits,
+    org_delete,
+    speaker_added,
+    speaker_derived,
+    speaker_entries,
+    speaker_saga,
+)
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, steps_principals
+from server.erasure.store import census, derived_rows, speaker_items, steps_principals
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
@@ -37,12 +55,13 @@ from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import direct_roles, namespace_classification, public_grant
 from server.identity.store import instance_transfers, public_previews
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
-from server.knowledge.app import access_explain, source_access, source_search
+from server.knowledge.app import access_explain, item_check, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
+    document_purge,
     held_items,
     ingestions,
     source_controls,
@@ -58,8 +77,13 @@ from server.knowledge.store.ingestions import Lane
 from server.knowledge.store.source_retirements import switched_in
 from server.live.store import sources as live_sources
 from server.live.store import specs as live_specs
-from server.memory.app import decision_people_read, decision_versions_read, run_reads
-from server.memory.store import MemoryRow, history
+from server.memory.app import (
+    decision_people_read,
+    decision_versions_read,
+    derived_erasure,
+    run_reads,
+)
+from server.memory.store import MemoryRow, history, label_item_sets, label_sets
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -263,20 +287,33 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded."""
+    """The speaker erasure's census of one decision the saga recorded, and of one it kept
+    with an earlier version scrubbed, a proposal deleted and the person's keys cleared."""
+    kept = ("docs", "notes", "-", "-", "decision-2")
+    change = {"scrub": {"00000000-0000-0000-0000-0000000000a1": [3]}, "proposals": ["p1"]}
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
             yield [decision_item(("docs", "notes", "-", "-", "decision-1"))]
+        if kind == speaker_items.DECISION_KEPT:
+            value = speaker_items.dumps({**change, "clear": True})
+            yield [(kind, "docs", speaker_items.key_text(kept), value)]
+
+    async def values(kind: str, namespace: str, keys: Any) -> dict[str, str]:
+        return {}
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=()),
+        scope=SimpleNamespace(namespaces=(), person_keys=("pk-1",)),
         recorded=recorded,
+        values=values,
         person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
         principals={},
     )
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    # The kept decision's reads are among those checked.
+    for table in ("loom.decision_proposals", "loom.memory_record_fields", "loom.memory FINAL"):
+        assert any(f"count() AS n FROM {table}" in sql for sql, _ in client.sent), table
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:
@@ -290,6 +327,40 @@ async def _speaker_release(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(speaker_entries, "entry", entry)
         await speaker_saga.erase_released("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+
+
+async def _speaker_added_memories(client: _SettingsRecorder) -> None:
+    """The versions the speaker erasure reads to redact the memories a person's words
+    were added to, after their heads are tombstoned."""
+
+    async def record(rows: Any) -> None:
+        return None
+
+    async def tombstone(org: str, key: Any, *, at: int | None, trace: str) -> int | None:
+        return None
+
+    async def redact(org: str, pairs: Any, **_: Any) -> int:
+        return 0
+
+    run = SimpleNamespace(org="acme", erasure_id="e-1", record=record)
+    item = ("m-1", {"label": "erased_whole", "mkey": ["agent", "-", "-", "fact"]})
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(derived_erasure, "tombstone", tombstone)
+        patch.setattr(derived_erasure, "redact", redact)
+        await speaker_added._memories(run, "docs", [item], {})  # type: ignore[arg-type]
+
+
+async def _speaker_derived_release(client: _SettingsRecorder) -> None:
+    """The release runners of a person erasure's held derived documents, which read the
+    holds and the rows a release deletes: the whole document, or its quoting revisions."""
+    doc = "doc://acme/notes"
+    rows = [{"source_uri": doc, "decision_keys": ["revision:1"]}]
+    due = hold_waits._INDEX_DUE.set(set())  # as `run_released` calls them
+    try:
+        await speaker_derived.release_scrub("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+        await speaker_derived.release_erase("acme", "docs", [doc], erasure_id="e-1", rows=rows)
+    finally:
+        hold_waits._INDEX_DUE.reset(due)
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -379,6 +450,8 @@ _HEAD = MemoryRow(
     created_at=datetime(2026, 1, 1),
 )
 
+_LABEL_ITEM = ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure residue census": lambda c: census.residue_census(
@@ -390,6 +463,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
+    "speaker added memories": _speaker_added_memories,
+    "speaker derived release runners": _speaker_derived_release,
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The grants a widening's confirm hashes.
@@ -597,6 +672,36 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
     # The confirm's hash: the collection's grants, label settings and lapsing removals.
     "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
+    # A label's items, which decide whether a row whose label carries them is served, the
+    # namespace each item's reach is checked on, and the sets that hold an item that left.
+    "label item sets": lambda c: namespace_labels.item_sets("acme", [7]),
+    "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
+    "label item sets holding an item": lambda c: label_item_sets.sets_holding(
+        "acme", [_LABEL_ITEM]
+    ),
+    # From a person's items behind a mirror line to the label sets that carry them and the
+    # rows those label: what a person erasure finds as built from the items.
+    "label item sets with the items they hold": lambda c: label_item_sets.items_held(
+        "acme", [_LABEL_ITEM]
+    ),
+    "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
+        "acme",
+        [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a purge retired a set, which decides the id a write stores its items under.
+    "label item set retired": lambda c: label_item_sets.retired("acme", 7),
+    # The sets a whole purge of a document retires, which no reader reads again.
+    "purge retires item sets": lambda c: document_purge._retire_item_sets(
+        document_purge._ITEM_SCOPE,
+        {"org": "acme", "ns": "docs", "full": ["doc://a"]},
+        c,  # type: ignore[arg-type]
+    ),
+    # The shadow's label sets that carry no items: an export leaves every other row behind.
+    "export plain label sets": lambda c: instance_export._plain_label_sets(
+        c, "acme", "docs~derived"
+    ),
 }
 
 

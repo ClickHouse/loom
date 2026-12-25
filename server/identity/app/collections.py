@@ -35,6 +35,7 @@ from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
     answer_defaults,
     attribution_settings,
+    decision_categories,
     label_settings,
     namespace_lifecycle,
     registration,
@@ -445,7 +446,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    # `asyncio.gather` types the results of six awaitables at most, so the three settings
+    # `asyncio.gather` types the results of six awaitables at most, so the four settings
     # reads share the last slot; every read runs at once.
     gathered = await asyncio.gather(
         _titles(input.org, authorized),
@@ -457,9 +458,11 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             _page_opt_outs(input.org, administered),
             _page_label_settings(input.org, authorized),
             _page_answer_defaults(input.org, authorized, administered),
+            _page_categories(input.org, authorized),
         ),
     )
-    titles, counts, in_sessions, rules, lifecycles, (opt_outs, label_rules, defaults) = gathered
+    titles, counts, in_sessions, rules, lifecycles, settings_read = gathered
+    opt_outs, label_rules, defaults, categories = settings_read
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -474,6 +477,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             attribution_opt_out=opt_outs.get(ns),
             label_settings=label_rules.get(ns),
             assistant_default_namespaces=defaults.get(ns, []),
+            decision_categories=categories.get(ns, []),
             **lifecycles.get(ns, {}),
         )
         for ns in page
@@ -546,6 +550,17 @@ async def _page_answer_defaults(
             return await answer_defaults.served_rows(org, namespaces, administered)
     except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
         degradations.partial("collection.list", "answer_defaults_unread", e)
+        return {}
+
+
+async def _page_categories(org: str, namespaces: list[str]) -> dict[str, list[str]]:
+    """The decision categories of each of the page's collections; none when the read
+    fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # categories set on another replica a moment ago
+            return await decision_categories.served_rows(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the categories
+        degradations.partial("collection.list", "decision_categories_unread", e)
         return {}
 
 

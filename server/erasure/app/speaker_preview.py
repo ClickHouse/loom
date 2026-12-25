@@ -19,9 +19,13 @@ Each page of a namespace block hands its rows of the preview record to one write
 (`speaker_items.PreviewWriter`), which inserts them before the answer: what it listed,
 under the answer's `preview_id`, as addresses, revisions, name, turn and run hashes and
 decision keys, never text. A confirmation reads the record, so its request carries only
-the admin's edits. The audit row holds hashed identifiers. One deadline bounds the whole
-call: the upstream lookups take at most LOOKUP_S of it, no namespace block starts after
-it, and a namespace not searched is answered in `unchecked_namespaces`, never dropped.
+the admin's edits. Once every block has ended, each also lists the documents, memories and
+shadow rows built from its listed documents, or from the person's items behind its mirror
+lines (`_mirrored`), that quote or name the person (`speaker_derived`), and the record
+holds every one found and each of those items. The audit row holds hashed identifiers.
+One deadline bounds the whole call: the upstream lookups take at most LOOKUP_S of it, no
+namespace block starts after it, and a namespace not searched is answered in
+`unchecked_namespaces`, never dropped.
 Blocks run PREVIEW_CONCURRENCY at a time, each over pages of PAGE documents. A block holds
 one page, the documents its answer lists (at most MAX_PREVIEW_DOCUMENTS live and as many
 deleted) and one entry per decision found, cut to MAX_DECISIONS_LISTED of each kind for
@@ -31,6 +35,7 @@ the answer; the writer holds at most one insert.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
@@ -44,7 +49,12 @@ from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view
 from server.code.app import person_rows
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now
-from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    HoldsUnreadableError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.erasure.api.models_speaker import (
@@ -66,8 +76,9 @@ from server.erasure.api.models_speaker import (
     SpeakerTitle,
     SpeakerUnchecked,
 )
+from server.erasure.app import speaker_added, speaker_derived, speaker_outside
 from server.erasure.app.speaker_authz import across_namespaces
-from server.erasure.domain import keep_out
+from server.erasure.domain import added_rows, keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import (
     SPEAKER_KINDS,
@@ -76,6 +87,7 @@ from server.erasure.domain.person_hash import (
     text_names_person,
     title_token_sequences,
 )
+from server.erasure.domain.scope_sentences import DERIVED_LINE, OUTSIDE_LINE
 from server.erasure.domain.scopes import (
     MAX_IDENTIFIERS,
     MAX_PREVIEW_DOCUMENTS,
@@ -150,13 +162,20 @@ class _Reach:
 async def _authorized_namespaces(
     input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
 ) -> _Reach:
-    """The namespaces the caller may search. An org admin admitted by the org-wide view
-    alone is refused a named restricted namespace hidden from it, a repository its reach
-    does not cover, or a collection it may not read, with the text of a missing grant;
-    under `["*"]` such namespaces are left out, and are not counted: S0 reads the caller's
-    org-wide view, one row past `erasure_preview_org_max_namespaces`, and more rows refuse
-    the preview 422 `preview_org_too_large`, naming and counting none of them."""
-    org, named = input.org, sorted(set(input.namespaces))
+    return await authorized_namespaces(input.org, input.namespaces, caller)
+
+
+async def authorized_namespaces(
+    org: str, namespaces: Sequence[str], caller: AuthInfo | None
+) -> _Reach:
+    """The namespaces the caller may search: who may preview them may also export what a
+    preview of them found. An org admin admitted by the org-wide view alone is refused a
+    named restricted namespace hidden from it, a repository its reach does not cover, or
+    a collection it may not read, with the text of a missing grant; under `["*"]` such
+    namespaces are left out, and are not counted: S0 reads the caller's org-wide view,
+    one row past `erasure_preview_org_max_namespaces`, and more rows refuse the preview
+    422 `preview_org_too_large`, naming and counting none of them."""
+    named = sorted(set(namespaces))
     star = named == ["*"]
     if not star and any(is_reserved_name(ns) for ns in named):
         raise AuthInsufficientError(f"{RESERVED_REFUSED}: no speaker erasure names one")
@@ -487,6 +506,9 @@ class _Ctx:
     # where from): the logins given do not search it
     elsewhere: Mapping[str, tuple[str, str]]
     counts_mirrors: bool  # a platform admin: a mirror line carries the person's count there
+    # The person keys of the upstream ids the preview matched: a decision's owner and
+    # decision maker are matched by them, and the record keeps them for the confirmation.
+    person_keys: frozenset[str] = frozenset()
 
     def sources_in(self, ns: str) -> _Sources:
         return self.by_namespace.get(ns, _NO_SOURCES)
@@ -498,6 +520,8 @@ async def speaker_preview(
     caller: AuthInfo | None,
     clock: Callable[[], float] = time.monotonic,
 ) -> ErasureSpeakerPreviewOutput:
+    if input.preview_id:
+        return await _continue(input, caller)
     org, given = input.org, input.identifiers
     person = sm.ClearPerson.of(given.emails, given.slack_user_ids, given.speaker_names)
     emails = sorted(person.emails)
@@ -508,6 +532,7 @@ async def speaker_preview(
     deadline = clock() + PREVIEW_DEADLINE_S
     lookups_by = time.monotonic() + LOOKUP_S
     reach = await _authorized_namespaces(input, caller)
+    carried = await speaker_added.carried(org, input.from_erasure) if input.from_erasure else None
     logins = _logins(input)
     # Only an entry whose history is read from the code host names its authors by login;
     # another's block says its history was not searched.
@@ -561,6 +586,9 @@ async def speaker_preview(
         counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
     )
 
+    # a block's derived rows: a full block's, or one with a mirror line
+    finders: dict[str, speaker_derived.PreviewFinder] = {}
+
     async def one(ns: str) -> SpeakerPreviewNamespace | None:
         if clock() > deadline:
             return None
@@ -577,7 +605,7 @@ async def speaker_preview(
         else:
             try:
                 held = await legal_holds.held_set(org, ns)
-                block, rows = await _namespace_block(
+                block, rows, finders[ns] = await _namespace_block(
                     ctx, ns, person_ns, held, missed, resolved, matched
                 )
             except HoldsUnreadable as e:
@@ -586,12 +614,18 @@ async def speaker_preview(
                 raise HoldsUnreadableError(_HOLDS_UNREAD) from e
             except docs.OwedHeadsTooMany:
                 return None
+        await _mirrored(ctx, ns, person_ns, block.mirrors, finders)
         await record.add([*rows, record.marker(ns)])
         return block
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
-    await record.close()
     answered = [b for b in blocks if b is not None]
+    org_reach = caller is None or authz.org_wide_admin(caller, org)
+    await _derived(ctx, answered, finders, org_reach=org_reach)
+    # Closes the record: every row is written before the answer.
+    added = await _person_and_added(
+        input, caller, (preview_id, record), (person, ctx.person_keys), ids, answered, carried
+    )
     unchecked_ns = sorted(
         {ns for ns, b in zip(searched, blocks, strict=True) if b is None}
         | set(past_cap)
@@ -599,32 +633,224 @@ async def speaker_preview(
         | srcs.uncounted
         | over
     )
-    matched_any = any(b.documents or b.code_rows for b in answered)
-    # A mirror whose count the caller may not see is a place the answer could not check.
-    unchecked_any = bool(unchecked_ns) or any(
-        b.unchecked or any(m.count is None for m in b.mirrors) for b in answered
-    )
     return ErasureSpeakerPreviewOutput(
         namespaces=answered,
         preview_id=preview_id,
-        preview_sha256=_preview_hash(org, answered),
-        leads_with_unchecked=not matched_any and unchecked_any,
+        leads_with_unchecked=_leads_with_unchecked(answered, unchecked_ns),
         as_of=naive_utc_now(),
-        truncated=any(b.documents_more or b.code_rows_more for b in answered) or bool(unchecked_ns),
+        truncated=any(b.documents_more or b.code_rows_more or b.derived_more for b in answered)
+        or bool(unchecked_ns),
         unchecked_namespaces=unchecked_ns,
-        search_forms=_search_forms(input, ids.logins, answered),
+        derived_line=DERIVED_LINE,
+        **await _left_outside(
+            org, caller, person.with_slack(m.id for m in ids.chat), namespaces, ctx.may_admin
+        ),
+        **added,
     )
 
 
-def _search_forms(
+def _leads_with_unchecked(
+    answered: Sequence[SpeakerPreviewNamespace], unchecked_ns: Sequence[str]
+) -> bool:
+    """Nothing matched and something could not be checked; a mirror whose count the
+    caller may not see is a place the answer could not check."""
+    matched_any = any(b.documents or b.code_rows for b in answered)
+    return not matched_any and (
+        bool(unchecked_ns)
+        or any(b.unchecked or any(m.count is None for m in b.mirrors) for b in answered)
+    )
+
+
+async def _person_and_added(
+    input: ErasureSpeakerPreviewInput,
+    caller: AuthInfo | None,
+    writing: tuple[str, speaker_items.PreviewWriter],
+    persons: tuple[sm.ClearPerson, frozenset[str]],
+    ids: _Ids,
+    answered: Sequence[SpeakerPreviewNamespace],
+    carried: speaker_added.Carried | None,
+) -> dict[str, Any]:
+    """The record's person rows, then the rows this call adds with those a completed
+    erasure carries, which close the record; answers the answer's search forms and added
+    fields. A carried row is answered only as the listing shows it: one the caller does
+    not read, or gone since, is never named. The person-keys row is written always, `[]`
+    when no upstream id matched: a record without it is an earlier build's."""
+    org, given = input.org, input.identifiers
+    preview_id, record = writing
+    person, person_keys = persons
+    identifiers = _identifiers(input, ids.logins, answered)
+    keyed = person.with_slack(m.id for m in ids.chat).with_uids(
+        _uid(sm.CODE_HOST_KIND, login) for login in ids.logins
+    )
+    person_row = speaker_added.PersonRecord(
+        at=record.at,
+        digest=_digest(input),
+        person=speaker_added.hashed_person(org, keyed),
+        forms=keep_out.form_kinds(org, identifiers, given.speaker_names),
+        parts=_hash_parts(org, answered),
+    )
+    keys_row = (speaker_items.PREVIEW_PERSON_KEYS, "", "", json.dumps(sorted(person_keys)))
+    await record.add([person_row.item(), keys_row])
+    # The blocks' rows reach the store before any added key is labelled: a document the
+    # preview listed or a derived row it recorded is covered by its selection.
+    await record.close()
+    resolver = speaker_added.Resolver(
+        org, preview_id, person_row, record, _may_erase(org, caller, person_row.parts)
+    )
+    await resolver.add(input.added_rows, carried.pages if carried else ())
+    forms = {"search_forms": list(keep_out.forms_of(identifiers, given.speaker_names))}
+    if not resolver.recorded:
+        return {**forms, **_no_added(person_row, resolver.unrecorded)}
+    left_out = carried.left_out if carried else ()
+    fields = await _added_fields(input, preview_id, person_row, resolver.unrecorded, left_out)
+    return {**forms, **fields}
+
+
+async def _continue(
+    input: ErasureSpeakerPreviewInput, caller: AuthInfo | None
+) -> ErasureSpeakerPreviewOutput:
+    """A call with `preview_id`: its pages added to that preview's record, with the
+    record's stamp, and the record's added rows listed from `added_cursor`, without
+    previewing again. The caller must still be allowed to preview every namespace the
+    preview searched, and send the identifiers it was asked for (else 422
+    `preview_mismatch`); the listing shows only the rows this caller reads."""
+    org, preview_id = input.org, str(input.preview_id)
+    reach = await _authorized_namespaces(input, caller)
+    record = await speaker_added.person_record(org, preview_id)
+    if record is None:
+        raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
+    if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
+        raise ValidationError(
+            "send the identifiers and namespaces this preview was asked for",
+            reason="preview_mismatch",
+        )
+    unrecorded = []
+    if input.added_rows:
+        writer = speaker_items.PreviewWriter(org, preview_id, at=record.at)
+        resolver = speaker_added.Resolver(
+            org, preview_id, record, writer, _may_erase(org, caller, record.parts)
+        )
+        await resolver.add(input.added_rows)
+        unrecorded = resolver.unrecorded
+    return ErasureSpeakerPreviewOutput(
+        namespaces=[],
+        preview_id=preview_id,
+        leads_with_unchecked=False,
+        as_of=naive_utc_now(),
+        continued=True,
+        derived_line=DERIVED_LINE,
+        outside_line=OUTSIDE_LINE,
+        **await _added_fields(input, preview_id, record, unrecorded, ()),
+    )
+
+
+_CONTINUE_GONE = (
+    "This preview can no longer take added rows: it is more than 89 days old, Loom no "
+    "longer holds it, or an earlier release made it. Preview again; your choices are kept."
+)
+
+
+def _digest(input: ErasureSpeakerPreviewInput) -> str:
+    given = input.identifiers
+    return speaker_added.identifiers_digest(
+        input.org, given.emails, given.slack_user_ids, given.speaker_names, given.upstream_ids
+    )
+
+
+def _may_erase(
+    org: str, caller: AuthInfo | None, searched: Iterable[str]
+) -> Callable[[str], Awaitable[bool]]:
+    """Whether a confirmation may erase an added row of a namespace: one the preview
+    searched, or one `speaker_added.may_erase_outside` admits for this caller. Asked once
+    a namespace."""
+    known: dict[str, bool] = dict.fromkeys(searched, True)
+    org_wide = caller is None or authz.org_wide_admin(caller, org)
+
+    async def may(ns: str) -> bool:
+        if ns not in known:
+            known[ns] = await speaker_added.may_erase_outside(org, ns, org_wide=org_wide)
+        return known[ns]
+
+    return may
+
+
+async def _added_fields(
+    input: ErasureSpeakerPreviewInput,
+    preview_id: str,
+    record: speaker_added.PersonRecord,
+    unrecorded: Sequence[Any],
+    left_out: Sequence[str],
+) -> dict[str, Any]:
+    """The answer's added rows from `added_cursor`, the call that lists the next page,
+    and the hash over the record with them; a leave-out carried from an erasure is kept
+    only for a row this preview recorded again."""
+    org = input.org
+    page = await speaker_added.listing(org, preview_id, record, input.added_cursor)
+    part, total = await speaker_added.added_part(org, preview_id)
+    parts = {**record.parts, added_rows.ADDED_PART: part} if part else dict(record.parts)
+    arguments = {
+        "namespaces": input.namespaces,
+        "identifiers": input.identifiers.model_dump(exclude_defaults=True),
+        "preview_id": preview_id,
+    }
+    return {
+        "preview_sha256": sm.preview_sha256(parts),
+        "added_rows": page.rows,
+        "added_rows_total": total,
+        "added_next": speaker_added.next_call(arguments, page.next_cursor),
+        "added_unrecorded": list(unrecorded),
+        "added_left_out": await _recorded_tokens(org, preview_id, left_out),
+        "not_searched_line": added_rows.NOT_SEARCHED_LINE,
+        "follow_up_line": added_rows.FOLLOW_UP_LINE,
+    }
+
+
+def _no_added(record: speaker_added.PersonRecord, unrecorded: Sequence[Any]) -> dict[str, Any]:
+    """`_added_fields` of a new preview that recorded no added row: nothing to read."""
+    return {
+        "preview_sha256": sm.preview_sha256(record.parts),
+        "added_unrecorded": list(unrecorded),
+        "not_searched_line": added_rows.NOT_SEARCHED_LINE,
+        "follow_up_line": added_rows.FOLLOW_UP_LINE,
+    }
+
+
+async def _recorded_tokens(org: str, preview_id: str, tokens: Sequence[str]) -> list[str]:
+    by_ns: dict[str, list[str]] = {}
+    for t in tokens:
+        ns, key = added_rows.parse_token(t)
+        by_ns.setdefault(ns, []).append(key)
+    out: list[str] = []
+    for ns, keys in sorted(by_ns.items()):
+        found = await speaker_items.values(org, preview_id, speaker_items.PREVIEW_ADDED, ns, keys)
+        out += [added_rows.token(ns, k) for k in keys if k in found]
+    return out
+
+
+async def _left_outside(
+    org: str,
+    caller: AuthInfo | None,
+    person: sm.ClearPerson,
+    namespaces: Sequence[str],
+    may_admin: Callable[[str], Awaitable[bool]],
+) -> dict[str, Any]:
+    """The answer's fields of the rows earlier erasures of the person left outside their
+    reach: an org-wide caller's confirmation erases them in every namespace, so its
+    preview reads every one; another's reads the namespaces it searches."""
+    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    left = await speaker_outside.preview(org, person, None if org_wide else namespaces, may_admin)
+    return {"outside_rows": left.rows, "outside_rows_more": left.more, "outside_line": OUTSIDE_LINE}
+
+
+def _identifiers(
     input: ErasureSpeakerPreviewInput,
     logins: Sequence[str],
     blocks: Sequence[SpeakerPreviewNamespace],
-) -> list[str]:
-    """Every form a text may name the person by (`keep_out.forms_of`): the emails, each
-    code-host login as the histories searched write it (every upstream id given is one,
-    `UPSTREAM_KINDS`), each chat member id given or matched with its display names and
-    current name, and the names given."""
+) -> keep_out.Identifiers:
+    """The identifiers a text may name the person by (`keep_out.forms_of` reads their
+    forms): the emails, each code-host login as the histories searched write it (every
+    upstream id given is one, `UPSTREAM_KINDS`), each chat member id given or matched
+    with its display names and current name."""
     given = input.identifiers
     members: dict[str, list[str]] = {i: [] for i in given.slack_user_ids}
     for b in blocks:
@@ -632,24 +858,61 @@ def _search_forms(
             if m.kind == sm.CHAT_KIND:
                 shown = members.setdefault(m.id, [])
                 shown += [n for n in (*m.display_names, m.current_name) if n and n not in shown]
-    identifiers = keep_out.Identifiers(
+    return keep_out.Identifiers(
         emails=given.emails,
         upstream_ids=[_uid(sm.CODE_HOST_KIND, login) for login in logins],
         member_ids=members,
     )
-    return list(keep_out.forms_of(identifiers, given.speaker_names))
 
 
-def _preview_hash(org: str, blocks: Sequence[SpeakerPreviewNamespace]) -> str:
-    return sm.preview_sha256(
-        {
-            b.namespace: sm.preview_namespace_sha256(
-                {d.source_uri: label_hashes(org, d.selected_names) for d in b.documents},
-                {d.source_uri: d.turn_sha256s for d in b.documents if d.selected_names},
-            )
-            for b in blocks
-        }
+def _hash_parts(org: str, blocks: Sequence[SpeakerPreviewNamespace]) -> dict[str, str]:
+    """Each namespace answered -> its part of `preview_sha256`."""
+    return {
+        b.namespace: sm.preview_namespace_sha256(
+            {d.source_uri: label_hashes(org, d.selected_names) for d in b.documents},
+            {d.source_uri: d.turn_sha256s for d in b.documents if d.selected_names},
+        )
+        for b in blocks
+    }
+
+
+async def _derived(
+    ctx: _Ctx,
+    answered: Sequence[SpeakerPreviewNamespace],
+    finders: Mapping[str, speaker_derived.PreviewFinder],
+    *,
+    org_reach: bool,
+) -> None:
+    """Each answered block's derived rows and their record rows, once every block has
+    ended (`speaker_derived.finish_blocks`): the person's own listed documents are those
+    of every block, and the erasure's reach is the one the request will carry, the org for
+    an org admin, else the namespaces answered here. The per-item rows the caller may not
+    see are counted on the mirror lines of the answered blocks, every one in reach, and
+    each line carries its figure (`derived`) for a platform admin only."""
+    blocks = {b.namespace: b for b in answered}
+    rows = await speaker_derived.finish_blocks(
+        ctx.input.org,
+        [f for ns, f in finders.items() if ns in blocks],
+        {(b.namespace, d.source_uri) for b in answered for d in b.documents},
+        in_reach=lambda ns: org_reach or ns in blocks,
+        may_admin=ctx.may_admin,
+        lines={m.code for b in answered for m in b.mirrors},
     )
+    behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
+    for ns, found in sorted(rows.items()):
+        b = blocks[ns]
+        b.derived_rows, b.derived_more, b.derived_outside_scope = (
+            found.listed,
+            found.more,
+            found.outside,
+        )
+        for code, n in found.lines.items():
+            behind[code] = behind.get(code, 0) + n
+        await ctx.record.add(found.record)
+    if ctx.counts_mirrors:
+        for b in answered:
+            for m in b.mirrors:
+                m.derived = behind.get(m.code, 0)
 
 
 def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitable[bool]]:
@@ -672,19 +935,30 @@ def _admin_check(org: str, authorized: Sequence[str]) -> Callable[[str], Awaitab
 
 @dataclass
 class _Derived:
-    """A decision the block found: its key, whether it quotes the person on any page, the
-    documents it was found from, and whether its namespace is outside the caller's reach."""
+    """A decision the block found: its key, what one page answered of it, the record and
+    proposal ids any page found quoting the person, the documents it was found from,
+    whether its namespace is outside the caller's reach, and its judgement once the
+    block's pages have all been read."""
 
     key: MemoryKey
-    quoting: bool
+    found: FoundDecision | None
+    quoted: set[str]
     sources: set[str]
     outside: bool
+    judged: speaker_decisions.Judged | None = None
+    outcome_text: str = ""  # a decision found by its people fields alone: its row's outcome
+
+    @property
+    def quoting(self) -> bool:
+        return self.judged is not None and self.judged.judgement == "quoting"
 
 
 @dataclass
 class _Block:
     """One namespace block's lists as its pages fill them."""
 
+    # the documents, memories and shadow rows built from the listed documents
+    finder: speaker_derived.PreviewFinder
     documents: list[SpeakerPreviewDocument] = field(default_factory=list)
     derived: dict[str, _Derived] = field(default_factory=dict)  # memory id ->
     more: int = 0
@@ -757,14 +1031,17 @@ async def _namespace_block(
     missed: Sequence[docs.SlackMiss],
     resolved: list[SpeakerResolved],
     matched: Sequence[sm.MatchedId],
-) -> tuple[SpeakerPreviewNamespace, list[Item]]:
-    """The namespace's answer, and its rows of the preview record its pages did not write:
-    the decisions found, whose state needs the whole block."""
+) -> tuple[SpeakerPreviewNamespace, list[Item], speaker_derived.PreviewFinder]:
+    """The namespace's answer, its rows of the preview record its pages did not write
+    (the decisions found, whose state needs the whole block), and its derived rows found,
+    which `_derived` answers and records once every block has ended."""
     live, gone, more, cut = await _candidates(ctx, ns, person)
-    block = _Block(more=more)
+    block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles), more=more)
     for deleted, uris in ((False, live), (True, gone)):
         for start in range(0, len(uris), PAGE):
             await _page(ctx, ns, person, held, block, uris[start : start + PAGE], deleted=deleted)
+    await _holding(ctx, block, ns)
+    await _judge_block(ctx, block)
     unchecked = _unchecked(
         ctx, ns, person, missed, matched, pending_cut=cut, unattributed=block.unattributed
     )
@@ -772,8 +1049,10 @@ async def _namespace_block(
     quoting = sorted(block.quoting.values(), key=lambda d: (d.namespace, d.memory_key))
     naming = sorted(block.naming.values(), key=lambda d: (d.namespace, d.memory_id))
     quoting, naming = quoting[:MAX_DECISIONS_LISTED], naming[:MAX_DECISIONS_LISTED]
-    titles = await _titles(ctx, ns, suggestions, {d.memory_id for d in block.quoting.values()})
+    purged = {d.memory_id for d in block.quoting.values() if not d.scrub_only}
+    titles = await _titles(ctx, ns, suggestions, purged)
     beside = await _beside(ctx, ns, person, matched, block.labels_by_id)
+    block.finder.decisions.update(f.key for f in block.derived.values())
     answer = SpeakerPreviewNamespace(
         namespace=ns,
         documents=block.documents,
@@ -794,7 +1073,7 @@ async def _namespace_block(
         mirrors=beside.mirrors,
     )
     listed = {d.memory_id for d in quoting} | {d.memory_id for d in naming}
-    return answer, _derived_rows(ns, block, listed)
+    return answer, _derived_rows(ns, block, listed), block.finder
 
 
 def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
@@ -802,10 +1081,12 @@ def _derived_rows(ns: str, block: _Block, listed: set[str]) -> list[Item]:
     or counted outside the caller's reach, with the documents it was found from."""
     rows: list[Item] = []
     for mid, f in sorted(block.derived.items()):
+        if f.judged is None or not f.judged.judgement:
+            continue
         state = "outside" if f.outside else "listed" if mid in listed else "past_cap"
         value = {
             "kind": "decision",
-            "basis": "quotes" if f.quoting else "names",
+            "basis": "names" if f.judged.judgement == "naming" else "quotes",
             "state": state,
             "namespace": f.key[0],
             "source_keys": sorted(f.sources),
@@ -856,9 +1137,10 @@ async def _page(
             person_labels=facts.labels,
             person_turn_ids=facts.turn_ids,
             needles=ctx.needles,
-            include_naming=True,
+            person_keys=ctx.person_keys,
         )
-        await _keep_decisions(ctx, block, found)
+        _keep_decisions(block, found)
+    await block.finder.page(facts.runs, facts.labels)
     await ctx.record.add(facts.rows)
 
 
@@ -968,38 +1250,92 @@ def _document(
     )
 
 
-async def _keep_decisions(ctx: _Ctx, block: _Block, found: Sequence[FoundDecision]) -> None:
-    """List the decisions in namespaces the caller administers, one that quotes the person
-    on any page as quoting only; count the others."""
+def _keep_decisions(block: _Block, found: Sequence[FoundDecision]) -> None:
+    """Gather the decisions one page found, each with the ids it found quoting the person:
+    a decision is judged once the block's pages have all been read."""
     for f in found:
-        ns = f.key[0]
         seen = block.derived.get(f.memory_id)
         if seen is None:
-            seen = block.derived[f.memory_id] = _Derived(f.key, False, set(), False)
-        seen.quoting |= f.quoting
+            seen = block.derived[f.memory_id] = _Derived(f.key, f, set(), set(), False)
+        seen.found = seen.found or f
+        seen.quoted |= f.quoted
         if f.source_uri:
             seen.sources.add(f.source_uri)
-        if not await ctx.may_admin(ns):
-            seen.outside = True
-            block.outside.add(f.memory_id)
-        elif f.quoting:
-            block.naming.pop(f.memory_id, None)
-            block.quoting.setdefault(
-                f.memory_id,
-                SpeakerQuotingDecision(
-                    memory_id=f.memory_id,
-                    namespace=ns,
-                    memory_key=f.key[4],
-                    outcome=f.outcome,
-                    frozen=bool(f.frozen_by),
-                    frozen_by=f.frozen_by,
-                    source_uri=f.source_uri,
-                ),
+
+
+async def _holding(ctx: _Ctx, block: _Block, ns: str) -> None:
+    """Gather the decisions of `ns` a stored record of which holds one of the person's keys
+    as owner or decision maker, whatever their sources, a page at a time."""
+    if not ctx.person_keys:
+        return
+    async for page in speaker_decisions.holding_pages(
+        ctx.input.org, ns, ctx.person_keys, limit=speaker_decisions.RECORD_PAGE
+    ):
+        for k, (memory_id, outcome) in (
+            await speaker_decisions.served_outcomes(ctx.input.org, page)
+        ).items():
+            if memory_id not in block.derived:
+                block.derived[memory_id] = _Derived(
+                    k, None, set(), set(), False, outcome_text=outcome
+                )
+
+
+async def _judge_block(ctx: _Ctx, block: _Block) -> None:
+    """Each decision the block gathered judged over every version, pending proposal and
+    stored record it holds, then listed by its judgement where the caller administers its
+    namespace: `quoting` and `scrub_only` among the quoting decisions (the second marked
+    `scrub_only`), `naming` among the naming ones (`by_field` when a stored record or a
+    proposal links the person); counted outside otherwise. Each is listed once."""
+    by_ns: dict[str, dict[MemoryKey, set[str]]] = {}
+    for gathered in block.derived.values():
+        by_ns.setdefault(gathered.key[0], {})[gathered.key] = gathered.quoted
+    judged: dict[MemoryKey, speaker_decisions.Judged] = {}
+    for ns, quoted in sorted(by_ns.items()):
+
+        async def quoted_of(
+            pairs: list[tuple[MemoryKey, str]], quoted: dict[MemoryKey, set[str]] = quoted
+        ) -> set[tuple[MemoryKey, str]]:
+            return {(k, i) for k, i in pairs if i in quoted.get(k, ())}
+
+        judged |= await speaker_decisions.judge_keys(
+            ctx.input.org,
+            ns,
+            list(quoted),
+            quoted_of,
+            person_keys=ctx.person_keys,
+            needles=ctx.needles,
+        )
+    for mid, d in block.derived.items():
+        j = judged.get(d.key)
+        if j is None and d.found is not None and not d.found.versioned:
+            # No record version: the row's record and edges, as the page judged them.
+            j = speaker_decisions.Judged(
+                "quoting" if d.found.quoting else "naming" if d.found.naming else ""
             )
-        elif f.naming and f.memory_id not in block.quoting:
-            block.naming.setdefault(
-                f.memory_id,
-                SpeakerNamingDecision(memory_id=f.memory_id, namespace=ns, outcome=f.outcome),
+        d.judged = j
+        if j is None or not j.judgement:
+            continue
+        ns = d.key[0]
+        if not await ctx.may_admin(ns):
+            d.outside = True
+            block.outside.add(mid)
+            continue
+        outcome = d.found.outcome if d.found is not None else d.outcome_text
+        if j.judgement in ("quoting", "scrub_only"):
+            found = d.found
+            block.quoting[mid] = SpeakerQuotingDecision(
+                memory_id=mid,
+                namespace=ns,
+                memory_key=d.key[4],
+                outcome=outcome,
+                frozen=bool(found.frozen_by) if found is not None else False,
+                frozen_by=found.frozen_by if found is not None else "",
+                source_uri=found.source_uri if found is not None else "",
+                scrub_only=j.judgement == "scrub_only",
+            )
+        else:
+            block.naming[mid] = SpeakerNamingDecision(
+                memory_id=mid, namespace=ns, outcome=outcome, by_field=j.by_field
             )
 
 
@@ -1298,6 +1634,45 @@ async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Spea
             SpeakerMirrorLine(code=code, sources=list(names), retiring=retiring, count=count)
         )
     return out
+
+
+async def _mirrored(
+    ctx: _Ctx,
+    ns: str,
+    person: sm.ClearPerson,
+    lines: Sequence[SpeakerMirrorLine],
+    finders: dict[str, speaker_derived.PreviewFinder],
+) -> None:
+    """The person's items behind each mirror line of block `ns`: the live copies there
+    whose turn map names them (S1, at most MAX_PREVIEW_DOCUMENTS a mirror), a page at a
+    time, each recorded under the mirror (`preview_doc` with state `mirror`, and its run
+    hashes as a listed document's are) and handed to the block's finder, which finds the
+    rows built from them. Nothing of a copy is answered: a line reads the same whatever
+    its mirror holds."""
+    if not lines:
+        return
+    org, keys = ctx.input.org, person.speaker_keys()
+    finder = finders.setdefault(ns, speaker_derived.PreviewFinder(org, ns, ctx.needles))
+    for line in lines:
+        uris = await docs.candidate_uris(org, line.code, keys, limit=MAX_PREVIEW_DOCUMENTS)
+        for start in range(0, len(uris), PAGE):
+            loaded = await docs.load_current(org, line.code, uris[start : start + PAGE])
+            rows: list[Item] = []
+            hashes: dict[str, frozenset[str]] = {}
+            for uri, d in loaded.items():
+                m = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
+                if not m.basis:
+                    continue
+                mine = set(m.turn_ids)
+                said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
+                hashes[uri] = sm.quote_run_hashes(org, sm.quote_runs(said))
+                value = {"state": speaker_items.PREVIEW_MIRRORED, "rev": d.row.revision}
+                rows.append((speaker_items.PREVIEW_DOC, line.code, uri, dumps(value)))
+                if hashes[uri]:
+                    runs = dumps({"runs": sorted(hashes[uri])})
+                    rows.append((speaker_items.PREVIEW_RUNS, line.code, uri, runs))
+            await ctx.record.add(rows)
+            await finder.mirrored_page(line.code, hashes)
 
 
 # ============================================================

@@ -1,7 +1,8 @@
 """A collection's settings: in its directory row its archive (the date it is archived
-from, the namespaces that replace it, the down-rank factor of its hits), its default answer
-set (`answer_defaults`) and its attribution opt-out list (`attribution_settings`); its
-label settings in their own table (`label_settings`)."""
+from, the namespaces that replace it, the down-rank factor of its hits), the categories
+its mined decisions take (`decision_categories`), its default answer set
+(`answer_defaults`) and its attribution opt-out list (`attribution_settings`); its label
+settings in their own table (`label_settings`)."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from server.identity.api.models_collections import (
 from server.identity.app import (
     answer_defaults,
     attribution_settings,
+    decision_categories,
     label_settings,
     namespace_lifecycle,
 )
@@ -40,7 +42,7 @@ async def handle_collection_settings_set(
     list, the default label or the bots it works for is previewed first: a dry run, or a
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
-    patch = namespace_lifecycle.patch_of(input)
+    patch = {**namespace_lifecycle.patch_of(input), **decision_categories.patch_of(input)}
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
@@ -50,6 +52,7 @@ async def handle_collection_settings_set(
         raise ValidationError("collection settings require a non-personal collection")
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
+    await decision_categories.admit(patch, ch)
     async with account_change(org, namespace):
         with own_write_reads():
             row = await namespaces_repo.fetch_row(org, namespace, ch=ch)
@@ -68,6 +71,7 @@ async def handle_collection_settings_set(
         await answer_defaults.admit(defaults, row, ch)
         held = {
             **namespace_lifecycle.stored(row),
+            **decision_categories.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
         changed = any(held[key] != value for key, value in patch.items())
@@ -119,6 +123,7 @@ async def _answer(
             served["preferred_namespaces"], namespace_lifecycle.reach_of(input.org)
         ),
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
+        decision_categories=decision_categories.stored(row)[decision_categories.FIELD],
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
         label_preview=labels.preview(verdict.shown) if labels is not None else None,
         label_settings=(

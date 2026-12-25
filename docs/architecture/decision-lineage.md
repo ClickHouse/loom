@@ -33,9 +33,9 @@ when unknown), up to six verified quotes (`quotes`, JSON, outcome quote first, e
 most 600 characters), the support check's flags, and the edge's `state`, `cause`,
 `kept_by`, `pass_id` and `judged_version`. Bloom filters on `source_uri` and `memory_id`
 serve "the decisions of a document" and "the edge of a row". The columns of a decision's
-versions are read and copied by every rewrite and written by no writer yet:
-`said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
-([versions and their sources](#versions-and-their-sources)).
+versions, `said_at`, `speaker` and `speaker_keys`, `record_ids`, `scope` and `stance`
+([versions and their sources](#versions-and-their-sources)), are written by the extractor
+([versions and scopes](#versions-and-scopes)) and copied by every rewrite.
 
 | State     | Meaning                                                                                                                 |
 | --------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -611,7 +611,9 @@ that fits one form field:
    follows. A head that transaction locks and the floors did not account for (live, or
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
-   since. A finished job goes only if it was created before the removal.
+   since. A finished job goes only if it was created before the removal, and on a whole
+   purge the per-item labels' references to the address go too, each item set that held
+   one retired in the same statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -621,8 +623,14 @@ that fits one form field:
    value, preview or placeholder positions: the decision outlives the versions it was made
    on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
-   drafts and the decision proposals that quote the document, whichever namespace holds
-   their decision. None of an address written since the read: one the Postgres transaction
+   drafts, the decision proposals that quote the document, whichever namespace holds
+   their decision, and the per-item labels' references to it (`loom.label_item_sets`, by
+   its mirror). Each item set that held the document is first retired by a waited insert
+   of its retired row, and only those sets lose the item, so an item set first stored
+   since the read keeps it until the next pass. A retired set reads for nobody, even once
+   a document is written at the address again and a write cites it: that write stores its
+   items under another id ([labels](labels.md#per-item-entries)).
+   None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
@@ -860,6 +868,26 @@ agent, for the decision maker only). A read (`decision_people.read_people`) serv
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 
+`decision.record` stores the decision maker it is sent (the calling agent when none), the
+owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
+for a decision maker that is the calling agent or the writing principal, `reviewed` for a
+field a person sends from their own session, `stated` for one the call's evidence states,
+else `asserted`. It links no address to a person, so a name it stores has no person keys
+and its row no people tag. The evidence check (`server/memory/app/decision_evidence.py`)
+runs before the call reads or writes anything: it reads each reference's live revision as
+the review queue does (`discussion_reads`), the turn and its neighbours or the turns
+within 30 seconds of an offset, each window cut to 6,000 characters, and makes one model
+call bounded at 10 seconds that quotes the words stating each field. A quote counts only
+when it is found in the window and names the field's value. The row writer of every
+decision write (`_write_decision`, behind `decision.record`, `decision.outcome` and a
+`decision.review` correction) drops every tag under the two people prefixes that its
+caller passes, in any case, adds the people tags of the record it writes, and writes them
+as the row's owner of those prefixes (`record_kinds.state_writer`), so they replace the
+stored row's. Once every live server runs the lineage migration, it stamps the record's
+`revision`: the key's ordinal plus one, read from the record history
+(`records.held_decision_record_history`) just before the record write, inside the write's
+own consistency scope.
+
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
 - `decision_versions_read.versions` answers every version of a key held by an active
@@ -903,6 +931,77 @@ active record on an edge that names none) and, on an edge left with no quote or 
 no other version, the speaker and its person keys; an edge the stamp would not change is not
 rewritten.
 
+## Versions and scopes
+
+A mined decision is one record per scope: today a scope is the namespace its rows live in,
+and a decision record names it in its `scope` key ('' for the namespace). Before the
+extractor writes a candidate under its own key, it places it among its own decisions of
+that scope (`server/memory/app/decision_lineage_write.py`). Another writer's decision is
+never a target, and neither is a key this document already holds an edge on, so a
+document mined again never restates itself and costs no model call.
+
+1. **Search.** The decision under the candidate's own key, then the closest by meaning
+   (`memory.search` over the extractor's decisions, cosine alone, five at most). A
+   decision whose active record is not the extractor's, or names another scope, is
+   dropped.
+2. **Classify.** One model call (`LINEAGE_SYSTEM`, billed as the support check) reads the
+   candidate's statement and passages beside each found decision's statement and answers
+   `same`, `changes` or `different` for each, with the passages that show it. A verdict
+   counts only when every passage it cites is found in the source's window; the most
+   similar decision with a counted `same` or `changes` is the target. A lost call leaves
+   the candidate for the next mining (`deferred`).
+3. **Decide under the lease.** The target is read again under its review lease
+   (`decision_review.review_lease`): its row, its writer, its active record, its edges and
+   who wrote its current text. A target gone or rewritten by another writer since the
+   search defers the candidate.
+
+| Verdict, target                                                               | What the extractor writes                                                                                                                                                                                                    | Report action |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `same`                                                                        | An edge from this document, stance `restates`, naming the current version.                                                                                                                                                   | `restated`    |
+| `changes`, said after the current version                                     | A new version (`write_version` in `server/memory/app/decision.py`): the active record, said at the candidate's said time, the memory row stating it with its people tags, the ordinal one higher; an edge, stance `changes`. | `version`     |
+| `changes`, said before the current version                                    | A closed record between the held versions it falls between (`records.write_closed_record`), the one before it closed at its said time; the memory row and the ordinal stay. An edge, `changes`.                              | `history`     |
+| `changes`, after the current version, which a person or process stands behind | A proposal over the current version (`loom.decision_proposals`), pending when said after every pending proposal of the key, which then turn `superseded`; an edge naming the proposal.                                       | `proposal`    |
+| `different` for every decision found                                          | The candidate under its own key, as the extractor writes a decision.                                                                                                                                                         | `written`     |
+
+A candidate's said time is the latest time its quotes were said, else the document's item
+time, else now. A person or process stands behind the current version when
+[the frozen rule](#the-frozen-rule) holds for its row, its outcome is recorded, or its
+content author cannot be read. A version write that finds the row
+moved since the lease's read reads it again once, then defers. Before a version write, each
+edge that names no version is pinned to the version it supported (`pin_edges`), so a
+source keeps supporting what it said.
+
+The current version is the one said latest among the held versions, ingest time breaking
+a tie, and the versions' intervals tile by said time: a version's `valid_to` is the next
+one's start. `memory.record.query` with `as_of` over the decision schema reads the version
+whose interval holds that time (`_DECIDERS_BY_INTERVAL`), so a version written out of
+order answers for its own interval.
+
+A decision keeps at most `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` unfolded sources (50
+by default). Past it, the earliest restating edges between the first and the latest are
+folded in place (`decision_sources.fold_edges`): stance `folded`, no quote, speaker or
+person keys, state and address kept. An edge that stated or changed a version is never
+folded, and neither is a version's last support; a folded edge stays a source and takes no
+room under the cap. A decision row serves `lineage_folded`, the count of its live and kept
+folded edges, when it is above 0. Each placement counts one `loom.decision.lineage` with
+its outcome.
+
+## Retiring one source of a decision
+
+When the support check finds that a document no longer states one of the extractor's
+decisions, the retire step takes the decision's review lease and reads its edges again
+(`decision_sources.edges_of_decisions`): the run's own lineage holds only this
+document's. While another document's edge is `live` or `kept`, the step drops only this
+document's edge and the decision stays (`retired_sources` in the report); each version no
+remaining edge supports is then retired (`decision_current.retire_versions`): its record
+is tombstoned, the version said latest among the rest becomes the active record with the
+next ordinal, the memory row moves to it, and the intervals tile again. A version a
+person or process stands behind, or one with a recorded outcome, stays, and the row is
+tagged `source-changed`; with no version left the row is deleted. With no other source,
+the decision goes as it always did: deleted, replaced by its heir, or tagged
+`source-changed` when it is frozen. A document that is one of several sources and now
+states the decision otherwise never revises it in place (`not_ours`).
+
 ## Storage and rolling upgrades
 
 The table is in ClickHouse under both memory authorities. The extractor's edge writes and
@@ -913,4 +1012,5 @@ ClickHouse under both authorities; the removal records, the document purge and t
 window are N's (rule 311). The cascade, the deleted list and the decisions a restore
 brings back are N's (rule 320). `supersedes` and the resting documents of an answer are N's
 (rule 368). The version columns, the proposals table, the record keys and the people tags
-are N's (rule 537).
+are N's (rule 537); placement, folding and the `email` and `issue` origins wait for every
+live server to keep one record per mined decision (rule 605).

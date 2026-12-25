@@ -349,6 +349,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_purge_slice", "DELETE FROM", "{AUDIT_TABLE}"): 1,
         # The link, alias and facet tables of `RETRACTED_BELOW` and their view targets.
         ("_purge_retracted", "DELETE FROM", "{table}"): 1,
+        # A kept page's named revisions, over the tables of `_NAMED` and the audit samples.
+        ("purge_revisions", "DELETE FROM", "{table}"): 1,
+        ("purge_revisions", "DELETE FROM", "{AUDIT_TABLE}"): 1,
     },
     "server/knowledge/store/document_removals.py": {
         ("delete_finished", "DELETE FROM", "{TABLE}"): 1

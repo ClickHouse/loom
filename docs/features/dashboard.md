@@ -743,7 +743,7 @@ offers **Retry**, and its other controls stay available.
 
 **Settings** on a namespace opens, for whoever manages it, on four tabs: **General**,
 which holds the fields below; **Answers**, which has nothing to set yet; **Governance**,
-which holds the attribution opt-out; and **Vector search**, which holds the **Document
+which holds the attribution opt-out and the decision categories; and **Vector search**, which holds the **Document
 vector search** block (a repository's namespace has the same tabs, with nothing to set
 under Governance or Vector search). Anyone else reads one pane with no tab bar: General
 with every field locked and the reason, then the vector search method and its state. A
@@ -751,7 +751,7 @@ field the server does not return, as from a server a release behind, is read-onl
 "This server does not serve this setting yet." A shared collection's menu offers
 **Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
 it unavailable with the role it needs), on the same four tabs: General and Governance
-hold the same archive and opt-out fields as a namespace's, saved through
+hold the same archive, opt-out and decision category fields as a namespace's, saved through
 `collection.settings_set`, and Answers and Vector search have nothing to set yet. A server
 without `collection.settings_set` is said: "This server does not serve collection settings
 yet."
@@ -776,6 +776,12 @@ behind that ignores a field answers "Not applied by this server: …", and what 
 stays. When the settings cannot be read again after a stored change, the dialog says
 "Saved; couldn't read the settings again" with the reason, and General's fields keep what
 was typed.
+
+Governance's **Decision categories** lists, comma-separated, the categories decisions
+[mined from a conversation](knowledge.md#a-conversations-decisions) take; **Save
+changes** sends it. Empty, the row names the defaults it reads as, and **Use the
+defaults** empties a list. A change applies to decisions mined from then on. Anyone but an
+admin reads the list locked, and **Use the defaults** says that only an admin changes it.
 
 The **General** tab of a namespace you manage changes its description, visibility, spend
 caps, join rule and capture consent. On a memory namespace it also sets the

@@ -194,6 +194,10 @@ class Operation:
     # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
     # None: the op has no such field.
     person_fields: Callable[[Any], tuple[str, ...]] | None = None
+    # Top-level keys the op accepts and never reads: a call carrying one is served, with
+    # the key named in `ignored_args` and never guessed in `did_you_mean`, so a write is
+    # not refused as having meant a field the key resembles (`arg_check.refusal`).
+    discarded_args: frozenset[str] = frozenset()
     # Who makes this call, and where, as whole sentences: the role gate's refusal of a
     # caller that reads the namespace ends with it (`gates.authorize`, which both transports
     # run), and MCP's refusal of an op it keeps off names it too. "": the refusal says only

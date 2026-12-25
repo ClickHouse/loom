@@ -1,4 +1,5 @@
-"""The person a verified credential may read mirrored document lists as."""
+"""The person a verified credential may read mirrored document lists as, and the identity
+its per-item reads are attributed to."""
 
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +29,22 @@ def reader_subject(auth: AuthInfo | None) -> str:
     if auth.session_id and not auth.creator and not auth.is_service_account:
         return auth.subject
     return ""
+
+
+def writer_identity(auth: AuthInfo | None, *, bot_family: str) -> str:
+    """Whom a request's per-item reads and writes are attributed to across its runs:
+    `ses:<sid>` on a sign-in session (a dashboard, CLI or OAuth client login), else
+    `bot:<bot_family>` for a request that follows the bot rules (a bot's own, delegated
+    and acting-for tokens share it), else `tok:<jti>` for the token alone; '' with auth
+    off. A caller passes the run family of a bot-rule request as `bot_family`, '' for any
+    other."""
+    if auth is None or not settings.auth_actually_required():
+        return ""
+    if auth.session_id:
+        return f"ses:{auth.session_id}"
+    if bot_family:
+        return f"bot:{bot_family}"
+    return f"tok:{auth.token_id}"
 
 
 @dataclass(frozen=True)

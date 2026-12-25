@@ -25,6 +25,7 @@ import {
   reviewNotice,
   SaidBy,
   SourceGoneBanner,
+  waitsInQueue,
 } from "./DecisionTrust";
 
 vi.mock("../api", async (importOriginal) => ({
@@ -541,5 +542,18 @@ describe("ReviewHistory", () => {
     await userEvent.click(toggle);
     await userEvent.click(toggle);
     expect(await screen.findByText("No one has reviewed this decision.")).toBeInTheDocument();
+  });
+});
+
+describe("waitsInQueue", () => {
+  it("holds an unconfirmed decision of any conversation and no other", () => {
+    const waits = (origin: DecisionOrigin) => waitsInQueue({ origin, confirmation: NOBODY });
+    expect(["meeting", "chat", "email", "issue"].map((o) => waits(o as DecisionOrigin))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(waits("document") || waits("recorded")).toBe(false);
   });
 });

@@ -7,10 +7,10 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   LONG_CALL_MS,
   exportErasureScope,
+  followErasureExport,
   getErasureStatus,
   listErasures,
   requestErasure,
-  type ErasureExport,
   type ErasureListRow,
   type ErasureScope,
   type ErasureStatus,
@@ -47,7 +47,7 @@ import {
   Unavailable,
   fieldError,
 } from "../../components/ui";
-import { saveJson } from "../../lib/download";
+import { progressText, shellWord, useExportFile } from "../../lib/useExportFile";
 import { isRecord } from "../../lib/guards";
 import { holdBadge, leftBehindLabel, waitsOn } from "../../lib/erasureHolds";
 import { holdLink } from "../../lib/legalHolds";
@@ -483,6 +483,7 @@ function ScopeDialog({
   const busy = sent !== null;
   const [userId, setUserId] = useState(initialUserId);
   const [error, setError] = useState<string | null>(null);
+  const exportFile = useExportFile(LONG_CALL_MS);
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
   const gone = useRef<AbortController | null>(null);
   useEffect(() => {
@@ -506,6 +507,22 @@ function ScopeDialog({
     kind === "namespace" ? `namespace ${scope.scope_value}` : `user id ${scope.scope_value} across the org`;
   const erase = mode === "request";
   const choosing = scopes.length > 1 && scopes.includes(kind);
+
+  // How an export's walk ended: a whole file closes the dialog, a refused page keeps the
+  // scope it was for (Resume), anything else frees the choice.
+  const exported = (end: string) => {
+    if (end === "done") onClose(false);
+    else if (end !== "refused") setSent(null);
+  };
+
+  const resume = async () => {
+    onRunning(true);
+    try {
+      exported(await exportFile.resume());
+    } finally {
+      onRunning(false);
+    }
+  };
 
   const submit = async () => {
     if (speaker) return onSpeaker();
@@ -539,11 +556,14 @@ function ScopeDialog({
         else toast(`Erasure ${r.status}`, "ok");
         onClose(true);
       } else {
-        const data = await exportErasureScope(identity.org, scope, requester, SECTION_LIMIT, signal);
-        saveJson(data, `loom-export-${scope.scope_value}.json`);
-        const cut = truncatedSections(data);
-        if (cut.length) toast(`The export stopped at its limit in ${cut.join(", ")}`, "info");
-        onClose(false);
+        exported(
+          await exportFile.start({
+            filename: `loom-export-${scope.scope_value}.json`,
+            cliCommand: exportCommand(scope),
+            first: (s) => exportErasureScope(identity.org, scope, requester, s),
+            follow: (call, s) => followErasureExport(identity.org, call, s),
+          }),
+        );
       }
     } catch (e) {
       // Only a 4xx is a refusal. Without an answer, or after a 5xx (Loom's own may come
@@ -579,7 +599,7 @@ function ScopeDialog({
           <p className="text-sm text-text-muted leading-relaxed">
             {erase
               ? ERASE_WORDS[kind]
-              : `Downloads the memories, documents, conversations and events Loom holds for the scope as one JSON file, up to ${SECTION_LIMIT.toLocaleString()} rows a section; conversations also stop at a size limit.`}
+              : "Downloads the memories, documents, conversations, events and read receipts Loom holds for the scope into one JSON file, written page by page as each arrives."}
           </p>
           {choosing && (
             <ChoiceGroup
@@ -613,18 +633,48 @@ function ScopeDialog({
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}
+          {exportFile.state.kind === "running" && (
+            <p role="status" className="text-sm text-text-muted">
+              Writing the file: {progressText(exportFile.state.progress)}.
+            </p>
+          )}
+          {exportFile.state.kind === "refused" && (
+            <Alert
+              role="alert"
+              state="danger"
+              text={`Couldn't export ${target} after ${progressText(exportFile.state.progress)}: ${exportFile.state.text}`}
+            />
+          )}
+          {exportFile.state.kind === "discarded" && <Alert role="alert" state="danger" text={exportFile.state.text} />}
         </div>
         <ModalFooter>
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false)}>
-            Cancel
-          </Button>
+          {exportFile.state.kind === "running" || exportFile.state.kind === "refused" ? (
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => {
+                void exportFile.cancel();
+                setSent(null);
+              }}
+            >
+              Cancel
+            </Button>
+          ) : (
+            <Button type="secondary" htmlType="button" disabled={busy} onClick={() => onClose(false)}>
+              Cancel
+            </Button>
+          )}
           {speaker ? (
             <Button type="primary" htmlType="submit">
               Continue
             </Button>
+          ) : exportFile.state.kind === "refused" ? (
+            <Button type="primary" htmlType="button" onClick={() => void resume()}>
+              Resume
+            </Button>
           ) : (
             <Button type={erase ? "danger" : "primary"} htmlType="submit" disabled={!ready} loading={busy}>
-              {erase ? "Erase" : "Download"}
+              {erase ? "Erase" : exportFile.state.kind === "discarded" ? "Start again" : "Download"}
             </Button>
           )}
         </ModalFooter>
@@ -633,14 +683,11 @@ function ScopeDialog({
   );
 }
 
-// erasure.export's default `section_limit`.
-const SECTION_LIMIT = 10_000;
-
-const SECTIONS = ["memory", "knowledge", "conversations", "conversation_threads", "agent_events", "audit_log"] as const;
-
-/** The sections the export cut at their limit. */
-function truncatedSections(data: ErasureExport): string[] {
-  return SECTIONS.filter((s) => data[s].truncated).map((s) => s.replaceAll("_", " "));
+/** The CLI command that writes an export too large for this browser. */
+function exportCommand(scope: ErasureScope): string {
+  const flag = scope.scope_type === "user_id" ? "--user-id" : "--namespace";
+  const file = shellWord(`loom-export-${scope.scope_value}.json`);
+  return `loom erasure export ${flag} ${shellWord(scope.scope_value)} --out ${file}`;
 }
 
 /** One saga's state from erasure.status: where it stands and what the final census found.
@@ -787,6 +834,11 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
     `${n(status.turns_removed).toLocaleString()} turns removed`,
     `${n(status.titles_rewritten).toLocaleString()} titles rewritten`,
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
+    ...(n(status.decisions_person_removed) > 0
+      ? [
+          `${n(status.decisions_person_removed).toLocaleString()} ${n(status.decisions_person_removed) === 1 ? "decision" : "decisions"} kept with this person removed`,
+        ]
+      : []),
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
   return (
@@ -818,8 +870,126 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
       {outside > 0 && (
         <MetaRow label="Out of reach">
           {outside.toLocaleString()} {outside === 1 ? "decision that quotes" : "decisions that quote"} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach; an org admin's erasure deletes{" "}
-          {outside === 1 ? "it" : "them"}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach, recorded for a later preview
+        </MetaRow>
+      )}
+      <DerivedCounts status={status} />
+      <AddedCounts
+        status={status}
+        onAgain={
+          onSpeaker && !elsewhere && status.status === "completed"
+            ? () => onSpeaker({ namespaces, fromErasure: status.erasure_id })
+            : undefined
+        }
+      />
+      {(status.reached_namespaces ?? []).length > 0 && (
+        <MetaRow label="Namespaces reached">{(status.reached_namespaces ?? []).join(", ")}</MetaRow>
+      )}
+      {n(status.outside_left) > 0 && status.outside_line && (
+        <MetaRow label="Left outside">{status.outside_line}</MetaRow>
+      )}
+    </>
+  );
+}
+
+const DERIVED_NOUNS: [string, string, string][] = [
+  ["document", "document", "documents"],
+  ["memory", "memory", "memories"],
+  ["shadow", "shadow row", "shadow rows"],
+];
+
+/** "2 documents · 1 memory" of a derived count by kind; "" when every kind is 0. */
+function derivedText(byKind: Record<string, number> | null | undefined): string {
+  return DERIVED_NOUNS.filter(([kind]) => (byKind?.[kind] ?? 0) > 0)
+    .map(([kind, one, many]) => {
+      const n = byKind?.[kind] ?? 0;
+      return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+    })
+    .join(" · ");
+}
+
+/** A speaker erasure's derived rows: erased and scrubbed by kind, those out of its reach,
+ *  the held documents still waiting where you administer, those behind each mirror (a
+ *  platform admin's receipt alone carries them), and the receipt's fixed lines. Nothing
+ *  from a server a release behind. */
+function DerivedCounts({ status }: { status: ErasureStatus }) {
+  if (status.derived_erased == null && !status.derived_line) return null;
+  const erased = derivedText(status.derived_erased);
+  const scrubbed = derivedText(status.derived_scrubbed);
+  const outside = status.derived_outside_scope ?? 0;
+  const held = status.held_derived ?? [];
+  const behind = (status.mirror_lines ?? []).filter((m) => m.derived != null);
+  return (
+    <>
+      <MetaRow label="Derived records erased">{erased || "None"}</MetaRow>
+      {scrubbed && <MetaRow label="Earlier versions scrubbed">{scrubbed}</MetaRow>}
+      {outside > 0 && (
+        <MetaRow label="Derived out of reach">
+          {outside.toLocaleString()}{" "}
+          {outside === 1 ? "derived record that quotes or names" : "derived records that quote or name"} this person{" "}
+          {outside === 1 ? "is" : "are"} in namespaces this erasure could not reach
+        </MetaRow>
+      )}
+      {held.length > 0 && (
+        <MetaRow label="Derived, waiting on holds">
+          {held.map((h) => `${h.namespace}/${h.source_uri}`).join(", ")}
+        </MetaRow>
+      )}
+      {behind.length > 0 && (
+        <MetaRow label="Derived rows behind mirrors">
+          {behind.map((m) => `${m.code}: ${(m.derived ?? 0).toLocaleString()}`).join(" · ")}
+        </MetaRow>
+      )}
+      {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}
+      {status.derived_line && <MetaRow label="Derived records">{status.derived_line}</MetaRow>}
+    </>
+  );
+}
+
+/** A speaker erasure's rows added from the identifier search: how many it kept, those
+ *  erased by kind, each one you read with its outcome's words (the server's, as the CLI
+ *  prints them), the source that holds a synced one upstream and a repository document's
+ *  follow-up, and the namespaces reached only for them. `onAgain` previews the erasure's
+ *  namespaces again, carrying its added rows and their leave-outs. Nothing from a server a
+ *  release behind, or an erasure with none. */
+function AddedCounts({ status, onAgain }: { status: ErasureStatus; onAgain?: () => void }) {
+  const total = status.added_rows_total ?? 0;
+  if (total === 0) return null;
+  const rows = status.added_rows ?? [];
+  const namespaces = status.added_namespaces ?? [];
+  return (
+    <>
+      <MetaRow label="Added from search">
+        {total.toLocaleString()} {total === 1 ? "row" : "rows"} · erased {derivedText(status.added_erased) || "none"}
+        {onAgain && (
+          <>
+            {" · "}
+            <Link component="button" type="button" size="sm" onClick={onAgain}>
+              Preview again
+            </Link>
+          </>
+        )}
+      </MetaRow>
+      {rows.length > 0 && (
+        <MetaRow label="Added rows">
+          <ul className="space-y-1">
+            {rows.map((r) => (
+              <li key={`${r.namespace}/${r.key}`}>
+                <span className="font-mono text-xs">
+                  {r.namespace}/{r.key}
+                </span>{" "}
+                · {r.words}
+                {r.source && ` · held upstream by ${r.source}`}
+                {r.follow_up && <p className="text-xs text-text-muted">{r.follow_up}</p>}
+              </li>
+            ))}
+          </ul>
+        </MetaRow>
+      )}
+      {namespaces.length > 0 && (
+        <MetaRow label="Reached for added rows">
+          {namespaces.join(", ")}
+          {status.added_namespaces_label && <p className="text-xs text-text-muted">{status.added_namespaces_label}</p>}
         </MetaRow>
       )}
     </>

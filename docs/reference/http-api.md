@@ -47,7 +47,8 @@ caller read ([labels](../architecture/labels.md); `pending` or `enforced`, as
 `ops.capabilities` reports it). A bot's token (an `sa:` subject) gets `flags` too, the
 flags the token carries in the shape `/v1/admin/bots.list` lists them: `read_only`, `grants_only`,
 `grants_only_max_role` (`viewer` or `writer`), `acting_for` (`attribution` or `strict`),
-`require_audience` and `unknown`, the names this server cannot read. A bot token with a flag
+`require_audience`, `companion_writer`, `declares_derivation`, `isolates_contexts` and
+`unknown`, the names this server cannot read. A bot token with a flag
 this server does not enforce is answered 503 `AUTH_UNAVAILABLE` with
 `reason: bot_flags_pending` and `Retry-After: 30`, here and on every route.
 `acting_for_mode`, when the request acts for a subject, says how: `strict` (the call reads

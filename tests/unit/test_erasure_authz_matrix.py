@@ -795,7 +795,8 @@ async def test_a_speaker_erasure_waits_for_every_replica_to_erase_both_receipt_s
     assert refused.value.status_code == 503 and refused.value.code == "OVERLOADED"
     assert refused.value.extra["reason"] == "rollout_incomplete"
     assert str(refused.value) == handlers.machines.ROLLOUT_INCOMPLETE
-    assert read_receipts.MIGRATION_V2 in asked
+    # One gate at or past the receipts' migration covers it.
+    assert asked and max(asked) >= read_receipts.MIGRATION_V2
 
 
 async def test_a_reference_waits_for_every_replica_to_store_it(

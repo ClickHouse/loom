@@ -154,7 +154,7 @@ _MAIN = {
                link_suggestions,
                toString(classification) AS classification,
                archived_on, preferred_namespaces, archived_down_rank_factor,
-               attribution_opt_out,
+               attribution_opt_out, decision_categories,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days

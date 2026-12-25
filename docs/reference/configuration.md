@@ -208,6 +208,7 @@ Authentication, tokens and identity providers.
 | `LOOM_AUTH_DELEGATION_TOKEN_TTL_S` | `int` | `300` | live | Seconds a delegation access token lives; the bot exchanges again for the next one. |
 | `LOOM_LABEL_REMOVALS_MAX` | `int` | `10000` | live | Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed). |
 | `LOOM_RUN_READS_RETENTION_DAYS` | `int` | `30` | live | Days a run's record of the namespaces it read is kept: a run begun within it may be continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry their expiry from the write, so a change applies to rows written after it. |
+| `LOOM_LABELS_TOKEN_RUN_WINDOW_S` | `int` | `28800` | live | Seconds a per-item read counts toward the writes of its reader's sign-in session, bot or token outside the runs that read it. A run counts its reads while it lasts. |
 | `LOOM_WRITE_LABEL_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches); a person entry counts as one. A wider label is refused (label_too_wide) rather than stored for almost nobody. |
 
 ### Timeouts, budgets and caches
@@ -959,7 +960,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_COMPACTION_INTERVAL_HOURS` | `int` | `24` | live | Hours from the start of one compaction pass to the start of the next; each pass applies the deleted mask of every table with masked parts. |
 | `LOOM_ERASURE_MUTATION_WAIT_S` | `int` | `3600` |  | Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation. |
 | `LOOM_ERASURE_EVENT_DRAIN_TIMEOUT_S` | `float` | `5.0` |  | Seconds erasure waits for this replica's buffered events before deleting them; a timeout leaves the saga retryable. Must be positive and finite. |
-| `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
+| `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. |
 | `LOOM_ERASURE_KEEP_OUT_MAX_ENTRIES` | `int` | `10000` | live | People one namespace keeps out at most (erasures refused at it, writes stopped past it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000. |
 | `LOOM_ERASURE_PREVIEW_ORG_MAX_NAMESPACES` | `int` | `100000` | live | Namespaces with meetings or chats an org-wide person preview accepts, counted over the requester's view; more are refused 422 preview_org_too_large. |
@@ -1690,6 +1691,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_DECISION_EXTRACT_KNOWN_MAX` | `int` | `30` | live | Decisions already recorded from a document that a re-run lists and judges against the text (one past this many is never flagged or retired), and the decisions a person deleted that it lists. 0 = none. |
 | `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS` | `int` | `24000` | live | Characters one extraction read takes: a shorter document is read whole, a longer one in windows of whole sections. Sized so a dense window's reply fits the decision_extract cap. |
 | `LOOM_MEMORY_DECISION_EXTRACT_RESTATEMENT_TOP_K` | `int` | `20` | live | Closest decision keys a candidate is checked against for a pinned or attested restatement under another key (cosine only); the fetch caps at 500 rows. |
+| `LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES` | `int` | `50` | live | Sources a mined decision keeps unfolded: past it, the first and latest by said time stay and the earliest restating sources in between fold (their quotes emptied in place). |
 
 ### Fact-leg reads of memory_embeddings
 

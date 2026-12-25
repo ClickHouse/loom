@@ -453,3 +453,62 @@ async def test_content_authors_slices_its_pairs() -> None:
     assert got == {"k": "a"}
     _bound_fits(ch)
     assert len(ch.statements()) > 1
+
+
+def _heads(**values: Any):
+    """The heads read back after a rewrite that landed at version + 1 for every key."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            dict(zip(store._KEY_COLUMNS.split(", "), key, strict=True), version=ver + 1, **values)
+            for key, ver in zip(params["keys"], params["vers"], strict=True)
+        ]
+
+    return answer
+
+
+async def test_a_fold_empties_the_edge_in_place_and_keeps_its_state_and_address() -> None:
+    ch = RecordingCH()
+    ch.on("SELECT namespace, agent", _heads_of(ch, stance="folded", quotes="[]"))
+    edge = _edge(stance="restates", speaker="Ana", speaker_keys=("email:ana@example.com",))
+    assert await store.fold_edges("o", [edge], ch=ch) == [edge]
+    insert, back = ch.statements()
+    outer = _outer_list(insert.sql)
+    assert "'folded'" in outer and outer.count("'[]'") == 2 and ", [], " in outer
+    for column in ("state", "source_uri", "section", "record_ids", "doc_user_id"):
+        assert re.search(rf"(^|, ){column}(,|$)", outer.strip()), column
+    assert "version = arrayElement({vers:Array(UInt64)}, i)" in insert.sql
+    assert insert.params["vers"] == [10] and "stance" in back.sql.split("FROM")[0]
+
+
+async def test_a_fold_another_writer_moved_is_left() -> None:
+    ch = RecordingCH()
+    ch.on("SELECT namespace, agent", _heads_of(ch, stance="restates", quotes="[]"))
+    assert await store.fold_edges("o", [_edge(stance="restates")], ch=ch) == []
+
+
+async def test_a_pin_names_the_version_on_edges_that_name_none() -> None:
+    ch = RecordingCH()
+    ch.on("SELECT namespace, agent", _heads_of(ch, record_ids=["r1"]))
+    named = _edge(uri="b.md", record_ids=("r0",))
+    assert await store.pin_edges("o", [_edge(), named], "r1", ch=ch) == 1
+    insert, _back = ch.statements()
+    assert insert.params["keys"] == [store.edge_key(_edge())]
+    assert insert.params["rids"] == ["r1"] and "{rids:Array(String)}" in _outer_list(insert.sql)
+    assert await store.pin_edges("o", [named], "r1", ch=RecordingCH()) == 0
+
+
+def _heads_of(ch: RecordingCH, **values: Any):
+    """Heads at version + 1 for the keys and versions of the last rewrite `ch` ran."""
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rewrite = [s for s in ch.calls if s.kind == "execute"][-1]
+        return _heads(**values)(sql, rewrite.params)
+
+    return answer
+
+
+def test_a_rewrite_takes_the_said_time_and_speaker_and_keeps_stance_and_versions() -> None:
+    rewritten = {column for column, _type in store._REWRITTEN}
+    assert {"said_at", "speaker", "speaker_keys", "scope"} <= rewritten
+    assert not {"stance", "record_ids"} & rewritten

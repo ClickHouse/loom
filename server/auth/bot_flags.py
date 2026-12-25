@@ -7,12 +7,14 @@ new claim. The row-only attributes (`delegation`, `public_client`, `client_id_ur
 not know a claim key refuses the token, so each is read from the bot's row
 (`for_subject`).
 
-Two flags of the run record travel in the token too: `companion_writer`, the bot that
-writes what a read-only bot reads, which makes the read-only bot's reads recorded, and
-`declares_derivation`, which says the bot declares what each write derives from.
+Three flags of the run record travel in the token too: `companion_writer`, the bot that
+writes what a read-only bot reads, which makes the read-only bot's reads recorded,
+`declares_derivation`, which says the bot declares what each write derives from, and
+`isolates_contexts`, which says the bot's host keeps the people and audiences it reads for
+apart, so a write is attributed to the per-item reads of its own context alone.
 
 This build enforces `read_only`, `grants_only` and `acting_for` (`ENFORCED`), and reads
-`companion_writer` and `declares_derivation`. A
+`companion_writer`, `declares_derivation` and `isolates_contexts`. A
 read-only bot's token is read with every role at viewer, whichever build minted it
 (`server.auth.jwt.verify_token`). A grants-only bot grants and revokes for persons up
 to its maximum role (`check_grant_change`), its content read is answered as a missing
@@ -44,7 +46,7 @@ CLAIM: Final = "bot_flags"
 # schemas/migrations/319_bot_flags_gate.sql: once every live replica runs it, every
 # replica enforces the flags in ENFORCED, and a bot may be registered with them.
 BOT_FLAGS_MIGRATION: Final = 319
-# The flags a token carries: those that narrow what the bot's grants admit, and the two
+# The flags a token carries: those that narrow what the bot's grants admit, and the three
 # the run record reads.
 NARROWING: Final = (
     "read_only",
@@ -53,10 +55,18 @@ NARROWING: Final = (
     "require_audience",
     "companion_writer",
     "declares_derivation",
+    "isolates_contexts",
 )
 # The token flags this build enforces; a token with any other is refused.
 ENFORCED: Final[frozenset[str]] = frozenset(
-    {"read_only", "grants_only", "acting_for", "companion_writer", "declares_derivation"}
+    {
+        "read_only",
+        "grants_only",
+        "acting_for",
+        "companion_writer",
+        "declares_derivation",
+        "isolates_contexts",
+    }
 )
 # The `BotFlags` fields `bots.create` and `loom bot create` set in this build. A replace
 # that would drop another names it as a flag a later release sets (`dropped`).
@@ -70,6 +80,7 @@ SETTABLE: Final[frozenset[str]] = frozenset(
         "redirect_uris",
         "companion_writer",
         "declares_derivation",
+        "isolates_contexts",
     }
 )
 # What a grants-only bot calls: it manages grants, and reads nothing.
@@ -80,7 +91,13 @@ GRANT_OPS: Final = frozenset({"grants.list", "grants.create", "grants.revoke"})
 PERSON_ERASURE_OPS: Final = frozenset(
     {"erasure.speaker_preview", "erasure.request", "erasure.export"}
 )
-_BOOLEANS: Final = ("read_only", "grants_only", "require_audience", "declares_derivation")
+_BOOLEANS: Final = (
+    "read_only",
+    "grants_only",
+    "require_audience",
+    "declares_derivation",
+    "isolates_contexts",
+)
 # The words of `grants_only_max_role` and `acting_for`, on a row ('' is the default) and
 # in a claim.
 _MAX_ROLES: Final[Mapping[str, Role]] = {
@@ -111,10 +128,12 @@ class BotFlags:
     grants_only_max_role: Role = Role.VIEWER
     acting_for: ActingFor = "attribution"
     require_audience: bool = False
-    # The bot that writes what this bot reads ('' for none), and whether the bot declares
-    # what each write derives from.
+    # The bot that writes what this bot reads ('' for none), whether the bot declares
+    # what each write derives from, and whether its host keeps the contexts it reads for
+    # apart.
     companion_writer: str = ""
     declares_derivation: bool = False
+    isolates_contexts: bool = False
     # Row-only attributes, never in a token.
     delegation: Delegation = ""
     public_client: bool = False
@@ -134,6 +153,7 @@ class BotFlags:
             "require_audience": self.require_audience,
             "companion_writer": bool(self.companion_writer),
             "declares_derivation": self.declares_derivation,
+            "isolates_contexts": self.isolates_contexts,
         }
         return frozenset(n for n, on in named.items() if on) | frozenset(self.unknown)
 
@@ -171,6 +191,7 @@ def from_row(row: Mapping[str, Any]) -> BotFlags:
         require_audience=bool(row.get("require_audience")),
         companion_writer=str(row.get("companion_writer") or ""),
         declares_derivation=bool(row.get("declares_derivation")),
+        isolates_contexts=bool(row.get("isolates_contexts")),
         delegation="consented" if row.get("delegation") == "consented" else "",
         public_client=bool(row.get("public_client")),
         client_id_url=str(row.get("client_id_url") or ""),
@@ -339,6 +360,8 @@ def dropped(old: BotFlags, new: BotFlags) -> tuple[str, ...]:
         said.append(("companion_writer", f"--companion-writer {old.companion_writer}"))
     if old.declares_derivation and not new.declares_derivation:
         said.append(("declares_derivation", "--declares-derivation"))
+    if old.isolates_contexts and not new.isolates_contexts:
+        said.append(("isolates_contexts", "--isolates-contexts"))
     if old.delegation and not new.delegation:
         said.append(("delegation", f"--delegation {old.delegation}"))
     if not new.redirect_uris:
@@ -372,6 +395,8 @@ def label(flags: BotFlags) -> str:
         said.append(f"writes through {flags.companion_writer}")
     if flags.declares_derivation:
         said.append("declares derivation")
+    if flags.isolates_contexts:
+        said.append("keeps contexts apart")
     return ", ".join(said)
 
 
@@ -386,6 +411,7 @@ def flags_out(flags: BotFlags, *, row: bool) -> dict[str, Any]:
         "require_audience": flags.require_audience,
         "companion_writer": flags.companion_writer,
         "declares_derivation": flags.declares_derivation,
+        "isolates_contexts": flags.isolates_contexts,
         "unknown": list(flags.unknown),
     }
     if row:

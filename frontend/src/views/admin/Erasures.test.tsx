@@ -21,6 +21,7 @@ vi.mock("../../api", async (importOriginal) => {
     getErasureStatus: vi.fn(),
     listCollections: vi.fn(async () => ({ collections: [], next_cursor: null })),
     exportErasureScope: vi.fn(async () => exportOf()),
+    followErasureExport: vi.fn(),
   };
 });
 vi.mock("../../api/speakerErasure", async (importOriginal) => {
@@ -45,18 +46,28 @@ import { ApiError } from "../../lib/errors";
 import { NO_NAMESPACE_PICKED } from "../../lib/namespaceRole";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 
-function exportOf(...cut: string[]) {
-  const section = (name: string) => ({ rows: [], count: 0, truncated: cut.includes(name) });
+/** A first export page: `memory` holds `rows` and names `next` when given. */
+function exportOf(rows: unknown[] = [], next: { op: string; arguments: Record<string, unknown> } | null = null) {
+  const section = (held: unknown[] = []) => ({ rows: held, count: held.length, truncated: false, next: null });
   return {
     exported_at: "",
+    as_of: "2026-11-02T10:00:00",
     counts: {},
-    memory: section("memory"),
-    knowledge: section("knowledge"),
-    conversations: section("conversations"),
-    conversation_threads: section("conversation_threads"),
-    agent_events: section("agent_events"),
-    audit_log: section("audit_log"),
+    memory: { ...section(rows), truncated: next !== null, next },
+    knowledge: section(),
+    read_receipts: section(),
   };
+}
+
+/** The text of the one file the dashboard saved through a link. */
+async function savedText(createUrl: { mock: { calls: unknown[][] } }): Promise<string> {
+  const blob = createUrl.mock.calls[0][0] as Blob;
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
 }
 
 const ROW: ErasureListRow = {
@@ -473,26 +484,61 @@ describe("ErasuresPanel", () => {
     expect(api.requestErasure).toHaveBeenCalledTimes(1);
   });
 
-  it("exports the scope as a JSON file and says which sections were cut", async () => {
+  it("exports the scope page by page into one JSON file", async () => {
     signIn(["admin"]);
     const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
     vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    vi.mocked(api.exportErasureScope).mockResolvedValueOnce(exportOf("memory", "conversation_threads"));
+    const next = { op: "erasure.export", arguments: { cursor: "c2" } };
+    vi.mocked(api.exportErasureScope).mockResolvedValueOnce(exportOf([{ k: 1 }], next));
+    vi.mocked(api.followErasureExport).mockResolvedValueOnce({
+      exported_at: "",
+      as_of: "",
+      counts: {},
+      memory: { rows: [{ k: 2 }], count: 1, truncated: false, next: null },
+    });
     render(<ErasuresPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Export data" }));
     const dialog = await screen.findByRole("dialog", { name: "Export data" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Download" }));
-    await waitFor(() =>
-      expect(api.exportErasureScope).toHaveBeenCalledWith(
-        "dev",
-        { scope_type: "namespace", scope_value: "ns1" },
-        "alice",
-        10_000,
-        expect.anything(),
-      ),
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+    expect(api.exportErasureScope).toHaveBeenCalledWith(
+      "dev",
+      { scope_type: "namespace", scope_value: "ns1" },
+      "alice",
+      expect.anything(),
     );
-    expect(createUrl).toHaveBeenCalledTimes(1);
-    expect(toast).toHaveBeenCalledWith("The export stopped at its limit in memory, conversation threads", "info");
+    expect(api.followErasureExport).toHaveBeenCalledWith("dev", next, expect.anything());
+    const held = JSON.parse(await savedText(createUrl));
+    expect(held.memory).toEqual([{ k: 1 }, { k: 2 }]);
+    expect(held.counts).toEqual({ memory: 2, knowledge: 0, read_receipts: 0 });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Export data" })).not.toBeInTheDocument());
+  });
+
+  it("offers Resume after a refused page and finishes the same file", async () => {
+    signIn(["admin"]);
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const next = { op: "erasure.export", arguments: { cursor: "c2" } };
+    vi.mocked(api.exportErasureScope).mockResolvedValueOnce(exportOf([{ k: 1 }], next));
+    vi.mocked(api.followErasureExport)
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED", message: "busy", requestId: "r-9" }))
+      .mockResolvedValueOnce({
+        exported_at: "",
+        as_of: "",
+        counts: {},
+        memory: { rows: [{ k: 2 }], count: 1, truncated: false },
+      });
+    render(<ErasuresPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Export data" }));
+    const dialog = await screen.findByRole("dialog", { name: "Export data" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Download" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      /Couldn't export namespace ns1 after 1 page.*r-9/,
+    );
+    await userEvent.click(within(dialog).getByRole("button", { name: "Resume" }));
+    await waitFor(() => expect(createUrl).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(await savedText(createUrl)).memory).toEqual([{ k: 1 }, { k: 2 }]);
+    expect(api.exportErasureScope).toHaveBeenCalledTimes(1);
   });
 
   it("exports one user's data for an org admin", async () => {
@@ -510,7 +556,6 @@ describe("ErasuresPanel", () => {
         "dev",
         { scope_type: "user_id", scope_value: "bob" },
         "alice",
-        10_000,
         expect.anything(),
       ),
     );
@@ -942,6 +987,22 @@ describe("ErasuresPanel", () => {
       expect(screen.queryByText(/person:abc/)).toBeNull();
     });
 
+    it("counts the derived records a speaker erasure erased beside its other counts", async () => {
+      const row = { ...SPEAKER_ROW, derived_erased: { document: 1, memory: 2, shadow: 0 } };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(await screen.findByText("22 documents, 312 turns, 9 decisions, 3 derived records")).toBeInTheDocument();
+    });
+
+    it("counts the kept decisions a speaker erasure removed the person from", async () => {
+      const row = { ...SPEAKER_ROW, decisions_person_removed: 2 };
+      vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [row] });
+      render(<ErasuresPanel />);
+      expect(
+        await screen.findByText("22 documents, 312 turns, 9 decisions, 2 decisions kept with this person removed"),
+      ).toBeInTheDocument();
+    });
+
     it("finds the speaker erasures of one email for an admin", async () => {
       signIn(["writer"], "admin");
       render(<ErasuresPanel />);
@@ -983,6 +1044,7 @@ describe("ErasuresPanel", () => {
         titles_rewritten: 3,
         titles_kept: 1,
         decisions_purged: 9,
+        decisions_person_removed: 1,
         decisions_outside_scope: 2,
         found_after_preview: 1,
         name_only_not_erased: 2,
@@ -991,13 +1053,91 @@ describe("ErasuresPanel", () => {
       expect(within(dialog).getByText("Speaker · a person (2 emails, 1 name)")).toBeInTheDocument();
       expect(
         within(dialog).getByText(
-          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted",
+          "22 documents rewritten · 312 turns removed · 3 titles rewritten · 9 decisions deleted · 1 decision kept with this person removed",
         ),
       ).toBeInTheDocument();
       expect(within(dialog).getByText("Deleted documents purged")).toBeInTheDocument();
       expect(within(dialog).getByText(/2 decisions that quote this person are in namespaces/)).toBeInTheDocument();
       // A writer does not see the Words kept out panel, so Details does not link to it.
       expect(within(dialog).queryByRole("button", { name: "Words kept out" })).toBeNull();
+    });
+
+    it("details a speaker erasure's derived records, the held ones waiting and its fixed lines", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 2, memory: 1, shadow: 0 },
+        derived_scrubbed: { document: 0, memory: 3, shadow: 1 },
+        derived_outside_scope: 1,
+        held_derived: [{ namespace: "wiki", source_uri: "wiki://acme/notes" }],
+        held_sentence: "Derived documents under a legal hold are cleared when the hold is released.",
+        derived_line: "A derived record is judged against the person's words in its sources.",
+      });
+      expect(within(dialog).getByText("2 documents · 1 memory")).toBeInTheDocument();
+      expect(within(dialog).getByText("3 memories · 1 shadow row")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(/1 derived record that quotes or names this person is in namespaces/),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki/wiki://acme/notes")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("Derived documents under a legal hold are cleared when the hold is released."),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("A derived record is judged against the person's words in its sources."),
+      ).toBeInTheDocument();
+    });
+
+    // Fails when a platform admin's receipt hides the rows behind its mirrors, or a receipt
+    // whose lines carry no figure (anyone else's) shows the row.
+    it("details the derived rows behind mirrors only when a receipt line carries them", async () => {
+      const status = {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+      };
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...status,
+        mirror_lines: [
+          { code: "acl-0123456789abcdef0123abcd", derived: 2 },
+          { code: "acl-fedcba9876543210fedcba98", derived: 1 },
+        ],
+      });
+      expect(within(dialog).getByText("Derived rows behind mirrors")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText("acl-0123456789abcdef0123abcd: 2 · acl-fedcba9876543210fedcba98: 1"),
+      ).toBeInTheDocument();
+    });
+
+    it("shows no derived rows behind mirrors on a receipt without the figure", async () => {
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        derived_erased: { document: 0, memory: 0, shadow: 0 },
+        mirror_lines: null,
+      });
+      expect(within(dialog).getByText("Derived records erased")).toBeInTheDocument();
+      expect(within(dialog).queryByText("Derived rows behind mirrors")).toBeNull();
+    });
+
+    it("details a speaker erasure's namespaces reached and who erases what it left outside", async () => {
+      const line = "An org-wide admin's confirmation erases these.";
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        scope_type: "speaker",
+        scope_value: scope,
+        decisions_outside_scope: 1,
+        reached_namespaces: ["eng", "ops"],
+        outside_left: 1,
+        outside_line: line,
+      });
+      expect(within(dialog).getByText("eng, ops")).toBeInTheDocument();
+      expect(within(dialog).getByText(line)).toBeInTheDocument();
+      expect(within(dialog).getByText(/1 decision that quotes this person is in namespaces/)).toHaveTextContent(
+        "recorded for a later preview",
+      );
     });
 
     it("takes a namespace admin from a speaker erasure's Details to the words it keeps out", async () => {
@@ -1075,6 +1215,84 @@ describe("ErasuresPanel", () => {
       expect(screen.getByRole("checkbox", { name: "ns1" })).toBeChecked();
       expect(screen.getByRole("checkbox", { name: "ns2" })).toBeChecked();
       expect(screen.getByLabelText("Email addresses")).toHaveValue("");
+    });
+
+    // Fails when the receipt hides a row added from the search, words a row otherwise than
+    // the server does, hides the source holding a synced one upstream, a repository file's
+    // follow-up or the namespaces reached for them, or its Preview again carries nothing.
+    it("details a speaker erasure's added rows and previews them again, carrying the erasure", async () => {
+      signIn(["writer"], "admin");
+      const label = "reached only to erase rows added from the identifier search";
+      const follow = "Follow up from this erasure's Preview again within 89 days of its request.";
+      const clear = "current text no longer holds the person's identifiers or names: versions below it purged";
+      const dialog = await openDetails(SPEAKER_ROW, {
+        ...userStatus(),
+        erasure_id: "e-7",
+        scope_type: "speaker",
+        scope_value: scope,
+        added_rows_total: 3,
+        added_rows: [
+          {
+            namespace: "wiki",
+            key: "notes/a.md",
+            kind: "document",
+            label: "erased_whole",
+            outcome: "erased",
+            words: "erased with every version",
+            repo_file: false,
+            follow_up: "",
+            source: "wiki-sync",
+          },
+          {
+            namespace: "code",
+            key: "README.md",
+            kind: "document",
+            label: "head_kept",
+            outcome: "head_kept",
+            words: "current text kept, versions below it purged",
+            repo_file: true,
+            follow_up: follow,
+            source: "",
+          },
+          {
+            namespace: "code",
+            key: "NOTES.md",
+            kind: "document",
+            label: "head_clear",
+            outcome: "erased",
+            words: clear,
+            repo_file: true,
+            follow_up: "",
+            source: "",
+          },
+        ],
+        added_erased: { document: 1, memory: 0 },
+        added_namespaces: ["wiki", "code"],
+        added_namespaces_label: label,
+      });
+      expect(within(dialog).getByText(/3 rows · erased 1 document/)).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki/notes/a.md")).toBeInTheDocument();
+      expect(within(dialog).getByText(/held upstream by wiki-sync/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/current text kept, versions below it purged/)).toBeInTheDocument();
+      // A head found clear is worded by its label, never as a document erased whole.
+      expect(within(dialog).getByText(new RegExp(clear))).toBeInTheDocument();
+      expect(within(dialog).getByText(follow)).toBeInTheDocument();
+      expect(within(dialog).getByText("wiki, code")).toBeInTheDocument();
+      expect(within(dialog).getByText(label)).toBeInTheDocument();
+      vi.mocked(speakerPreview).mockResolvedValueOnce({
+        namespaces: [],
+        preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
+        preview_sha256: "f".repeat(64),
+        leads_with_unchecked: false,
+        as_of: "2026-12-01T00:00:00",
+        truncated: false,
+        unchecked_namespaces: [],
+      });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Preview again" }));
+      await userEvent.type(screen.getByLabelText("Email addresses"), "ana@acme.com");
+      await userEvent.click(screen.getByRole("button", { name: "Preview" }));
+      await waitFor(() => expect(speakerPreview).toHaveBeenCalled());
+      expect(vi.mocked(speakerPreview).mock.calls[0][1]).toMatchObject({ namespaces: ["ns1"], from_erasure: "e-7" });
     });
 
     it("tells a namespace admin on another namespace to switch to the erasure's before previewing again", async () => {

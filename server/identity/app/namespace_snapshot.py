@@ -221,6 +221,10 @@ async def _restore_payload(
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
+    # The rows' label sets and removal entries, before any row: each refuses alone.
+    await memory_snapshot.record_labels(
+        input.org, input.target_namespace, rows, actor=writer_actor()
+    )
     return rows, erased
 
 

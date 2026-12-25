@@ -24,6 +24,16 @@ describe("speakerRequestFromPreview", () => {
     expect(speakerRequestFromPreview(answer, choices)).toEqual(fixture.request);
   });
 
+  // Fails when a row left out is lost, sent twice, or an empty list reaches an older server.
+  it("names the added rows left out, those the answer carries first, only when there are any", () => {
+    const built = speakerRequestFromPreview(
+      { ...answer, added_left_out: ["wiki/notes/a.md"] },
+      { ...choices, addedLeftOut: ["eng/m-1", "wiki/notes/a.md"] },
+    );
+    expect(JSON.parse(built.scope_value).added_left_out).toEqual(["wiki/notes/a.md", "eng/m-1"]);
+    expect(JSON.parse(speakerRequestFromPreview(answer, choices).scope_value)).not.toHaveProperty("added_left_out");
+  });
+
   it("refuses a kept title the preview does not list", () => {
     expect(() => speakerRequestFromPreview(answer, { ...choices, keepTitles: ["eng/x"] })).toThrow(
       "keep_titles names no title of this preview: eng/x",

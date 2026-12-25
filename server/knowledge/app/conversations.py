@@ -1190,6 +1190,12 @@ async def handle_conversation_update(
             "created_at": existing.get("created_at") or now,
             "updated_at": now,
             "tombstoned_at": None,
+            # A kept title keeps the removals of the turns it was written from.
+            **(
+                conversation_repo.thread_label(existing)
+                if input.title is None
+                else conversation_repo.ThreadLabel()
+            ),
         }
     )
     return ConversationUpdateOutput(

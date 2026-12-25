@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
@@ -13,6 +13,7 @@ from server.assistant.api.models import MAX_NAMESPACES, NamespaceName
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
+from server.core.label_scope import RemovalRule
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
@@ -35,12 +36,19 @@ from server.identity.api.models_labels import (
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
+from server.memory.api.models_labels import LABELS_MAX
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
+from server.memory.domain.decision_categories import (
+    CATEGORIES_MAX,
+    CATEGORY_CHARS,
+    CATEGORY_PATTERN,
+)
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
+from server.memory.domain.run_reads import READS_MAX
 from server.operations.base import MCP_HIDDEN, GrantRoleStr
 from server.operations.reply_shape import ReplyChars
 
@@ -80,6 +88,25 @@ PreferredNamespacesField = Annotated[
         max_length=PREFERRED_MAX,
         description="The namespaces that replace this one, at most 8; [] clears them and "
         "null keeps them. Readers see only those they can reach.",
+    ),
+]
+# The categories decisions mined from the namespace's conversations take, set by
+# namespace.register and collection.settings_set; a field left out keeps the stored list.
+DecisionCategoriesField = Annotated[
+    list[
+        Annotated[
+            str,
+            StringConstraints(min_length=1, max_length=CATEGORY_CHARS, pattern=CATEGORY_PATTERN),
+        ]
+    ]
+    | None,
+    Field(
+        max_length=CATEGORIES_MAX,
+        description="The categories decisions mined from this namespace's meetings, chats, "
+        "emails and issues take, at most 24, each 1 to 40 lower-case letters, digits, spaces, "
+        "`_` or `-`; a decision that fits none reads `other`. [] returns to the defaults "
+        "(product, engineering, operations, commercial, people, policy) and null keeps the "
+        "stored list. Applies to decisions mined from then on.",
     ),
 ]
 DownRankFactorField = Annotated[
@@ -361,6 +388,8 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Written once every replica runs its migration (503 `OVERLOADED` until then).
+    decision_categories: DecisionCategoriesField = None
     # Changed once every replica runs its migration (503 `OVERLOADED` until then).
     assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
@@ -594,6 +623,9 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The categories its mined decisions take; [] when it stores none, which mines into
+    # the defaults.
+    decision_categories: list[str] | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
     # of the namespace outside a narrowed audience, else only those the caller reaches;
     # None when not found.
@@ -859,6 +891,21 @@ class NamespaceMarkSeenOutput(BaseModel):
 UInt32 = Annotated[int, Field(ge=0, lt=2**32)]
 
 
+# A label entry: `<namespace>#<incarnation>`, or a person's `user:<subject>`.
+_LabelEntry = Annotated[
+    str,
+    StringConstraints(max_length=NAMESPACE_MAX_LEN + 24, pattern=r"^(user:\S+|[^#\s]+#\d{1,20})$"),
+]
+# A removal entry: `<namespace>#<incarnation>:<rule>`.
+_RemovalEntry = Annotated[
+    str,
+    StringConstraints(
+        max_length=NAMESPACE_MAX_LEN + 40,
+        pattern=rf"^[^#\s]+#\d{{1,20}}:({'|'.join(get_args(RemovalRule))})$",
+    ),
+]
+
+
 class _SnapshotMemoryRow(BaseModel):
     """One memory row in a snapshot payload: every persisted loom.memory
     column but org, namespace (the restore target supplies them) and
@@ -933,6 +980,15 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
+    # the removal entries of the namespaces its readers lose. A restore stores a row with
+    # entries in the target's derived shadow, as the write that labelled it did.
+    input_namespaces: list[_LabelEntry] = Field(
+        default_factory=list, max_length=LABELS_MAX + 1, fail_fast=True
+    )
+    reach_removed: list[_RemovalEntry] = Field(
+        default_factory=list, max_length=READS_MAX, fail_fast=True
+    )
 
     @field_validator("memory_id")
     @classmethod

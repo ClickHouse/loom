@@ -153,6 +153,7 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     creator_grant_memo.set({} if getattr(auth, "creator", "") else None)
     namespace_labels.scope_memo.set(None)
     namespace_labels.reads_memo.set(None)
+    namespace_labels.items_memo.set(None if auth is None else namespace_labels.ItemMemo())
     # every ClickHouse query of this request draws the caller's own quota bucket
     set_quota_key(quota_key_for(auth))
 
@@ -529,6 +530,14 @@ class OrgScopeFilter:
     hidden: tuple[str, ...] = ()
     label: LabelScope | None = None
     key: str | None = None
+
+    def collections(self) -> list[str]:
+        """The collections the filter admits, as its collection term binds them
+        (`collections_where`). A ValueError for a filter with no such term, which admits
+        every collection (a platform admin, auth off) or none outside its member list."""
+        if "col_prefix" not in self.params:
+            raise ValueError("collections: the org scope has no collection term")
+        return list(self.params["col_readable"])
 
     @property
     def names_where(self) -> str:

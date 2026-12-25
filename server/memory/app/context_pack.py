@@ -123,6 +123,7 @@ from server.memory.domain.evidence_pack import (
     pack_evidence,
 )
 from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
@@ -1519,7 +1520,7 @@ def _turn_quote(t: TrustFields | None) -> QuoteOut | None:
     """The outcome quote of a meeting or chat decision, when it was located in a turn: the
     quote its line labels; None for any other decision."""
     q = t.quote if t is not None else None
-    if t is None or t.origin not in ("meeting", "chat") or q is None or q.turn_id is None:
+    if t is None or t.origin not in DISCUSSION_ORIGINS or q is None or q.turn_id is None:
         return None
     return q
 

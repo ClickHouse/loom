@@ -56,6 +56,21 @@
             "maxLength": 200,
             "type": "string"
           },
+          "owner": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "due": {
+            "format": "date",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/$defs/EvidenceRef"
+            },
+            "maxItems": 10,
+            "type": "array"
+          },
           "caused_by": {
             "items": {
               "type": "string"
@@ -112,7 +127,42 @@
           "reasoning",
           "outcome"
         ],
-        "type": "object"
+        "type": "object",
+        "$defs": {
+          "EvidenceRef": {
+            "additionalProperties": false,
+            "description": "A stored meeting or chat turn that states who decided, who carries the decision out or when it is due",
+            "properties": {
+              "namespace": {
+                "maxLength": 200,
+                "type": "string"
+              },
+              "source_uri": {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              "turn": {
+                "minimum": 1,
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              },
+              "offset_ms": {
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "string"
+                ]
+              }
+            },
+            "required": [
+              "source_uri"
+            ],
+            "type": "object"
+          }
+        }
       }
     },
     {

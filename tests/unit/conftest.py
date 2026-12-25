@@ -230,6 +230,22 @@ def _decision_links_closed() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _decision_marks_unset() -> Iterator[None]:
+    """The decision lineage, people and versions marks read unset, with no fleet read; a
+    test of a write after them sets them with `monkeypatch.setattr(decision_gates, ...)`.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.app import decision_gates as gates
+
+    async def unset() -> bool:
+        return False
+
+    real = gates.lineage_ready, gates.people_ready, gates.versions_ready
+    gates.lineage_ready = gates.people_ready = gates.versions_ready = unset  # type: ignore[assignment]
+    yield
+    gates.lineage_ready, gates.people_ready, gates.versions_ready = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with

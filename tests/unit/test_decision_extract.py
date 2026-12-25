@@ -4,6 +4,7 @@ reconcile and retire branches, over a fake model and stubbed planes."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sys
 import time
@@ -192,8 +193,9 @@ def _flat(text: str) -> str:
 # The world of the running test: a model a test swaps in answers its reads, the world its
 # support checks (`_Routed`).
 _WORLD: Any = None
-# A support check's system prompt opens with one of these: a document's or a PR's.
-_SUPPORT_SYSTEMS = (dx.SUPPORT_SYSTEM, dx.PR_SUPPORT_SYSTEM)
+# A support check's system prompt opens with one of these: a document's, a PR's or a
+# conversation's.
+_SUPPORT_SYSTEMS = (dx.SUPPORT_SYSTEM, dx.PR_SUPPORT_SYSTEM, dx.DISCUSSION_SUPPORT_SYSTEM)
 
 
 class _Routed:
@@ -229,6 +231,11 @@ class _World:
             ]
         }
         self.recorded: list[Any] = []
+        # The people each recorded decision was written with, in order.
+        self.people: list[Any] = []
+        # The categories a conversation's decisions take: the meeting tests' candidates
+        # keep their design category.
+        self.categories: tuple[str, ...] = ("design:spilling",)
         self.updates: list[Any] = []
         self.refuse_record: Any = None
         # Every document ever ingested in the namespace; the first is the one extracted.
@@ -290,6 +297,11 @@ class _World:
         self.run_links: list[dict[str, Any]] = []
         self.run_links_error: Exception | None = None
         self.run_keys: list[tuple[str, str]] = []
+        # Whether every live server keeps the lineage columns and the people fields (the
+        # fleet marks the placement and the email and issue origins wait for).
+        self.lineage_ready = False
+        # The memory ids of each review lease taken, in order.
+        self.leases: list[str] = []
         self._patch(monkeypatch)
         # Set for this test only: monkeypatch puts the module back after it.
         monkeypatch.setattr(sys.modules[__name__], "_WORLD", self)
@@ -312,6 +324,7 @@ class _World:
             int(c["id"].split(".")[0]): c["claim"]
             .removeprefix("The document says: ")
             .removeprefix("The description says: ")
+            .removeprefix("The conversation says: ")
             for c in claims
             if c["id"].endswith(".o")
         }
@@ -504,12 +517,13 @@ class _World:
         async def floor(org, ns, memory_type):
             return 0.85, 0.15
 
-        async def decision_record(inp, *, provenance):
+        async def decision_record(inp, *, provenance, people):
             # The extractor's decision answers no question, whatever transport runs it.
             assert provenance == DecisionProvenance()
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
+            world.people.append(people)
             if world.keep_written:
                 key = svc.decision_key(inp.category, inp.scenario)
                 world.rows = [r for r in world.rows if r.memory_key != key]
@@ -554,6 +568,12 @@ class _World:
         async def no_refresh(**kw):
             return []
 
+        from server.identity.app import decision_categories
+
+        async def categories(org, namespace):
+            return world.categories
+
+        mp.setattr(decision_categories, "of", categories)
         mp.setattr(repo_registry, "refresh_db_repos", no_refresh)
         mp.setattr(repo_registry, "registry_read", lambda: True)
         mp.setattr(llm_client, "get_llm_client", lambda: _LLM())
@@ -629,6 +649,20 @@ class _World:
         from server.memory.app import decision_cascade
 
         mp.setattr(decision_cascade, "memory_rows_by_identity_keys", by_identity)
+        from server.memory.app import decision_gates, decision_review
+
+        async def ready() -> bool:
+            return world.lineage_ready
+
+        @contextlib.asynccontextmanager
+        async def lease(org: str, memory_id: str, *, wait_s: float = 5.0) -> Any:
+            world.leases.append(memory_id)
+            yield
+
+        mp.setattr(decision_gates, "lineage_ready", ready)
+        mp.setattr(decision_gates, "people_ready", ready)
+        mp.setattr(decision_gates, "versions_ready", ready)
+        mp.setattr(decision_review, "review_lease", lease)
         mp.setattr(search, "handle_memory_search", mem_search)
         mp.setattr(conflicts, "resolve_conflict_floor", floor)
         mp.setattr(decision, "handle_decision_record", decision_record)
@@ -2555,10 +2589,10 @@ async def test_a_hold_on_a_later_write_keeps_what_was_written_and_retires_nothin
     world = _two(monkeypatch)
     record = decision.handle_decision_record
 
-    async def held_second(inp, *, provenance):
+    async def held_second(inp, *, provenance, people):
         if world.recorded:
             raise ModelCallsDisabled("off")
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, people=people)
 
     monkeypatch.setattr(decision, "handle_decision_record", held_second)
     report = await _run()
@@ -2585,8 +2619,8 @@ async def test_a_decision_whose_publication_is_pending_is_written_audited_and_th
     world.edges = []
     record = decision.handle_decision_record
 
-    async def pending_first(inp, *, provenance):
-        await record(inp, provenance=provenance)
+    async def pending_first(inp, *, provenance, people):
+        await record(inp, provenance=provenance, people=people)
         if len(world.recorded) == 1:
             raise PublicationPending(memory_key=_key(first), record_id="rec-1")
 
@@ -2614,10 +2648,10 @@ async def test_a_cancelled_run_finishes_its_current_write_and_shutdown_drains_it
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance):
+    async def slow(inp, *, provenance, people):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, people=people)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run())
@@ -2647,10 +2681,10 @@ async def test_a_run_s_writes_are_its_own_and_finish_writes_waits_for_those_only
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance):
+    async def slow(inp, *, provenance, people):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance)
+        await record(inp, provenance=provenance, people=people)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run(writes=mine))
@@ -5770,6 +5804,114 @@ async def test_a_meeting_decision_takes_effect_when_its_outcome_was_said(monkeyp
     assert reads == [[("doc.md", 3)]]
 
 
+# A chat turn that states who decided and who carries the decision out, by when: said on a
+# Wednesday.
+_PLEDGE = (
+    "Dana decided we spill into sorted runs like ORDER BY. "
+    "I will ship the merge of the runs by Friday."
+)
+_PLEDGED = datetime(2026, 11, 4, 9, 0, tzinfo=UTC)
+
+
+def _pledge_chat(monkeypatch: pytest.MonkeyPatch, world: Any) -> None:
+    """The extracted document as a chat whose one turn, Quinn Ito's, is `_PLEDGE`."""
+    from server.knowledge.app import document_reads
+
+    head = "# Spilling\n\n## Final DISTINCT\n\n"
+    world.content = head + _PLEDGE + "\n"
+    world.metadata = {
+        "source_kind": "slack",
+        "source_item_type": "slack_thread",
+        "source_modified_at": _HELD,
+    }
+    turn = Turn(
+        turn_id=1,
+        speaker="Quinn Ito",
+        speaker_ref=-1,
+        offset_start_ms=None,
+        offset_end_ms=None,
+        said_at=_PLEDGED,
+        char_start=len(head),
+        char_end=len(head) + len(_PLEDGE),
+        permalink="",
+        asr_confidence=None,
+    )
+    chat = TurnMap("chat", "slack_thread", _PLEDGED, "turn", None, "", "", (), (turn,), (), False)
+
+    async def turn_maps(org, ns, pairs):
+        return {("doc.md", 3): chat}
+
+    async def chunks(org, ns, uri):
+        return [CorpusChunk(uri, 0, _PLEDGE, ("Spilling", "Final DISTINCT"))]
+
+    monkeypatch.setattr(discussion_reads, "turn_maps", turn_maps)
+    monkeypatch.setattr(document_reads, "document_chunks", chunks)
+
+
+def _pledged(**people: Any) -> dict[str, Any]:
+    return _candidate(
+        evidence=["we spill into sorted runs like ORDER BY."],
+        reasons=[],
+        rejected=[],
+        mentions=[],
+        **people,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_chat_decision_is_recorded_with_the_people_its_quotes_state(monkeypatch) -> None:
+    """Fails when a quoted decision maker, owner or due date is not handed to the write as
+    stated, or the due date is not the Friday after the day it was said."""
+    from server.memory.domain.decision_people import People, PersonRef
+
+    cand = _pledged(
+        decision_maker={"name": "Dana", "evidence": "Dana decided we spill into sorted runs"},
+        owner={"name": "Quinn Ito", "evidence": "I will ship the merge of the runs by Friday"},
+        due={"text": "by Friday", "evidence": "I will ship the merge of the runs by Friday"},
+    )
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    await _run()
+    assert len(world.recorded) == 1
+    assert world.people == [
+        People(
+            decision_maker=PersonRef("Dana"),
+            decision_maker_basis="stated",
+            owner=PersonRef("Quinn Ito"),
+            owner_basis="stated",
+            due=datetime(2026, 11, 6).date(),
+            due_basis="stated",
+            due_text="by Friday",
+        )
+    ]
+    system, _user = world.prompts[0]
+    assert system.startswith(dx.DISCUSSION_SYSTEM[:40]) and '["design:spilling"]' in system
+
+
+@pytest.mark.asyncio
+async def test_a_mined_decision_never_names_the_extractor_as_its_maker(monkeypatch) -> None:
+    """Fails when a person the model names with a quote that attributes nothing is stored,
+    or a decision with no attribution is written with the extractor as its maker."""
+    from server.memory.domain.decision_people import People
+
+    cand = _pledged(
+        decision_maker={"name": "Quinn Ito", "evidence": "we spill into sorted runs like ORDER BY"}
+    )
+    world = _World(monkeypatch, [cand])
+    _pledge_chat(monkeypatch, world)
+    await _run()
+    (inp,) = world.recorded
+    assert world.people == [People()]
+    assert inp.decision_maker == "" and inp.agent == de.EXTRACTOR_AGENT
+
+    # A design document takes no people from its reply, and records none.
+    world = _World(
+        monkeypatch, [_candidate(decision_maker={"name": "Ana", "evidence": "We spill"})]
+    )
+    await _run()
+    assert world.people == [People()]
+
+
 @pytest.mark.asyncio
 async def test_a_document_that_is_no_discussion_reads_no_map_and_sets_no_time(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
@@ -7050,3 +7192,197 @@ async def test_a_refused_pr_edge_is_not_backfilled(monkeypatch) -> None:
     report = await _pr_run()
     assert report.error == ""
     assert world.edge_writes == [] and world.recorded == []
+
+
+# ------------------------------------------------------------------ one source of several
+
+
+def _versions(
+    monkeypatch: pytest.MonkeyPatch, key: str, held: list[tuple[str, str, int]]
+) -> list[list[str]]:
+    """The key's held versions as (record id, status, said hour), and the record ids each
+    `decision_current.retire_versions` call retires."""
+    from server.memory.app import decision_current
+    from server.memory.store import records
+    from server.memory.store.records import KindRecord
+
+    at = datetime(2026, 1, 5, tzinfo=UTC)
+    stored = [
+        KindRecord(key, (de.EXTRACTOR_AGENT, "-", "-"), rid, "{}", at, status, at, None, hour)
+        for rid, status, hour in held
+    ]
+    retired: list[list[str]] = []
+
+    async def history(org, ns, schema, writers, **kw):
+        return stored
+
+    async def retire(org, ns, k, rids):
+        retired.append(sorted(rids))
+        return "v1"
+
+    monkeypatch.setattr(records, "kind_record_history", history)
+    monkeypatch.setattr(decision_current, "retire_versions", retire)
+    return retired
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_no_longer_states_a_decision_another_states_drops_its_edge_only(
+    monkeypatch,
+) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    row = world.rows[-1]
+    world.edges = [_edge(row), _edge(row, "other.md", stance="restates")]
+    world.gone_keys = {"decision:old"}
+    retired = _versions(monkeypatch, "decision:old", [("v1", "active", 1)])
+    report = await _run()
+    assert report.retired == [] and report.retired_sources == ["decision:old"]
+    assert world.deletes == [] and retired == []
+    (dropped,) = world.edge_drops
+    assert dropped.source_uri == "doc.md"
+    assert world.leases == [row.memory_id]
+
+
+@pytest.mark.asyncio
+async def test_a_source_whose_other_edges_are_gone_deletes_the_decision_as_before(
+    monkeypatch,
+) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    row = world.rows[-1]
+    world.edges = [_edge(row), _edge(row, "other.md", state="retired", cause="deleted")]
+    world.gone_keys = {"decision:old"}
+    report = await _run()
+    assert report.retired == ["decision:old"] and report.retired_sources == []
+    assert [e.source_uri for e in world.edge_drops] == ["doc.md"]
+
+
+@pytest.mark.asyncio
+async def test_the_heir_of_a_decision_another_source_states_leaves_it_standing(
+    monkeypatch,
+) -> None:
+    c = _candidate(scenario="how DISTINCT spills its set to disk")
+    world = _World(monkeypatch, [c])
+    world.record("decision:old", {"reasoning": "gone"})
+    row = world.rows[-1]
+    world.edges = [_edge(row), _edge(row, "other.md", stance="restates")]
+    world.gone_keys = {"decision:old"}
+    world.same_as = {"decision:old": 0}
+    _versions(monkeypatch, "decision:old", [("v1", "active", 1)])
+    report = await _run()
+    assert report.replaced == [] and report.retired_sources == ["decision:old"]
+    assert [e.source_uri for e in world.edge_drops] == ["doc.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_version_only_this_source_stated_is_retired_with_its_edge(monkeypatch) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    row = world.rows[-1]
+    world.edges = [
+        _edge(row, record_ids=("v2",), stance="changes"),
+        _edge(row, "other.md", record_ids=("v1",), stance="states"),
+    ]
+    world.gone_keys = {"decision:old"}
+    retired = _versions(monkeypatch, "decision:old", [("v1", "superseded", 1), ("v2", "active", 2)])
+    _statements(monkeypatch, "decision:old", {"v2": "spill at half the limit"})
+    report = await _run()
+    assert retired == [["v2"]] and report.retired_sources == ["decision:old"]
+    assert world.deletes == [] and report.flagged == []
+
+
+@pytest.mark.asyncio
+async def test_a_frozen_version_left_without_a_source_stays_and_is_flagged(monkeypatch) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"}, pinned=True)
+    row = world.rows[-1]
+    world.edges = [
+        _edge(row, record_ids=("v2",), stance="changes"),
+        _edge(row, "other.md", record_ids=("v1",), stance="states"),
+    ]
+    world.gone_keys = {"decision:old"}
+    retired = _versions(monkeypatch, "decision:old", [("v1", "superseded", 1), ("v2", "active", 2)])
+    _statements(monkeypatch, "decision:old", {"v2": "spill at half the limit"})
+    report = await _run()
+    assert retired == [] and report.flagged == ["decision:old"]
+    assert report.retired_sources == ["decision:old"]
+
+
+def _statements(monkeypatch: pytest.MonkeyPatch, key: str, outcomes: dict[str, str]) -> None:
+    """The version reader's answer: one version of `key` per record id, with its outcome."""
+    from server.memory.app import decision_versions_read
+
+    async def versions(org, ns, keys, *, with_proposals=False):
+        return {
+            key: [
+                SimpleNamespace(
+                    version_id=rid,
+                    said_at=None,
+                    ingested_at=datetime(2026, 1, 5, n, tzinfo=UTC),
+                    texts={"scenario": "the spill", "outcome": outcome},
+                )
+                for n, (rid, outcome) in enumerate(outcomes.items())
+            ]
+        }
+
+    monkeypatch.setattr(decision_versions_read, "versions", versions)
+
+
+@pytest.mark.asyncio
+async def test_the_statement_judged_is_the_version_this_source_stated(monkeypatch) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"outcome": "write the set to a temporary table"})
+    row = world.rows[-1]
+    world.edges = [_edge(row, record_ids=("v1",), stance="states")]
+    _statements(monkeypatch, "decision:old", {"v1": "keep the set in memory"})
+    await _run()
+    stored = world.support_prompts[0].split("[stored decisions]", 1)[1]
+    assert "keep the set in memory" in stored
+    assert "temporary table" not in stored
+
+
+@pytest.mark.asyncio
+async def test_the_other_sources_are_read_under_the_lease_not_from_the_runs_lineage(
+    monkeypatch,
+) -> None:
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    row = world.rows[-1]
+    mine, theirs = _edge(row), _edge(row, "other.md", stance="restates")
+    world.edges = [mine, theirs]
+    real = decision_sources.edges_of_documents
+
+    async def only_mine(org, dns, uris, *, namespace=None, ch=None):
+        return [e for e in await real(org, dns, uris, namespace=namespace) if e is not theirs]
+
+    monkeypatch.setattr(decision_sources, "edges_of_documents", only_mine)
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [("v1", "active", 1)])
+    report = await _run()
+    assert world.deletes == [] and report.retired_sources == ["decision:old"]
+
+
+@pytest.mark.asyncio
+async def test_no_quote_is_written_back_onto_a_folded_edge(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c) | {"reasoning": "We spill like ORDER BY does."})
+    row = world.rows[-1]
+    world.edges = [_edge(row, stance="folded")]
+    report = await _run()
+    assert [r.action for r in report.records] == ["revised"]
+    assert world.edge_rewrites == [] and world.edge_writes == []
+
+
+@pytest.mark.asyncio
+async def test_a_source_of_one_version_still_stating_it_writes_nothing(monkeypatch) -> None:
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(_key(c), _same_fields(c))
+    row = world.rows[-1]
+    world.edges = [_edge(row, record_ids=("v1",), stance="restates")]
+    _statements(monkeypatch, _key(c), {"v1": c["outcome"]})
+    report = await _run()
+    (rec,) = report.records
+    assert rec.action == "restated" and world.recorded == []
+    assert world.edge_rewrites == [] and world.edge_writes == []

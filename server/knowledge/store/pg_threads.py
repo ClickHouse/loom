@@ -27,7 +27,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
-from server.core import jobs, pg
+from server.core import jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
 from server.knowledge.domain.conversations import (
@@ -44,11 +44,12 @@ _NOW_S = "to_timestamp(floor(extract(epoch FROM now())))"
 _NEXT_S = f"GREATEST({_NOW_S}, t.updated_at + interval '1 second')"
 _COLUMNS = (
     "t.org, t.namespace, t.thread_id, t.agent, t.title, t.metadata, t.run_id, t.user_id, "
-    "t.created_at, t.updated_at, t.projected"
+    "t.created_at, t.updated_at, t.projected, t.label_set_id, t.reach_removed"
 )
 
 # conversation.create replaces every field of a stored head, as a new version replaces a
-# row on ClickHouse; `projected` stays once set ($9: the new fields show the titler's work).
+# row on ClickHouse, the titler's removals with the title; `projected` stays once set ($9:
+# the new fields show the titler's work).
 _CREATE = f"""
 INSERT INTO loom.conversation_threads AS t (org, namespace, thread_id, agent, title,
     metadata, run_id, user_id, created_at, updated_at, projected)
@@ -56,30 +57,33 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, {_NOW_S}, {_NOW_S}, $9)
 ON CONFLICT (org, namespace, thread_id) DO UPDATE SET agent = EXCLUDED.agent,
     title = EXCLUDED.title, metadata = EXCLUDED.metadata, run_id = EXCLUDED.run_id,
     user_id = EXCLUDED.user_id, created_at = EXCLUDED.created_at, updated_at = {_NEXT_S},
-    projected = t.projected OR EXCLUDED.projected
+    projected = t.projected OR EXCLUDED.projected, reach_removed = '{{}}'
 RETURNING {_COLUMNS}
 """
-# conversation.update of the agent's thread: a field sent as NULL keeps its value.
+# conversation.update of the agent's thread: a field sent as NULL keeps its value, and a
+# title sent drops the removals of the one it replaces.
 _UPDATE = f"""
 UPDATE loom.conversation_threads t SET title = coalesce($5, t.title),
     metadata = coalesce($6, t.metadata), run_id = coalesce($7, t.run_id),
-    updated_at = {_NEXT_S}, projected = t.projected OR $8
+    updated_at = {_NEXT_S}, projected = t.projected OR $8,
+    reach_removed = CASE WHEN $5::text IS NULL THEN t.reach_removed ELSE '{{}}' END
 WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = $3 AND t.agent = $4
 RETURNING {_COLUMNS}
 """
 # The titler's write of a head it read: only while the head is as read ($4, its
-# `updated_at`, which every write raises).
+# `updated_at`, which every write raises), with the removals of the turns the title came
+# from ($7).
 _SET_TITLE = f"""
 UPDATE loom.conversation_threads t SET title = $5, metadata = $6, updated_at = {_NEXT_S},
-    projected = true
+    projected = true, reach_removed = $7::text[]
 WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = $3 AND t.updated_at = $4
 RETURNING {_COLUMNS}
 """
 # The titler's head of a thread that had none.
 _ADD_TITLED = f"""
 INSERT INTO loom.conversation_threads AS t (org, namespace, thread_id, agent, title,
-    metadata, run_id, user_id, created_at, updated_at, projected)
-VALUES ($1, $2, $3, $4, $5, $6, '-', $7, $8, {_NOW_S}, true)
+    metadata, run_id, user_id, created_at, updated_at, projected, reach_removed)
+VALUES ($1, $2, $3, $4, $5, $6, '-', $7, $8, {_NOW_S}, true, $9::text[])
 ON CONFLICT (org, namespace, thread_id) DO NOTHING
 RETURNING {_COLUMNS}
 """
@@ -99,10 +103,14 @@ class Head(NamedTuple):
     created_at: datetime
     updated_at: datetime
     projected: bool
+    # The removals of the turns the titler wrote the title from (0: no label set).
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 def _head(row: Any) -> Head:
-    return Head(**{field: row[field] for field in Head._fields})
+    fields = {field: row[field] for field in Head._fields}
+    return Head(**{**fields, "reach_removed": tuple(fields["reach_removed"] or ())})
 
 
 # A head's widest index entry is its publication's dedup key in `loom.jobs`: the org, the
@@ -231,11 +239,13 @@ async def set_title(
     seen: datetime,
     title: str,
     metadata: str,
+    reach_removed: Sequence[str] = (),
 ) -> Head | None:
     """The titler's write of a head it read when its `updated_at` was `seen`: the title, and
-    the metadata it read with the refusal mark set or kept, in `conn`'s transaction. None
-    when the head changed or went since: the next pass considers it again. The caller
-    enqueues the head's publication (`publish`) once the write is kept."""
+    the metadata it read with the refusal mark set or kept, with the removals of the turns
+    the title came from, in `conn`'s transaction. None when the head changed or went since:
+    the next pass considers it again. The caller enqueues the head's publication
+    (`publish`) once the write is kept."""
     pg.refuse_unstorable(
         {
             "org": org,
@@ -245,7 +255,9 @@ async def set_title(
             "metadata": metadata,
         }
     )
-    row = await conn.fetchrow(_SET_TITLE, org, namespace, thread_id, seen, title, metadata)
+    row = await conn.fetchrow(
+        _SET_TITLE, org, namespace, thread_id, seen, title, metadata, list(reach_removed)
+    )
     return None if row is None else _head(row)
 
 
@@ -260,10 +272,12 @@ async def add_titled(
     created_at: datetime,
     title: str,
     metadata: str,
+    reach_removed: Sequence[str] = (),
 ) -> Head | None:
-    """The titler's head of a thread that had none, in `conn`'s transaction; None when a
-    head was written since the titler read none, which the next pass considers. The
-    caller enqueues the head's publication (`publish`) once the write is kept."""
+    """The titler's head of a thread that had none, with the removals of the turns its
+    title came from, in `conn`'s transaction; None when a head was written since the
+    titler read none, which the next pass considers. The caller enqueues the head's
+    publication (`publish`) once the write is kept."""
     pg.refuse_unstorable(
         {
             "org": org,
@@ -277,7 +291,16 @@ async def add_titled(
     )
     _refuse_long_key(org, namespace, thread_id, user_id)
     row = await conn.fetchrow(
-        _ADD_TITLED, org, namespace, thread_id, agent, title, metadata, user_id, created_at
+        _ADD_TITLED,
+        org,
+        namespace,
+        thread_id,
+        agent,
+        title,
+        metadata,
+        user_id,
+        created_at,
+        list(reach_removed),
     )
     return None if row is None else _head(row)
 
@@ -305,7 +328,7 @@ async def untitle(org: str, namespace: str, thread_ids: Collection[str]) -> list
             return []
         blanked = await conn.fetch(
             f"UPDATE loom.conversation_threads t SET title = '', metadata = u.metadata, "
-            f"updated_at = {_NEXT_S} "
+            f"updated_at = {_NEXT_S}, reach_removed = '{{}}' "
             "FROM unnest($3::text[], $4::text[]) AS u(thread_id, metadata) "
             "WHERE t.org = $1 AND t.namespace = $2 AND t.thread_id = u.thread_id "
             f"RETURNING {_COLUMNS}",
@@ -415,19 +438,24 @@ async def fetch_heads(
 
 
 async def titles(org: str, pairs: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
-    """(namespace, thread_id) -> the title of each of `pairs` that has a head."""
+    """(namespace, thread_id) -> the title of each of `pairs` that has a head the request's
+    label scope admits: a title carries the removals of the turns it was written from."""
     stored = sorted({p for p in pairs if not pg.unstorable(p)})
     if not stored or pg.unstorable(org):
         return {}
     rows = await pg.fetch(
-        "SELECT t.namespace, t.thread_id, t.title FROM loom.conversation_threads t "
+        "SELECT t.namespace, t.thread_id, t.title, t.label_set_id, t.reach_removed "
+        "FROM loom.conversation_threads t "
         "JOIN unnest($2::text[], $3::text[]) AS p(namespace, thread_id) "
         "ON t.namespace = p.namespace AND t.thread_id = p.thread_id WHERE t.org = $1",
         org,
         [p[0] for p in stored],
         [p[1] for p in stored],
     )
-    return {(r["namespace"], r["thread_id"]): r["title"] for r in rows}
+    scope = await label_scope.scope(org, {ns for ns, _ in stored})
+    return {
+        (r["namespace"], r["thread_id"]): r["title"] for r in rows if label_scope.admits(r, scope)
+    }
 
 
 async def aged(

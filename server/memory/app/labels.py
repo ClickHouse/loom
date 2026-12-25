@@ -49,12 +49,14 @@ from server.core.errors import (
     DerivationRequiredError,
     DerivedFromMirrorError,
     LabelTooWideError,
+    LoomServerError,
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
 from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
+from server.knowledge.domain.sources import KnowledgeSource, json_object
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -69,10 +71,11 @@ from server.memory.domain.labels import (
     ns_of,
 )
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
-from server.memory.store import label_sets, label_sets_pg
+from server.memory.store import label_item_sets, label_item_sets_pg, label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
 from server.memory.store.reads import shadow_set_rows
 from server.observability import metrics, run_context
+from server.observability.invocation import call_transport
 from server.operations.base import Role
 from server.settings import settings
 
@@ -147,6 +150,22 @@ DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
 )
+# The entries of one bulk call written alone for their label, at most; each past them is
+# refused on its own. It is the most sets the Python SDK coalesces into one
+# memory.bulk_set, so no coalesced flush meets it: an SDK of an earlier release reads an
+# entry refused here as a set that changed nothing. Those writes cost what the same sets
+# sent one by one would, and an import (at most `MAX_IMPORT_ENTRIES`) never meets it
+# either.
+# not a setting: the bulk ops' wire contract, held to the SDK's coalescing bound
+ALONE_MAX: Final = 200
+ALONE_MAX_TEXT: Final = (
+    "This entry is stored as a single write for its label, past the first {limit} such "
+    "entries of this call: send it again in another call."
+)
+# The keys of one bulk call whose entries are written alone at once; the entries of one
+# key are written one after another.
+# not a setting: one request's share of the write path, which the pool settings size
+ALONE_AT_ONCE: Final = 4
 # The derived_from items read at once.
 _ITEM_READS: Final = 8
 # A request with no run, or a person's into a target that does not label people's writes.
@@ -220,21 +239,24 @@ class Declared:
         return cls(labels=(), implicit=True)
 
 
-def source_derived(options: Mapping[str, Any]) -> bool:
-    """Whether a source carries content built from Loom reads: its options' `derived`,
-    False when absent."""
-    return options.get("derived") is True
+def source_derived(source: KnowledgeSource) -> bool:
+    """Whether a source carries content built from Loom reads: the `derived` of the
+    options its worker registration stored; False when absent, and for a source with no
+    worker registration."""
+    history = source.worker_history
+    return history is not None and json_object(history.options_json).get("derived") is True
 
 
-def source_entry_declaration(options: Mapping[str, Any], entry: Declares) -> Declared:
-    """The declaration an entry a source carries in is labelled from: its own `labels` and
+def source_entry_declaration(source: KnowledgeSource, entry: Declares) -> Declared:
+    """The declaration an entry `source` carries in is labelled from: its own `labels` and
     `derived_from_run` when it sends either. One that sends neither takes the implicit
-    `labels: []`, unless its source's options say `derived`, which refuses it (422
-    `derivation_required`, cause `derived_source`)."""
+    `labels: []`, unless the source carries content built from Loom reads
+    (`source_derived`), which refuses it (422 `derivation_required`, cause
+    `derived_source`)."""
     if entry.labels is not None or entry.derived_from_run:
         sent = None if entry.labels is None else tuple(entry.labels)
         return Declared(labels=sent, derived_from_run=entry.derived_from_run)
-    if source_derived(options):
+    if source_derived(source):
         raise DerivationRequiredError(DERIVED_SOURCE_TEXT, cause="derived_source")
     return Declared.implicit_empty()
 
@@ -403,10 +425,8 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
                 derived_from_run=declared.derived_from_run,
             )
         raise _refused(out, limit)
-    if out.declaration in ("external", "implicit"):
-        metrics.count_write_label_declared_empty(ctx.op.name, out.declaration)
-    elif out.declaration == "complete":
-        metrics.count_write_derivation_declared_complete(ctx.op.name)
+    if not ctx.op.ingest:
+        count_declaration(ctx.op.name, out)
     if out.token_run_excluded:
         metrics.count_write_token_run_excluded(ctx.op.name)
     if (out.entries and not await namespace_labels.label_writes_ready()) or (
@@ -417,18 +437,79 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     return dataclasses.replace(out, derived_from_run=declared.derived_from_run, act=act)
 
 
+def count_declaration(op: str, label: LabelSet) -> None:
+    """Count a write of `op` whose label stands on what it declared: `labels: []`, sent
+    (`external`) or an ingest op's own (`implicit`), or `derived_from_complete`. A write
+    counts it when its label is computed; an ingest op, once its copy is stored."""
+    if label.declaration in ("external", "implicit"):
+        metrics.count_write_label_declared_empty(op, label.declaration)
+    elif label.declaration == "complete":
+        metrics.count_write_derivation_declared_complete(op)
+
+
 async def declares_derivation(ctx: WriteContext, p: Principal) -> bool:
-    """Whether the writer is a bot registered to declare what each write derives from: by
-    its own token's flags, or for a delegated or acting-for token by its bot's row, read
-    past every write that landed."""
+    """Whether the writer is a bot registered to declare what each write derives from."""
+    return await _bot_flag(ctx, p, "declares_derivation")
+
+
+async def isolates_contexts(ctx: WriteContext, p: Principal) -> bool:
+    """Whether the writer is a bot registered to keep its delegating persons' and
+    audiences' contexts apart."""
+    return await _bot_flag(ctx, p, "isolates_contexts")
+
+
+async def _bot_flag(
+    ctx: WriteContext, p: Principal, flag: Literal["declares_derivation", "isolates_contexts"]
+) -> bool:
+    """A bot writer's registered flag: by its own token's flags, or for a delegated or
+    acting-for token by its bot's row, read past every write that landed; False for a
+    person."""
     if p.rule != "bot":
         return False
     if not (p.act or p.impersonated_by):
-        return ctx.auth is not None and ctx.auth.bot_flags.declares_derivation
+        return ctx.auth is not None and bool(getattr(ctx.auth.bot_flags, flag))
     if not p.bot_name:
         return False
     row = await machines.get(p.bot_name)
-    return row is not None and row["org"] == ctx.org and bool(row.get("declares_derivation"))
+    return row is not None and row["org"] == ctx.org and bool(row.get(flag))
+
+
+async def item_evidence(
+    ctx: WriteContext, run: RunReads, token: RunReads = _NO_READS, cited: RunReads = _NO_READS
+) -> rules.ItemEvidence:
+    """The per-item reads that attribute the write, from the records its label computation
+    loads: `run`, the request run's chain read, which also reads the MCP session's run
+    and, for a writer without a token run, the writer identity key; `token`, a bot's token
+    run read, which reads its writer identity key; and `cited`, the chain read of the run
+    the write cites. Every item entry under a run attributes. One under the writer
+    identity key, which the statements bound to `labels_token_run_window_s`, attributes
+    too, but for a bot that keeps contexts apart only when it was read for the write's
+    delegator and audience (the bot's flags are read only when such an entry is there).
+    The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
+    entry under the same run. A token run's are left out: its namespace rows outlive the
+    window that bounds its writer identity's item entries, so they cannot tell a mirror an
+    older build served from one whose item entries aged out, and a bot's write in no run
+    names none."""
+    p = ctx.principal
+    key = run_reads.writer_key(p, ctx.auth)
+    records = (run, token, cited)
+    items = tuple(e for r in records for e in r.items)
+    context: tuple[str, str] | None = None
+    if (
+        p is not None
+        and key
+        and any(e.key == key for e in items)
+        and await isolates_contexts(ctx, p)
+    ):
+        context = (p.delegator, ctx.audience)
+    return rules.item_evidence(
+        items,
+        run.mirror_reads | cited.mirror_reads,
+        incomplete=any(r.items_incomplete for r in records),
+        truncated=any(r.items_truncated for r in records),
+        writer_key=key,
+        context=context,
+    )
 
 
 async def _labels_person_writes(ctx: WriteContext) -> bool:
@@ -494,18 +575,34 @@ async def _run_reads(
     rid = run_reads.request_run()
     if not rid or (p.rule != "bot" and not person_reads):
         return _NO_READS, False
+    session = run_context.current_session_run()
     b = await run_reads.family_of_run(ctx.org, rid)
-    own = b.family == p.family if b is not None else rid == run_context.current_session_run()
+    own = b.family == p.family if b is not None else rid == session
     if not own:
         return _NO_READS, False
-    return await run_reads.reads_of(ctx.org, rules.run_key(rid), chain=True), True
+    # The MCP session's run holds the writer's item reads, and so does the writer identity
+    # key, which rides the token run's statement for a bot that has one; their rows join
+    # the run's first statement, and only the caller's own are recorded there.
+    writer = "" if _reads_token_run(p) else run_reads.writer_key(p, ctx.auth)
+    extra = (rules.run_key(session) if session else "", writer)
+    reads = await run_reads.reads_of(ctx.org, rules.run_key(rid), chain=True, extra_keys=extra)
+    return reads, True
 
 
 async def _token_reads(ctx: WriteContext, p: Principal) -> RunReads:
-    """What a bot's token read for the write's delegator and audience."""
-    if p.rule != "bot" or not p.token_id:
+    """What a bot's token read for the write's delegator and audience, and the item reads
+    under its writer identity key, which join the same statement whether or not the write
+    names a run."""
+    if not _reads_token_run(p):
         return _NO_READS
-    return await run_reads.reads_of(ctx.org, rules.token_run_key(p, ctx.audience), chain=False)
+    key = rules.token_run_key(p, ctx.audience)
+    writer = (run_reads.writer_key(p, ctx.auth),)
+    return await run_reads.reads_of(ctx.org, key, chain=False, extra_keys=writer)
+
+
+def _reads_token_run(p: Principal) -> bool:
+    """Whether a write reads its writer's token run: a bot's, with a token."""
+    return p.rule == "bot" and bool(p.token_id)
 
 
 async def _cited_reads(ctx: WriteContext, p: Principal, run_id: str) -> RunReads:
@@ -751,6 +848,30 @@ async def key_pair(
     return rules.pair_of(rows, current, own_actor=own_actor, table="loom.memory")
 
 
+async def key_pairs(
+    identity: Identity, memory_keys: Sequence[str]
+) -> dict[str, Pair[dict[str, Any]]]:
+    """`key_pair` for many keys of one identity at once, as a bulk write reads them: each
+    key's live head under the target and under its derived shadow, with its version and
+    label columns alone, in one sequentially consistent read, split by the request's label
+    scope of the target. A key with no live head under either name is absent."""
+    import server.memory.store as memory_repo
+
+    target = naming.target_of(identity.namespace)
+    held = await memory_repo.label_heads_by_identity_keys(
+        [
+            (identity.org, name, identity.agent, identity.user_id, identity.session_id, key)
+            for name in (target, naming.shadow_of(target))
+            for key in dict.fromkeys(memory_keys)
+        ]
+    )
+    rows: dict[str, list[dict[str, Any]]] = {}
+    for key, row in held.items():
+        rows.setdefault(key[5], []).append(row)
+    current = await label_scope.scope(identity.org, [target])
+    return {k: rules.pair_of(r, current, table="loom.memory") for k, r in rows.items()}
+
+
 async def record_pair(
     org: str,
     namespace: str,
@@ -898,6 +1019,47 @@ def set_stored(org: str, target: str, label: LabelSet) -> None:
     namespace_labels.drop_shadow_sets(org, shadow)
 
 
+async def record_item_set(org: str, items: Collection[label_scope.ItemRef]) -> int:
+    """Store the item set of `items` and answer its id (0 for none), the one a label that
+    carries them names, before that label set and before any row that carries it, by a
+    waited insert (Postgres under its authority). A set a whole purge retired is never
+    stored again: the items go under the first generation's id no purge retired
+    (`label_scope.item_set_id`), so a label that carried the retired set stays unreadable.
+    No process remembers a set as stored, since a purge in any process can retire it.
+    Raises `DerivationPendingError` when a read or the write fails: the caller stores
+    neither, and retries; ValueError, before any read, for an item `label_scope.item_key`
+    refuses."""
+    set_id = label_scope.item_set_id(items)
+    if not set_id:
+        return 0
+    store = label_item_sets_pg if pg.enabled() else label_item_sets
+    try:
+        generation = 0
+        while await store.retired(org, set_id):
+            generation += 1
+            set_id = label_scope.item_set_id(items, generation)
+        await store.insert_set(org, set_id, items)
+    except Exception as e:  # any failure: a set not stored names no row, the caller retries
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    return set_id
+
+
+async def sets_carrying(
+    org: str, items: Collection[label_scope.ItemRef]
+) -> dict[tuple[str, int], frozenset[label_scope.ItemRef]]:
+    """(shadow, label set id) -> those of `items` its item set holds, for each live label
+    set whose item set holds one: the item sets that hold one (`items_held`, through their
+    item indexes), then the label sets that carry those sets, from Postgres under its
+    authority. What finds the rows whose label carries one of a person's items. Raises
+    what a read raises."""
+    on_pg = pg.enabled()
+    held = await (label_item_sets_pg if on_pg else label_item_sets).items_held(org, items)
+    if not held:
+        return {}
+    carried = await (label_sets_pg if on_pg else label_sets).carrying(org, held)
+    return {(shadow, label_set_id): held[set_id] for shadow, label_set_id, set_id in carried}
+
+
 async def _nothing() -> None:
     return None
 
@@ -925,14 +1087,38 @@ def carries_label(label: LabelSet) -> bool:
     return bool(label.entries or label.reach_removed)
 
 
-async def entry_label(ctx: WriteContext, declared: Declared) -> LabelSet | ValidationError:
-    """`label_for_write` for one entry of a bulk write: its label, or the 422 that refuses
+async def entry_label(
+    ctx: WriteContext, declared: Declared, *, replaced: RowLabel | None = None
+) -> LabelSet | ValidationError:
+    """`label_for_write` for one entry of a bulk write, over the version it replaces when
+    that version is served to the writer (`replaced`): its label, or the 422 that refuses
     that entry alone. A 503 (a record or label state that could not be read, a fleet still
     upgrading) refuses the whole call."""
     try:
-        return await label_for_write(ctx, declared)
+        return await label_for_write(ctx, declared, replaced=replaced)
     except ValidationError as e:
         return e
+
+
+def past_alone_max() -> ValidationError:
+    """The refusal of a bulk entry to write alone (a label that names or drops a namespace,
+    over its own or the version it replaces) past the first `ALONE_MAX` of its call: each
+    is a single write, with its own embedding, check and inserts. It refuses that entry
+    alone, before any write; the call's other entries are stored."""
+    return ValidationError(
+        ALONE_MAX_TEXT.format(limit=ALONE_MAX),
+        reason="labelled_entries_over_limit",
+        limit=ALONE_MAX,
+    )
+
+
+def refusal_text(e: LoomServerError) -> str:
+    """The message of the refusal `e` as the request's transport words it: over MCP its
+    `mcp_message` when it has one, which names only the fields MCP lists."""
+    said = getattr(e, "mcp_message", "")
+    if said and call_transport() == "mcp":
+        return str(said)
+    return str(e.to_detail().get("message") or "")
 
 
 def reply_fields(label: LabelSet) -> dict[str, Any]:
@@ -971,3 +1157,61 @@ def audit_fields(label: LabelSet | None, refs: Sequence[str]) -> dict[str, Any]:
     if refs:
         out["derived_from"] = list(refs[:DERIVED_FROM_REFS_MAX])
     return out
+
+
+# What `audit_fields` says, past the writer rule and kind, of a label computed from the
+# writer's reads alone.
+_FROM_READS: Final[dict[str, Any]] = {
+    "label_checked": True,
+    "label_unchecked_reason": "",
+    "declaration": "",
+    "derived_from_run": "",
+}
+
+
+def bulk_audit_fields(entries: Sequence[tuple[str, LabelSet, Sequence[str]]]) -> dict[str, Any]:
+    """The label fields of a bulk write's one audit row over its stored `entries` (key,
+    label, the references the entry sent in `derived_from`): the writer rule and kind,
+    which are the call's, and by key the other fields (`audit_fields`) of each entry whose
+    label is not computed from the writer's reads alone: one it declared, one stored
+    unchecked, one that cites a run or items."""
+    out: dict[str, Any] = {}
+    declared: dict[str, dict[str, Any]] = {}
+    for key, label, refs in entries:
+        fields = audit_fields(label, refs)
+        out["writer_rule"] = fields.pop("writer_rule")
+        out["writer_kind"] = fields.pop("writer_kind")
+        if fields != _FROM_READS:
+            declared[key] = fields
+    if declared:
+        out["labels"] = declared
+    return out
+
+
+# --- Derived rows ------------------------------------------------------------------------
+
+
+async def derivation_gated() -> bool:
+    """Whether every live build carries a derived row's removals
+    (`label_scope.DERIVED_LABEL_MIGRATION`); an unread fleet answers False. Read once per
+    pass: before it, a row that carries removals feeds no derivation."""
+    return await machines.fleet_at_cached(label_scope.DERIVED_LABEL_MIGRATION)
+
+
+def derive_from[R: Mapping[str, Any]](worker: str, rows: Sequence[R], *, gated: bool) -> list[R]:
+    """The rows of `rows` `worker` may derive from (`rules.derivable`), the rest counted in
+    `loom.labels.derivation_skipped`."""
+    kept, skipped = rules.derivable(rows, gated=gated)
+    if skipped:
+        metrics.count_labels_derivation_skipped(worker, skipped)
+        log.debug("%s: %d labelled row(s) left out of a derivation", worker, skipped)
+    return kept  # type: ignore[return-value]
+
+
+def skips_namespace(worker: str, namespace: str) -> bool:
+    """Whether a derivation pass leaves `namespace` out: a shadow holds only labelled rows,
+    which no derivation reads."""
+    if naming.is_shadow(namespace):
+        log.debug("%s: shadow namespace %s left out", worker, namespace)
+        return True
+    return False

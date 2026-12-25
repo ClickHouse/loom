@@ -32,7 +32,7 @@ REVIEW_ACTIONS = ("confirm", "correct", "reject", "withdraw")
 HASHED_ACTIONS = ("confirm", "correct", "reject")
 RECORD_ACTIONS = (*REVIEW_ACTIONS, "cleared", "process_checked", "needs_evidence")
 VIAS = ("decision.review", "memory.verify", "stewardship.review", "upgrade")
-DISCUSSION_ORIGINS = ("meeting", "chat")
+DISCUSSION_ORIGINS = ("meeting", "chat", "email", "issue")
 # The `detail.reason` values decision.review answers; their sentences are
 # review_copy.REFUSAL_COPY (by action and reason) and review_copy.ERROR_COPY.
 NOT_PARTICIPANT = "not_participant"

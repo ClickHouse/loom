@@ -32,6 +32,7 @@ from uuid import UUID
 import numpy as np
 
 from server.code.app.index.instructions_lint import is_instruction_file
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.embedding.documents import fit_inputs
@@ -1149,6 +1150,13 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 
 
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
+    # The plan's text lands in a repository file, read by whoever reads the repository,
+    # whom no item's check ran for: it reads no row whose label carries items.
+    with label_scope.per_item_ceiling("none"):
+        return await _instructions_plan(input)
+
+
+async def _instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
     tag = normalise_repo(input.repo)
     files = _read_files(input)
     named_ids = _named_ids(input.memory_ids)

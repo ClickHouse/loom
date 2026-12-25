@@ -9,10 +9,10 @@ statement. `label_sets_pg` keeps both under the Postgres memory authority.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any, Final, cast
 
-from server.core import ch
+from server.core import ch, ch_params
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import SUMMARY_COLUMNS, RemovalRule, SummaryEntry
 
@@ -20,8 +20,6 @@ SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
 # Every column of a summary row a write sets; `version` is its insert time.
 REMOVAL_COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
-# A waited insert: a majority of the replicas hold it before the row that needs it is written.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # One removal entry of a target: (removed namespace, its incarnation, the rule).
 RemovalKey = tuple[str, int, str]
 # not a setting: the entries one write's label may carry is far below it
@@ -33,12 +31,27 @@ WHERE org = {{org:String}} AND namespace = {{target:String}}
   AND (removed_namespace, incarnation, rule) IN {{keys:Array(Tuple(String, UInt64, String))}}
 LIMIT {_ENTRIES_MAX}
 """
+# The live label sets of any shadow that carry one of the item sets asked: few per org,
+# read in the org's range.
+_CARRYING_SQL: Final = f"""
+SELECT namespace, label_set_id, item_set_id
+FROM {SETS} FINAL
+WHERE org = {{org:String}} AND item_set_id IN {{ids:Array(UInt64)}} AND removed = 0
+"""
 
 
 async def insert_set(
-    org: str, shadow: str, label_set_id: int, entries: Sequence[str], *, actor: str
+    org: str,
+    shadow: str,
+    label_set_id: int,
+    entries: Sequence[str],
+    *,
+    actor: str,
+    item_set_id: int = 0,
+    item_count: int = 0,
 ) -> None:
-    """Store one label set of `shadow`: the entries `label_set_id` stands for, live."""
+    """Store one label set of `shadow`: the entries `label_set_id` stands for and the item
+    set it carries with its size (0 for none, `label_item_sets`), live."""
     row = {
         "org": org,
         "namespace": shadow,
@@ -46,8 +59,26 @@ async def insert_set(
         "input_namespaces": list(entries),
         "actor": actor,
         "removed": 0,
+        "item_set_id": item_set_id,
+        "item_count": item_count,
     }
-    await ch.get_client().insert(SETS, [row], settings=dict(_WRITE_SETTINGS))
+    await ch.get_client().insert(SETS, [row], settings=ch.waited_insert_settings())
+
+
+async def carrying(org: str, item_set_ids: Iterable[int]) -> list[tuple[str, int, int]]:
+    """(shadow, label set id, item set id) of each live label set that carries one of
+    `item_set_ids`, sorted, read with sequential consistency, one statement per part of the
+    ids that fits a form field."""
+    out: list[tuple[str, int, int]] = []
+    with ch.query_tag("labels.sets_carrying"), ch.sequential_reads():
+        for part in ch_params.chunks(sorted({i for i in item_set_ids if i})):
+            rows = await ch.get_client().query_all(
+                _CARRYING_SQL, {"org": org, "ids": part}, settings=ch.decision_settings()
+            )
+            out += [
+                (str(r["namespace"]), int(r["label_set_id"]), int(r["item_set_id"])) for r in rows
+            ]
+    return sorted(out)
 
 
 async def removal_entries(
@@ -110,4 +141,4 @@ async def insert_removals(
         for (namespace, incarnation, rule), est_rows in entries
     ]
     if rows:
-        await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))
+        await ch.get_client().insert(REMOVALS, rows, settings=ch.waited_insert_settings())

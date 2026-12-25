@@ -105,6 +105,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
+_decision_lineage: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
@@ -124,6 +125,9 @@ _run_reads_recorded: Any = None
 _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
+_labels_derivation_skipped: Any = None
+_labels_per_item_checks: Any = None
+_labels_per_item_check_capped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _op_cost: Any = None
@@ -656,13 +660,20 @@ def _init_ontology_refs_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instrument of the decision cascade."""
-    global _decision_cascade
+    """The instruments of the decision cascade and of a mined decision's placement."""
+    global _decision_cascade, _decision_lineage
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
         "stood behind it), restored",
+        unit="1",
+    )
+    _decision_lineage = meter.create_counter(
+        name="loom.decision.lineage",
+        description="Mined decisions placed among the extractor's decisions of their scope, "
+        "by outcome: restated (a lineage edge), version, history, proposal, new (written "
+        "under its own key) or deferred (left for the next mining)",
         unit="1",
     )
 
@@ -771,6 +782,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
+    global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -860,6 +872,29 @@ def _init_run_instruments(meter: Any) -> None:
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes declared as content from outside Loom, by op and declaration",
+        unit="1",
+    )
+    # Rows a background derivation left out of what it read (`labels.derivable`): shadow
+    # rows always, and before every build carries a derived row's removals, rows that carry
+    # removals. By worker.
+    _labels_derivation_skipped = meter.create_counter(
+        name="loom.labels.derivation_skipped",
+        description="Rows a derivation left out as labelled or carrying removals, by worker",
+        unit="1",
+    )
+    # Items whose access list a read checked for a label set that carries them, by result:
+    # `admitted`, `refused`, or `unverified` when the check could not run or verify.
+    _labels_per_item_checks = meter.create_counter(
+        name="loom.labels.per_item_checks",
+        description="Items of per-item label sets checked against their lists, by result",
+        unit="1",
+    )
+    # Per-item label sets a read refused unchecked: their items no longer fit the item rows
+    # one request loads, or the shadow already lets in as many such sets as its read binds.
+    # Counted per build of a read condition, so a set refused in two builds counts twice.
+    _labels_per_item_check_capped = meter.create_counter(
+        name="loom.labels.per_item_check_capped",
+        description="Per-item label sets a read condition refused past its item or set bound",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -2442,6 +2477,16 @@ def record_decision_cascade(action: str, n: int) -> None:
         pass
 
 
+def record_decision_lineage(outcome: str) -> None:
+    """Count one mined decision placed with `outcome`. Never raises."""
+    if _decision_lineage is None:
+        return
+    try:
+        _decision_lineage.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_read(*, op: str, stale: bool) -> None:
     """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
     stored spans did not verify."""
@@ -2676,6 +2721,39 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_checks(result: str, n: int) -> None:
+    """Count `n` items checked for a per-item label set, by result."""
+    if _labels_per_item_checks is None or n <= 0:
+        return
+    try:
+        _labels_per_item_checks.add(n, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_per_item_check_capped(n: int) -> None:
+    """Count `n` per-item label sets a read condition refused past its item or set bound."""
+    if _labels_per_item_check_capped is None or n <= 0:
+        return
+    try:
+        _labels_per_item_check_capped.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_labels_derivation_skipped(worker: str, n: int) -> None:
+    """Count `n` rows a derivation left out as labelled or carrying removals."""
+    if _labels_derivation_skipped is None or n <= 0:
+        return
+    try:
+        _labels_derivation_skipped.add(n, attributes={"worker": worker})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -15,7 +15,7 @@ import { chipLabel, type FlagSpan, flagGroups, flagNote, flagSpans, spanOf } fro
 import { codePointSlice, goToText, type LowConfidenceSpan, spanPieces } from "../lib/discussion";
 import { isModifiedClick } from "../lib/graphLink";
 import { navigationHref, useStore } from "../lib/state";
-import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT } from "../lib/decisionWords";
+import { ORIGIN_WORDS, REOPENED_WORDS, REVIEW_ACTION_WORDS, TEXT_NOT_KEPT, isDiscussion } from "../lib/decisionWords";
 import { parseChTime } from "../lib/chTime";
 import { listTimeTitle, utcDate } from "../lib/format";
 import { actorName } from "../lib/grantSubject";
@@ -317,12 +317,12 @@ export interface QueueFacts {
 }
 
 /** The decision waits in the Review queue's Meetings and chat tab, as decision.review_queue
- *  lists it: an active meeting or chat decision that no person confirmed or marked wrong,
+ *  lists it: an active decision of a conversation that no person confirmed or marked wrong,
  *  whose meeting or conversation is still there. The list holds no other decision, so a
  *  link to one of them opens an empty list. */
 export function waitsInQueue({ origin, confirmation, status, source_gone }: QueueFacts): boolean {
   return (
-    (origin === "meeting" || origin === "chat") &&
+    isDiscussion(origin) &&
     confirmation?.state === "unconfirmed" &&
     !confirmation.marked_wrong &&
     !source_gone &&

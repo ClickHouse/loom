@@ -243,6 +243,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `archived_down_rank_factor`                             | (none)     | admin | no      | `archived_down_rank_factor=0.5`            |
 | `assistant_default_namespaces`                          | (none)     | admin | no      | `assistant_default_namespaces=docs-public` |
 | `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin | yes     | `attribution_opt_out_add=ana@example.com`  |
+| `decision_categories`                                   | Governance | admin | no      | `decision_categories:='["billing"]'`       |
 
 ## Membership and grants
 

@@ -23,7 +23,7 @@ from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.erasure.store import speaker_items
+from server.erasure.store import derived_rows, outside_rows, speaker_items
 from server.knowledge.app import legal_holds, person_directory, source_retirements
 from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
@@ -32,6 +32,7 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import paragraph_turn_map
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app import labels as label_state
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.operations.base import Role
@@ -167,6 +168,8 @@ class World:
     holds_fail: bool = False
     tags_fail: bool = False
     decisions: list[FoundDecision] = field(default_factory=list)
+    # A decision's judgement over its versions by its memory key; otherwise its pages' own.
+    judged: dict[str, speaker_decisions.Judged] = field(default_factory=dict)
     sources: docs.SpeakerSources = field(
         default_factory=lambda: docs.SpeakerSources(ORG, (), {}, frozenset())
     )
@@ -197,6 +200,10 @@ class World:
     elsewhere: dict[str, tuple[str, str]] = field(default_factory=dict)
     code_namespaces_asked: list[list[str]] = field(default_factory=list)
     code_rows: dict[str, list[tuple[str, dict[str, Any]]]] = field(default_factory=dict)
+    # The rows earlier erasures left outside their reach, by namespace, and the
+    # (namespaces, person hashes) each count was asked for
+    outside: dict[str, list[outside_rows.Listed]] = field(default_factory=dict)
+    outside_asked: list[tuple[list[str] | None, list[str]]] = field(default_factory=list)
 
     def live(self, ns: str) -> list[Doc]:
         return [d for d in self.docs if d.ns == ns and not d.deleted]
@@ -401,6 +408,18 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
 
+    async def judge_keys(
+        org: str, ns: str, keys: Any, quoted_of: Any, **_: Any
+    ) -> dict[Any, speaker_decisions.Judged]:
+        out: dict[Any, speaker_decisions.Judged] = {}
+        for k in keys:
+            found = [f for f in w.decisions if f.key == k]
+            quoting = any(f.quoting for f in found)
+            naming = any(f.naming for f in found)
+            judged = "quoting" if quoting else "naming" if naming else ""
+            out[k] = w.judged.get(k[4], speaker_decisions.Judged(judged))
+        return out
+
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
@@ -437,6 +456,34 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+    monkeypatch.setattr(speaker_decisions, "judge_keys", judge_keys)
+
+    async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:
+        # No document or memory records a derived_from link here (test_derived_preview).
+        return []
+
+    for name in ("documents_from", "memory_edges", "memory_heads"):
+        monkeypatch.setattr(derived_rows, name, no_derived)
+
+    async def no_sets(*_a: Any, **_kw: Any) -> dict[Any, Any]:
+        # No label set carries one of the person's mirrored items here.
+        return {}
+
+    monkeypatch.setattr(label_state, "sets_carrying", no_sets)
+
+    async def outside_counts(org: str, nss: Any, person: Any, **_: Any) -> dict[str, int]:
+        w.outside_asked.append((None if nss is None else list(nss), sorted(person)))
+        return {
+            ns: len(rows) for ns, rows in w.outside.items() if rows and (nss is None or ns in nss)
+        }
+
+    async def outside_listed(
+        org: str, nss: Any, person: Any, *, limit: int, **_: Any
+    ) -> list[outside_rows.Listed]:
+        return [r for ns in sorted(nss) for r in w.outside.get(ns, [])][:limit]
+
+    monkeypatch.setattr(outside_rows, "counts", outside_counts)
+    monkeypatch.setattr(outside_rows, "listed", outside_listed)
     return w
 
 
@@ -681,10 +728,51 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
         "sources": ["Team Drive", "Wiki"],
         "retiring": ["Wiki"],
         "count": None,
+        "derived": None,
     }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
-    assert out.namespaces[0].mirrors[0].count == 37
+    assert (out.namespaces[0].mirrors[0].count, out.namespaces[0].mirrors[0].derived) == (37, 0)
+
+
+async def test_the_persons_items_behind_a_mirror_line_are_recorded_and_searched_from(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the person's copies behind a mirror line are not recorded under the
+    mirror with the words the preview read, a copy that does not name them is, the block's
+    derived rows are not looked for from them (here a block with no item of its own), or
+    the line or the block says anything of them to a namespace admin."""
+    asked: list[list[tuple[str, str]]] = []
+
+    async def documents_from(org: str, items: Any, **_: Any) -> list[Any]:
+        asked.append(list(items))
+        return []
+
+    monkeypatch.setattr(derived_rows, "documents_from", documents_from)
+    world.sources = docs.SpeakerSources(
+        ORG, (), {}, frozenset(), mirrors={"eng": {MIRROR: ("Team Drive",)}}
+    )
+    other = Doc(MIRROR, "zoom://m/other", "Standup", [("Ben", "ben@acme.com", "")], [])
+    world.docs = [_ana(ns=MIRROR, uri="zoom://m/1"), other]
+    before = await _preview(world)
+    rows = {
+        (kind, ns, key): json.loads(value)
+        for (_id, kind, ns, key), value in world.record.items()
+        if ns == MIRROR
+    }
+    said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
+    assert rows == {
+        ("preview_doc", MIRROR, "zoom://m/1"): {"state": "mirror", "rev": 1},
+        ("preview_runs", MIRROR, "zoom://m/1"): {
+            "runs": sorted(sm.quote_run_hashes(ORG, sm.quote_runs(said)))
+        },
+    }
+    assert asked == [[(MIRROR, "zoom://m/1")]]
+    [block] = before.namespaces
+    assert (block.documents, block.derived_rows, block.derived_more) == ([], [], 0)
+    world.docs = [other]
+    after = await _preview(world)
+    assert after.namespaces[0].mirrors == block.mirrors
 
 
 async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_checked(
@@ -1096,6 +1184,35 @@ async def test_decisions_quoting_and_naming_are_listed_apart(world: World) -> No
     assert [d.memory_id for d in block.decisions_naming] == ["m2"]
 
 
+async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
+    world: World,
+) -> None:
+    """Fails when a decision whose earlier versions alone quote the person is listed as one
+    an erasure deletes, when a decision linked by its people fields loses `by_field`, or when
+    a decision no version quotes or names is listed at all."""
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision("m1", "eng", quoting=True),
+        _decision("m2", "eng", quoting=True),
+        _decision("m3", "eng", quoting=False),
+        _decision("m4", "eng", quoting=False),
+    ]
+    world.judged = {
+        "decision.m2": speaker_decisions.Judged("scrub_only", scrub={"r1": (1,)}),
+        "decision.m3": speaker_decisions.Judged("naming", by_field=True, clear=True),
+        "decision.m4": speaker_decisions.Judged(""),
+    }
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.scrub_only) for d in block.decisions_quoting] == [
+        ("m1", False),
+        ("m2", True),
+    ]
+    assert [(d.memory_id, d.by_field) for d in block.decisions_naming] == [("m3", True)]
+    # The record's person-keys row is written even when no upstream id matched.
+    [keys] = [v for k, v in world.record.items() if k[1] == speaker_items.PREVIEW_PERSON_KEYS]
+    assert keys == "[]"
+
+
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
     world: World,
 ) -> None:
@@ -1353,15 +1470,22 @@ async def test_each_page_hands_its_rows_to_the_writer_before_the_next_page_loads
 async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: World) -> None:
     out = await _preview(world)
     assert out.namespaces[0].documents == []
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_NAMESPACE, "eng", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
+        (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
+    ]
 
 
-async def test_a_namespace_left_unchecked_writes_no_record(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_rows(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert world.record == {}
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
+    ]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(

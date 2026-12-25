@@ -97,6 +97,7 @@ class Machine(TypedDict):
     require_audience: bool
     companion_writer: str  # the bot that writes what this one reads; '' for none
     declares_derivation: bool
+    isolates_contexts: bool
     delegation: str
     public_client: bool
     client_id_url: str
@@ -166,6 +167,12 @@ async def require_fleet(ch: Any, migration: int) -> None:
         raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 
 
+async def require_fleet_cached(migration: int) -> None:
+    """`require_fleet` on `fleet_at_cached`'s answer, for a gate asked on every request."""
+    if not await fleet_at_cached(migration):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
+
+
 class Refused(Exception):
     """A proof Loom does not accept; `error` is the OAuth error code."""
 
@@ -229,6 +236,7 @@ def _machine(row: dict[str, Any]) -> Machine:
         "require_audience": bool(row.get("require_audience", 0)),
         "companion_writer": str(row.get("companion_writer") or ""),
         "declares_derivation": bool(row.get("declares_derivation", 0)),
+        "isolates_contexts": bool(row.get("isolates_contexts", 0)),
         "delegation": str(row.get("delegation") or ""),
         "public_client": bool(row.get("public_client", 0)),
         "client_id_url": str(row.get("client_id_url") or ""),

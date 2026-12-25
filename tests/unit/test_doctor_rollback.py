@@ -1,5 +1,7 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
-writers or labelled state exist, and never passes on a store it could not read."""
+writers, labelled state or rows whose label carries items exist, warns while per-item
+reads an older build cannot erase are held or a bot keeps contexts apart, and never passes
+on a store it could not read."""
 
 from __future__ import annotations
 
@@ -11,7 +13,14 @@ import pytest
 
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
-from server.core.label_scope import LABEL_MIGRATION, LABEL_READER_MIGRATION, LABELLED_TABLES
+from server.core import pg
+from server.core.label_scope import (
+    LABEL_MIGRATION,
+    LABEL_READER_MIGRATION,
+    LABELLED_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
+    PER_ITEM_MIGRATION,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 NOW_MS = 10_000_000_000
@@ -31,15 +40,33 @@ class FakeCH:
         shadow: int = 0,
         removed: int = 0,
         defaults: int = 0,
+        per_item: int = 0,
+        item_sets: bool = False,
+        item_reads: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
         self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
+        # Rows of label set 7, which carries items, in each table's shadows; label set 9
+        # carries none, and 8 carries items no row names any more.
+        self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
+        self.item_reads = item_reads
         self.tables: list[str] = []
+        self.by_set: list[str] = []
 
     def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if self.broken and self.broken in sql:
             raise ConnectionError("connection refused")
+        if "FROM loom.run_reads" in sql:
+            return [{"1": 1}] if self.item_reads else []
+        if "FROM loom.label_sets" in sql:
+            return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
+        if "GROUP BY label_set_id" in sql:
+            self.by_set.append(sql.split("FROM ", 1)[1].split()[0])
+            assert params["suffix"] == "~derived"
+            return [{"label_set_id": "7", "n": self.per_item}, {"label_set_id": "9", "n": 5}]
+        if "machine_identities" in sql and "isolates_contexts = 1" in sql:
+            return [b for b in self.bots if b["isolates_contexts"]]
         if "machine_identities" in sql:
             return self.bots
         if "agent_events" in sql:
@@ -66,14 +93,182 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
         "ns_roles": [["notes", "writer"], ["docs", "viewer"]],
         "companion_writer": "",
         "declares_derivation": 0,
+        "isolates_contexts": 0,
         **cols,
     }
 
 
-def test_a_target_at_or_above_the_label_release_checks_nothing_more() -> None:
-    lines = _lines(LABEL_MIGRATION, FakeCH(bots=[_bot("x")]))
+def test_a_target_that_records_item_reads_checks_nothing_more() -> None:
+    lines = _lines(PER_ITEM_MIGRATION, FakeCH(bots=[_bot("x")], per_item=1, item_reads=True))
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+
+
+def test_a_target_that_checks_items_checks_only_the_item_reads_and_the_context_flag() -> None:
+    lines = _lines(PER_ITEM_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], per_item=1))
+    assert list(lines) == ["rollback_target", "rollback_per_item_reads", "rollback_isolating_bots"]
+    assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
+    assert lines["rollback_isolating_bots"] == (PASS, "no bot keeps contexts apart")
+
+
+def test_a_target_that_writes_labels_checks_only_the_per_item_rows_reads_and_flag() -> None:
+    lines = _lines(LABEL_MIGRATION, FakeCH(bots=[_bot("x")]))
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_per_item_rows",
+        "rollback_per_item_reads",
+        "rollback_isolating_bots",
+    ]
+    assert lines["rollback_per_item_rows"][0] == PASS
+
+
+@pytest.mark.parametrize("target", [BELOW, PER_ITEM_LABEL_MIGRATION, PER_ITEM_MIGRATION - 1])
+def test_below_the_item_reads_release_held_item_reads_warn(target: int) -> None:
+    """An older build purges a document without deleting its item reads, which name the
+    people who read it, so they stay until they expire."""
+    grade, detail = _lines(target, FakeCH(item_reads=True))["rollback_per_item_reads"]
+    assert grade == WARN and detail.startswith("per-item reads are held, and a build below")
+    assert f"below migration {PER_ITEM_MIGRATION}" in detail
+    assert "run_reads_retention_days" in detail
+
+
+def test_an_unread_item_read_record_warns() -> None:
+    ch = FakeCH(broken="FROM loom.run_reads")
+    grade, detail = _lines(PER_ITEM_LABEL_MIGRATION, ch)["rollback_per_item_reads"]
+    assert grade == WARN and detail.startswith("could not read")
+
+
+@pytest.mark.parametrize("target", [BELOW, LABEL_MIGRATION, PER_ITEM_MIGRATION - 1])
+def test_below_the_item_reads_release_a_bot_that_keeps_contexts_apart_warns(target: int) -> None:
+    """An older build refuses the tokens that carry the flag until they expire: each such
+    bot is named with the command that restores the flag after the roll-forward."""
+    ch = FakeCH(bots=[_bot("x", isolates_contexts=1), _bot("y")])
+    grade, detail = _lines(target, ch)["rollback_isolating_bots"]
+    assert grade == WARN and detail.startswith("1 bot(s) keep contexts apart")
+    assert f"below migration {PER_ITEM_MIGRATION} refuses (503 bot_flags_pending)" in detail
+    assert "restart each one's jobs" in detail
+    assert (
+        "x: `loom bot create --name x --org acme --namespace-role notes=writer "
+        "--namespace-role docs=viewer --isolates-contexts --replace`"
+    ) in detail
+    assert "y:" not in detail
+
+
+def test_an_unread_context_flag_warns() -> None:
+    ch = FakeCH(broken="isolates_contexts = 1")
+    grade, detail = _lines(PER_ITEM_LABEL_MIGRATION, ch)["rollback_isolating_bots"]
+    assert grade == WARN and detail.startswith("could not read")
+
+
+@pytest.mark.parametrize("target", [BELOW, BETWEEN, PER_ITEM_LABEL_MIGRATION - 1])
+def test_below_the_per_item_release_a_row_whose_label_carries_items_fails(target: int) -> None:
+    ch = FakeCH(per_item=2)
+    grade, detail = _lines(target, ch)["rollback_per_item_rows"]
+    # Two rows in each table carry label set 7; the rows of set 9 carry no items.
+    assert grade == FAIL and detail.startswith(f"{2 * len(LABELLED_TABLES)} shadow row(s)")
+    assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+    assert sorted(ch.by_set) == sorted(LABELLED_TABLES)
+
+
+def test_an_item_set_no_row_carries_passes() -> None:
+    """An item set outlives the rows that carried it: erasing those rows clears the line."""
+    assert _lines(BETWEEN, FakeCH(item_sets=True))["rollback_per_item_rows"][0] == PASS
+
+
+def test_without_a_label_set_that_carries_items_no_table_is_read() -> None:
+    ch = FakeCH()
+    assert _lines(BETWEEN, ch)["rollback_per_item_rows"][0] == PASS
+    assert ch.by_set == []
+
+
+@pytest.mark.parametrize("broken", ["FROM loom.label_sets", "GROUP BY label_set_id"])
+def test_an_unread_per_item_label_fails(broken: str) -> None:
+    ch = FakeCH(per_item=1, broken=broken)
+    grade, detail = _lines(BETWEEN, ch)["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_under_postgres_any_label_set_that_carries_items_fails(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """ClickHouse may not yet hold a row the Postgres authority committed, so no shadow row
+    is counted there: a label set that carries items fails the line by itself."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    asked: list[str] = []
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked.append(sql)
+        return [{"?column?": 1}] if held and sql != doctor_rollback._PG_ISOLATING_BOTS else []
+
+    ch = FakeCH()
+    out = doctor_rollback.rollback_checks(LABEL_MIGRATION, query=ch, pg_query=twin, now_ms=NOW_MS)
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
+    assert asked == [
+        doctor_rollback._PG_ITEM_LABEL_SET,
+        doctor_rollback._PG_ITEM_READS,
+        doctor_rollback._PG_ISOLATING_BOTS,
+    ]
+    assert ch.by_set == []
+    if held:
+        assert grade == FAIL and detail.startswith("label sets carry per-item entries")
+        assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+    else:
+        assert grade == PASS
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_under_postgres_any_item_read_warns(monkeypatch: pytest.MonkeyPatch, held: bool) -> None:
+    """An older build neither erases nor expires a row of the Postgres table that holds
+    the item reads, so one row of it warns with the statement that removes them;
+    ClickHouse holds none under that authority and is not read."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"?column?": 1}] if held and sql == doctor_rollback._PG_ITEM_READS else []
+
+    ch = FakeCH(item_reads=True)
+    out = doctor_rollback.rollback_checks(
+        PER_ITEM_LABEL_MIGRATION, query=ch, pg_query=twin, now_ms=NOW_MS
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_reads"]
+    if held:
+        assert grade == WARN and detail.startswith("per-item reads are held in")
+        assert f"below migration {PER_ITEM_MIGRATION} never erases or expires" in detail
+        assert "DELETE FROM loom.run_read_items" in detail
+        assert "run_reads_retention_days" not in detail
+    else:
+        assert grade == PASS
+
+
+def test_under_postgres_the_bots_that_keep_contexts_apart_are_read_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Postgres authority holds the bots: the line reads them there, and ClickHouse's
+    copy, which may name another bot, is not read for them."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        flagged = _bot("x", isolates_contexts=True)
+        return [flagged] if sql == doctor_rollback._PG_ISOLATING_BOTS else []
+
+    ch = FakeCH(bots=[_bot("z", isolates_contexts=1)])
+    out = doctor_rollback.rollback_checks(
+        PER_ITEM_LABEL_MIGRATION, query=ch, pg_query=twin, now_ms=NOW_MS
+    )
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_isolating_bots"]
+    assert grade == WARN and "x: `loom bot create --name x" in detail and "z:" not in detail
+
+
+def test_under_postgres_an_unread_twin_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("connection refused")
+
+    out = doctor_rollback.rollback_checks(BETWEEN, query=FakeCH(), pg_query=twin, now_ms=NOW_MS)
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith("could not read")
 
 
 def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:
@@ -87,6 +282,7 @@ def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:
         "--namespace-role docs=viewer --replace"
     ) in detail
     assert "--companion-writer" not in detail and "--declares-derivation" not in detail
+    assert "--isolates-contexts" not in detail
     assert "rollback_label_state" not in lines
 
 
@@ -94,6 +290,12 @@ def test_the_recreate_command_keeps_the_label_flags() -> None:
     bot = _bot("x", companion_writer="y", declares_derivation=1)
     detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
     assert "--companion-writer y --declares-derivation --replace" in detail
+
+
+def test_the_recreate_command_keeps_the_context_flag() -> None:
+    bot = _bot("x", isolates_contexts=1)
+    detail = _lines(BETWEEN, FakeCH(bots=[bot]))["rollback_registered_writers"][1]
+    assert "--namespace-role docs=viewer --isolates-contexts --replace" in detail
 
 
 def test_a_ledger_writer_inside_the_quiet_period_fails_by_name() -> None:
@@ -137,6 +339,25 @@ def test_a_bot_that_only_copies_fails_by_name() -> None:
     grade, detail = {name: (g, d) for name, g, d in out}["rollback_bot_writers"]
     assert grade == FAIL and detail.startswith("2 bot writer(s)")
     assert "bot:copier" in detail and "bot:promoter" in detail
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "memory.set",
+        "memory.bulk_set",
+        "memory.import",
+        "knowledge.upsert",
+        "knowledge.bulk_add",
+        "knowledge.source.worker.put",
+    ],
+)
+def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) -> None:
+    """Fails when an op whose audit rows carry a write's writer rule is left out of the
+    audit read: a bot that writes only through it, into a namespace whose calls the ledger
+    drops, would pass the check. A bulk entry written alone for its label is audited as
+    its call's op."""
+    assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
 
 
 def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:

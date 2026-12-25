@@ -1,20 +1,32 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WhoAmI } from "../../api";
-import type { SpeakerPreview, SpeakerPreviewDocument, SpeakerPreviewNamespace } from "../../api/speakerErasure";
+import type {
+  SpeakerAddedRow,
+  SpeakerDerivedRow,
+  SpeakerPreview,
+  SpeakerPreviewDocument,
+  SpeakerPreviewNamespace,
+} from "../../api/speakerErasure";
 import { useStore } from "../../lib/state";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
+import { NO_ANSWERS, searchCommands } from "../../lib/addedRows";
+import { COPIED } from "./SpeakerAddedRows";
 import {
   GROUP_PAGE,
+  NOT_ADDED_YET,
   SpeakerErasure,
+  UNCARRIED,
   confirmSummary,
   earlierOf,
   foundLine,
   groupsOf,
   listed,
+  mirrorDerived,
   mirrorLine,
+  namingLabel,
   narrowedSelection,
   selectionOf,
 } from "./SpeakerErasure";
@@ -23,8 +35,13 @@ vi.mock("../../api/speakerErasure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../api/speakerErasure")>();
   return { ...actual, speakerPreview: vi.fn(), requestSpeakerErasure: vi.fn() };
 });
+vi.mock("../../api/admin", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/admin")>();
+  return { ...actual, exportErasureScope: vi.fn(), followErasureExport: vi.fn() };
+});
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../../components/Toast", () => ({ toast: vi.fn() }));
+import { exportErasureScope } from "../../api/admin";
 import { requestSpeakerErasure, speakerPreview } from "../../api/speakerErasure";
 import { toast } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
@@ -691,6 +708,16 @@ describe("SpeakerErasure", () => {
     );
   });
 
+  // Fails when a platform admin's mirror line loses the derived rows behind it that the
+  // preview does not list, or a line without the figure (anyone else's) says any.
+  it("says how many derived rows sit behind a mirror only when the line carries the figure", () => {
+    expect(mirrorDerived(2)).toBe(" 2 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(1)).toBe(" 1 derived row built from this person's items behind this mirror is not listed.");
+    expect(mirrorDerived(0)).toBe(" 0 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(null)).toBe("");
+    expect(mirrorDerived(undefined)).toBe("");
+  });
+
   // Fails when a member ID found from the email that is another person's (a reused email)
   // cannot be left out, or still reaches the next preview or the erasure request.
   it("leaves a Slack member ID found from the email out of the next preview and the request", async () => {
@@ -797,7 +824,7 @@ describe("SpeakerErasure", () => {
               decisions_citing: 0,
             },
           ],
-          decisions_quoting: Array.from({ length: 9 }, (_, i) => ({
+          decisions_quoting: Array.from({ length: 10 }, (_, i) => ({
             memory_id: `m${i}`,
             namespace: "eng",
             memory_key: `k${i}`,
@@ -805,8 +832,9 @@ describe("SpeakerErasure", () => {
             frozen: i < 2,
             frozen_by: i < 2 ? "pinned" : "",
             source_uri: "",
+            scrub_only: i === 9,
           })),
-          decisions_naming: [{ memory_id: "n1", namespace: "eng", outcome: "" }],
+          decisions_naming: [{ memory_id: "n1", namespace: "eng", outcome: "", by_field: true }],
           decisions_outside_scope: 2,
         }),
       ),
@@ -820,12 +848,17 @@ describe("SpeakerErasure", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "1 decision names this person without quoting them; an erasure keeps them unless asked to delete them too.",
+        "1 decision stays; this person's words are removed from its earlier versions and pending proposals.",
       ),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "2 decisions that quote or name this person are in namespaces you don't administer: only an org admin's erasure can change them.",
+        "1 decision names this person without quoting them. An erasure keeps this decision unless asked to delete it too, and removes this person's words from its earlier versions and pending proposals, unlinking it from this person as owner or decision maker.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "2 decisions that quote or name this person are in namespaces you don't administer: this erasure leaves them and records them for a later preview.",
       ),
     ).toBeInTheDocument();
   });
@@ -943,7 +976,7 @@ describe("SpeakerErasure", () => {
       );
       expect(lines).toContain("1 deleted document is removed for good: it can no longer be restored.");
       expect(lines).toContain(
-        "2 decisions that quote this person are in namespaces you don't administer and stay; an org admin's erasure deletes them.",
+        "2 decisions that quote this person are in namespaces you don't administer and stay, recorded for a later preview.",
       );
       const kept = confirmSummary(titled(), {
         keepTitles: ["eng/zoom://a"],
@@ -952,6 +985,40 @@ describe("SpeakerErasure", () => {
       });
       expect(kept[0]).toContain("0 titles are rewritten");
       expect(kept).toContain("1 title that names them is kept, and the erasure record lists it.");
+    });
+
+    it("counts the decisions that stay with this person removed apart from the ones deleted", () => {
+      const decision = (i: number, scrubOnly: boolean) => ({
+        memory_id: `m${i}`,
+        namespace: "eng",
+        memory_key: `k${i}`,
+        outcome: "",
+        frozen: false,
+        frozen_by: "",
+        source_uri: "",
+        scrub_only: scrubOnly,
+      });
+      const shown = answer(
+        block({
+          documents: [doc("zoom://a")],
+          decisions_quoting: [decision(1, false), decision(2, true), decision(3, true)],
+          decisions_naming: [
+            { memory_id: "n1", namespace: "eng", outcome: "", by_field: true },
+            { memory_id: "n2", namespace: "eng", outcome: "" },
+          ],
+        }),
+      );
+      const off = confirmSummary(shown, { keepTitles: [], includeNamingDecisions: false, retitleLater: true });
+      expect(off[0]).toContain("1 decision is deleted");
+      expect(off).toContain(
+        "2 decisions stay; this person's words are removed from their earlier versions and pending proposals.",
+      );
+      expect(off).toContain(
+        "1 decision that names this person stays, no longer linked to this person as owner or decision maker.",
+      );
+      const on = confirmSummary(shown, { keepTitles: [], includeNamingDecisions: true, retitleLater: true });
+      expect(on[0]).toContain("3 decisions are deleted");
+      expect(on.some((l) => l.includes("no longer linked"))).toBe(false);
     });
 
     it("disables Continue while the selection changed since the preview", async () => {
@@ -989,6 +1056,49 @@ describe("SpeakerErasure", () => {
       expect(body.preview_sha256).toBe("f".repeat(64));
       expect(JSON.parse(body.scope_value).titles).toEqual({ eng: { "zoom://a": "keep" } });
       expect(toast).toHaveBeenCalledWith("Erasure started; it shows below as in progress until it ends", "ok");
+    });
+
+    it("exports the person a preview found into one file, with the request the answer builds", async () => {
+      const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:x");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+      vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+      vi.mocked(exportErasureScope).mockResolvedValueOnce({
+        exported_at: "",
+        as_of: "",
+        counts: {},
+        items: { rows: [{ source_uri: "zoom://a" }], count: 1, truncated: false, next: null },
+        unchecked: [],
+      });
+      render(<SpeakerErasure onBack={vi.fn()} />);
+      await preview();
+      await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+      await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+      expect(await screen.findByRole("status")).toHaveTextContent("The file is saved: 1 page, 1 row written.");
+      const [org, scope] = vi.mocked(exportErasureScope).mock.calls[0];
+      expect(org).toBe("dev");
+      expect(scope.scope_type).toBe("speaker");
+      expect(JSON.parse(scope.scope_value).namespaces).toEqual(["eng"]);
+      expect(createUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("says why Export person data opened no file when the save picker refuses it", async () => {
+      const picker = vi.fn(async () => {
+        throw new DOMException("denied", "NotAllowedError");
+      });
+      (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker = picker;
+      try {
+        vi.mocked(speakerPreview).mockResolvedValueOnce(titled());
+        render(<SpeakerErasure onBack={vi.fn()} />);
+        await preview();
+        await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+        await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        expect(await screen.findByText(/^Couldn't export this person: /)).toBeInTheDocument();
+        expect(picker).toHaveBeenCalledTimes(1);
+        expect(exportErasureScope).not.toHaveBeenCalled();
+        expect(screen.getByRole("button", { name: "Export person data" })).toBeEnabled();
+      } finally {
+        delete (globalThis as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+      }
     });
 
     // Fails when an erasure started from a removal request does not name the request, or
@@ -1089,7 +1199,7 @@ describe("SpeakerErasure", () => {
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       expect(
         await screen.findByText(
-          "This person's words in a selected document changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.",
+          "This preview can no longer be confirmed: a selected document or an added row changed, the preview holds an added row you may not read, or the preview expired or was made before an upgrade. Preview again; your choices are kept.",
         ),
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
@@ -1124,5 +1234,419 @@ describe("SpeakerErasure", () => {
       ).toBeInTheDocument();
       expect(screen.queryByText(/10,000/)).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("derived rows", () => {
+  const LINE = "A derived record is judged against the person's words in the items it records as its sources.";
+
+  function row(over: Partial<SpeakerDerivedRow> = {}): SpeakerDerivedRow {
+    return {
+      kind: "document",
+      namespace: "wiki",
+      key: "wiki://acme/notes",
+      memory_id: "",
+      basis: "quotes",
+      path: "derived_from zoom://a",
+      summary: "Planning notes",
+      ...over,
+    };
+  }
+
+  function derived(more = 0): SpeakerPreview {
+    return {
+      ...answer(
+        block({
+          documents: [doc("zoom://a")],
+          derived_rows: [
+            row(),
+            row({ kind: "memory", key: "notes/owner", memory_id: "m-1", basis: "names", summary: "Owner: Ana Ruiz" }),
+          ],
+          derived_more: more,
+          derived_outside_scope: 2,
+        }),
+      ),
+      derived_line: LINE,
+    };
+  }
+
+  it("lists each kind with its basis and path, the counts outside reach and the fixed line", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(derived());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(await screen.findByText("1 derived document built from this person's items")).toBeInTheDocument();
+    expect(
+      screen.getByText("Planning notes · wiki/wiki://acme/notes · Quotes · derived_from zoom://a"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Owner: Ana Ruiz · wiki/notes/owner · Names · derived_from zoom://a")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "2 derived records that quote or name this person are in namespaces this erasure does not reach: this erasure leaves them and records them for a later preview.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+  });
+
+  it("counts the derived records in reach it does not list", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(derived(3));
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText(
+        "3 other derived records quote or name this person and are not listed: past the 500 of each kind, or where you cannot read them; an erasure judges them too.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("counts the derived records an erasure removes, the naming ones only with the option", () => {
+    const quoting = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
+    expect(quoting).toContain("1 derived record built from this person's items is erased with every version.");
+    expect(quoting).toContain(
+      "2 derived records that quote or name this person are in namespaces this erasure does not reach and stay, recorded for a later preview.",
+    );
+    expect(quoting.at(-1)).toBe(LINE);
+    const naming = confirmSummary(derived(), { keepTitles: [], includeNamingDecisions: true, retitleLater: false });
+    expect(naming).toContain("2 derived records built from this person's items are erased with every version.");
+    // The rows it does not list are judged too, so the count is a bound.
+    const more = confirmSummary(derived(3), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
+    expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
+  });
+
+  const OUTSIDE = "An org-wide admin's confirmation erases these.";
+
+  function leftOutside(): SpeakerPreview {
+    return {
+      ...answer(block({ documents: [doc("zoom://a")] })),
+      outside_rows: [
+        { kind: "decision", namespace: "ops", key: "ship-friday", basis: "quotes" },
+        { kind: "memory", namespace: "wiki", key: "notes/owner", basis: "names" },
+      ],
+      outside_rows_more: 3,
+      outside_line: OUTSIDE,
+    };
+  }
+
+  it("lists the records earlier erasures left outside their reach and who erases them", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(leftOutside());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    expect(
+      await screen.findByText("2 records earlier erasures left outside their reach; this erasure judges them again:"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("decision · ops/ship-friday · quoted them")).toBeInTheDocument();
+    expect(screen.getByText("derived memory · wiki/notes/owner · named them")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "3 more records left outside the reach of earlier erasures, in namespaces you don't administer or past the 500 listed.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(OUTSIDE)).toBeInTheDocument();
+  });
+
+  it("says in the confirmation that the records left outside are judged again, with who erases them", () => {
+    const lines = confirmSummary(leftOutside(), { keepTitles: [], includeNamingDecisions: false, retitleLater: false });
+    expect(lines).toContain(
+      "2 records earlier erasures left outside their reach are judged again, and erased while they quote this person.",
+    );
+    expect(lines.at(-1)).toBe(OUTSIDE);
+    const none = confirmSummary(
+      { ...answer(block({ documents: [doc("zoom://a")] })), outside_line: OUTSIDE },
+      { keepTitles: [], includeNamingDecisions: false, retitleLater: false },
+    );
+    expect(none).not.toContain(OUTSIDE);
+  });
+
+  it("offers the naming option for derived records as for decisions", () => {
+    expect(namingLabel(2, 0)).toBe("Also delete the 2 decisions that name this person without quoting them");
+    expect(namingLabel(0, 1)).toBe("Also delete the 1 derived record that names this person without quoting them");
+    expect(namingLabel(1, 3)).toBe(
+      "Also delete the 1 decision and 3 derived records that name this person without quoting them",
+    );
+  });
+});
+
+describe("rows found by search", () => {
+  const FORMS = ["ana@acme.com", "Ana Ruiz"];
+  const NOT_SEARCHED = "this namespace is not searched by this preview: the person's other items there are not erased";
+  const FOLLOW_UP = "Follow up from this erasure's Preview again within 89 days of its request.";
+  const FILE = `${JSON.stringify({ lines: [{ namespace: "wiki", source_uri: "notes/a.md", line: 3 }] })}\n${JSON.stringify(
+    { entries: [{ memory_id: "m-1" }] },
+  )}\n`;
+
+  function added(over: Partial<SpeakerAddedRow> = {}): SpeakerAddedRow {
+    return {
+      namespace: "wiki",
+      key: "notes/a.md",
+      kind: "document",
+      label: "erased_whole",
+      words: "erased whole, every author's text",
+      synced: false,
+      held: false,
+      repo_file: false,
+      not_searched: true,
+      lines: [{ line: 3, text: "Ask ana@acme.com about it", kind: "identifier" }],
+      lines_gone: 0,
+      value_withheld: false,
+      ...over,
+    };
+  }
+
+  function searchable(): SpeakerPreview {
+    return {
+      ...answer(block({ documents: [doc("zoom://a")] })),
+      search_forms: FORMS,
+      not_searched_line: NOT_SEARCHED,
+      follow_up_line: FOLLOW_UP,
+    };
+  }
+
+  function continuedWith(rows: SpeakerAddedRow[], over: Partial<SpeakerPreview> = {}): SpeakerPreview {
+    return {
+      ...answer(),
+      continued: true,
+      preview_sha256: "e".repeat(64),
+      added_rows: rows,
+      added_rows_total: rows.length,
+      added_next: null,
+      added_unrecorded: [],
+      not_searched_line: NOT_SEARCHED,
+      follow_up_line: FOLLOW_UP,
+      ...over,
+    };
+  }
+
+  async function upload(text: string) {
+    await userEvent.upload(screen.getByLabelText("Search file"), new File([text], "rows.json"));
+  }
+
+  // Fails when Copy search commands copies other bytes than the CLI prints, or says nothing.
+  it("copies the search commands and says so", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    vi.mocked(speakerPreview).mockResolvedValueOnce(searchable());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Copy search commands" }));
+    });
+    expect(writeText).toHaveBeenCalledWith(searchCommands(FORMS));
+    expect(toast).toHaveBeenCalledWith(COPIED, "ok");
+    expect(screen.queryByLabelText("Search commands")).toBeNull();
+  });
+
+  // Fails when a refused clipboard leaves the requester with no way to copy the script.
+  it("shows the script selected where the clipboard is refused", async () => {
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    vi.mocked(speakerPreview).mockResolvedValueOnce(searchable());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await act(async () => {
+      fireEvent.click(await screen.findByRole("button", { name: "Copy search commands" }));
+    });
+    const area = (await screen.findByLabelText("Search commands")) as HTMLTextAreaElement;
+    expect(area.value).toBe(searchCommands(FORMS));
+    expect(area.readOnly).toBe(true);
+    await waitFor(() => expect(area.selectionEnd - area.selectionStart).toBe(area.value.length));
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  // Fails when the upload sends anything but the file's pages to the preview's record, or
+  // the erasure request misses the new hash or a row left out.
+  it("adds the file's rows to the preview and leaves out a row on request", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(
+        continuedWith(
+          [
+            added(),
+            added({ key: "m-1", kind: "memory", label: "head_kept", not_searched: false, lines: [], lines_gone: 2 }),
+          ],
+          {
+            added_unrecorded: [
+              { namespace: "", key: "m-9", reason: "missing", words: "not found, or not readable by you" },
+            ],
+          },
+        ),
+      );
+    vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e-1", status: "in_progress" });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    expect(vi.mocked(speakerPreview).mock.calls[1][1]).toEqual({
+      namespaces: ["eng"],
+      identifiers: { emails: ["ana@acme.com"], slack_user_ids: [], speaker_names: [] },
+      preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
+      added_rows: [{ namespace: "wiki", documents: ["notes/a.md"] }, { memories: ["m-1"] }],
+    });
+    expect(await screen.findByText("2 rows added from the search")).toBeInTheDocument();
+    expect(screen.getByText("line 3: Ask ana@acme.com about it")).toBeInTheDocument();
+    expect(screen.getByText(NOT_SEARCHED)).toBeInTheDocument();
+    expect(screen.getByText(FOLLOW_UP)).toBeInTheDocument();
+    expect(screen.getByText("2 lines no longer in its current text")).toBeInTheDocument();
+    expect(screen.getByText(/not found, or not readable by you/)).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: "Leave wiki/notes/a.md: erased whole, every author's text" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      screen.getByText("2 rows added from the identifier search are changed as each label says, less 1 row left out."),
+    ).toBeInTheDocument();
+    await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+    await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+    const [, body] = vi.mocked(requestSpeakerErasure).mock.calls[0];
+    expect(body.preview_sha256).toBe("e".repeat(64));
+    expect(JSON.parse(body.scope_value).added_left_out).toEqual(["wiki/notes/a.md"]);
+  });
+
+  // Fails when a file that is no search's answer is sent, or a refusal hides its request id.
+  it("says why a file or a call was refused, with the request id", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockRejectedValueOnce(
+        new ApiError({ status: 422, code: "VALIDATION_ERROR", message: "bad page", requestId: "req-42" }),
+      );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(" ");
+    expect(await screen.findByRole("alert")).toHaveTextContent(NO_ANSWERS);
+    expect(speakerPreview).toHaveBeenCalledTimes(1);
+    await upload(FILE);
+    expect(await screen.findByRole("alert")).toHaveTextContent("req-42");
+  });
+
+  // Fails when an older server's fresh preview replaces the answer as if it took the rows.
+  it("refuses to take an older server's fresh preview as added rows", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce(searchable()).mockResolvedValueOnce(searchable());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_ADDED_YET);
+  });
+
+  // Fails when an older server, which previews afresh without the rows Preview again
+  // sends, is taken as one that carried them.
+  it("refuses an older server's preview that ignored the added rows", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(continuedWith([added()]))
+      .mockResolvedValueOnce({ ...searchable(), ignored_args: ["added_rows"] });
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    await screen.findByText("1 row added from the search");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_ADDED_YET);
+  });
+
+  // Fails when a repository's kept head lists a line without how it writes the person,
+  // or another row's line says it.
+  it("says how a kept head's line writes the person", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(
+        continuedWith([
+          added({
+            key: "repo-doc:r1:README.md",
+            label: "head_kept",
+            repo_file: true,
+            lines: [{ line: 7, text: "Maintainer: Ana Ruiz", kind: "display_name" }],
+          }),
+          added(),
+        ]),
+      );
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    expect(await screen.findByText("line 7 (display name): Maintainer: Ana Ruiz")).toBeInTheDocument();
+    expect(screen.getByText("line 3: Ask ana@acme.com about it")).toBeInTheDocument();
+  });
+
+  // Fails when Show more lists the first page again or drops the rows already listed.
+  it("lists the next page of added rows from added_next", async () => {
+    const next = {
+      op: "erasure.speaker_preview",
+      arguments: { namespaces: ["eng"], identifiers: { emails: ["ana@acme.com"] }, added_cursor: "c-2" },
+    } as unknown as SpeakerPreview["added_next"];
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(continuedWith([added()], { added_rows_total: 2, added_next: next }))
+      .mockResolvedValueOnce(continuedWith([added({ key: "notes/b.md" })], { added_rows_total: 2 }));
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    await userEvent.click(await screen.findByRole("button", { name: "Show more" }));
+    expect(vi.mocked(speakerPreview).mock.calls[2][1]).toEqual(next?.arguments);
+    expect(await screen.findByRole("checkbox", { name: /Leave wiki\/notes\/b.md/ })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /Leave wiki\/notes\/a.md/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  // Fails when Preview again drops the rows added so far.
+  it("carries the added rows into Preview again", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(continuedWith([added(), added({ key: "m-1", kind: "memory", namespace: "eng" })]))
+      .mockResolvedValueOnce(searchable());
+    render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    await screen.findByText("2 rows added from the search");
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.click(screen.getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(speakerPreview).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(speakerPreview).mock.calls[2][1].added_rows).toEqual([
+      { namespace: "wiki", documents: ["notes/a.md"] },
+      { namespace: "eng", memories: ["m-1"] },
+    ]);
+  });
+
+  // Fails when a completed erasure's Preview again sends no from_erasure, or an older
+  // server that ignored it lets the requester confirm an erasure that lost its leave-outs.
+  it("carries a completed erasure's rows, and stops where the server cannot", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce({ ...searchable(), ignored_args: ["from_erasure"] });
+    render(<SpeakerErasure onBack={() => undefined} start={{ namespaces: ["eng"], fromErasure: "e-0" }} />);
+    await preview();
+    expect(vi.mocked(speakerPreview).mock.calls[0][1].from_erasure).toBe("e-0");
+    expect(await screen.findByText(UNCARRIED)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+  });
+
+  // Fails when the leave-outs a completed erasure carried are not in its new request.
+  it("keeps the leave-outs a completed erasure carried", async () => {
+    vi.mocked(speakerPreview).mockResolvedValueOnce({
+      ...searchable(),
+      added_rows: [added()],
+      added_rows_total: 1,
+      added_left_out: ["wiki/notes/a.md"],
+    });
+    vi.mocked(requestSpeakerErasure).mockResolvedValueOnce({ erasure_id: "e-2", status: "in_progress" });
+    render(<SpeakerErasure onBack={() => undefined} start={{ namespaces: ["eng"], fromErasure: "e-0" }} />);
+    await preview();
+    expect(await screen.findByRole("checkbox", { name: /Leave wiki\/notes\/a.md/ })).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Type erase to confirm." }), "erase");
+    await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+    const [, body] = vi.mocked(requestSpeakerErasure).mock.calls[0];
+    expect(JSON.parse(body.scope_value).added_left_out).toEqual(["wiki/notes/a.md"]);
+  });
+
+  it("has no axe violations with rows listed", async () => {
+    vi.mocked(speakerPreview)
+      .mockResolvedValueOnce(searchable())
+      .mockResolvedValueOnce(continuedWith([added()]));
+    const { container } = render(<SpeakerErasure onBack={() => undefined} />);
+    await preview();
+    await screen.findByRole("button", { name: "Add rows found by search" });
+    await upload(FILE);
+    await screen.findByText("1 row added from the search");
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

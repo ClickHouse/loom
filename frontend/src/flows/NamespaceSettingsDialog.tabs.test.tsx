@@ -43,6 +43,7 @@ const info: NamespaceInfo = {
   archived_on: null,
   preferred_namespaces: [],
   attribution_opt_out: [],
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",

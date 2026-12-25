@@ -135,15 +135,18 @@ async def test_a_page_of_scopes_reads_the_view_once_and_each_namespace_once(
     `saga_visible` applies to one."""
     grants.admin_of = {"eng"}
     grants.hidden = ["r"]
-    scopes = [("eng",), ("eng", "ops"), ("eng", "r"), ("ops", "web")]
-    visible = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", scopes)
-    assert visible == {("eng",), ("eng", "ops")}
-    assert sorted(grants.row_reads) == ["eng", "ops", "web"]
+    sagas = [(("eng",), ()), (("eng", "ops"), ()), (("eng", "r"), ()), (("ops", "web"), ())]
+    # A saga of ops that erased a row in eng shows to eng's admin; one of web that reached
+    # r does not: the caller administers neither.
+    sagas += [(("ops",), ("eng",)), (("web",), ("r",))]
+    visible = await speaker_authz.visible_scopes(_scoped_admin("eng"), "acme", sagas)
+    assert visible == {(("eng",), ()), (("eng", "ops"), ()), (("ops",), ("eng",))}
+    assert sorted(grants.row_reads) == ["eng", "ops", "r", "web"]
     assert grants.view_reads == 1
 
 
 async def test_a_page_no_scope_of_which_is_administered_reads_no_view(grants: Grants) -> None:
-    visible = await speaker_authz.visible_scopes(_scoped_admin("ops"), "acme", [("eng",)])
+    visible = await speaker_authz.visible_scopes(_scoped_admin("ops"), "acme", [(("eng",), ())])
     assert visible == set()
     assert grants.view_reads == 0
 
