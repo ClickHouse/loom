@@ -135,6 +135,10 @@ def oauth_error_response(request: Request, exc: Exception) -> JSONResponse:
 _CODE_TTL = 60  # auth code: short-lived, single-use
 # 30d refresh token; each refresh issues a new one.
 _REFRESH_TTL = 30 * 86400  # not a setting: a refresh reads the issue time back as exp minus this
+# schemas/migrations/421_oauth_state_consent.sql: a public client gets a refresh token only
+# once every live process runs it. An older one finds no such token, so its logout and its
+# replay check would leave the session refreshing.
+PUBLIC_REFRESH_MIGRATION = 421
 store: OAuthStore = ClickHouseStore()
 
 
@@ -2768,12 +2772,14 @@ async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
     and the first refresh token of a session of its own, which rotates at each refresh
     (`_refresh_delegation`) and names the consent, so another consent never continues it.
     The refresh grant is saved after the code is spent: a save that fails answers 503, and
-    the client authorizes again."""
+    the client authorizes again. Until every live process runs `PUBLIC_REFRESH_MIGRATION`,
+    the code answers the access token alone, and the client authorizes again for the next."""
     from server.auth import consent
 
     since = int(time.time())  # before the bot or the consent is read: see _machine_tokens
     await _delegation_admitted()
-    client_id, family = f.get("client_id", ""), new_jti()
+    client_id = f.get("client_id", "")
+    family = new_jti() if await machines.fleet_at_cached(PUBLIC_REFRESH_MIGRATION) else ""
     try:
         body, approved = await consent.redeem_public_code(
             client_id=client_id,
@@ -2787,6 +2793,8 @@ async def _public_client_code_grant(f: dict[str, str]) -> dict[str, Any]:
         raise _refused(e) from None
     except LoomServerError:  # any failed read, a 504 too: an OAuth client reads `error` only
         raise _unavailable() from None
+    if not family:
+        return body
     refresh = secrets.token_urlsafe(32)
     grant: Grant = {
         "client_id": client_id,

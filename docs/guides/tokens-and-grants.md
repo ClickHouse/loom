@@ -1832,9 +1832,9 @@ A client on your device that holds no key, registered by an org admin with
 once you sign in through it and approve it. It keeps a refresh token and refreshes with no
 prompt while your consent for it is live; when the consent ends or you revoke it under
 **Bots that read as you**, its next refresh answers `delegation_required` and the client
-shows you the approval page again. Signing out of the client ends its session and every
-token it holds. Such a client reads for you alone: a request it sends for
-`user:<another person>` is refused 403 `audience_not_permitted`.
+shows you the approval page again. Signing out of the client with its refresh token ends
+its session and every token it holds. Such a client reads for you alone: a request it
+sends for `user:<another person>` is refused 403 `audience_not_permitted`.
 
 ### Group consent by an org admin
 

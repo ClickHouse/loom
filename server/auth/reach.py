@@ -40,10 +40,10 @@ collections, rows of one user, mirrored documents and live reads of a connected 
 A bot registered to require an audience (`require_audience`) reads content only under
 one: a content read that names none is refused before anything is read for it. A public
 client on a person's device reads for no other person: a person audience naming anyone
-but the person who signed in to it is refused. A bot
-registered to read as people with their consent may read for a person before they
-consent, with its own token under the person's audience: the reply's coverage then says
-`delegation: absent` (`coverage_delegation`).
+but the person who signed in to it is refused. A bot registered to read as people with
+their consent may read for a person before they consent, with its own token under the
+person's audience: the reply's coverage then says `delegation: absent`
+(`coverage_delegation`).
 
 Nothing outside a request binds a reach, so a worker never narrows.
 """

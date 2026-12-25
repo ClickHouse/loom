@@ -266,7 +266,11 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     if ceiling_access and info.subject in settings.trusted_callers_set:
         body["ceiling_access"] = await _ceiling_access(info)
     if read_as.mode == "delegated":  # the person's consent the bot reads under
-        body.update(await _delegation(info, read_as.bot, unverified_claims.get("consent_exp")))
+        body.update(
+            delegation_id=info.delegation_id,
+            client_kind=await _client_kind(info.org, read_as.bot),
+            **_consent_expiry(info, unverified_claims.get("consent_exp")),
+        )
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
         body["ceiling"] = [{"namespace": ns, "role": role} for ns, role in acting.ns_roles]
     if info.ns_roles:
@@ -314,16 +318,6 @@ async def _ceiling_access(info: AuthInfo) -> list[dict[str, object]]:
         log.warning("whoami: the ceiling's grants were not read (%s)", type(e).__name__)
         raise auth_unavailable(AuthUnavailable("the ceiling's grants cannot be read")) from e
     return [{"namespace": a.namespace, "open": a.open, "granted": a.granted} for a in found]
-
-
-async def _delegation(info: AuthInfo, bot: str, consent_exp: object) -> dict[str, object]:
-    """A delegation token's consent (`delegation_id`), the kind of client its bot is
-    (`client_kind`) and when the consent ends (`_consent_expiry`)."""
-    return {
-        "delegation_id": info.delegation_id,
-        "client_kind": await _client_kind(info.org, bot),
-        **_consent_expiry(info, consent_exp),
-    }
 
 
 async def _client_kind(org: str, bot: str) -> str:

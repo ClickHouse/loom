@@ -891,24 +891,23 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     answers it to those and to an MCP client's sign-in, which is not first-party: connect
     from the dashboard signed in with single sign-on. With sign-in off the message names
     `LOOM_AUTH_REQUIRED=true` instead.
-    A content read answers it with `reason: audience_bound` when the request names
-    another audience than the one its token is bound to (`aud_principal`), with
+    A content read answers it with `reason: audience_bound` when the request names another
+    audience than the one its token is bound to (`aud_principal`), with
     `reason: audience_not_permitted` when a public client on a person's device names
-    `user:<another person>`, and with
-    `reason: audience_user_rows` when it names an audience and a user's rows (a
-    `user_id`, `read_scope` `own_session`), and for a token pinned to a user under any
-    audience but the person it reads as, spelled as the request names that person (the
-    token's subject, or `X-Loom-On-Behalf-Of`); an op that cannot keep its answer to an
-    audience, and a route outside the op endpoint called with an audience-bound token or
-    `X-Loom-Audience` (an MCP request with the header among them), answer
-    `reason: audience_unsupported`: send it without an audience, or read through an op
-    that takes one. `assistant.ask` and the chat route answer
+    `user:<another person>`, and with `reason: audience_user_rows` when it names an audience
+    and a user's rows (a `user_id`, `read_scope` `own_session`), and for a token pinned to a
+    user under any audience but the person it reads as, spelled as the request names that
+    person (the token's subject, or `X-Loom-On-Behalf-Of`); an op that cannot keep its
+    answer to an audience, and a route outside the op endpoint called with an audience-bound
+    token or `X-Loom-Audience` (an MCP request with the header among them), answer
+    `reason: audience_unsupported`: send it without an audience, or read through an op that
+    takes one. `assistant.ask` and the chat route answer
     `reason: assistant_audience_unsupported` while `ops.capabilities.assistant_audience`
-    reads `unsupported`, for an audience that narrows, an audience-bound token, and on
-    the chat route any `X-Loom-Audience` header; an audience naming the caller is
-    served, but to a bot registered with `require_audience`, refused whatever it names
-    (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
-    Ask without one; such a bot cannot ask yet.
+    reads `unsupported`, for an audience that narrows, an audience-bound token, and on the
+    chat route any `X-Loom-Audience` header; an audience naming the caller is served, but to
+    a bot registered with `require_audience`, refused whatever it names (`assistant.ask`
+    refuses such a bot that names none 400 `audience_required` first). Ask without one; such
+    a bot cannot ask yet.
     `knowledge.download` answers `reason: field_class_not_granted` for an original file
     whose item holds a value of a field class the caller's access does not include: its
     bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,

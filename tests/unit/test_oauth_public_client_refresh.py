@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -32,6 +33,8 @@ from tests.unit.test_oauth_public_client import (  # noqa: F401 — the fixture
 )
 
 pytestmark = pytest.mark.usefixtures("revoked", "auth_attempts")
+
+MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
 def _signed_in(client: TestClient, who: str = "ada") -> dict[str, Any]:
@@ -86,6 +89,21 @@ def test_the_code_answers_a_refresh_token_of_a_session_of_the_consent(
     assert grant["family"] in claims["parents"] and "sid" not in claims
 
 
+def test_until_every_replica_finds_its_refresh_tokens_the_code_answers_none(
+    site: Site, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a public client gets a refresh token a replica before it cannot find: a
+    logout or a replay there would end nothing, and the session would go on refreshing."""
+    behind = oauth.PUBLIC_REFRESH_MIGRATION
+    monkeypatch.setattr(machines, "fleet_at_cached", AsyncMock(side_effect=lambda m: m != behind))
+    body = _signed_in(_client())
+    assert "refresh_token" not in body
+    assert oauth.store.refresh == {}  # type: ignore[attr-defined]
+    claims = pyjwt.decode(body["access_token"], options={"verify_signature": False})
+    assert claims["parents"] == [store._final()[0]["consent_id"]]  # no session to end it
+    assert (MIGRATIONS / f"{behind}_oauth_state_consent.sql").is_file()
+
+
 def test_the_client_refreshes_with_its_client_id_alone_and_the_token_rotates(
     site: Site, store: Store
 ) -> None:
@@ -107,6 +125,22 @@ def test_the_client_refreshes_with_its_client_id_alone_and_the_token_rotates(
     again = _refresh(client, body["refresh_token"])
     assert again.status_code == 200 and _grant(again.json()["refresh_token"])["generation"] == 2
     assert site.fetches == 1  # no refresh fetches the client's document
+
+
+def test_a_refresh_past_the_access_tokens_lifetime_needs_no_prompt(
+    site: Site, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client()
+    token = _signed_in(client)["refresh_token"]
+    later = int(time.time()) + settings.auth_delegation_token_ttl_s + 1
+    monkeypatch.setattr(time, "time", lambda: later)
+    r = _refresh(client, token)
+    assert r.status_code == 200, r.text
+    # Unverified: a verify would refuse an iat past the real clock first.
+    claims = pyjwt.decode(r.json()["access_token"], options={"verify_signature": False})
+    assert (claims["act"], claims["iat"]) == ({"sub": "sa:notes"}, later)
+    assert claims["delegation_id"] == store._final()[0]["consent_id"]
+    assert _grant(r.json()["refresh_token"])["generation"] == 1
 
 
 @pytest.mark.parametrize("lapse", ["expired", "revoked", "replaced"])

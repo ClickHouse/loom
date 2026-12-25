@@ -171,7 +171,8 @@ and not the person's address.
 ### Public clients
 
 A public client on a person's device holds no key, so it has no refresh grant to exchange.
-Its code (`consent.redeem_public_code`) answers an access token and the first refresh
+Its code (`consent.redeem_public_code`) answers an access token and, once every live
+process reads them ([rolling upgrades](#rolling-upgrades-and-rollback)), the first refresh
 token of a session of its own, which the token endpoint keeps as a sign-in session's,
 under the record type `public_delegation_refresh` of `loom.oauth_state`. The stored grant
 names the person, the org, the client's URL and the consent. A refresh
@@ -326,11 +327,12 @@ store; an unreadable row answers 503.
 `authenticate_token` checks a token that carries `act` in this order, each refusal a 401
 `AUTH_INVALID` with its own `reason`:
 
-1. The revocation list (loaded, as for every token) refuses a revoked consent (the
-   `delegation_id`, also a parent) with `delegation_required`, the person to approve the
-   bot again, and a disabled or replaced bot (a parent subject), a person SCIM deactivated
-   (the subject) and a public client's ended session (a parent) with `revoked`, on every
-   replica within its poll.
+1. The revocation list (loaded, as for every token) refuses a disabled or replaced bot
+   (a parent subject), a person SCIM deactivated (the subject) and a public client's ended
+   session (a parent) with `revoked`, and then a revoked consent (the `delegation_id`, also
+   a parent) with `delegation_required`, the person to approve the bot again, on every
+   replica within its poll. A disable revokes the bot and its consents, so its tokens are
+   refused `revoked`.
 2. SCIM provisioning (`scim.refuses_auth`) refuses a person the identity provider
    deactivated: `invalid`, its message saying the person is not actively provisioned.
 3. `consent.verify`, after the bot flags, refuses every delegation token while
@@ -409,16 +411,18 @@ serves alone and an hour has passed, the longest a consent link lives
 ask for audiences until the setting is off. Such consents are then revoked before the
 setting is turned on again ([rolling upgrades](rolling-upgrades.md), rule 683).
 
-A build before public clients' refresh tokens reads refresh grants of the record type
-`session_refresh` alone, so it answers a public client's refresh `invalid_grant` before
-anything is spent, and the client signs in again; it mints no such grant itself, and its
-logout through such a refresh token ends nothing, so the session goes on refreshing on the
-newer build until the consent lapses. It reports a revoked consent's token as `revoked`
-rather than `delegation_required`, and serves a public client a person audience naming
-another person, narrowed to that person's reach as for any bot. `consent_id`, which the
-newer build writes on these grants alone, defaults to '' and is read by no older build. A
-rollback leaves the grants unread: each lapses within 30 days, and the clients sign in
-again.
+A build before `421_oauth_state_consent.sql` reads refresh grants of the record type
+`session_refresh` alone. It would answer a public client's refresh `invalid_grant` before
+anything is spent, and its logout and its replay check would find no such grant and end
+nothing, leaving the session refreshing on the newer build. So a public client's code
+answers no refresh token until every live process runs that migration
+(`oauth.PUBLIC_REFRESH_MIGRATION`), and the client authorizes again for each token, as
+before. The older build reports a revoked consent's token as `revoked` rather than
+`delegation_required`, and serves a public client a person audience naming another person,
+narrowed to that person's reach as for any bot. `consent_id`, which the newer build writes
+on these grants alone, defaults to '' and is read by no older build. A rollback leaves the
+grants unread: no older build refreshes one, each lapses within 30 days, and the clients
+sign in again.
 
 ## Rejected alternatives
 

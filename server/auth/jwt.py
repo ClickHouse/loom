@@ -1130,8 +1130,8 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     minted after the cutoff from an older parent must die with it) and its
     creator's `sub` (judged by the root's `iat`, the oldest in the chain).
     `iat` is required, so the cutoff always has an anchor. A token a bot holds for a
-    person whose consent (`delegation_id`) was revoked is refused `delegation_required`:
-    the person must approve the bot again."""
+    person whose consent (`delegation_id`) was revoked is refused `delegation_required`,
+    the person to approve the bot again, unless its bot or person is revoked too."""
     from server.auth.revocation import is_revoked, loaded, snapshot_age_seconds
 
     if not loaded():
@@ -1149,14 +1149,6 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
     if sub and is_revoked(sub, issued_at=issued_at):
         raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
-    delegation = decoded.get("delegation_id")
-    if delegation and is_revoked(str(delegation)):
-        raise TokenError(
-            "the consent behind this token was revoked; the person must approve again",
-            reason="delegation_required",
-        )
-    if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
-        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
     if creator and is_revoked(creator, issued_at=oldest):
         raise TokenError(
             f"token creator {creator!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
@@ -1165,6 +1157,17 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
         raise TokenError(
             f"a parent of this token is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
         )
+    # After the bot's own revocation: a disable revokes the bot and its consents, and its
+    # tokens are refused `revoked`, never "approve again". Before `parents`, which name
+    # the consent too.
+    delegation = decoded.get("delegation_id")
+    if delegation and is_revoked(str(delegation)):
+        raise TokenError(
+            "the consent behind this token was revoked; the person must approve again",
+            reason="delegation_required",
+        )
+    if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
+        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
 
 
 def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:
