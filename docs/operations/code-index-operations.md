@@ -3623,9 +3623,15 @@ ends as above, or at the batch's commit where an end is abbreviated, after a lat
 back and for Go. A second batch of the commit the watermark already holds, as each further
 Go module's, marks none for it, or, after a late move back, the files that commit's builds
 did not write. A batch of the commit the watermark's build ran from, which applies after it
-where the mirror cannot order the two, or orders them otherwise after a rewrite, marks the
-files that build wrote, and no other for an unknown window; the watermark records that
-commit (`base` in its detail) for a build that skipped no file and is not Go's. A mark at
+where the mirror cannot order the two, marks only the files that build wrote; the watermark
+records that commit (`base` in its detail) for a build that skipped no file and is not
+Go's. Where the mirror reads the window, and a push dropped the watermark's commit or the
+later one a late move kept, so that the batch's commit does not contain it, the batch also
+marks at its commit each file it does not list that holds a row of such a commit: a dropped
+build can have moved the rows of a file whose bytes never changed, as those of a file that
+imports a changed one. After a dropped full run that is every file. A file whose rows a
+dropped build retired has none left to mark, and reads current. Where the mirror has not
+fetched the batch's commit, its base stands in for it. A mark at
 the batch's commit, and one with a window no batch builds, stays
 until a delta applies the file or the tier's next full run: the mirror catching up ends
 none. An apply writes the full id of a commit its upload abbreviated where the mirror here

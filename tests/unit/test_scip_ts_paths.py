@@ -367,13 +367,14 @@ def test_a_tsconfig_whose_compiler_options_are_null_is_patched(tmp_path: Path) -
 
 @pytest.mark.parametrize("survived", [0, 1], ids=["at-the-backup", "at-the-patched"])
 @pytest.mark.parametrize("kind", ["file", "link"])
+@pytest.mark.parametrize("again", [True, False], ids=["patched-again", "restored-at-once"])
 def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, survived: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, survived: int, again: bool
 ) -> None:
     """A pass killed before the backup, or the patched config, takes its name leaves the
     project's config at `web/tsconfig.json`. The next pass patches it, writing nothing
     through a part a kill left that is a link, and the restore gives the project's back,
-    with nothing of either pass beside it."""
+    with nothing of either pass beside it, as it does where it runs right after the kill."""
     _workspace(tmp_path)
     tsconfig, source = tmp_path / "web" / "tsconfig.json", tmp_path / "web" / "tsconfig.src.json"
     if kind == "link":
@@ -394,7 +395,8 @@ def test_a_patch_killed_at_any_step_leaves_a_config_at_its_name(
         patch.setattr(Path, "replace", killed)
         paths._patch(tsconfig, tmp_path, packages, dry=False)
     assert tsconfig.read_bytes() == original
-    assert "patched 1 tsconfig(s)" in _run(tmp_path)
+    if again:
+        assert "patched 1 tsconfig(s)" in _run(tmp_path)
     assert kind == "file" or source.read_bytes() == original
     _run(tmp_path, "--restore")
     assert tsconfig.is_symlink() == (kind == "link")

@@ -935,10 +935,9 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     deployment mirrors it but the mirror here lacks an end of the window, the watermark's
     commit, the kept one or the base, or cannot tell which commit an abbreviated one names
     (`_commits_here`), the window is unknown, and may have moved the rows of any file
-    (`_window_unknown`). Where the watermark's build ran from the batch's commit, by the
-    base its move recorded (`moved_bases_of`), and no mirror tells the batch is late, as
-    after a rewrite that dropped its commit, each file that build wrote is one too: its rows
-    are a later commit's, though its bytes are the same at both. A file the
+    (`_window_unknown`). Where a push dropped the watermark's commit or the kept one, each
+    file with rows of a commit the batch's own does not contain is one too, its bytes the
+    same at both (`_off_history`); one a dropped build left with no row is not. A file the
     batch's own window changes is its build's, and is not marked, where the window's commit
     holds it as the batch's commit does, as after another batch of the same build, as each
     Go module's is, moved the watermark to the batch's commit (`_own_window`); where the two
@@ -972,7 +971,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
     held = str(entry.get("value") or "")
     kept = moved_detail_of(entry.get("detail"))[2]
-    if not held or (held == base and not kept):
+    if not held or (same_commit(held, base) and not kept):
         return Unbuilt()
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
     ran_from, kept_from = moved_bases_of(entry.get("detail"))
@@ -1005,6 +1004,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
             if commit
             else (set(), set())
         )
+        off = await _off_history(repo, org, ns, tier, git_dir, {held, kept}, commit or base, listed)
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
@@ -1018,8 +1018,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         with own_write_reads():
             at = await repo.scip_row_commits(org, ns, asked)
         asked = [p for p in asked if p in (since_kept if _row_of(at, p, kept) else changed)]
-    if not kept and same_commit(ran_from, delta.commit):
-        asked = sorted({*asked, *await _built_at(repo, org, ns, tier, held, listed)})
+    asked = sorted({*asked, *off})
     reached = await _window_reached(
         repo,
         org,
@@ -1041,15 +1040,45 @@ def _row_of(rows: dict[str, set[str]], path: str, commit: str) -> bool:
     return any(same_commit(c, commit) for c in rows.get(path, ()))
 
 
-async def _built_at(
-    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, listed: set[str]
-) -> list[str]:
-    """The files of `tier` holding a compiler row a build at `commit` wrote, but `listed`."""
+async def _row_commits(
+    repo: CodeRepo, org: str, ns: str, tier: str, listed: set[str]
+) -> dict[str, set[str]]:
+    """Path -> the commits its compiler rows name (`scip_row_commits`), for each file of
+    `tier` holding a live one, but `listed`."""
     rowed = await repo.live_scip_rowed_paths(org, ns)
     asked = sorted(p for p in rowed - listed if owns_path(tier, p))
     with own_write_reads():
-        at = await repo.scip_row_commits(org, ns, asked)
-    return [p for p in asked if _row_of(at, p, commit)]
+        return await repo.scip_row_commits(org, ns, asked)
+
+
+async def _off_history(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    git_dir: str,
+    moves: set[str],
+    tip: str,
+    listed: set[str],
+) -> set[str]:
+    """The files of `tier`, but `listed`, with a compiler row a build wrote at a commit
+    `tip` does not contain, by the mirror at `git_dir`: a build of a commit a push dropped
+    can have moved the rows of a file whose bytes no commit since changed, as those of a
+    file that imports a changed one, and no window's diff shows it. `tip` is the batch's
+    commit, or its base where the mirror lacks that. None while `tip` contains each of
+    `moves`, the watermark's commit and the kept one ('' for none): each move before them
+    marked what its own build did not vouch for. A row whose abbreviated commit the mirror
+    cannot tell counts as one of a dropped commit; a row that names no commit does not."""
+    from server.code.app.index import gitrepo
+
+    if not await gitrepo.not_contained(git_dir, moves, tip):
+        return set()
+    at = await _row_commits(repo, org, ns, tier, listed)
+    built = {c for written in at.values() for c in written if c}
+    ids = await gitrepo.spelled_out(git_dir, built)
+    beyond = await gitrepo.not_contained(git_dir, {i for i in ids.values() if i}, tip)
+    off = {c for c in built if not ids[c] or ids[c] in beyond}
+    return {p for p, written in at.items() if written & off}
 
 
 async def _window_unknown(
@@ -1078,14 +1107,13 @@ async def _window_unknown(
     one to the batch's commit, the files that build wrote are left out: this batch's move,
     which no mirror tells is late, keeps no later commit for the next batch to read the
     others against. Where the watermark's build ran from the batch's commit (`ran_from`),
-    only the files that build wrote are marked, as where a mirror reads the window
-    (`window_unbuilt`)."""
+    only the files that build wrote are marked."""
     held, kept, base = commits
     if not kept and (same_commit(held, base) or same_commit(held, delta.commit)):
         return Unbuilt()
     if not kept and same_commit(ran_from, delta.commit):
-        built = await _built_at(repo, org, ns, tier, held, listed)
-        return Unbuilt(tuple(built), delta.commit)
+        at = await _row_commits(repo, org, ns, tier, listed)
+        return Unbuilt(tuple(sorted(p for p in at if _row_of(at, p, held))), delta.commit)
     logger.info(
         "compiler tier: %s: no mirror here holds both %s and %s: the window before the"
         " batch of %s is unknown, and each file it does not list is marked",
@@ -1097,7 +1125,8 @@ async def _window_unknown(
     named = tier != "go" and not kept and all(_FULL_SHA.fullmatch(c) for c in (held, base))
     mark = f"{WINDOW_MARK}{held}..{base}" if named else delta.commit
     if same_commit(held, delta.commit):
-        listed = listed | set(await _built_at(repo, org, ns, tier, held, listed))
+        at = await _row_commits(repo, org, ns, tier, listed)
+        listed = listed | {p for p in at if _row_of(at, p, held)}
     rowed = await repo.live_scip_rowed_paths(org, ns)
     asked = sorted(p for p in rowed - listed if owns_path(tier, p))
     return Unbuilt((), delta.commit, tuple((p, mark) for p in asked))
