@@ -373,11 +373,13 @@ def _cli_span(name: str) -> Any:
     try:
         from opentelemetry import trace
 
+        from server.observability.roots import ROOT_ATTR
+
         tracer = trace.get_tracer("loom.cli")
 
         @contextlib.contextmanager
         def _cm() -> Iterator[Any]:
-            with tracer.start_as_current_span(name, attributes={"loom.root": "cli"}) as span:
+            with tracer.start_as_current_span(name, attributes={ROOT_ATTR: "cli"}) as span:
                 _stamp(span, "loom.operation", name)
                 _stamp(span, "langfuse.trace.name", name)
                 yield span

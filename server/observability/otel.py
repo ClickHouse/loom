@@ -213,16 +213,12 @@ def _exporter_mode() -> tuple[str | None, str]:
 def _start_tracing(exporter_mode: str, endpoint: str) -> tuple[Any, Any, Any] | None:
     """Build the resource, the exporters and the TracerProvider (the orphan-root
     census, the ClickHouse processor, then Langfuse) and install it. Returns (provider,
-    resource, log exporter or None), or None when OTel is unavailable."""
+    resource, log exporter or None), or None when the ClickHouse exporters fail to build."""
     global _langfuse_processor
-    try:
-        from opentelemetry import trace
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    except ImportError as e:
-        log.warning("opentelemetry packages not installed (%s) — OTel disabled", e)
-        return None
+    from opentelemetry import trace
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     from server.observability.instance import resource_attributes as _instance_attrs
 
@@ -649,7 +645,7 @@ def worker_pass_span(name: str) -> Any:
         def _cm() -> Iterator[Any]:
             with invocation.bind({"origin": "worker", "caller_type": "worker"}):
                 with tracer.start_as_current_span(
-                    f"worker.{name}.pass", attributes={"loom.root": "worker"}
+                    f"worker.{name}.pass", attributes={roots.ROOT_ATTR: "worker"}
                 ) as span:
                     try:
                         span.set_attribute("loom.worker", name)

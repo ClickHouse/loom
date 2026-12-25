@@ -8,6 +8,7 @@ from typing import Any
 
 from server.core.diagnostics import public_diagnostics
 from server.observability import genai
+from server.observability.roots import ROOT_ATTR
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ class _LangfuseSpanFilter:
         # generation in it. They belong in the ClickStack waterfall and the
         # `loom.worker.*` metrics, not as Langfuse traces. The generations a
         # pass or unit DOES make still arrive.
-        origin = attributes.get("loom.root")
+        origin = attributes.get(ROOT_ATTR)
         if origin in ("worker", "background") and span.parent is None:
             return False
         # A live leg is a trace of its own, linked to its call, with no model call in
@@ -136,8 +137,6 @@ def _langfuse_processor_class() -> Any:
     reaches them through the multi-processor for EVERY span end. A stand-in that
     merely implements the public four would raise AttributeError on every span.
     Subclassing inherits current and future hooks.
-
-    Built lazily because this module must import without the OTel SDK present.
     """
     from opentelemetry.sdk.trace import SpanProcessor
 
