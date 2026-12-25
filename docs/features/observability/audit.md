@@ -121,7 +121,7 @@ from the two: "Previewed a registration of namespace" for a call that wrote noth
 "Created namespace" or "Changed the settings of namespace". A row an earlier build stored,
 during an upgrade or before it, holds neither key and reads "Created or changed
 namespace", or as a preview when its input holds `dry_run` true
-([rule 851](../../architecture/rolling-upgrades.md#the-rules)). A creation whose call
+([rule 852](../../architecture/rolling-upgrades.md#the-rules)). A creation whose call
 fails after the registry row is written leaves no audit row, and its retry finds the
 namespace registered: the log then holds a change of that namespace's settings and no
 creation. A namespace a first write registered has no creation in the log either: that

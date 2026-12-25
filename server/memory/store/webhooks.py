@@ -37,6 +37,8 @@ WEBHOOK_COLS: tuple[str, ...] = (
     "url",
     "secret_ref",
     "events",
+    "required_tag",
+    "tagged_events",
     "created_at",
     "is_deleted",
     "version",
