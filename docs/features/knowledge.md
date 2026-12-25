@@ -4576,6 +4576,57 @@ Sources' Progress column, with the rate after them as `· 1,210/h`, and when the
 and the last complete listing ended; Health → Sources shows the first under **First
 complete**. The metric `loom.source.pass_records` counts the records by `result`.
 
+#### What the last full listing did not read
+
+Each complete full listing of a source records what it saw and did not read, and why, and
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `unread` to an admin of
+the namespace; anyone else gets `null`. A delta pass changes nothing, so the record always
+describes the last complete full listing.
+
+| Reason             | What was not read                                                                                                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`         | An item a rule or the retention kept out, a Slack channel the follow item's patterns refuse, or a document a person erasure keeps out                                                          |
+| `not_member`       | A Slack channel the app is not in                                                                                                                                                              |
+| `shared_channel`   | A Slack channel shared with another organisation                                                                                                                                               |
+| `pending_notice`   | A followed Slack channel waiting for its notice                                                                                                                                                |
+| `over_cap`         | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                                                                                       |
+| `acl_stale`        | Documents a worker did not send because their access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` |
+| `ignored_label`    | A `github` issue or pull request with a label the repository's `ignore_labels` names; its `rule_id` is `label:<name>`                                                                          |
+| `creator_excluded` | A `notion` workspace page whose creator an `exclude_creator` item names; its `rule_id` is `creator:<index>`, the item's position in the source's items, never the person                       |
+| `too_large`        | Documents a worker did not send because they are over the size a copy may have                                                                                                                 |
+| `over_budget`      | Documents not imported because the model gateway refused the embedding call for the namespace's identity                                                                                       |
+
+`unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
+reason, `uncounted` for a reason whose count could not be read, and `items`: on list and
+inspect one line per person-erasure entry that kept documents out (`rule_id` `person`, the
+entry's id, its date and how many documents it held, never an address), and on inspect
+then a sample of the addresses, at most 500 a part, drawn evenly across the reasons.
+`truncated` says the sample leaves out an address the listing noted, or on inspect that its
+rows expired, 30 days after the listing. A worker source records its counts only, with no
+address.
+
+The items of a mirrored source and of a Slack source that reads private channels are
+private entries: a platform admin sees them summed with the rest, and for such a source
+every other admin gets `private_only: true` and no counts, never a record that reads as
+nothing missed. A Slack listing, a `notion` workspace's reading and a `github` source's
+repository listings span many turns, and their counts of items kept out one by one
+(`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
+listing kept out; when that Slack turn could not list every channel of the follow item,
+`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
+`degraded`. `loom knowledge source list --unread` prints one row a source:
+
+```text
+SOURCE       LISTING                    NOT READ
+design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
+orders       —                          —
+shares       —                          platform admins only: every item of the source is private
+```
+
+`loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
+of the sample under "Not read". The dashboard shows them under Coverage in a source's
+details, to an admin of the namespace. The metric `loom.source.unread_items` counts the
+items each record did not read, by `reason`.
+
 ### Change notifications
 
 A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have

@@ -3332,6 +3332,9 @@ type KnowledgeSourceTranscription = wire.KnowledgeSourceTranscription
 // KnowledgeSourceTraversal is a model used by Loom operations.
 type KnowledgeSourceTraversal = wire.KnowledgeSourceTraversal
 
+// KnowledgeSourceUnread is a model used by Loom operations.
+type KnowledgeSourceUnread = wire.KnowledgeSourceUnread
+
 // KnowledgeSourceUnresolved is a model used by Loom operations.
 type KnowledgeSourceUnresolved = wire.KnowledgeSourceUnresolved
 
@@ -7126,6 +7129,9 @@ type UnfurledRange = wire.UnfurledRange
 
 // UnfurledSection is a model used by Loom operations.
 type UnfurledSection = wire.UnfurledSection
+
+// UnreadItem is a model used by Loom operations.
+type UnreadItem = wire.UnreadItem
 
 // UnresolvedGroup is a model used by Loom operations.
 type UnresolvedGroup = wire.UnresolvedGroup

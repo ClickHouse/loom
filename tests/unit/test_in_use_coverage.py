@@ -87,6 +87,11 @@ EXEMPT: dict[str, str] = {
         "source's card counts only for the source id it was written for, which a later "
         "owner's source does not carry, and the namespace erasure deletes them"
     ),
+    "loom.knowledge_source_unread": (
+        "a source's unread sample: addresses, reasons and rule ids, no content; read only "
+        "by the source id and listing id it was written for, which a later owner's source "
+        "does not carry, and the namespace erasure deletes them"
+    ),
     "loom.link_audit_labels": (
         "audit samples of a source's reference extractor and their labels: addresses and "
         "spans of the sampled items, no text; a sample is of the source name and extractor "

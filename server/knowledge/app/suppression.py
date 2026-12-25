@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from server.core.ch import sequential_reads
@@ -28,6 +28,10 @@ from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_controls import SUPPRESSION_UNREADABLE
 from server.knowledge.domain.speaker_text import neutral_title_time, remove_turns
 from server.observability import audit
+
+# A keep-out test (`keep_out.version_held`, `keep_out.holders`) of one document version:
+# (org, the entries that erased it whole, its address hash, title, text) -> its answer.
+type _KeepOutTest[T] = Callable[[str, Sequence[SuppressionEntry], str, str, str], T]
 
 SUPPRESSED_EVENT = "speaker.suppressed"
 # Why a drop happened, on each of its audit rows: a fixed string, never the person.
@@ -118,9 +122,19 @@ class Suppressor:
         """The entry that keeps this version of the document at `address` out, else None
         (`keep_out.version_held`): the text is read once for every entry that erased the
         document whole, and never for an address no entry did."""
+        return await self._held(keep_out.version_held, None, address, title, text)
+
+    async def holders(self, address: str, title: str, text: str) -> tuple[SuppressionEntry, ...]:
+        """Every entry that keeps this version of the document at `address` out
+        (`keep_out.holders`), read as `kept_out_by` reads."""
+        return await self._held(keep_out.holders, (), address, title, text)
+
+    async def _held[T](
+        self, test: _KeepOutTest[T], none: T, address: str, title: str, text: str
+    ) -> T:
         at = address_sha256(address)
         erased = [self.entries[i] for i in self.by_added.get(at, ())]
-        return await _held_off_loop(self.org, erased, at, title, text)
+        return await _held_off_loop(test, none, self.org, erased, at, title, text)
 
     async def held_pages(self, address: str, texts: Sequence[str]) -> list[bool]:
         """Which of `texts`, the pages a source's write quotes after a version of the
@@ -217,16 +231,22 @@ def _retitles(entry: SuppressionEntry, item: DiscussionItem, address: str) -> bo
     return text_names_person(text, entry.person.needles) is not None
 
 
-async def _held_off_loop(
-    org: str, erased: Sequence[SuppressionEntry], at: str, title: str, text: str
-) -> SuppressionEntry | None:
-    """`keep_out.version_held` of the entries that erased the document at address hash
-    `at` whole, in a worker thread: hashing every form a long text may write takes
-    seconds (about 1.7 s a megabyte), which the event loop must not wait out. No entry,
-    no thread."""
+async def _held_off_loop[T](
+    test: _KeepOutTest[T],
+    none: T,
+    org: str,
+    erased: Sequence[SuppressionEntry],
+    at: str,
+    title: str,
+    text: str,
+) -> T:
+    """`test` (`keep_out.version_held` or `keep_out.holders`) of the entries that erased
+    the document at address hash `at` whole, in a worker thread: hashing every form a long
+    text may write takes seconds (about 1.7 s a megabyte), which the event loop must not
+    wait out. No entry, no thread: `none`, its answer when nothing holds the version."""
     if not erased:
-        return None
-    return await asyncio.to_thread(keep_out.version_held, org, erased, at, title, text)
+        return none
+    return await asyncio.to_thread(test, org, erased, at, title, text)
 
 
 async def kept_out_by_store(
