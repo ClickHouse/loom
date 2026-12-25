@@ -107,7 +107,7 @@ from server.memory.app.get_output import (
 )
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
-from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.read_coverage import id_read_coverage, present_read_coverage
 from server.memory.app.upstream import RowUpstream, upstream_changes
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope, protection
@@ -2969,9 +2969,9 @@ async def handle_memory_get_by_id(
 
 async def handle_memory_get_by_id_op(input: MemoryGetByIdInput) -> MemoryGetByIdOutput:
     """The memory.get_by_id op: `handle_memory_get_by_id` with what only a reader is served:
-    on a read of the present, what it covered (`present_read_coverage`). A correction and
-    a removal request read the row alone."""
+    on a read of the present, what it covered (`id_read_coverage`). A correction and a
+    removal request read the row alone."""
     out = await handle_memory_get_by_id(input, to_reader=True)
     if out.coverage is None:
-        out.coverage = present_read_coverage(int(out.found))
+        out.coverage = id_read_coverage(out.found)
     return out

@@ -195,7 +195,8 @@ class _Server:
     is read through the operation's input model and kept without the session's user,
     session and run, and each answer is its output model's. `refusals` refuses one
     operation while the others are served, `extra` lays keys over one operation's
-    answer, and a review of another hash than `sha` answers 409 with the hash held. An
+    answer and `unsent` leaves keys out of one, as an older build does, and a review of
+    another hash than `sha` answers 409 with the hash held. An
     assignment sent with `dry_run` is judged and not stored (`_judged`); one sent
     without it is a write, and `written` holds its target. `ops.capabilities` lists the
     four operations with their request fields and is not among `calls`."""
@@ -210,6 +211,7 @@ class _Server:
         self.changed = True
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
         self.extra: dict[str, dict[str, Any]] = {}
+        self.unsent: dict[str, set[str]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.written: list[tuple[str, ...]] = []
         # Operations the capabilities leave out: a server that does not serve them.
@@ -311,6 +313,7 @@ class _Server:
         if isinstance(answer, httpx.Response):
             return answer
         dumped = answer.model_dump(mode="json")
+        dumped = {k: v for k, v in dumped.items() if k not in self.unsent.get(op, ())}
         if ignored:
             # The older build answers without the fields it does not know, and names them.
             dumped = {k: v for k, v in dumped.items() if k not in ignored}
@@ -616,6 +619,20 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
         "Ask support.",
     ]
     server.document = _document(extraction={"unit": "", "total": 3, "extracted": 3})
+    code, out, _ = _run(capsys, "show", *DOCUMENT)
+    assert code == 0 and "  partial" not in out
+    # A server one release behind sends no `extraction` and its report under `coverage`.
+    server.document = _document()
+    server.unsent[DOCUMENT_GET] = {"extraction"}
+    server.extra[DOCUMENT_GET] = {"coverage": pages}
+    code, out, _ = _run(capsys, "show", *DOCUMENT)
+    assert code == 0 and out.split("\n")[10] == (
+        "  partial      the extraction read 12 of 14 pages; not kept: images"
+    )
+    server.unsent.clear()
+    server.extra.clear()
+    # An answer with no report reads none from the shared block.
+    server.document = _document(extraction=None, coverage=shared)
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and "  partial" not in out
 

@@ -135,17 +135,20 @@ bound. A breaking change raises the number by exactly one: an input field remove
 made required or given another default, or an output field removed, retyped, made optional
 or made nullable. It needs two things:
 
-- a row in `server/operations/deprecations.py`, carried by a release before the change, that
-  names the field, and
+- a row in `server/operations/deprecations.py`, carried by a final release before the
+  change, that names the field, and
 - a changelog entry under Backward Incompatible Change that names the op and says
   `contract N`.
 
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
 with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
-registry differs from it or when a change breaks a contract without raising it, and
-`scripts/gates/stable_contract_changelog.py` checks a pull request's changelog entry and the
-released row. A read op with a contract answers the shared envelope: `coverage`, `applied`,
-`truncated`, `cut` and `ignored_args`, with every `next` a call to send as is.
+registry differs from it, and its update mode refuses to write a change that breaks a
+contract without raising it. `scripts/gates/stable_contract_changelog.py` compares a pull
+request with its merge base and checks its changelog entry and the released row. A read op
+with a contract answers the shared envelope: `coverage`, `applied`, `truncated`, `cut`,
+`ignored_args`, `namespaces_unread_count` and `set_changed`, with every `next` a call to send
+as is. An answer may leave out a field it leaves unset: read a missing one as its default
+(null, an empty list or false).
 
 The changes announced or made at a contract:
 

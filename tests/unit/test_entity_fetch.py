@@ -434,7 +434,7 @@ async def test_rows_past_the_reply_budget_are_cut_beside_the_least_graph(
 
     with bind_budget(ReplyBudget(budget, "call")):
         out = await entity_fetch.fetch_entity(inp, None, item=not graph)
-        left = document_reads.room_left(out)
+        left = document_reads.room_left(out, inp)
 
     assert out.fresh is not None and out.fresh.rows is not None
     assert 0 < len(out.fresh.rows) < 200 and out.fresh.rows_cut is True

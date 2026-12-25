@@ -1629,6 +1629,10 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # before any item is read (`entity_fetch.gated_records`); set in process on each
     # item's read, None for a read of one document. Never on the wire.
     _entity_records: Any = PrivateAttr(default=None)
+    # True on the read of each item of a call of several documents, set in process: the
+    # item carries no coverage of its own, so its page is measured without one, and the
+    # answer's coverage has its room held once (`fetch_items._held`). Never on the wire.
+    _item: bool = PrivateAttr(default=False)
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:

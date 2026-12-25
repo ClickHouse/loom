@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from contextvars import ContextVar
 from dataclasses import replace
 from functools import partial
 from typing import Any, Final, NamedTuple
@@ -152,26 +151,6 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]
     return readable
 
 
-# Set while one item of a read of several is read: the item carries no coverage of its
-# own, so its page is measured without one (`document_reads._sent_chars`); the answer's
-# coverage has its room held once (`_held`).
-_READING_ITEM: ContextVar[bool] = ContextVar("knowledge_get_reading_item", default=False)
-
-
-def reading_item() -> bool:
-    """Whether the read running is that of one item of a read of several."""
-    return _READING_ITEM.get()
-
-
-async def _read_item(read_one: ReadOne, read: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """`read_one`'s answer to `read`, the read of one item of several (`reading_item`)."""
-    reading = _READING_ITEM.set(True)
-    try:
-        return await read_one(read)
-    finally:
-        _READING_ITEM.reset(reading)
-
-
 class NamespaceGate:
     """The namespaces a `knowledge.get` may serve from: the one the transport admitted,
     and each other one, whether an item names it or it holds an entity record the call
@@ -245,7 +224,8 @@ async def handle_items(
             read = item_input(input, item, fresh=fresh)
             read._person_holders = holders
             read._entity_records = records
-            answer = await _read_item(read_one, read)
+            read._item = True
+            answer = await read_one(read)
             persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
             return Read(_as_item(answer, namespace), publication.commit)
 

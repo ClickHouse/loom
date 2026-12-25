@@ -24,4 +24,14 @@ def present_read_coverage(hits: int, *, empty: bool | None = None) -> Coverage:
     )
 
 
-__all__ = ["present_read_coverage"]
+def id_read_coverage(found: bool) -> Coverage:
+    """The coverage of a read of the present addressed by an org-wide id
+    (`memory.get_by_id`): its one `memory` leg searched, counting the row it `found`, with
+    no mark of what the request's audience cut. The id's holders are judged under the
+    audience (`authz.row_reach`), so a mark would tell a row held where the audience does
+    not read from an id nothing holds, and the two answer alike."""
+    leg = LegCoverage(leg="memory", state="searched", hits=int(found))
+    return present_coverage([leg], empty=not found, view="summary", narrowed=reach.narrowed())
+
+
+__all__ = ["id_read_coverage", "present_read_coverage"]

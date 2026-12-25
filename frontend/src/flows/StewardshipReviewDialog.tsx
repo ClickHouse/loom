@@ -28,6 +28,7 @@ import {
   ABSENT,
   coverageLine,
   DOCUMENT_REVIEW_COVERS,
+  extractionOf,
   resultLabel,
   reviewWriter,
   stewardName,
@@ -138,7 +139,7 @@ function shownMemory(memory: MemoryDetail, namespace: string, agent: string): Sh
 
 function shownDocument(doc: KnowledgeDocument, namespace: string, uri: string): Shown | null {
   if (!doc.found || doc.source_uri !== uri || (doc.namespace && doc.namespace !== namespace)) return null;
-  const partial = coverageLine(doc.extraction);
+  const partial = coverageLine(extractionOf(doc));
   return {
     // The title is part of what the hash covers, so it is part of what is read.
     text: doc.title ? `${doc.title}\n\n${doc.content ?? ""}` : (doc.content ?? ""),

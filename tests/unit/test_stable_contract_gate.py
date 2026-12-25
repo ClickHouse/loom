@@ -1,7 +1,8 @@
 """The pull request gate on pinned contracts (`scripts/gates/stable_contract_changelog.py`):
-a schema change names each op it changes in the changelog entry, and a contract rise takes
-the Backward Incompatible Change category, says `contract N` and has its deprecation rows
-in the newest release, which the gate reads at the tag and fails closed without."""
+a schema change since the merge base names each op it changes in the changelog entry, and
+a contract rise takes the Backward Incompatible Change category, says `contract N` and has
+its deprecation rows in the newest final release, which the gate reads at the tag and fails
+closed without."""
 
 from __future__ import annotations
 
@@ -11,8 +12,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from scripts.gates.stable_contract_changelog import DEPRECATIONS, SNAPSHOT, main, read_rows
-from server.operations.stable_contracts import flatten
+from scripts.gates.stable_contract_changelog import SNAPSHOT, main, newest_final, read_rows
+from server.operations.stable_contracts import DEPRECATIONS_FILE, flatten
 
 ROWS_FILE = """
 from server.operations.deprecations import Deprecation
@@ -22,6 +23,7 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
 )
 """
 NOTE_ROW = 'Deprecation("x.read", "note", "output", "deprecated", 2, "Read `total` instead."),'
+CHANGED_ROW = 'Deprecation("x.read", "note", "output", "changed", 2, "`note` names the unit."),'
 
 
 class _Out(BaseModel):
@@ -56,16 +58,25 @@ def _rows(*rows: str) -> str:
 
 
 class _Git:
-    def __init__(self, files: dict[tuple[str, str], str], tag: str | None = "v1.4.0") -> None:
+    """The files of each revision; `head` forked from `base` at `fork`."""
+
+    def __init__(
+        self, files: dict[tuple[str, str], str], tag: str | None = "v1.4.0", fork: str = "base"
+    ) -> None:
         self.files = files
         self.tag = tag
+        self.fork = fork
 
     def show(self, rev: str, path: str) -> str | None:
         return self.files.get((rev, path))
 
     def newest_tag(self, rev: str) -> str | None:
-        assert rev == "base"
+        assert rev == self.fork
         return self.tag
+
+    def merge_base(self, base: str, head: str) -> str:
+        assert (base, head) == ("base", "head")
+        return self.fork
 
 
 def _body(category: str, entry: str) -> str:
@@ -90,10 +101,10 @@ def _files(
     files = {
         ("base", SNAPSHOT): old,
         ("head", SNAPSHOT): new,
-        ("head", DEPRECATIONS): head_rows or _rows(),
+        ("head", DEPRECATIONS_FILE): head_rows or _rows(),
     }
     if tag_rows is not None:
-        files[("v1.4.0", DEPRECATIONS)] = tag_rows
+        files[("v1.4.0", DEPRECATIONS_FILE)] = tag_rows
     return files
 
 
@@ -165,6 +176,40 @@ def test_a_bump_whose_row_is_not_released_fails(capsys: pytest.CaptureFixture[st
     )
 
 
+def test_a_same_shape_bump_needs_its_changed_row_released(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a rise no schema change shows, which its `changed` row alone justifies,
+    passes while no release carries that row."""
+    entry = "`x.read` contract 2: `note` names the unit it counts in."
+    git = _Git(_files(_snap(), _snap(contract=2), head_rows=_rows(CHANGED_ROW), tag_rows=_rows()))
+    assert _gate(capsys, git, _body("Backward Incompatible Change", entry)) == (
+        1,
+        [
+            "`x.read` contract 2: note has no deprecation row in v1.4.0; announce it a minor "
+            "release ahead"
+        ],
+    )
+    git.files[("v1.4.0", DEPRECATIONS_FILE)] = _rows(CHANGED_ROW)
+    assert _gate(capsys, git, _body("Backward Incompatible Change", entry)) == (
+        0,
+        ["stable contract changes: x.read"],
+    )
+
+
+def test_the_head_is_compared_from_its_merge_base(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when a change the base branch made after the fork, here `count` added, reads as
+    the pull request removing it."""
+    files = _files(_snap(_OutMore), _snap())
+    files[("fork", SNAPSHOT)] = _snap()
+    assert _gate(capsys, _Git(files, fork="fork"), "") == (0, ["no stable contract change"])
+
+
+def test_a_release_candidate_is_no_release() -> None:
+    assert newest_final(["v1.5.0-rc.1", "v1.4.2", "v1.4.1"]) == "v1.4.2"
+    assert newest_final(["v1.3.0-rc.2", "v1.3.0-rc.1"]) is None
+
+
 def test_a_tag_without_the_rows_file_fails_closed(capsys: pytest.CaptureFixture[str]) -> None:
     git = _Git(_files(_snap(), _snap(_OutLessNote, 2), head_rows=_rows(NOTE_ROW)))
     assert _gate(capsys, git, _body("Backward Incompatible Change", BUMP)) == (
@@ -212,3 +257,6 @@ def test_rows_are_read_without_importing_them() -> None:
     ]
     with pytest.raises(ValueError, match="no DEPRECATIONS"):
         read_rows("ROWS = ()\n")
+    # A row of another field set, as an older or newer build may write, names the row.
+    with pytest.raises(ValueError, match=r"Deprecation\('x.read', since=2\) is not a"):
+        read_rows(_rows("Deprecation('x.read', since=2),"))

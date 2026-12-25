@@ -1,8 +1,9 @@
 """A memory or record read of the present answers the shared coverage block: one `memory`
 leg counting the rows served, read partly when the request's audience cut a namespace,
 the namespaces withheld for their default label, and the absence sentence on an empty
-answer. A read at another time keeps its past-time block, and a row the caller cannot read
-is counted nowhere."""
+answer. A read at another time keeps its past-time block, and a row the caller or the
+request's audience cannot read is counted nowhere: a read by id answers it as an id nothing
+holds."""
 
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import pytest
 
 import server.memory.app.records as records
 import server.memory.store as memory_repo
-from server.auth import reach
+from server.auth import authz, reach
 from server.core import pg
 from server.core.read_envelope import Coverage
 from server.memory.api.models_crud import (
@@ -31,7 +32,7 @@ from server.memory.api.models_records import (
     MemoryRecordRow,
 )
 from server.memory.api.models_temporal import MemoryHistoryInput
-from server.memory.app import curation, handlers, query
+from server.memory.app import curation, handlers, id_namespace, query
 from server.memory.app.past_time import HistoryGuard
 from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.search import pg_validation
@@ -82,13 +83,57 @@ def test_a_namespace_the_audience_cut_reads_the_leg_partly_and_counts_nothing() 
     assert cov.legs[0].state == "partial"
 
 
+# An id held where the request's audience does not read, one held where the caller does
+# not read, and one nothing holds.
+CUT_ID, LACKED_ID, NO_ID = MID, RID, "22222222-2222-4222-8222-222222222222"
+
+
+@pytest.fixture
+def held_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The holders of each id, the caller's own check refusing `acme-hr` and the audience
+    not reading `acme-finance`, so both refusals run through the gate's own steps."""
+    holders = {CUT_ID: ["acme-finance"], LACKED_ID: ["acme-hr"]}
+
+    async def namespaces_of_id(org: str, memory_id: str, **_: Any) -> list[str]:
+        return holders.get(memory_id, [])
+
+    async def live(org: str, namespaces: Any) -> list[str]:
+        return list(namespaces)
+
+    async def own_check(
+        auth: Any, role: Any, org: Any = None, namespace: Any = None, **_: Any
+    ) -> None:
+        if namespace == "acme-hr":
+            raise PermissionError(f"cannot access {org}/{namespace}")
+
+    async def audience_withholds(org: str, namespace: str) -> bool:
+        return reach.narrowed() and namespace == "acme-finance"
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", namespaces_of_id)
+    monkeypatch.setattr(id_namespace, "without_soft_deleted", live)
+    monkeypatch.setattr(authz, "_check_caller", own_check)
+    monkeypatch.setattr(authz, "audience_withholds", audience_withholds)
+
+
+@pytest.mark.usefixtures("held_ids")
 def test_a_row_out_of_reach_is_counted_nowhere() -> None:
-    # A read answers a row it may not serve as a missing one: the block is that of a miss.
-    missing = MemoryGetByIdOutput(found=False)
-    assert (
-        present_read_coverage(int(missing.found)).model_dump()
-        == present_read_coverage(0).model_dump()
-    )
+    """Fails when `memory.get_by_id` tells an id held where the caller or the request's
+    audience does not read from an id nothing holds: all three answer the block of a
+    miss, with no mark of the namespace the audience cut while the id was looked up."""
+
+    def get(memory_id: str) -> dict[str, Any]:
+        ask = MemoryGetByIdInput(org="acme", memory_id=memory_id)
+        return asyncio.run(handlers.handle_memory_get_by_id_op(ask)).model_dump()
+
+    with _audience_bound():
+        cut, lacked, missing = get(CUT_ID), get(LACKED_ID), get(NO_ID)
+        # The audience did cut the holder, as a read over namespaces counts it.
+        assert reach.withheld_namespaces() == {"acme-finance"}
+    assert cut == lacked == missing
+    assert missing["found"] is False
+    assert missing["coverage"]["complete"] is True
+    assert missing["coverage"]["withheld"] == {}
+    assert [(leg["state"], leg["hits"]) for leg in missing["coverage"]["legs"]] == [("searched", 0)]
 
 
 def _served(
@@ -121,6 +166,11 @@ def test_memory_get_by_id_answers_the_block(monkeypatch: pytest.MonkeyPatch) -> 
     ask = MemoryGetByIdInput(org="acme", memory_id=MID)
     _served(monkeypatch, handlers, "handle_memory_get_by_id", MemoryGetByIdOutput(found=True))
     _complete(asyncio.run(handlers.handle_memory_get_by_id_op(ask)), 1)
+    # An audience cut noted during the read marks no read by id.
+    with _audience_bound():
+        reach.note_withheld("acme-finance", "labelled_namespace")
+        out = asyncio.run(handlers.handle_memory_get_by_id_op(ask))
+    _complete(out, 1)
     _served(monkeypatch, handlers, "handle_memory_get_by_id", MemoryGetByIdOutput(found=False))
     _complete(asyncio.run(handlers.handle_memory_get_by_id_op(ask)), 0)
     _served(

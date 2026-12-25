@@ -219,6 +219,10 @@ async def test_an_unreadable_item_answers_as_a_missing_one(world: dict[str, Any]
     assert dumped[3]["found"] is False
     assert set(world["reads"]) == {(OTHER, "docs/404.md")}
     assert world["replacers"] == [OTHER]
+    # The answer's coverage is that of four addresses that hold nothing.
+    missing = await _get(_items(*((OTHER, f"docs/40{i}.md") for i in range(4, 8))))
+    assert out.coverage is not None and missing.coverage is not None
+    assert out.coverage.model_dump() == missing.coverage.model_dump()
 
 
 async def test_an_unverifiable_item_check_fails_closed(world: dict[str, Any]) -> None:
@@ -415,6 +419,11 @@ async def test_an_item_the_audience_does_not_read_answers_as_a_missing_one(
     assert cut == missing and cut["found"] is False
     assert (OTHER, "docs/2.md") not in world["reads"] and OTHER not in world["replacers"]
     assert withheld == {OTHER}
+    # The answer's coverage is that of a call whose second address holds nothing.
+    with auth_reach.bound(_reach(sent)):
+        absent = await _get(_items("docs/1.md", "docs/405.md", "docs/404.md"))
+    assert out.coverage is not None and absent.coverage is not None
+    assert out.coverage.model_dump() == absent.coverage.model_dump()
     audience_reads.add(OTHER)
     with auth_reach.bound(_reach(sent)):
         out = await _get(asked)
@@ -862,10 +871,20 @@ async def test_fields_project_every_item_and_keep_the_address(world: dict[str, A
     assert set(kept["items"][0]) <= FETCH_ALWAYS and kept["items"][0]["deferred"] is False
     one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=["deferred"])
     assert set(_dumped(await _get(one))) <= FETCH_ALWAYS
+    # `coverage` is a name the answer keeps, on a call of several or of one.
+    covered = _dumped(await _get(_items("docs/1.md", fields=["coverage"])))
+    assert covered["coverage"]["legs"][0]["hits"] == 1
+    one = KnowledgeGetInput(
+        org=ORG, namespace=NS, source_uri="docs/1.md", fields=["content", "coverage"]
+    )
+    single = _dumped(await _get(one))
+    assert single["content"] == TEXTS["docs/1.md"]
+    assert single["coverage"]["summary"] == "Searched documents."
     world["reads"].clear()
     with pytest.raises(ValidationError) as raised:
         await _get(_items("docs/1.md", fields=["titel"]))
     assert raised.value.extra["reason"] == "unknown_field" and not world["reads"]
+    assert "coverage" in raised.value.extra["known_fields"]
 
 
 async def test_each_found_item_carries_its_label_from_one_lookup(

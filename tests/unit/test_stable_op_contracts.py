@@ -17,12 +17,14 @@ from server.core.read_envelope import Envelope
 from server.knowledge.api.models_knowledge import KnowledgeGetOutput
 from server.operations.deprecations import DEPRECATIONS, Deprecation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
+from server.operations.route_contracts import RouteContract
 from server.operations.stable_contracts import (
     ContractChange,
     check_bumps,
     diff_contract,
     envelope_conformance,
     flatten,
+    route_entry,
     snapshot,
 )
 
@@ -48,9 +50,6 @@ def test_snapshot_matches_registry() -> None:
             + "\n".join(lines or ["(the version or the layout differs)"])
             + f"\nRun {COMMAND}"
         )
-    # A hand edit of the file is held to the same rules as the registry.
-    errors = check_bumps(pinned, current, DEPRECATIONS)
-    assert not errors, "\n".join(errors)
 
 
 def test_a_contract_needs_stable() -> None:
@@ -259,6 +258,100 @@ def test_diff_kinds(
 ) -> None:
     changes = diff_contract(_snap(), _snap(inp, out))
     assert ContractChange("x.read", *change) in changes
+
+
+class _OneDraft(BaseModel):
+    draft: Literal["mine"] = "mine"
+
+
+class _TwoDrafts(BaseModel):
+    draft: Literal["mine", "theirs"] = "mine"
+
+
+class _Pick(BaseModel):
+    pick: _Part | str
+
+
+class _PickMore(BaseModel):
+    pick: _Part | _In | str
+
+
+class _PickSwapped(BaseModel):
+    pick: _In | _Part | str
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "changes"),
+    [
+        # A one-value `Literal` is pinned as a `const`: a second value widens it.
+        (
+            _OneDraft,
+            _TwoDrafts,
+            [
+                ("input", "draft", "enum_added", False),
+                ("output", "draft", "enum_added", False),
+            ],
+        ),
+        (
+            _TwoDrafts,
+            _OneDraft,
+            [
+                ("input", "draft", "enum_removed", True),
+                ("output", "draft", "enum_removed", False),
+            ],
+        ),
+        # A branch beside one of its type is a branch added, not the first one renamed.
+        (
+            _Pick,
+            _PickMore,
+            [
+                ("input", "pick|object#1", "added", False),
+                ("input", "pick", "type_widened", False),
+                ("output", "pick|object#1", "added", False),
+                ("output", "pick", "type_changed", True),
+            ],
+        ),
+        # ... wherever it goes among them.
+        (
+            _Pick,
+            _PickSwapped,
+            [
+                ("input", "pick|object#0", "added", False),
+                ("input", "pick", "type_widened", False),
+                ("output", "pick|object#0", "added", False),
+                ("output", "pick", "type_changed", True),
+            ],
+        ),
+        # Two branches of one type swapped are no change.
+        (_PickMore, _PickSwapped, []),
+    ],
+)
+def test_diff_pairs_values_and_branches_by_what_they_hold(
+    old: type[BaseModel], new: type[BaseModel], changes: list[tuple[str, str, str, bool]]
+) -> None:
+    got = diff_contract(_snap(old, old), _snap(new, new))
+    assert got == [ContractChange("x.read", *change) for change in changes]
+
+
+def test_a_route_is_pinned_side_by_side() -> None:
+    route = RouteContract("/v1/x", 1, request=_In, response=_Out, error=_Part, events={"hit": _Out})
+    entry = route_entry(route)
+    assert sorted(entry) == ["contract", "error", "event:hit", "maturity", "request", "response"]
+    pinned = {"version": 1, "ops": {}, "routes": {route.key: entry}}
+    # A request is sent, an event read: a tighter request bound and an event field removed
+    # both break the route.
+    changed = dataclasses.replace(route, request=_InShorter, events={"hit": _OutLessNote})
+    after = {"version": 1, "ops": {}, "routes": {route.key: route_entry(changed)}}
+    assert diff_contract(pinned, after) == [
+        ContractChange("route:/v1/x", "event:hit", "note", "removed", True),
+        ContractChange("route:/v1/x", "request", "q", "bound_tightened", True),
+    ]
+    assert check_bumps(pinned, after, []) == [
+        f"route:/v1/x: note removed is a breaking change; raise contract from 1 to 2 and add "
+        f"its row to {ROWS}",
+        f"route:/v1/x: q bound_tightened is a breaking change; raise contract from 1 to 2 and "
+        f"add its row to {ROWS}",
+    ]
 
 
 def test_a_renamed_model_is_no_change() -> None:

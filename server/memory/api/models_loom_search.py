@@ -43,6 +43,7 @@ from server.core.read_envelope import (
     Cut,
     Envelope,
     NextCall,
+    without_unset_envelope,
 )
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_conversations import _ConversationHit
@@ -754,25 +755,12 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
 
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        data: dict[str, Any] = handler(self)
-        for key in (
-            "tracker",
-            "live",
-            "catalog",
-            "set_changed",
-            "namespaces_unread_count",
-            "facet_counts",
-            "cut",
-            "ignored_args",
-        ):
+        # The envelope fields as a `SparseEnvelope` leaves them out: the transport writes
+        # `truncated` and `cut` on a reply it cuts to its budget.
+        data = without_unset_envelope(handler(self))
+        for key in ("tracker", "live", "catalog", "facet_counts", "abstain_code"):
             if data.get(key) is None:
                 data.pop(key, None)
-        # The transport writes `truncated` and `cut` on a reply it cuts to its budget.
-        for key in ("applied", "truncated"):
-            if not data.get(key):
-                data.pop(key, None)
-        if data.get("abstain_code") is None:
-            data.pop("abstain_code", None)
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a

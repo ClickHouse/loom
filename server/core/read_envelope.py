@@ -589,6 +589,29 @@ class Envelope(BaseModel):
     set_changed: bool | None = None
 
 
+# Each envelope field's default: what it holds while the read leaves it unset.
+_ENVELOPE_UNSET: Final = {
+    name: field.get_default(call_default_factory=True)
+    for name, field in Envelope.model_fields.items()
+}
+
+
+def without_unset_envelope(data: dict[str, Any]) -> dict[str, Any]:
+    """`data`, an answer as dumped, without the envelope fields that hold their default: a
+    null, an empty `applied` or a false `truncated`."""
+    return {k: v for k, v in data.items() if k not in _ENVELOPE_UNSET or v != _ENVELOPE_UNSET[k]}
+
+
+class SparseEnvelope(Envelope):
+    """`Envelope` whose fields are left out of the answer while unset
+    (`without_unset_envelope`), so an answer that sets none is the size it was before it
+    carried them. A client reads a missing field as its default."""
+
+    @model_serializer(mode="wrap")
+    def _unset_left_out(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return without_unset_envelope(handler(self))
+
+
 def coverage_add_leg(cov: Coverage, leg: LegCoverage) -> None:
     """Add `leg` to `cov`, in the place of an earlier entry of the same leg."""
     for i, held in enumerate(cov.legs):

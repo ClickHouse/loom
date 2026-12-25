@@ -137,7 +137,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
-from server.operations.read_projection import FETCH_ALWAYS
+from server.operations.read_projection import FETCH_ALWAYS, resolve_names, wire_names
 from server.operations.read_projection import resolve as _resolve_projection
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
@@ -1225,9 +1225,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     as such a read (`fetch_items`). An entity address answers the entity record the
     reader may read there (`entity_fetch`). With `fresh`, each document served is read
     from its source too (`fresh_reads`). Every answer carries its coverage: a read of one
-    address `answer_coverage`, a read of several the block its items make."""
+    address `answer_coverage`, a read of several the block its items make, which covers
+    each item's read in place of a block of its own."""
     out = await _answer(input)
-    if out.items is None:
+    if out.items is None and not input._item:
         out.coverage = answer_coverage(out)
     return out
 
@@ -1465,7 +1466,7 @@ def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_lin
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
         margin = PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
-        rest = budget.chars - _sent_chars(bare, budget) - margin
+        rest = budget.chars - _sent_chars(bare, budget, item=input._item) - margin
     else:
         req = _page_request(input, served.text)
         text = _without_text(bare, input, req, budget)
@@ -1478,15 +1479,15 @@ def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_lin
     )
 
 
-def room_left(output: KnowledgeGetOutput) -> int | None:
-    """What the reply budget leaves beside `output`, measured as the reply sends it
-    (`_sent_chars`), keeping the room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`),
-    which also holds what an item of a read of several adds to its answer; negative when
-    `output` does not fit, None with no budget."""
+def room_left(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> int | None:
+    """What the reply budget leaves beside `output`, the answer to `input`, measured as the
+    reply sends it (`_sent_chars`), keeping the room a page leaves
+    (`read_envelope.PAGE_MARGIN_CHARS`), which also holds what an item of a read of
+    several adds to its answer; negative when `output` does not fit, None with no budget."""
     budget = current_budget()
     if budget.chars is None:
         return None
-    return budget.chars - _sent_chars(output, budget) - PAGE_MARGIN_CHARS
+    return budget.chars - _sent_chars(output, budget, item=input._item) - PAGE_MARGIN_CHARS
 
 
 async def _fetched(
@@ -1745,12 +1746,16 @@ async def _item_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     return await handle_knowledge_get(input)
 
 
+# The names `knowledge.get`'s `fields` takes: an item's, which are a read of one
+# document's and `deferred`, and the answer's `coverage`, which every answer keeps.
+_FETCH_FIELDS: Final = wire_names(FetchItemOut) | {"coverage"}
+
+
 def fetch_projection(input: KnowledgeGetInput) -> frozenset[str] | None:
-    """The fields a `knowledge.get` answer keeps (`read_projection.resolve`), refusing an
-    unknown name before any read, alike for every address. The names are an item's, a
-    read of one document's and `deferred`, which every item keeps: a call of several reads
-    each item as a call of one with the same `fields`."""
-    return _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
+    """The fields a `knowledge.get` answer keeps (`read_projection.resolve_names`),
+    refusing an unknown name before any read, alike for every address. A call of several
+    reads each item as a call of one with the same `fields`."""
+    return resolve_names(_FETCH_FIELDS, input.fields, always=FETCH_ALWAYS)
 
 
 def _check_call(input: KnowledgeGetInput) -> None:
@@ -2430,10 +2435,12 @@ def _without_text(
             ),
         }
     )
-    return _sent_chars(skeleton, budget, noted=marked) - len(_TEXT_STAND_IN)
+    return _sent_chars(skeleton, budget, item=input._item, noted=marked) - len(_TEXT_STAND_IN)
 
 
-def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
+def _sent_chars(
+    output: KnowledgeGetOutput, budget: ReplyBudget, *, item: bool = False, noted: bool = False
+) -> int:
     """`output` as `units.reply_chars` measures a reply written as `budget` sends it
     (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
     the reply adds from the request; knowledge.get's own trims there only leave more out),
@@ -2441,12 +2448,12 @@ def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget, *, noted: bool 
     document copied from outside Loom measured fenced, with the line that says what the
     markers mean, as with `noted`, and the coverage sentence's line. The coverage is the
     one the answer carries once served (`answer_coverage`), at its widest on a skeleton
-    cut by the budget. An item of a read of several carries none: it is measured with
+    cut by the budget. An `item` of a read of several carries none: it is measured with
     what its live source adds to the answer's coverage (`_leg_chars`), whose rest has its
     room held once (`fetch_items._held`). The room a page leaves
     (`read_envelope.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note or
     `include_per_item` count taken after the page is planned."""
-    if fetch_items.reading_item():
+    if item:
         sent = budget.as_sent(output.model_dump(mode="json"))
         leg = output._fresh_leg
         added = 0 if leg is None else _leg_chars(leg, budget)
@@ -2560,7 +2567,7 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             ),
         }
     )
-    used = _sent_chars(skeleton, budget) + PAGE_MARGIN_CHARS
+    used = _sent_chars(skeleton, budget, item=input._item) + PAGE_MARGIN_CHARS
     k = 0
     for chars in _passage_chars(rest, output.source_class, budget):
         used += chars

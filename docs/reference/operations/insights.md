@@ -57,7 +57,7 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `coverage` | `Coverage \| None` | What the document sets' reads covered; null without `doc_sets`. |
+| `coverage` | `Coverage \| None` | What the document sets' reads covered; absent without `doc_sets`. |
 | `applied` | `list[Applied]` | Request options served differently from how they were asked. |
 | `truncated` | `bool` | More rows matched than `limit`; narrow the statement or aggregate. |
 | `cut` | `Cut \| None` |  |

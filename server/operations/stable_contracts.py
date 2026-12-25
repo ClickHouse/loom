@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import count
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.operations.deprecations import Deprecation, Side
@@ -51,7 +52,10 @@ KEPT_KEYS: Final = (
 _LOWER_BOUNDS: Final = ("minimum", "exclusiveMinimum", "minLength", "minItems")
 _UPPER_BOUNDS: Final = ("maximum", "exclusiveMaximum", "maxLength", "maxItems")
 # The bounds any change of which narrows what a value may hold, as far as the diff tells.
-_EXACT_BOUNDS: Final = ("pattern", "format", "const")
+# A `const` is compared as a one-value enum (`_values`).
+_EXACT_BOUNDS: Final = ("pattern", "format")
+# What follows a path where a longer one goes on under it.
+_SEPARATORS: Final = frozenset(".[{|")
 # The sides a client sends (a refusal's body is parsed to retry), and those it reads.
 INPUT_SIDES: Final = frozenset({"input", "request", "error"})
 # The fields every read op's answer shares, as `server.core.read_envelope.Envelope`
@@ -65,7 +69,8 @@ ENVELOPE_FIELDS: Final = (
     "namespaces_unread_count",
     "set_changed",
 )
-_DEPRECATIONS_FILE: Final = "server/operations/deprecations.py"
+# Where the deprecation rows live, as the gate reads them at a release tag.
+DEPRECATIONS_FILE: Final = "server/operations/deprecations.py"
 
 # A path's attributes: its types, whether its parent requires it, its kept keys and, on an
 # input side, its default.
@@ -159,7 +164,8 @@ def flatten(model: type[BaseModel], *, side: Side) -> Flat:
 
 def _labels(branches: Sequence[dict[str, Any]], defs: Mapping[str, Any]) -> list[str]:
     """Each union branch named by its type (a model's is `object`), numbered in order
-    where two share one: no model name enters a path."""
+    where two share one: no model name enters a path. The diff pairs such branches by
+    what they hold, not by their number (`_aligned`)."""
 
     def kind(branch: dict[str, Any]) -> str:
         ref = branch.get("$ref")
@@ -275,6 +281,15 @@ def _types(attrs: Mapping[str, Any]) -> set[str]:
     return set(attrs.get("type", ()))
 
 
+def _values(attrs: Mapping[str, Any]) -> set[str] | None:
+    """The values a path may hold, when it names them: its `enum`, or its `const` as a
+    one-value enum (a one-value `Literal`), each as its `repr`; None for any value of its
+    types."""
+    if "enum" in attrs:
+        return set(map(repr, attrs["enum"]))
+    return {repr(attrs["const"])} if "const" in attrs else None
+
+
 def _path_changes(
     old: Mapping[str, Any], new: Mapping[str, Any], *, sent: bool
 ) -> list[tuple[ChangeKind, bool]]:
@@ -286,14 +301,15 @@ def _path_changes(
         out.append(("type_changed", True))
     elif now - was:
         out.append(("type_widened", False) if sent else ("type_changed", True))
-    if "enum" in old or "enum" in new:
-        # A path with no enum holds any value of its types.
-        lost = set(map(repr, old.get("enum", ()))) - set(map(repr, new.get("enum", ())))
-        gained = set(map(repr, new.get("enum", ()))) - set(map(repr, old.get("enum", ())))
-        if "enum" not in new:
+    held, holds = _values(old), _values(new)
+    if held is not None or holds is not None:
+        # A path that names no values holds any value of its types.
+        if holds is None:
             lost, gained = set(), {"*"}
-        elif "enum" not in old:
+        elif held is None:
             lost, gained = {"*"}, set()
+        else:
+            lost, gained = held - holds, holds - held
         if lost:
             # A reader keeps a value it does not know, so an answer may lose one.
             out.append(("enum_removed", sent))
@@ -332,9 +348,86 @@ def _path_changes(
     return out
 
 
+def _below(path: str, root: str) -> bool:
+    """Whether `path` lies under `root`."""
+    return path.startswith(root) and path[len(root) : len(root) + 1] in _SEPARATORS
+
+
+def _subtree(flat: Mapping[str, Any], root: str) -> dict[str, Any]:
+    """The paths of `flat` at or under `root`, each relative to it."""
+    return {p[len(root) :]: a for p, a in flat.items() if p == root or _below(p, root)}
+
+
+def _distance(old: Flat, a: str, new: Flat, b: str, *, sent: bool) -> int:
+    """How many paths differ between `old` at `a` and `new` at `b`."""
+    was, now = _subtree(old, a), _subtree(new, b)
+    changed = sum(len(_path_changes(was[p], now[p], sent=sent)) for p in was.keys() & now.keys())
+    return len(was.keys() ^ now.keys()) + changed
+
+
+def _pairing(old: Flat, new: Flat, path: str, *, sent: bool) -> dict[str, str]:
+    """Each branch label of the union at `path` in `new` -> its label beside `old`: that
+    of the branch of `old` of its type it differs from least, the closest pairs first and
+    a tie in order; a label `old` does not use for a branch paired with none."""
+    was, now = old[path]["union"], new[path]["union"]
+    pairs: dict[str, str] = {}
+    for kind in dict.fromkeys(label.split("#")[0] for label in now):
+        olds = [label for label in was if label.split("#")[0] == kind]
+        news = [label for label in now if label.split("#")[0] == kind]
+        ranked = sorted(
+            (_distance(old, f"{path}|{o}", new, f"{path}|{n}", sent=sent), abs(i - j), i, j)
+            for i, o in enumerate(olds)
+            for j, n in enumerate(news)
+        )
+        for *_, i, j in ranked:
+            if news[j] not in pairs and olds[i] not in pairs.values():
+                pairs[news[j]] = olds[i]
+        # A branch paired with none keeps its label where `old` does not use it.
+        rest = [label for label in news if label not in pairs]
+        taken = {*was, *rest}
+        free = (f"{kind}#{k}" for k in count() if f"{kind}#{k}" not in taken)
+        for label in rest:
+            pairs[label] = label if label not in was else next(free)
+    return pairs
+
+
+def _relabelled(flat: Flat, path: str, pairs: Mapping[str, str]) -> Flat:
+    """`flat` with each branch `n` of the union at `path` labelled `pairs[n]`."""
+
+    def moved(p: str) -> str:
+        for n, o in pairs.items():
+            root = f"{path}|{n}"
+            if p == root or _below(p, root):
+                return f"{path}|{o}{p[len(root) :]}"
+        return p
+
+    out: Flat = {}
+    for p, attrs in flat.items():
+        if "recursion" in attrs:
+            attrs = {**attrs, "recursion": moved(attrs["recursion"])}
+        out[moved(p)] = attrs
+    out[path] = {**flat[path], "union": sorted(pairs[label] for label in flat[path]["union"])}
+    return out
+
+
+def _aligned(old: Flat, new: Flat, *, sent: bool) -> Flat:
+    """`new` with the branches of each union `old` has too labelled as their pairs in
+    `old` (`_pairing`), outer unions first. Branches of one type are numbered by place
+    (`_labels`), so a branch added beside one of its type, or two such branches swapped,
+    would otherwise read as a branch removed."""
+    out = new
+    for path in sorted((p for p in old if "union" in old[p]), key=len):
+        if "union" in out.get(path, {}):
+            pairs = _pairing(old, out, path, sent=sent)
+            if any(n != o for n, o in pairs.items()):
+                out = _relabelled(out, path, pairs)
+    return out
+
+
 def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[ContractChange]:
     """Every change between two snapshots, by op or route, side and path. A path added or
-    removed is named once, at the outermost path that came or went."""
+    removed is named once, at the outermost path that came or went; the branches of a
+    union are compared by what they hold (`_aligned`)."""
     before, after = _entries(old), _entries(new)
     changes: list[ContractChange] = []
     for key in sorted(before.keys() | after.keys()):
@@ -345,9 +438,9 @@ def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[Contra
             changes.append(ContractChange(key, "", "", "op_added", False))
             continue
         for side in sorted({*_sides(before[key]), *_sides(after[key])}):
-            a: Mapping[str, Any] = before[key].get(side, {})
-            b: Mapping[str, Any] = after[key].get(side, {})
             sent = side in INPUT_SIDES
+            a: Flat = before[key].get(side, {})
+            b = _aligned(a, after[key].get(side, {}), sent=sent)
             gone, came = a.keys() - b.keys(), b.keys() - a.keys()
             for path in sorted(gone):
                 if _parent(path) not in gone:
@@ -356,7 +449,15 @@ def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[Contra
                 if _parent(path) in came:
                     continue
                 attrs = b[path]
-                needed = sent and attrs["required"] and "default" not in attrs
+                # A union's new branch is one more value a client may send, never one it
+                # must: its union reads widened.
+                branch = _LAST_SEGMENT.search(path)
+                needed = (
+                    sent
+                    and attrs["required"]
+                    and "default" not in attrs
+                    and not (branch and branch.group().startswith("|"))
+                )
                 kind: ChangeKind = "required_added" if needed else "added"
                 changes.append(ContractChange(key, side, path, kind, needed))
             for path in sorted(a.keys() & b.keys()):
@@ -402,7 +503,7 @@ def check_bumps(
         elif b == a:
             errors.extend(
                 f"{key}: {c.path} {c.kind} is a breaking change; raise contract from {a} to "
-                f"{a + 1} and add its row to {_DEPRECATIONS_FILE}"
+                f"{a + 1} and add its row to {DEPRECATIONS_FILE}"
                 for c in found
             )
         else:
@@ -411,7 +512,7 @@ def check_bumps(
             for field_name, side in sorted({(top_field(c.path), row_side(c.side)) for c in found}):
                 if (field_name, side) not in named:
                     errors.append(
-                        f"{key}: contract {b} has no row in {_DEPRECATIONS_FILE} naming "
+                        f"{key}: contract {b} has no row in {DEPRECATIONS_FILE} naming "
                         f"{field_name} ({side})"
                     )
             if not found and not any(r.status == "changed" for r in at):
@@ -467,6 +568,7 @@ def _under(flat: Iterable[str], name: str) -> set[str]:
 
 
 __all__ = [
+    "DEPRECATIONS_FILE",
     "ENVELOPE_FIELDS",
     "INPUT_SIDES",
     "KEPT_KEYS",

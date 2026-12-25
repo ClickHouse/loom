@@ -179,7 +179,7 @@ def _fits(input: KnowledgeGetInput, out: KnowledgeGetOutput, walk: LinkWalk | No
     `item_links_read.answer_graph` cuts it (`item_links_read.least_links`), or alone with
     no walk. True with no budget."""
     if walk is None:
-        left = document_reads.room_left(out)
+        left = document_reads.room_left(out, input)
         return left is None or left >= 0
     room = document_reads.graph_room(out, input)
     least = item_links_read.least_links(walk, item_links_read.graph_only(input.fields))
