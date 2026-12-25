@@ -106,8 +106,8 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
         NEVER_WRITTEN,
         "the returned keys and their scores; a query Loom composed is stored as not captured "
         "unless its composer read its records as no copy that may be rolling. A row an "
-        "earlier build logged keeps such a query to the log's 180-day TTL, and no step "
-        "removes it sooner",
+        "earlier build logged keeps such a query to the log's 180-day TTL, and no step but "
+        "a namespace's erasure removes it sooner",
     ),
     "loom.query_nodes": (
         NEVER_WRITTEN,

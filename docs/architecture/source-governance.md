@@ -237,8 +237,8 @@ unless its composer read those records as no copy that may be rolling. The resta
 check of a mined decision reads the mined document by the response cache's test, so the
 statement of a decision mined from a Drive copy is not stored. The name an entity
 `memory.ask` follows, and the query the judge of a `quality` search writes from its hits'
-excerpts for its retry, are drawn from memories that no read traces to a copy, so neither
-is ever stored. A search that records itself still writes its trace row, with its keys,
+excerpts for its retry, are drawn from memories, and no read tells whether a memory
+holds a rolling copy's words, so neither is ever stored. A search that records itself still writes its trace row, with its keys,
 scores and class and an empty query, as for a query not captured, and no query node. Any
 query is stored only where its store is on (`search_trace_log_enabled`,
 `memory_query_nodes_enabled`, both off by default) and query capture is on, which a
