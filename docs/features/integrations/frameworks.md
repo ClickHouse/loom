@@ -489,8 +489,8 @@ line per hit. With a `SyncAgent` the tool is sync; with an `Agent` it is async, 
 `loom_tools` returns Loom's agent verbs as the OpenAI Agents SDK's `FunctionTool`s, so the
 model keeps and reads long-term memory in Loom during a run. To use the tools without
 `LoomSession`, install the published Python SDK with its `openai-agents` extra. In
-`clickhouse-loom` 1.4.2 and earlier the extra installs `openai-agents` 0.24; later releases
-allow 0.24 through 0.30.
+`clickhouse-loom` 1.3.0 through 1.4.2 the extra installs `openai-agents` 0.24; later
+releases allow 0.24 or 0.30.
 
 ```bash
 pip install 'clickhouse-loom[openai-agents]==1.4.1'
@@ -625,9 +625,9 @@ established beyond its history, give the model `loom_remember`, or send the turn
 | `key_prefix`           | `openai-agents` | the items' key prefix                                           |
 | `session_settings`     | the SDK's       | `limit`: the default number of latest items `get_items` returns |
 
-For a TypeScript tool without `LoomSession`, install the published SDK, the
-supported OpenAI Agents SDK peer and Zod. `@clickhouse/loom` 1.4.2 and earlier accept
-`@openai/agents` 0.22; later releases accept 0.22 through 0.25.
+For a TypeScript tool without `LoomSession`, install the published SDK, the supported OpenAI
+Agents SDK peer and Zod. `@clickhouse/loom` 1.3.0 through 1.4.2 accept `@openai/agents`
+0.22; later releases accept 0.22 or 0.25.
 
 ```bash
 npm install @clickhouse/loom@1.4.1 '@openai/agents@>=0.22.0 <0.23.0' zod@4
