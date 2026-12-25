@@ -901,8 +901,9 @@ runs of the person's words it was found by (`FoundDecision.runs`), since a docum
 preview did not list, or one in an included mirror, has no runs recorded. A row
 keeps the few hashes its texts hold, never every run of a long source; a row rewritten
 after it was left is judged on the words it held then. The table holds keys, bases, label
-set ids and hashes, never text, and keeps no TTL: a row stays findable until a later
-confirmation judges it. The erasure id is part of the key, so two erasures of different
+set ids and hashes, never text, and keeps no TTL: an unjudged row stays findable by the
+person's hashes it keeps until a later confirmation judges it, unless it keeps none
+(below). The erasure id is part of the key, so two erasures of different
 people that leave the same row each keep their own hashes. The table has no agent, user or
 session column, the one departure from the identity tuple here: no principal acts on a
 row, as on a suppression entry, and its namespace is the row's own. A decision's or
@@ -947,7 +948,14 @@ mode, ClickHouse's default, which keeps every granule holding a newer version of
 row, so a mark outranks the row it judged though its hashes match nothing. A judged row
 stays, marked: a resume of the erasure that left it, or its replay after a restore,
 writes the row again at the version first written, which only the mark outranks. A
-namespace erasure deletes its namespace's rows (`speaker_outside_rows.delete`).
+namespace erasure deletes its namespace's rows (`speaker_outside_rows.delete`). An
+instance export refuses a namespace that holds an unjudged row: the bundle would carry
+the copy, and nothing on the target finds it again
+(`instance_export._refuse_owed_deletions`). When an erasure kept no email, chat member
+id or name of the person, as one that names them by upstream ids alone may, its rows hold
+no person hash: no later confirmation finds or judges them. A namespace erasure, or a user
+erasure of the user a row's key names, deletes them, each erasing more than the rows. The
+export refuses their namespace while they stay: export without it.
 
 The confirmation also judges each decision of the preview record against the runs the
 preview recorded for its erased sources and the hashes of its quotes of the person's

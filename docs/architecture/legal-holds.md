@@ -615,7 +615,12 @@ erasure at the waiting address alone, so a copy moved away would keep what the l
 rewrites there, and a document moved in would be deleted with what the leg deletes. The
 move reads the waiting rows where it reads the erasure ledger
 ([knowledge move](failure-and-recovery.md#knowledge-move)), and goes through once the
-leg has written the row `done`.
+leg has written the row `done`. An instance export refuses while a `waiting` row, or a
+removal the hold deferred (a `deferred` row of `loom.document_removals`), names a
+document of a namespace it exports: the target would keep what the erasure or the removal
+deletes or rewrites once it runs, the document where the bundle carries it and the
+decisions the extractor took from it in any case
+([moving orgs](../operations/consolidation.md#procedure)).
 
 **The filter.** A mutation binds no subquery, so the held documents reach a statement as
 bound lists of hashes (`server/erasure/domain/held_scope.py`): a document by

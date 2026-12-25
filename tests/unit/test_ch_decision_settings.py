@@ -1702,6 +1702,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
+    # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
+    # a copy a person erasure left unjudged.
+    "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
+        c, {"acme": ["team"]}
+    ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
@@ -2775,6 +2780,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         [("ops", '["ops","extractor","-","-","k1"]', "9b0e4c1d-2a3f-4b5c-8d6e-7f8091a2b3c4")],
         "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The erasures that left a namespace's copies unjudged, which refuse its export.
+    "outside rows an export refuses on": lambda c: outside_rows.left_in(
+        "acme",
+        "ops",
+        limit=5,
         ch=c,  # type: ignore[arg-type]
     ),
     "rollback check": _rollback_check,
