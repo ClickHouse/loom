@@ -658,6 +658,25 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
+through HTTP or the SDK to favor files active in the current task. Send up to
+20 repository-relative paths. Include the same set with a cursor. Omit it
+when starting a new task or rechecking without this preference.
+
+- Search can move a result by one slot across a score gap under 5%. It
+  prefers a listed file, then a file in its immediate directory. It leaves
+  symbol and file lookups, named definitions, reranked results, history
+  anchors, fan-in ordering and searches across repositories alone.
+  `retrieval_work.focus_paths` and `focus_swaps` count distinct hints and moves
+  when the preference ran. A focused search skips the shared response memo.
+- Grep checks listed files, their immediate directories and other files in
+  that order within the fetched chunk pool. This applies to one literal or
+  regular expression in matches mode. A batch keeps its pattern coverage
+  order. A file outside the scanned pool cannot gain a slot.
+- Paths are hints for this request. They cannot grant access, fetch a file
+  outside the search scope or suppress a match. Select paths from the active
+  checkout. A returned path alone does not establish that the agent read it.
+
 For a question about several functions, try `connectivity: "support"` on
 `code.search`. It counts independent matches that reach each candidate through
 one or two calls in either direction. It discounts hubs and favors a function on

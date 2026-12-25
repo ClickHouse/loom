@@ -164,6 +164,7 @@ from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    catalog,
     discussion_turns,
     document_facets,
     document_removals,
@@ -2875,6 +2876,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "rollback check": _rollback_check,
+    # A source's card says whether an entry that declares nothing is refused or labelled.
+    "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
     "history of another repository": _other_history_deletion,
 }
 

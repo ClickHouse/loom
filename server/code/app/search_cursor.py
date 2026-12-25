@@ -108,6 +108,8 @@ def _sign(fields: dict[str, Any]) -> str:
 def params_hash(inp: Any, *, rerank: str, embedding_model: str) -> str:
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _RANKING_FIELDS}
     parts["query"] = normalize_whitespace(str(parts.get("query") or ""))
+    if getattr(inp, "focus_paths", None):
+        parts["focus_paths"] = sorted(set(inp.focus_paths))
     if getattr(inp, "connectivity", "off") != "off":
         parts["connectivity"] = inp.connectivity
     parts["rerank"] = rerank

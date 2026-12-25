@@ -186,7 +186,14 @@ function renderLookup(lookup, body, response, repo) {
     const flow = response.flow;
     if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
     const first = flow.hops[0];
-    if (typeof first?.path !== "string" || !first.path || /[\r\n]/.test(first.path) || !Number.isInteger(first.line) || first.line < 1) return "";
+    if (
+      typeof first?.path !== "string" ||
+      !first.path ||
+      /[\r\n]/.test(first.path) ||
+      !Number.isInteger(first.line) ||
+      first.line < 1
+    )
+      return "";
     return renderPack(
       { results: [{ path: first.path, start_line: first.line }] },
       { cap: 1, header: "Loom index pointers for this prompt, candidates: first call site on a static path:" },
@@ -208,11 +215,15 @@ function renderLookup(lookup, body, response, repo) {
     // Secondary lists can each name several more files on the same line.
     const caller = response.impacted_symbols?.find((s) => s?.qualified_name && s.path);
     if (!caller) return "";
-    return renderBlast(lookup.name, {
-      impacted_symbols: [caller],
-      by_hop_counts: response.by_hop_counts,
-      truncated: response.truncated || response.impacted_symbols.length > 1,
-    }, { maxNames: cap });
+    return renderBlast(
+      lookup.name,
+      {
+        impacted_symbols: [caller],
+        by_hop_counts: response.by_hop_counts,
+        truncated: response.truncated || response.impacted_symbols.length > 1,
+      },
+      { maxNames: cap },
+    );
   }
   const results = (response.edges || [])
     .filter((e) => e.path && e.line && e.from_symbol)
@@ -309,12 +320,16 @@ async function main() {
   const res = await requestLookup(lookup.op, body, options);
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
-    lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: lookup.compact ? 1 : TOP_K, minConfidence: MIN_CONF }) : null;
+    lookup.op === "code.search"
+      ? pointerBlock(body, res, prompt, { topK: lookup.compact ? 1 : TOP_K, minConfidence: MIN_CONF })
+      : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {
     scheduleExit(0);
-    return text && Buffer.byteLength(text) <= 480 && text.split(/\r\n|\r|\n/u).length <= 2 ? packPayload(text) : undefined;
+    return text && Buffer.byteLength(text) <= 480 && text.split(/\r\n|\r|\n/u).length <= 2
+      ? packPayload(text)
+      : undefined;
   }
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
