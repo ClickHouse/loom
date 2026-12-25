@@ -1043,23 +1043,27 @@ CXX_SCHEME = "cxx"  # scip-clang's symbol scheme
 
 def _is_ctor_qname(qname: str) -> bool:
     parts = qname.split("::")
-    return len(parts) >= 2 and bool(parts[-1]) and parts[-1] == parts[-2]
+    if len(parts) < 2 or not parts[-2]:
+        return False
+    owner, leaf = parts[-2:]
+    # scip-clang can spell the class Widget and its constructor Widget<T>.
+    return leaf == owner or (leaf.startswith(owner + "<") and leaf.endswith(">"))
 
 
-def _ctor_overloads(data, scip_pb2, skips: _Skips) -> dict[str, list[str]]:
-    """class qualified name -> sorted constructor signature hints, from every
+def _ctor_overloads(data, scip_pb2, skips: _Skips) -> dict[str, list[tuple[str, str]]]:
+    """class qualified name -> sorted constructor names and signature hints, from every
     occurrence of a constructor symbol in the index (declarations in a class
     body are reference-role occurrences, so a class whose header is included
     by any indexed TU contributes its overloads even when its .cpp is not in
     this delta). The hash IS scip-clang's overload identity, so each entry is
     one symbol_id on the server."""
-    out: dict[str, set[str]] = {}
+    out: dict[str, set[tuple[str, str]]] = {}
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         for occ in doc.occurrences:
             parsed = _parse_symbol(occ.symbol)
             if parsed is None or parsed[1] != "function" or not _is_ctor_qname(parsed[0]):
                 continue
-            out.setdefault(parsed[0].rsplit("::", 1)[0], set()).add(parsed[2])
+            out.setdefault(parsed[0].rsplit("::", 1)[0], set()).add((parsed[0], parsed[2]))
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -1135,15 +1139,14 @@ class _SourceLines:
         return self._cache[rel]
 
 
-def _factory_type_ref(lines: list[str] | None, rng) -> bool:
-    """Is the type token at SCIP range `rng` the first template argument of a
-    constructing factory (`std::make_shared<` … `>`)? False without source."""
+def _factory_type_ref(lines: list[str] | None, rng) -> re.Match[str] | None:
+    """Match the factory prefix before the first type argument on its line."""
     if lines is None or not rng or len(rng) < 2:
-        return False
+        return None
     ln, col = int(rng[0]), int(rng[1])
     if ln < 0 or ln >= len(lines):
-        return False
-    return _CTOR_FACTORY_RE.search(lines[ln][:col]) is not None
+        return None
+    return _CTOR_FACTORY_RE.search(lines[ln][:col])
 
 
 def _factory_type_ref_span(
@@ -1548,7 +1551,7 @@ class _Run:
         src: _SourceLines,
         is_ts: bool,
         is_cxx: bool,
-        ctors: dict[str, list[str]],
+        ctors: dict[str, list[tuple[str, str]]],
         ancestors: dict[str, set[str]],
         exclude_generated: bool,
         *,
@@ -1618,7 +1621,7 @@ def _prepare(
         # any symbol is parsed (a term's kind is its definition's shape)
         _TS = _TsContext(ts_package_dirs(src.root if src.available else None), src)
         _ts_prepass(data, scip_pb2, _TS, skips)
-    ctors: dict[str, list[str]] = {}
+    ctors: dict[str, list[tuple[str, str]]] = {}
     # constructor calls through factories are a C++ form (`std::make_shared<T>`)
     is_cxx = scheme == CXX_SCHEME
     ctors_complete = True  # only each scan's own skips count, not another pass's
@@ -1799,10 +1802,11 @@ def _convert_document(doc, run: _Run) -> dict | None:
             and occ.symbol.rstrip().endswith("#")
             and (qname in ctors or not run.ctors_complete)
         ):
-            if _factory_type_ref(factory_lines, occ.range):
+            if factory_match := _factory_type_ref(factory_lines, occ.range):
                 # `std::make_shared<T>(...)`: the type token is the only trace
                 # of the construction in this TU — a call to T's constructor
-                factory_refs.append((line, _col_of(occ.range), qname))
+                # The type can have template arguments itself. Bind the factory token.
+                factory_refs.append((line, factory_match.start(), qname))
             else:
                 # the type on the line after `make_shared<`: the edge sits on
                 # the factory's line, where the call begins
@@ -1960,13 +1964,12 @@ def _convert_document(doc, run: _Run) -> dict | None:
         )
         if encl is None:
             continue
-        sigs = ctors.get(cls, [])
-        ctor_name = f"{cls}::{cls.rsplit('::', 1)[-1]}"
-        for tsig in sigs:
+        overloads = ctors.get(cls, [])
+        for ctor_name, tsig in overloads:
             if (ctor_name, tsig) == encl:
                 continue
             edge = _edge("calls", encl, ctor_name, tsig, line)
-            if len(sigs) > 1:
+            if len(overloads) > 1:
                 edge["confidence"] = 0.8
             edges.append(edge)
             run.factory_edges += 1

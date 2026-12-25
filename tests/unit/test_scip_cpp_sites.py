@@ -101,6 +101,8 @@ def test_cpp_utf8_replacement_character_is_valid_in_a_comment(tmp_path: Path) ->
     [
         ("auto p=&std::make_shared<Widget>", False),
         ("auto p=std::make_shared<Widget>()", True),
+        ("auto p=std::make_shared<Widget<int>>()", True),
+        ("auto p=&std::make_shared<Widget<int>>", False),
         ("auto p=[f=std::make_shared<Widget>]{}", False),
         ("std::shared_ptr<Widget> p(std::make_shared<Widget>())", True),
         ("std::shared_ptr<Widget> p(std::make_shared<Widget>(a))", True),
@@ -203,3 +205,35 @@ def test_a_reference_cannot_start_inside_a_utf8_character():
     for col in (3, 4, 5):
         with pytest.raises(ValueError, match="index position"):
             sites.caller(1, col)
+
+
+def test_template_constructor_keeps_its_compiler_identity(tmp_path: Path):
+    pb = _pb()
+    index = pb.Index()
+    doc = index.documents.add(relative_path="a.cpp", language="cpp", position_encoding=1)
+    source = [
+        "template<class T> struct Widget{ Widget(int v=0) {} };",
+        "void real(){auto p=sample::make_shared<Widget<int>>();}",
+        "void save(){auto p=&sample::make_shared<Widget<int>>;}",
+    ]
+
+    def occurrence(line, name, descriptor, definition=False):
+        col = source[line].rindex(name)
+        occ = doc.occurrences.add(symbol=f"cxx . . $ {descriptor}", symbol_roles=int(definition))
+        occ.range.extend([line, col, col + len(name)])
+
+    occurrence(0, "Widget", "Widget#`Widget<T>`(d4f767463ce0a6b3).", True)
+    for line, name in [(1, "real"), (2, "save")]:
+        occurrence(line, name, name + "(49f6e7a06ebc5aa8).", True)
+        occurrence(line, "Widget", "Widget#")
+        occurrence(line, "make_shared", "sample/make_shared(7b6d47e17887cd24).")
+    (tmp_path / "a.cpp").write_text("\n".join(source) + "\n")
+    path = tmp_path / "index.scip"
+    path.write_bytes(index.SerializeToString())
+    result = _converter().convert(str(path), None, [], "a" * 40, "", source_root=str(tmp_path))
+    edges = result["files"][0]["edges"]
+    assert [
+        (e["from_qualified_name"], e["to_qualified_name"], e["to_signature"])
+        for e in edges
+        if "Widget" in e["to_qualified_name"]
+    ] == [("real", "Widget::Widget<T>", "(scip:d4f767463ce0a6b3)")]

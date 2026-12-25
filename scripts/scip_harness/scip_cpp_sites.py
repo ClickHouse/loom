@@ -25,7 +25,7 @@ class CppSites:
             raise ValueError("C++ source exceeds the 4 MiB parser limit")
         self.root = Parser(_CPP).parse(source).root_node
         for line, col, name, signature in definitions:
-            node = self._node(line, col)
+            node, point = self._node(line, col)
             while node is not None and node.type not in {
                 "function_definition",
                 "lambda_expression",
@@ -36,12 +36,7 @@ class CppSites:
                 continue
             # Definitions in a body (including local prototypes) do not name its owner.
             declarator = node.child_by_field_name("declarator")
-            point = self._point(line, col)
-            if (
-                declarator
-                and point is not None
-                and declarator.start_point <= point < declarator.end_point
-            ):
+            if declarator and declarator.start_point <= point < declarator.end_point:
                 owner = (name, signature)
                 self.owners[node.id] = owner if self.owners.get(node.id, owner) == owner else None
 
@@ -70,16 +65,16 @@ class CppSites:
         byte = self.columns[line].get(col)
         return None if byte is None else (line - 1, byte)
 
-    def _node(self, line: int, col: int) -> Node | None:
+    def _node(self, line: int, col: int) -> tuple[Node | None, tuple[int, int]]:
         point = self._point(line, col)
         if point is None:
             raise ValueError(f"C++ index position outside source at line {line}, column {col}")
-        return self.root.descendant_for_point_range(point, (point[0], point[1] + 1))
+        return self.root.descendant_for_point_range(point, (point[0], point[1] + 1)), point
 
     def caller(
         self, line: int, col: int, *, constructor: bool = False, factory: bool = False
     ) -> tuple[str, str] | None:
-        node = self._node(line, col)
+        node, _ = self._node(line, col)
         if node is None or node.is_missing:
             return None
         if factory:

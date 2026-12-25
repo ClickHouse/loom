@@ -116,6 +116,11 @@ no call from that function. The compiler still supplies the target and overload.
 A function reference can still describe an implicit call. The filter recognizes
 common uses of function values and does not resolve every indirect call.
 
+A factory call keeps the compiler's constructor name and overload signature.
+A class named `Widget` can declare a constructor spelled `Widget<T>`. The type
+argument can itself have template arguments. The converter uses the factory
+token to locate its enclosing function.
+
 The converter uses byte columns when scip-clang leaves the encoding unset.
 An unalignable file or one over the 4 MiB parser limit follows the failed-document
 policy. Without source the converter uses compiler spans, then definition order.
