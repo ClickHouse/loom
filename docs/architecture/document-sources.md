@@ -6641,25 +6641,35 @@ A person's own source is read by its owner alone and is offered no path.
   and what sits under it; a page whose chain of holders leaves what was read, or loops,
   counts under no root (`other`). The exposure is complete once a whole generation has
   ended with nothing left out. A page root is titled as its stored copy
-  (`sources.copy_titles`), a data source as the store answers it. A source that names its
-  pages and databases exposes those, uncounted. At most 200 roots are named, the largest
-  first, and the rest counted (`kinds.EXPOSURE_ROOTS_MAX`). What an acknowledgement
-  confirms is the root ids, that count and the narrower flags (`Exposure.hash_parts`):
-  the page counts are shown, not confirmed, so a page added between the two does not
-  refuse it.
+  (`sources.copy_titles`). A data source or database root is titled as the store
+  answers it, one request each for the first 20 (`EXPOSURE_TITLE_READS`); one the store
+  answers not found or refused, which the state holds until the sync next opens it,
+  stays untitled. A source that names its pages and databases exposes those, uncounted.
+  At most 200 roots are named, the largest first, and the rest counted
+  (`kinds.EXPOSURE_ROOTS_MAX`). What an acknowledgement confirms is a digest of every
+  root's id, named or not, and the narrower flags (`Exposure.hash_parts`): the page
+  counts, and so which roots are named, are shown, not confirmed, so a page added
+  between the two does not refuse it.
 - **A source being added** (`notion_paths.preview`) is read from the search before
   anything is stored: its data sources, then its pages, at most 20 result pages in all
   (`EXPOSURE_PREVIEW_PAGES`), with the source's exclusions applied as the sync applies
-  them. A page whose parents the preview did not reach counts under no root, and the
-  preview is complete only when both searches ended inside the bound.
+  them. A page whose parents the preview did not reach counts under no root. The preview
+  is complete only when both searches ended inside the bound and no result page said the
+  store left results out; it reads on past such a page, so its counts hold what the bound
+  let in.
 - **A person's own listing** (`notion_paths.list_for`) is every page the search lists to
   that person's account, at the address the sync writes and with its last edit; a page
-  the search answers without its link is read for it, and a page in the trash is left
-  out. `lookup` answers whether the account opens a page now, a page the store answers
-  not found or refused being one the person cannot open, and `fetch` composes a page as
-  the sync composes its copy (`kinds.notion.page_document`) without writing it. Whether
-  only one person may open a listed page cannot be told (`private_to_one` answers
-  unknown). Every request draws on the caller's upstream budget scope.
+  the search answers without its link is read for it, and a page in the trash or
+  archived is left out. A result page that says the store left results out fails the
+  listing, as a failed request does, so a listing that ends holds every page the person
+  opens. `lookup` answers whether the account opens a page now, a page the store answers
+  not found or refused, or in the trash or archived, being one the person cannot open.
+  `fetch` composes a page the account opens as the sync composes its copy
+  (`kinds.notion.page_document`) without writing it. It raises not found for a page
+  `lookup` answers no for, and raises for a page the sync writes no copy of (no text, or
+  past the size bound, `source_sync_notion.unwritten`). Whether only one person may open
+  a listed page cannot be told (`private_to_one` answers unknown). Every request draws on
+  the caller's upstream budget scope.
 
 ## Surfaces
 

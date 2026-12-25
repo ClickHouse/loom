@@ -609,6 +609,16 @@ async def read_page(
         return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
 
 
+def unwritten(doc: kinds.NativeDocument) -> str:
+    """Why a composed page gets no copy: `no_text` when it holds no text, `too_large` past
+    the size bound; '' when it gets one."""
+    if not doc.text.strip():
+        return "no_text"
+    if len(doc.text.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
+        return "too_large"
+    return ""
+
+
 async def write_page(
     src: KnowledgeSource,
     result: sync.TurnResult,
@@ -618,13 +628,11 @@ async def write_page(
     read_at: datetime,
 ) -> str:
     """Write a page read at `read_at` as its copy (`kinds.notion.page_document`): given up
-    when it holds no text or passes the size bound. A written page's blocks left out are
-    added to the turn's `skipped_blocks`."""
+    when it gets none (`unwritten`). A written page's blocks left out are added to the
+    turn's `skipped_blocks`."""
     doc = kind.page_document(f, read.blocks, read.markdown, read.spans, uri=uri)
-    if not doc.text.strip():
-        return sync.give_up(f, result, "no_text")
-    if len(doc.text.encode()) > int(settings.knowledge_source_sync_max_file_bytes):
-        return sync.give_up(f, result, "too_large")
+    if reason := unwritten(doc):
+        return sync.give_up(f, result, reason)
     outcome = await _write(src, result, f, doc, read.skipped, read_at)
     if outcome == "written":
         turn_skipped = result.kind_state.setdefault(SKIPPED_BLOCKS, {})
@@ -739,5 +747,6 @@ __all__ = [
     "settled",
     "stored_pages",
     "turn",
+    "unwritten",
     "write_page",
 ]

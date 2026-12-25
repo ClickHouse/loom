@@ -11,7 +11,7 @@ here writes: a fetched page is composed as the sync composes its copy and handed
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, Literal
 
 from server.clients import notion
@@ -28,13 +28,20 @@ from server.knowledge.store import sources as store
 # Search pages one preview reads at most, a hundred objects each: about seven seconds at
 # the store's pace.
 EXPOSURE_PREVIEW_PAGES: Final = 20  # not a setting: a bound on one dry run's requests
+# Data-source and database roots one exposure titles at most, a request each, the largest
+# first: about seven seconds at the store's pace.
+EXPOSURE_TITLE_READS: Final = 20  # not a setting: a bound on one exposure's requests
+
+_Read = Callable[[Credential, str], Awaitable[dict[str, Any]]]
 
 
 async def exposure(src: KnowledgeSource, credential: Credential) -> Exposure:
     """What a stored source exposes: a workspace source's roots and the pages under each
     as its sync state tells (`kinds.notion.exposure_from_state`), else the pages and
-    databases it names. A page root is titled as its stored copy, a data source as the
-    store answers it under `credential`; a root with neither stays untitled."""
+    databases it names. A page root is titled as its stored copy; a data source or a
+    database as the store answers it under `credential`, the first EXPOSURE_TITLE_READS of
+    them. A root with no copy, past that bound, or that the store answers not found or
+    refused (one a state still holds until the sync next opens it) stays untitled."""
     if not kind.reads_workspace(src.items):
         found = kind.items_exposure(src.items)
     else:
@@ -42,10 +49,13 @@ async def exposure(src: KnowledgeSource, credential: Credential) -> Exposure:
             src.org, src.namespace, {src.name: src.source_id}, maps=True
         )
         found = kind.exposure_from_state(json_object(states.get(src.name, {}).get("detail", "")))
-    titles = await store.copy_titles(src.org, *home(src), [r.id for r in found.roots])
-    for root in found.roots:
-        if root.kind == "data_source":
-            titles[root.id] = notion.title_of(await notion.data_source(credential, root.id))
+    titles = await store.copy_titles(
+        src.org, *home(src), [r.id for r in found.roots if r.kind == "page"]
+    )
+    for root in [r for r in found.roots if r.kind != "page"][:EXPOSURE_TITLE_READS]:
+        read = notion.database if root.kind == "database" else notion.data_source
+        if (obj := await _read(credential, read, root.id)) is not None:
+            titles[root.id] = notion.title_of(obj)
     return found.titled(titles)
 
 
@@ -55,8 +65,10 @@ async def preview(items: Sequence[Mapping[str, Any]], credential: Credential) ->
     EXPOSURE_PREVIEW_PAGES result pages in all and titled as the search answers them. A
     root is an object at the workspace's top, and a page whose parents the preview did
     not reach counts under none. What the source's exclusions keep out, and what sits
-    under it, counts nowhere. Complete once both searches ended inside the bound. A source
-    that names its pages and databases exposes those (`kinds.notion.items_exposure`)."""
+    under it, counts nowhere. Complete once both searches ended inside the bound with no
+    result page the store says left results out; the reading goes on past such a page, so
+    the counts hold what the bound let in. A source that names its pages and databases
+    exposes those (`kinds.notion.items_exposure`)."""
     listed = [dict(i) for i in items]
     if not kind.reads_workspace(listed):
         return kind.items_exposure(listed)
@@ -69,21 +81,24 @@ async def preview(items: Sequence[Mapping[str, Any]], credential: Credential) ->
     object_types: tuple[Literal["data_source", "page"], ...] = ("data_source", "page")
     for object_type in object_types:
         cursor = ""
-        while whole:
+        while True:
             if not left:
                 whole = False
                 break
             left -= 1
             found = await notion.search(credential, object_type=object_type, cursor=cursor)
+            whole = whole and not found.incomplete
             for obj in found.results:
                 object_id = str(obj.get("id") or "")
-                if not notion.valid_id(object_id) or obj.get("in_trash"):
+                if not notion.valid_id(object_id) or kind.is_gone(obj):
                     continue
                 if kind.excluded(obj, ex):
                     excluded.add(object_id)
                     continue
                 parent = obj.get("database_parent" if object_type == "data_source" else "parent")
-                placed[object_type][object_id] = kind.place_of(parent)
+                where, holder = kind.parent_of(parent)
+                # '-', held by nothing the preview reads, for a parent of no known form.
+                placed[object_type][object_id] = "" if where == "workspace" else holder or "-"
                 titles[object_id] = notion.title_of(obj)
             if not (cursor := found.next_cursor):
                 break
@@ -107,16 +122,23 @@ async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
     """Every page a person's own account opens, as the search lists them to it, a hundred
     a request: each page's address as the sync writes it, and its last edit. A page the
     search answers without its link is read for it. A data source is never listed: its
-    rows are pages, and only pages are stored. A page in the trash, or at an address
-    `lookup` cannot read, is left out. A failed request raises, so a listing that ends has
-    listed everything the search answered."""
+    rows are pages, and only pages are stored. A page in the trash or archived, or at an
+    address `lookup` cannot read, is left out. A failed request raises, and so does a
+    result page the store says left results out (`notion.VendorError`), so a listing that
+    ends has listed everything the search holds."""
     cursor = ""
     while True:
         found = await notion.search(presenter_conn, object_type="page", cursor=cursor)
+        if found.incomplete:
+            raise notion.VendorError("search page: incomplete")
         for listed in found.results:
             partial = not listed.get("url")
-            page = await _page(presenter_conn, str(listed.get("id") or "")) if partial else listed
-            if page is None or page.get("in_trash"):
+            page = (
+                await _read(presenter_conn, notion.page, str(listed.get("id") or ""))
+                if partial
+                else listed
+            )
+            if page is None or kind.is_gone(page):
                 continue
             item = pages.page_item(page)
             address = sync.source_uri_of(item)
@@ -126,15 +148,15 @@ async def list_for(presenter_conn: Credential) -> AsyncIterator[ListedItem]:
             return
 
 
-async def _page(presenter_conn: Credential, page_id: str) -> dict[str, Any] | None:
-    """The page as a person's own account reads it; None for no page id, and when the
-    store answers it not found or refused, which it answers alike for a page this person
-    may not open and one that is gone. A refused credential, a rate limit or a failure
+async def _read(credential: Credential, read: _Read, object_id: str) -> dict[str, Any] | None:
+    """The object as `credential` reads it; None for no id, and when the store answers it
+    not found or refused (403), which it answers alike for an object this credential may
+    not open and one that is gone. A refused credential (401), a rate limit or a failure
     raises."""
-    if not notion.valid_id(page_id):
+    if not notion.valid_id(object_id):
         return None
     try:
-        return await notion.page(presenter_conn, page_id)
+        return await read(credential, object_id)
     except notion.NotFound:
         return None
     except notion.CredentialRefused as e:
@@ -143,16 +165,20 @@ async def _page(presenter_conn: Credential, page_id: str) -> dict[str, Any] | No
         return None
 
 
+async def _open_page(presenter_conn: Credential, page_id: str) -> dict[str, Any] | None:
+    """The page as a person's own account opens it now (`_read`); None as well for one in
+    the trash or archived."""
+    page = await _read(presenter_conn, notion.page, page_id)
+    return None if kind.is_gone(page) else page
+
+
 async def lookup(presenter_conn: Credential, address: str) -> bool:
     """Whether a person's own account opens the page at `address` now: the store answers
-    it, out of the trash. A page it answers not found or refused is one they cannot open,
-    gone or not (`_page`): it says nothing of the item itself. An address of no page
-    answers False with no request."""
+    it, neither in the trash nor archived. A page it answers not found or refused is one
+    they cannot open, gone or not (`_read`): it says nothing of the item itself. An
+    address of no page answers False with no request."""
     page_id = _page_id(address)
-    if page_id is None:
-        return False
-    page = await _page(presenter_conn, page_id)
-    return page is not None and not page.get("in_trash")
+    return page_id is not None and await _open_page(presenter_conn, page_id) is not None
 
 
 def private_to_one(item: ListedItem) -> bool | None:
@@ -164,19 +190,29 @@ def private_to_one(item: ListedItem) -> bool | None:
 async def fetch(presenter_conn: Credential, address: str) -> NativeDocument:
     """The page at `address`, read through a person's own account and composed as the
     sync composes its copy (`kinds.notion.page_document`), unwritten. ValueError for an
-    address of no page, before any request; the client's errors raise, a page this person
-    cannot open as not found."""
+    address of no page, before any request. A page `lookup` answers False for raises
+    `notion.NotFound`, and one the sync writes no copy of (`source_sync_notion.unwritten`)
+    `notion.TooLarge` past the size bound, else `notion.VendorError`; the client's other
+    errors raise as they are."""
     page_id = _page_id(address)
     if page_id is None:
         raise ValueError("not a page address")
-    item = pages.page_item(await notion.page(presenter_conn, page_id))
+    page = await _open_page(presenter_conn, page_id)
+    if page is None:
+        raise notion.NotFound(f"page {page_id}: not open", status=404)
+    item = pages.page_item(page)
     read = await pages.read_blocks(presenter_conn, page_id)
     uri = sync.source_uri_of(item)
-    return kind.page_document(item, read.blocks, read.markdown, read.spans, uri=uri)
+    doc = kind.page_document(item, read.blocks, read.markdown, read.spans, uri=uri)
+    if reason := pages.unwritten(doc):
+        error = notion.TooLarge if reason == "too_large" else notion.VendorError
+        raise error(f"page {page_id}: {reason}")
+    return doc
 
 
 __all__ = [
     "EXPOSURE_PREVIEW_PAGES",
+    "EXPOSURE_TITLE_READS",
     "exposure",
     "fetch",
     "list_for",
