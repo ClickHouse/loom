@@ -64,7 +64,7 @@ async def read_scope(cfg: TrackerNamespace, *, counts: bool = False) -> ReadScop
     """What the current caller reads of `cfg`'s binding. Raises `TrackerUnavailable` with
     no signed-in caller where auth is required (a worker never reads one), when a read
     namespace's grant could not be verified, and when a field class is hidden from the
-    request in a read namespace it views. `counts` asks the scope for statements that
+    request in a read namespace it views. With `counts` the scope is for statements that
     select counts and no value, and is built for such a request too."""
     from server.identity.app import namespace_classification
 

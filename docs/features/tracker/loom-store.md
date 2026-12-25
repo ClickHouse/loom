@@ -218,7 +218,7 @@ none is masked. Each tracker op then answers as for a tracker that cannot serve,
 class as far as a note's bound holds them. `knowledge.get`, `knowledge.search` and
 `knowledge.list` serve those items masked, and a grant on the namespace that lists the
 class reads the binding. A class of a read namespace the request does not read refuses
-nothing.
+nothing; declarations or grants that cannot be read refuse the read.
 
 A run's record of its reads counts a reply as served from every read namespace and
 readable shadow the caller's scope reads, with every label a row of it may carry, so a

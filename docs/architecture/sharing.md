@@ -561,8 +561,9 @@ A read of a
 serves no item where a class is hidden from the request in a read namespace it reads, as
 its rows are projected in SQL and none is masked: the tracker op answers as for a tracker
 that cannot serve, and `degraded` says `tracker: field_class_not_granted` and names the
-namespace and the class as far as a note's bound holds them. The binding's `health`
-figures are counts and are served.
+namespace and the class as far as a note's bound holds them. Declarations or grants that
+cannot be read refuse the read as for a tracker that cannot serve too, with no 503. The
+binding's `health` figures are counts and are served.
 A mirrored copy is masked by its namespace's declarations, a derived shadow by its
 target's. Each process keeps an org's declarations as it keeps a grant map, until a
 profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
