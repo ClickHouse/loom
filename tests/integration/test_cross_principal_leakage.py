@@ -9093,6 +9093,84 @@ def test_a_viewer_of_another_namespace_sees_no_assigned_source(
     assert after.status_code == 200 and after.json()["managed_by"] == f"host-{nonce}"
 
 
+async def test_an_unfurled_copy_and_its_option_answer_another_namespace_as_missing(
+    control_plane_url, mint_test_token, worker_source_org, tmp_path
+) -> None:
+    """A source's `unfurl` option and the pages its copies quote are its namespace's. A
+    viewer, writer and admin of another namespace of the org and an admin of another org
+    are answered `knowledge.source.update` with `unfurl` and `knowledge.source.inspect` of
+    the source as for a source that does not exist, and `knowledge.get` of its copy as for
+    a document that does not exist, with no listed host, no `unfurled` and no quoted text;
+    the option stays as the source's admin set it."""
+    from tests.fixtures import unfurl_host
+    from tests.integration.test_unfurl import DOCS, NAME, _item, _synced
+
+    org = worker_source_org(unique_org("leak-unfurl"))
+    with unfurl_host.serve() as host:
+        synced = await _synced(
+            control_plane_url,
+            mint_test_token,
+            org,
+            {"ferry": _item("Ferry", host.url("/text"))},
+            tmp_path,
+            unfurl={"hosts": ["127.0.0.1"]},
+        )
+        doc = synced.get("ferry")
+    # Positive control: a reader of the namespace reads the quoted page, and its admin the
+    # option.
+    assert doc["unfurled"]["sections"] and unfurl_host.TEXT in doc["content"], doc
+    at = {"org": org, "namespace": DOCS}
+    admin = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject="ada")
+
+    def hosts() -> list[str]:
+        shown = _post(control_plane_url, admin, "knowledge.source.inspect", {**at, "name": NAME})
+        assert shown.status_code == 200, shown.text[:300]
+        return list(shown.json()["unfurl"]["hosts"])
+
+    assert hosts() == ["127.0.0.1"]
+    other = f"other-{uuid.uuid4().hex[:6]}"
+    principals = {
+        f"other_{role}": mint_test_token(org=org, namespaces=[other], roles=[role], subject=role)
+        for role in ("viewer", "writer", "admin")
+    }
+    principals["other_org"] = mint_test_token(
+        org=unique_org("leak-unfurl-other"), namespaces=["*"], roles=["admin"]
+    )
+    uri = doc["source_uri"]
+
+    def answer(token: str, op: str, body: dict[str, Any], named: str) -> tuple[int, str, str]:
+        r = _post(control_plane_url, token, op, body)
+        for shown in (unfurl_host.TEXT, "127.0.0.1", "unfurled"):
+            assert shown not in r.text, f"{op}: {r.text[:300]}"
+        if r.status_code == 200:
+            return 200, "", ""
+        detail = r.json()["detail"]
+        detail = detail if isinstance(detail, dict) else {"message": str(detail)}
+        message = str(detail.get("message", "")).replace(named, "<named>")
+        return r.status_code, str(detail.get("code", "")), message
+
+    asked = {
+        "knowledge.source.update": lambda n: {
+            **at,
+            "name": n,
+            "unfurl": {"hosts": ["example.com"]},
+        },
+        "knowledge.source.inspect": lambda n: {**at, "name": n},
+    }
+    for who, token in principals.items():
+        for op, body in asked.items():
+            there = answer(token, op, body(NAME), NAME)
+            assert there[0] in {403, 404}, (who, op, there)
+            assert there == answer(token, op, body(f"{NAME}-gone"), f"{NAME}-gone"), (who, op)
+        read = {**at, "source_uri": uri}
+        there = answer(token, "knowledge.get", read, uri)
+        assert there[0] in {403, 404}, (who, there)
+        gone = f"{uri}-gone"
+        assert there == answer(token, "knowledge.get", {**read, "source_uri": gone}, gone), who
+    # The refused updates changed nothing.
+    assert hosts() == ["127.0.0.1"]
+
+
 def test_a_revocation_purge_is_shown_only_where_its_sources_sync_block_is(
     control_plane_url, mint_test_token
 ) -> None:

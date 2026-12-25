@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  takesUnfurl,
+  unfurlCountsLine,
+  unfurlLine,
   BLANK_SYNC,
   BLOCKED_ACTION,
   BLOCKED_LINE,
@@ -2769,5 +2772,45 @@ describe("groupEvidenceLine", () => {
     expect(noIdentitySource(org, false)).toBe(false);
     expect(noIdentitySource({ ...org, identity_source: ["it", "directory"] }, true)).toBe(false);
     expect(noIdentitySource({ ...org, mode: "source" }, true)).toBe(false);
+  });
+});
+
+describe("unfurl", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+  // Fails when the dashboard offers the option where the server refuses it, or hides it
+  // where the server takes it.
+  it("is taken by a namespace source and an assigned one alone", () => {
+    expect(takesUnfurl(shared)).toBe(true);
+    for (const access of ["namespace", "mirrored"]) {
+      expect(
+        takesUnfurl({ kind: "mcp", credential_mode: "worker", access, worker_subject: "svc:r", managed_by: "user:a" }),
+      ).toBe(true);
+    }
+    expect(takesUnfurl({ kind: "mcp", credential_mode: "worker", access: "namespace" })).toBe(false);
+    expect(takesUnfurl({ ...shared, credential_mode: "connected" })).toBe(false);
+    expect(takesUnfurl({ ...shared, access: "mirrored" })).toBe(false);
+  });
+
+  // Fails when a count of 0, an outcome nobody names, or a turn with none reads as a count.
+  it("words the last sync's counts in outcome order", () => {
+    expect(unfurlCountsLine({ failed: 1, fetched: 2, over_limit: 0, other: 5 })).toBe("Last sync: 2 fetched, 1 failed");
+    expect(unfurlCountsLine(undefined)).toBe("");
+    expect(unfurlCountsLine({ fetched: 0 })).toBe("");
+  });
+
+  it("says Off with no option and one link in the singular", () => {
+    expect(unfurlLine(null)).toBe("Off");
+    const limits = { per_item: 3, timeout_s: 10, max_chars: 10000 };
+    const view = {
+      hosts: ["a.example.com"],
+      per_item: 1,
+      timeout_s: 5,
+      max_chars: 2000,
+      key_pattern_count: 0,
+      limits,
+      readable: true,
+      active: true,
+    };
+    expect(unfurlLine(view)).toBe("a.example.com · 1 link per item, 5 s, 2,000 characters per page");
   });
 });

@@ -540,7 +540,9 @@ async def _write_original(
     same bytes); else the transcript, laid out with the participants the put named (no
     labelled speaker is tied to one), suppressed and relabelled as a transcript put's
     (`discussion_writes.suppressed_for_write`), written as the put's copy (`write_copy`)
-    with what transcribed it and the label the put computed. A copy over the source's cap,
+    with what transcribed it and the label the put computed, the pages its links point to
+    quoted after it under the source's unfurl option, less each the keep-out entries read
+    for its own text hold. A copy over the source's cap,
     or whose embedding the model gateway refused, waits: either can clear; an embedding
     call not sent for its endpoint fails the job."""
     from server.knowledge.app import discussion_writes, screening, source_exclusions, suppression
@@ -588,7 +590,8 @@ async def _write_original(
     item = DiscussionItem(meta, title, converted.text, converted.turn_map, {})
     suppressed = await discussion_writes.suppressed_for_write(src, item)
     written = suppressed.result.item
-    if await suppression.kept_out_by_store(org, src.namespace, address, title, written.text):
+    erased = await suppression.erased_whole_at(org, src.namespace, address)
+    if await erased.kept_out_by(address, title, written.text) is not None:
         return "refused"
     access_json = str(options.get("access_json") or "")
     copy = turns.Copy(
@@ -610,9 +613,12 @@ async def _write_original(
         max_documents=config.max_documents,
         now=utc_now(),
         label=LabelSet.from_json(options["label"]),
+        unfurl=turns.unfurl_option(src, controls),
     )
     try:
-        status = await turns.write_copy(writer, copy, turn_map=written.turn_map)
+        status = await turns.write_copy(
+            writer, copy, quoting=(address, erased), turn_map=written.turn_map
+        )
     except (SourceAddressTakenError, ChecksRequiredError, ValidationError) as e:
         log.info(
             "knowledge.source.media: a worker original's copy was refused: "

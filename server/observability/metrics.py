@@ -105,6 +105,7 @@ _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
 _hidden_marked: Any = None
 _secrets: Any = None
+_unfurl_links: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
@@ -716,6 +717,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_revalidation_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
+    _init_unfurl_instruments(meter)
     _init_document_purge_instruments(meter)
     _init_rolling_instruments(meter)
     _init_unshare_instruments(meter)
@@ -1098,6 +1100,20 @@ def _init_screen_instruments(meter: Any) -> None:
         "held, refused (a document or a bulk call not stored) or detector_error (a text "
         "held, or refused before every replica screens, because the detector failed); and "
         "held values a namespace admin released or purged",
+        unit="1",
+    )
+
+
+def _init_unfurl_instruments(meter: Any) -> None:
+    """The instrument of unfurled links."""
+    global _unfurl_links
+    _unfurl_links = meter.create_counter(
+        name="loom.unfurl.links",
+        description="Links in source items' text a write met while its source unfurls links, "
+        "by outcome: fetched (quoted after the item), capability_url (it may carry a key: "
+        "never requested), not_allowlisted (its host is not on the source's list or the "
+        "outbound allowlist refuses it), over_limit (past the per-item limit) or failed "
+        "(not quoted)",
         unit="1",
     )
 
@@ -3453,6 +3469,18 @@ def record_secrets(action: str, n: int = 1) -> None:
         return
     try:
         _secrets.add(n, attributes={"action": str(action)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_unfurl_links(outcome: str, n: int) -> None:
+    """Count `n` links an item write met with `outcome` while its source unfurls links;
+    nothing for 0. No host is a label. Never raises."""
+    if _unfurl_links is None or n <= 0:
+        return
+    try:
+        _unfurl_links.add(n, attributes={"outcome": str(outcome)[:24]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

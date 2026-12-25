@@ -9,6 +9,7 @@ is stored while a replica runs a build whose purge would delete it."""
 from __future__ import annotations
 
 import base64
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,11 +29,12 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.field_classes import Declaration
+from server.core.hashing import sha256_text
 from server.knowledge.api.models_held import HELD_LIST_MAX, KnowledgeSourceHeldInput
 from server.knowledge.api.ops_held import knowledge_source_held
 from server.knowledge.app import held_items as app
 from server.knowledge.app import screening, writes
-from server.knowledge.domain import screen
+from server.knowledge.domain import screen, unfurl
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.store import document_purge
 from server.knowledge.store import held_items as store
@@ -44,6 +46,7 @@ from tests.unit.principals import acting_as, principal
 
 # The gate itself, before the fixture opens it.
 REQUIRE_OPEN = screening.require_open
+AT = datetime(2026, 11, 1, 9, 30, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -242,6 +245,31 @@ async def test_a_release_stores_the_decision_then_restores_every_placeholder(wor
         "revision": 3,
     }
     assert world.events("metric") == ["released"]
+
+
+async def test_a_release_inside_a_quoted_page_keeps_every_page_quoted(world: World) -> None:
+    """Fails when the rewrite leaves the quoted pages to the carry of an edit with no map,
+    which drops the page the value is released in, and every page before it, so their
+    text reads as the item's own."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    first, second = "https://docs.example.com/a", "https://docs.example.com/b"
+    text, sections = unfurl.append(
+        "The runbooks:",
+        [(first, AT, f"Deploy with {PLACEHOLDER} today."), (second, AT, "Roll back by zone.")],
+        item_sha256="item",
+        skipped={},
+    )
+    stored = head(text).model_copy(update={"unfurl_json": sections.json(row_sha256="row")})
+    world.heads = {URI: stored}
+    await call(action="release", item_id=held["item_id"], confirm=held["item_id"])
+    body, kwargs = world.events("upsert")[0]
+    moved = kwargs["unfurled"]
+    assert [body.content[s.start : s.end] for s in moved.sections] == [
+        unfurl.quote_block(first, AT, f"Deploy with {VALUE} today."),
+        unfurl.quote_block(second, AT, "Roll back by zone."),
+    ]
+    assert moved.item_sha256 == "item" and moved.content_sha256 == sha256_text(body.content)
 
 
 async def test_a_releases_rewrite_screens_with_reads_that_see_its_decision(

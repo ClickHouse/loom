@@ -61,6 +61,9 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListOutput,
     KnowledgeOutlineInput,
     KnowledgeOutlineOutput,
+    Unfurled,
+    UnfurledRange,
+    UnfurledSection,
     _KnowledgeListEntry,
     _OutlineEntry,
 )
@@ -109,6 +112,7 @@ from server.knowledge.domain import (
     rolling,
     section_split,
     source_fields,
+    unfurl,
 )
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
@@ -1555,6 +1559,7 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+    output.unfurled = _unfurled_out(row, served.cuts)
     cut = _cut_frontmatter(row.content, served.cuts)
     if cut is not None:
         output._cut_frontmatter = cut
@@ -2176,10 +2181,29 @@ def _get_output(
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
         bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
         hidden_passages=[] if paged else _passages_out(s.passages),
+        unfurled=_unfurled_out(row, s.cuts),
     )
     output._hidden_cuts, output._cut_frontmatter = s.cuts, cut
     output._served = s
     return output
+
+
+def _unfurled_out(row: DocumentRow, cuts: Sequence[tuple[int, int]]) -> Unfurled | None:
+    """The sections `row`'s write quoted, each range over the whole served text (`cuts`
+    the ranges of the stored text it leaves out), and the links it skipped. A section the
+    cuts leave out whole is not named: the reader is served none of its page. None when
+    the row stores none, a value of other text, or nothing is left to name."""
+    sec = unfurl.Sections.from_json(row.unfurl_json, row.content) if row.unfurl_json else None
+    if sec is None:
+        return None
+    shown = [
+        UnfurledSection(url=x.url, fetched_at=x.fetched_at, range=UnfurledRange(start=a, end=b))
+        for x, (a, b) in zip(sec.sections, unfurl.served_ranges(sec.ranges(), cuts), strict=True)
+        if a < b
+    ]
+    if not shown and not sec.skipped:
+        return None
+    return Unfurled(sections=shown, skipped=dict(sec.skipped))
 
 
 def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:

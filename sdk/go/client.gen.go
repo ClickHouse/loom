@@ -7106,6 +7106,27 @@ type UIVitalsInput = wire.UIVitalsInput
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
 
+// UnfurlInput is a model used by Loom operations.
+type UnfurlInput = wire.UnfurlInput
+
+// UnfurlLimitsView is a model used by Loom operations.
+type UnfurlLimitsView = wire.UnfurlLimitsView
+
+// UnfurlStoredView is a model used by Loom operations.
+type UnfurlStoredView = wire.UnfurlStoredView
+
+// UnfurlView is a model used by Loom operations.
+type UnfurlView = wire.UnfurlView
+
+// Unfurled is a model used by Loom operations.
+type Unfurled = wire.Unfurled
+
+// UnfurledRange is a model used by Loom operations.
+type UnfurledRange = wire.UnfurledRange
+
+// UnfurledSection is a model used by Loom operations.
+type UnfurledSection = wire.UnfurledSection
+
 // UnresolvedGroup is a model used by Loom operations.
 type UnresolvedGroup = wire.UnresolvedGroup
 

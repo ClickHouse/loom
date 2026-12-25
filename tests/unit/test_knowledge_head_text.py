@@ -344,11 +344,11 @@ def test_a_head_follows_clickhouses_newest_row_or_is_dropped_where_it_holds_none
 # What each read sends ClickHouse under the ClickHouse authority, as `statement_shape`
 # digests: the statements it sent before heads held no text.
 _CLICKHOUSE_READS = {
-    "get_one": ["sql:b0caff83bb65"],
-    "get_many_by_uris": ["sql:b0caff83bb65"],
+    "get_one": ["sql:2e3d8db794b1"],
+    "get_many_by_uris": ["sql:2e3d8db794b1"],
     "section_slice": ["sql:f450a2df2640"],
     "list_projection": ["sql:1bfa0f90f0b7"],
-    "contents": ["sql:6ae4d4fc8ca3"],
+    "contents": ["sql:0af0a02422d4"],
 }
 
 
@@ -615,6 +615,14 @@ def test_a_deleted_head_past_the_horizon_is_held_and_a_live_one_follows_or_is_dr
     settled = asyncio.run(restore_reconcile.settle_past_horizon(past, None))
     assert settled == restore_reconcile.Settled(held=1, followed=1, dropped=1)
     assert held == [{"a": 3}] and followed == [{"b": 3, "c": 3}]
+
+
+def test_a_held_tombstone_blanks_every_text_column_and_keeps_the_heads_metadata() -> None:
+    """Fails when a tombstone held past the restore horizon keeps a text column, or blanks
+    a column its head keeps, such as the quoted pages' URLs and ranges."""
+    assert set(pg_documents._NO_TEXT) == set(TEXT_FIELDS)
+    assert "unfurl_json" in HEAD_FIELDS
+    assert not any(pg_documents._NO_TEXT.values())
 
 
 @pytest.mark.parametrize("apply", [False, True])

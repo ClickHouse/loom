@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ from server.knowledge.app import (
     source_rules,
     suppression,
 )
+from server.knowledge.app import unfurl as unfurl_app
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.attribution_optout import MEETING_MAP_KINDS, OptOut
 from server.knowledge.domain.discussion import ItemMeta
@@ -50,6 +52,7 @@ from server.knowledge.domain.source_controls import (
 from server.knowledge.domain.source_fields import DATE_KEY
 from server.knowledge.domain.source_rules import RuleSet, RulesUnreadable
 from server.knowledge.domain.sources import GDRIVE_MIME_TYPES, KnowledgeSource
+from server.knowledge.domain.unfurl import UnfurlConfig
 from server.knowledge.store import source_controls as store
 from server.memory.domain.lineage import item_time_of
 
@@ -109,6 +112,18 @@ class Gate:
     stale_before: dict[str, str] = field(default_factory=dict)  # the stored rule_stale
     rule_stale: dict[str, str] = field(default_factory=dict)  # address -> rule id
     written: set[str] = field(default_factory=set)  # addresses this turn stored a copy at
+    # The source's unfurl option as the turn's writes apply it (`unfurl_app.config_for`),
+    # None for none; the links its writes quoted or skipped, by outcome; and the seconds
+    # of unreachable hosts the turn may still wait on.
+    unfurl: UnfurlConfig | None = None
+    unfurl_counts: Counter[str] = field(default_factory=Counter)
+    unfurl_budget: unfurl_app.UnreachableBudget = field(
+        default_factory=unfurl_app.UnreachableBudget
+    )
+
+    @property
+    def source_key(self) -> unfurl_app.SourceKey:
+        return unfurl_app.source_key(self.src)
 
     def check(self, meta: ItemMeta, *, final: bool = True) -> str:
         """'' to fetch, else the reason it is kept out (`retention` or a rule id).
@@ -354,6 +369,11 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
         suppressor=suppressor,
         optout=optout,
         stale_before=rule_stale_of(detail.get("rule_stale")),
+        unfurl=(
+            unfurl_app.config_for(controls.unfurl_json, where=unfurl_app.source_key(src))
+            if domain.takes_unfurl(src)
+            else None
+        ),
     )
 
 
