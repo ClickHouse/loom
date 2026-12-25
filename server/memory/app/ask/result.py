@@ -165,7 +165,10 @@ def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
     of the strictest of them (`provenance.copied_of`). Each carries the class its row
     stores, or none: a chunk, a session summary and a code hit keep none, and a row
     stored before rows kept a class, or read by a statement that selects none, holds ''.
-    So '' is no class, and counts as copied."""
+    So '' is no class, and counts as copied. One hit carries a computed class instead: a
+    search's derived aggregate names the copied class of the memories it counts, and
+    `derived` for '', their being written in Loom (`search.evidence._derived_evidence_hit`),
+    so it never holds ''."""
     listed = list(rows)
     held = [*listed, *(claim for m in listed for claim in other_claims(m)), *passages]
     return provenance.copied_of(*(str(getattr(r, "source_class", "") or "") for r in held))

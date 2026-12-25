@@ -203,7 +203,7 @@ _HELD = {
     "lock_mode": "'no_delete'",
     "sensitivity": "'high'",
     "tombstoned_at": "now()",  # deleted
-    "source_class": "'external'",  # nobody attested it
+    "source_class": "'external'",
 }
 
 
@@ -241,19 +241,20 @@ def _external(key: str, age_s: int, attested_sha: str = "") -> list[str]:
     )
 
 
-def test_an_external_row_nobody_attested_is_never_merged() -> None:
-    """An asserted row beside an external one of the same vector and entity. Fails when
-    the external row is read while nobody attested its text: memory.ask holds such a row
-    out of its pool, and a merge would write its text in a summary. Attested, it is read,
-    and the summary names its class."""
+@pytest.mark.parametrize("attested_sha", ["", "old", "abc"])
+def test_an_external_row_is_never_merged(attested_sha: str) -> None:
+    """An asserted row beside an external one of the same vector and entity, the external
+    one attested by nobody, attested for other text, or attested for its text. Fails when
+    the external row is read: its summary would be an external row nobody attested, which
+    memory.ask holds out of its pool."""
     asserted = _row("dog_name", 100, _ONES, ["bowie"], source_class="'asserted'")
-    for unattested in (_external("dog_food", 200), _external("dog_food", 200, "old")):
-        rows = _candidates(asserted, unattested)
-        assert [(r["memory_key"], r["source_class"]) for r in rows] == [("dog_name", "asserted")]
-    rows = _candidates(asserted, _external("dog_food", 200, "abc"))
-    (cluster,) = consolidate._cluster_rows(rows, _THRESHOLD)
-    assert [r["memory_key"] for r in cluster] == ["dog_name", "dog_food"]
-    assert consolidate.cluster_class(cluster) == "external"
+    external = _external("dog_food", 200, attested_sha)
+    rows = _candidates(asserted, external)
+    assert [(r["memory_key"], r["source_class"]) for r in rows] == [("dog_name", "asserted")]
+    # Named by an apply, as a preview another build made before it left external rows out.
+    assert [
+        r["memory_key"] for r in _candidates(asserted, external, keys=("dog_name", "dog_food"))
+    ] == ["dog_name"]
 
 
 def _tags(values: list[str]) -> str:

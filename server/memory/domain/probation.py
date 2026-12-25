@@ -25,8 +25,12 @@ _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
 
 
 def is_probationary(hit: Any) -> bool:
-    return str(getattr(hit, "source_class", "") or "") == "external" and not bool(
-        getattr(hit, "verified", False)
+    """An `external` hit nobody attested, unless it is a figure computed for memory.ask's
+    pool, which counted no such row (`_probation_read`)."""
+    return (
+        str(getattr(hit, "source_class", "") or "") == "external"
+        and not bool(getattr(hit, "verified", False))
+        and not bool(getattr(hit, "_probation_read", False))
     )
 
 

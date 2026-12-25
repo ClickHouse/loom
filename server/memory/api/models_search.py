@@ -787,6 +787,9 @@ class _MemorySearchHit(
     # keeps from its answering model, as it holds such a row out of its pool
     # (`probation.row_is_probationary`). The hit's `use_guidance` serves them whole.
     _ask_withheld_claims: frozenset[str] = frozenset()
+    # Set on a figure computed for memory.ask's pool, which counts no external memory
+    # nobody attested (`probation.held_out`): the pool's probation keeps it.
+    _probation_read: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None

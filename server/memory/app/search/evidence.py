@@ -97,7 +97,7 @@ def _derived_evidence_hit(
     # `derived` for '' (each written in Loom), and `imported` when the aggregate has no
     # `source_class` key at all.
     source_class = str(agg.get("source_class", "imported")) or "derived"
-    return _MemorySearchHit(
+    hit = _MemorySearchHit(
         memory_key="derived_aggregate",
         memory_type="semantic",
         content_excerpt=excerpt[:1200],
@@ -106,10 +106,6 @@ def _derived_evidence_hit(
         rank_score=rank,
         source="derived",
         source_class=source_class,
-        # A read for memory.ask's pool counts no external memory nobody attested
-        # (`probation.held_out`): an external figure is then attested, and the pool keeps
-        # it as it keeps such a row.
-        verified=source_class == "external" and probation.held_out(),
         namespace=namespace,
         score_components={
             "derived_aggregate": 1.0,
@@ -122,6 +118,10 @@ def _derived_evidence_hit(
             "records; mirrors the structured derived_aggregate output field"
         ),
     )
+    # A read for memory.ask's pool counts no external memory nobody attested
+    # (`probation.held_out`), so the pool keeps the figure; `verified` stays the wire's own.
+    hit._probation_read = probation.held_out()
+    return hit
 
 
 def _temporal_diff_evidence_hit(

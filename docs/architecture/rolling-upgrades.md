@@ -19350,10 +19350,13 @@ in ClickHouse as before.
      results; N-1 serves them unfenced, and over HTTP both serve them as stored. N's merge
      prompt and the prompts of `memory.ask`'s judges fence each memory they send, and N
      refuses a merge whose reply quotes a fence marker of its prompt, which N-1 writes.
-     N merges no `external` row nobody attested at its current text and, while
-     `memory_ask_exclude_unverified_external` is on, counts none in the derived aggregate
-     of `memory.ask`'s searches; N-1 merges and counts such rows, so a merge run on N-1
-     during the upgrade may still take one, and its summary stays as N-1 stored it. N stores a
+     N merges no `external` row, attested or not, and, while
+     `memory_ask_exclude_unverified_external` is on, counts no `external` row nobody
+     attested at its current text in the derived aggregate of `memory.ask`'s searches; N-1
+     merges and counts such rows, so a merge run on N-1 during the upgrade may still take
+     one, and its summary stays as N-1 stored it. N's `memory.consolidate_apply` skips, as
+     `changed`, a cluster N-1 previewed that holds an `external` row, since N reads no such
+     member as a candidate. N stores a
      merged summary and its search document under the copied class of its members, else
      `derived`; N-1 stores `derived` on the summary and no class on its search document,
      and both builds read either. A copied cluster's summary that N served

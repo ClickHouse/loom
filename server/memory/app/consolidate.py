@@ -73,7 +73,6 @@ from server.memory.store import consolidation_runs, protection_gate
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
-from server.memory.store.sql import probationary_sql
 from server.observability import degradations
 from server.observability.genai import staged
 from server.settings import settings
@@ -436,11 +435,9 @@ WHERE m.org = {org:String}
   -- since this read is left by `_held_since`.
   AND m.pinned = 0
   AND (m.lock_mode = '' OR (m.lock_until IS NOT NULL AND m.lock_until <= now()))
-  -- an external row nobody attested is on probation, as memory.ask holds it out of its
-  -- pool: it joins no merge, which would carry its class to the text written in Loom
-  AND NOT """
-    + probationary_sql("m.")
-    + """
+  -- So does an external row, attested or not: its summary would be an external row nobody
+  -- attested, which memory.ask holds out of its pool.
+  AND m.source_class != 'external'
   -- a row judged alone (a definition, requirement, hypothesis or experiment) under
   -- another key is another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
