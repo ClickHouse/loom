@@ -4479,8 +4479,11 @@ complete**. The metric `loom.source.pass_records` counts the records by `result`
 ### Change notifications
 
 A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have
-its provider notify Loom of a change, so an edit is searchable after one gap at most and
-the turn that reads it, without waiting for the next pass. A source under a hold, which
+its provider notify Loom of a change, and a `slack`, `recording`, `github` or `linear`
+one can take the notifications of a sender that signs them as
+[Standard Webhooks](../architecture/source-push.md#standard-webhooks-change-hints), so an
+edit is searchable after one gap at most and the turn that reads it, without waiting for
+the next pass. A source under a hold, which
 the bounds below describe, waits for the hold's end instead. A notification is a hint:
 it asks for the source's turn, writes no content, and chooses nothing the turn reads.
 The pass every sync interval stays behind every source and serves a notification that
@@ -4505,13 +4508,15 @@ An operator turns notifications on with two switches and a public address:
 | `LOOM_PUBLIC_BASE_URL`                    | The deployment's HTTPS origin, with no path. A provider posts to `<origin>/hooks/knowledge/<namespace>/<source id>/<setup>?org=<org>`, so that path must reach the server from the provider. |
 
 A namespace administrator then sets up each source, from its **Push notifications**
-menu item in the dashboard or with the three operations:
+menu item in the dashboard, whose **Signing** choice picks Standard Webhooks for a
+`linear` source, or with the three operations:
 
-| Source kind | Setup                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
-| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                     |
-| `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
+| Source kind                              | Setup                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gdrive`                                 | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                                                                                          |
+| `linear`                                 | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                                        |
+| `notion`                                 | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`.                                                                    |
+| `slack`, `recording`, `github`, `linear` | `push_configure` with `scheme: standard_webhooks` answers `pending` with the notification address. Give it to a sender that signs change events as [Standard Webhooks](../architecture/source-push.md#standard-webhooks-change-hints), then call `push_confirm` with the `generation` and the `whsec_` secret the sender signs with as `signing_secret`. A lifecycle event asks for a full turn, every other event for an incremental one. |
 
 From a terminal,
 `loom knowledge source push enable --namespace <ns> --name <source>` sends
@@ -4520,8 +4525,9 @@ prints the setup's state and its generation (`--reveal-challenge` also prints th
 verification token a pending `notion` setup holds),
 `loom knowledge source push confirm --namespace <ns> --name <source> --generation <n>`
 confirms it, with `--challenge-fingerprint <value>` for a `notion` source or
-`--signing-secret-file <file>` for a `linear` one, whose secret is read from the file or
-standard input and is never an argument, and
+`--signing-secret-file <file>` for a `linear` one or a Standard Webhooks setup
+(`enable --scheme standard_webhooks`), whose secret is read from the file or standard
+input and is never an argument, and
 `loom knowledge source push disable --namespace <ns> --name <source>` ends the setup;
 `enable`, `confirm` and `disable` write at once.
 
@@ -4536,6 +4542,10 @@ has run, `sync.last_synced_at` of `knowledge.source.inspect` moves and the edit 
 searchable. A notification that arrives while a request already waits joins that request
 and leaves `last_delivery_at` as it is, so under a run of notifications the time is that
 of the first.
+`push_status` also answers `hint_share`: since a notification first started a turn, of
+the documents that notifications' turns and scheduled turns wrote, the share that
+notifications' turns wrote. A turn a person asked for counts on neither side. A share
+that stays low says that polling finds the changes first.
 
 | `status` of `push_status`  | Meaning                                                                                 | Remedy                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |

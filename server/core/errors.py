@@ -2181,10 +2181,11 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a source's environment tier (a
-    `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
-    `tier` or `tier_override_reason`), a live source's environment tier or override (a
-    `live.source.add` that changes either), a
+    `webhook.register` with `source.erasure_notice`, a
+    `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
+    environment tier (a `knowledge.source.add` that stores a `tier`, and every
+    `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
+    environment tier or override (a `live.source.add` that changes either), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or

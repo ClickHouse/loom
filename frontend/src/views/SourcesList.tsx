@@ -115,6 +115,7 @@ import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
+import { schemesFor } from "../api/sourcePush";
 import {
   holdLink,
   openHoldItems,
@@ -1017,8 +1018,9 @@ function ScopedSourcesList({
         icon: "connect",
         onSelect: () => setConnection({ kind: s.kind }),
       });
-    // Push notifications serve only a shared-credential source read by the whole namespace.
-    if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
+    // Push notifications serve only a shared-credential source read by the whole namespace,
+    // of a kind one of the signing schemes serves.
+    if (!closed && served && schemesFor(s.kind).length > 0) {
       items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     // A Slack channel that became private or shared, or that the app left, is read again

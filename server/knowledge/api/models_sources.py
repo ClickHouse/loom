@@ -1799,6 +1799,20 @@ class KnowledgeSourceSync(BaseModel):
         description="When the source's first complete listing ended, ISO UTC: set once and "
         "never changed; empty until then.",
     )
+    last_hint_at: str = Field(
+        default="",
+        description="When a change notification (set up with "
+        "`knowledge.source.push_configure`) last recorded a sync request for the source, "
+        "ISO UTC. Answered to a namespace admin alone; empty for anyone else, and when none "
+        "has.",
+    )
+    hint_share: float | None = Field(
+        default=None,
+        description="Since a notification first requested a sync pass: of the documents "
+        "that notifications' passes and scheduled passes wrote, the share that "
+        "notifications' passes wrote, 0 to 1. Answered to a namespace admin alone; null for "
+        "anyone else, and until one of them wrote a document.",
+    )
     absent_held: int = Field(
         default=0,
         description="Only for a source assigned to a worker subject: how many copies its "
