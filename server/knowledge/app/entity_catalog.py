@@ -336,7 +336,7 @@ async def mark_removed(
             if domain.after_miss(state, now, refresh_s) is None or time.monotonic() > stop_at:
                 continue
             removed += await _missed(org, ns, key, now, refresh_s)
-        except Exception as e:  # noqa: BLE001 — one catalogue's rewrite must not stop the others
+        except Exception as e:  # noqa: BLE001 — one catalogue's failure must not stop the others
             log.warning(
                 "entity catalogue %s/%s/%s: removal pass failed: %s",
                 org,

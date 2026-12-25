@@ -1111,9 +1111,10 @@ async def _fold_lapsed(found: _Due, home: str) -> None:
     failed; the state then names no turn its counts are (`COUNTS_TURN`), so they are
     folded once. The new turn holds the lease, so that turn commits nothing more. Under
     the sources lease, its state read again there. Never raises: a fold that fails is
-    counted as an `unfolded` pass record, and the state still names the turn, which a
-    later claim folds again; once the new turn commits, its counts are lost, and the
-    listing's documents and pages can fall."""
+    counted as an `unfolded` pass record. A fold whose write was not answered may have
+    landed; otherwise the state still names the turn, which a later claim folds again,
+    and once the new turn commits, the lapsed turn's counts are lost and the listing's
+    documents and pages can fall."""
     src = found.src
     try:
         async with source_ops.sources_lease(src.org, src.namespace):

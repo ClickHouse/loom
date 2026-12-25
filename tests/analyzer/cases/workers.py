@@ -619,7 +619,8 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 # renders but the originals' (`blobs.delete`).
 _PURGE_ROWS = rows_by_substring(
     {
-        # First: the residue count wraps the retracted keys' read the keys below match.
+        # First: the residue count's SQL wraps the retracted-key reads below, so it must match
+        # before them.
         "SELECT owner AS source_uri, count() AS n FROM (": [],
         "AS top FROM loom.item_links": [
             {"owner": "doc://a", "k": [NS, "doc://a", "stated:text", "mentions", 11, 12], "top": 6}
