@@ -17,7 +17,20 @@ from loom import curator_run as review
 NOW = datetime(2025, 1, 2, tzinfo=UTC)
 
 
-@pytest.mark.parametrize("state", ["demoted", "edited", "other", "canceled", "hidden", "later"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "demoted",
+        "edited",
+        "other",
+        "canceled",
+        "hidden",
+        "later",
+        "missing",
+        "changed",
+        "different id",
+    ],
+)
 async def test_curator_only_skips_the_result_of_its_own_expiry(state: str) -> None:
     item = {
         "memory_key": "alerts/first",
@@ -47,13 +60,24 @@ async def test_curator_only_skips_the_result_of_its_own_expiry(state: str) -> No
         "namespace": "ops",
         "user_id": "-",
         "session_id": "-",
+        "status": "active",
         "expire_reason": "demoted on expiry: "
         + ("test" if state == "other" else "Team review - episodic"),
     }
+    if state == "missing":
+        head["found"] = False
+    if state == "changed":
+        head["version"] = 12
+    if state == "different id":
+        head["memory_id"] = "another"
     call = AsyncMock(side_effect=[{"rows": [item, older]}, head])
     agent = SimpleNamespace(call=call, namespace="ops")
-    assert await review._expiry_reviewed(agent, item) == (state == "demoted")
-    assert call.await_count == (2 if state in ("demoted", "other") else 1)
+    assert await review._skip_expiry(agent, item) == (
+        state in ("demoted", "missing", "changed", "different id")
+    )
+    assert call.await_count == (1 if state in ("edited", "canceled", "hidden", "later") else 2)
+    if call.await_count == 2:
+        assert call.await_args.args == ("memory.get", review._identity(item))
 
 
 @pytest.mark.parametrize("namespace", ["personal-bot", "col-me-x", "u-user-12345678", "*", ""])
@@ -304,9 +328,35 @@ async def test_a_recovery_preview_verifies_the_exact_saved_change(
     assert [c.args[0] for c in call.await_args_list] == ["namespace.get", "memory.get_by_id"]
 
 
+def _merge_head(member: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **member,
+        "found": True,
+        "expires_at": None,
+        "pinned": False,
+        "lock_mode": "",
+        "source_class": "asserted",
+        "status": "active",
+        "sensitivity": "",
+    }
+
+
 @pytest.mark.parametrize("apply", [False, True])
-async def test_a_saved_merge_identifies_the_source_edited_in_place(
-    monkeypatch: pytest.MonkeyPatch, apply: bool
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"namespace": "personal"}, "is no longer available here"),
+        ({"content_sha256": "c" * 64}, "changed"),
+        ({"pinned": True}, "is pinned"),
+        ({"lock_mode": "no_delete"}, "is locked"),
+        ({"lock_mode": "read_only"}, "is locked"),
+        ({"source_class": "external"}, "is external"),
+        ({"sensitivity": "high"}, "has high sensitivity"),
+        ({"status": "proposed"}, "is no longer eligible"),
+    ],
+)
+async def test_a_saved_merge_identifies_a_source_that_became_ineligible(
+    monkeypatch: pytest.MonkeyPatch, apply: bool, change: dict[str, Any], problem: str
 ) -> None:
     first = {"memory_key": "chart", "memory_id": "a", "content_sha256": "a" * 64}
     second = {"memory_key": "clock", "memory_id": "b", "content_sha256": "b" * 64}
@@ -338,8 +388,8 @@ async def test_a_saved_merge_identifies_the_source_edited_in_place(
     call = AsyncMock(
         side_effect=[
             {"found": True, "namespace": "operations", "kind": "memory", "active": True},
-            {**first, "found": True, "expires_at": None},
-            {**second, "found": True, "expires_at": None, "content_sha256": "c" * 64},
+            _merge_head(first),
+            {**_merge_head(second), **change},
             {"primer": {}},
         ]
     )
@@ -351,7 +401,7 @@ async def test_a_saved_merge_identifies_the_source_edited_in_place(
     )
     (item,) = result["items"]
     assert item["result"] == "check" and "retired_keys" not in item
-    assert '"clock" changed' in item["detail"] and "--weekly" in item["detail"]
+    assert f'"clock" {problem}' in item["detail"] and "--weekly" in item["detail"]
     assert all(c.args[0] != "memory.consolidate_apply" for c in call.await_args_list)
 
 
@@ -374,7 +424,7 @@ async def test_a_merge_receipt_distinguishes_skipped_from_partly_applied(
     saved = {"status": status, "reason": reason, "canonical_key": "summary", "retired_keys": ["a"]}
     call = AsyncMock(
         side_effect=[
-            *[{**source, "found": True, "expires_at": None} for source in members],
+            *[_merge_head(source) for source in members],
             {"clusters": [saved]},
             {"primer": {}},
         ]

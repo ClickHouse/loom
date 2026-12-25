@@ -260,8 +260,8 @@ async def _proposals(agent: Any, now: datetime, notes: list[str]) -> list[Row]:
     return items
 
 
-async def _expiry_reviewed(agent: Any, row: Row, history: list[Row] | None = None) -> bool:
-    """A completed review lowered this version's confidence once."""
+async def _skip_expiry(agent: Any, row: Row, history: list[Row] | None = None) -> bool:
+    """Skip a completed expiry or a row that changed during its recheck."""
     if history is None:
         history = (await agent.call("memory.history", {**_identity(row), "limit": 2}))["rows"]
     if len(history) < 2:
@@ -280,7 +280,11 @@ async def _expiry_reviewed(agent: Any, row: Row, history: list[Row] | None = Non
         or _time(newest["written_at"]) < _time(expiry)
     ):
         return False
-    head = await _fresh(agent, row)
+    try:
+        head = await _check(agent, row)
+    except ValueError:
+        # A stale version in this key must not stop review of unrelated keys.
+        return True
     return str(head.get("expire_reason") or "").startswith(f"demoted on expiry: {EXPIRY} - ")
 
 
@@ -296,7 +300,7 @@ async def _sweep(agent: Any, row: Row) -> Row | None:
         ):
             return None
         reason = "bypassed proposal"
-    if await _expiry_reviewed(agent, row, history):
+    if await _skip_expiry(agent, row, history):
         return None
     item = _item(row, "expire", reason)
     return item if await _expire(agent, item, True) else None
@@ -783,12 +787,36 @@ async def _check_merge_members(agent: Any, item: Row) -> None:
         head = await agent.call("memory.get", {**SHARED, "agent": item["agent"], "memory_key": key})
         if not head.get("found"):
             problem = "is no longer available"
-        elif not {"memory_id", "content_sha256", "expires_at"} <= head.keys():
+        elif (
+            not {
+                "memory_id",
+                "content_sha256",
+                "expires_at",
+                "pinned",
+                "lock_mode",
+                "source_class",
+                "status",
+                "sensitivity",
+            }
+            <= head.keys()
+        ):
             problem = "could not be verified"
+        elif head.get("namespace") and head["namespace"] != agent.namespace:
+            problem = "is no longer available here"
         elif any(head[k] != member[k] for k in ("memory_id", "content_sha256")):
             problem = "changed since the preview"
         elif head["expires_at"]:
             problem = "has an expiry"
+        elif head.get("pinned"):
+            problem = "is pinned"
+        elif head.get("lock_mode"):
+            problem = "is locked"
+        elif head.get("source_class") == "external":
+            problem = "is external"
+        elif head.get("sensitivity") == "high":
+            problem = "has high sensitivity"
+        elif head["status"] not in ("active", "duplicate", "conflicted"):
+            problem = "is no longer eligible"
         else:
             continue
         raise ValueError(

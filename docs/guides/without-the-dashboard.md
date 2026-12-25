@@ -699,14 +699,17 @@ before accepting a fact. The command checks your choices again, then writes a
 receipt to the file. Keep plans and receipts private. The server still checks
 your role, review policy and required tests. No pass accepts a proposal on its own.
 
-A preview of a saved merge checks each original again. If one changed, disappeared
-or has an expiry, the command names its key. Run `--weekly` again and review the new
-group. If a receipt says the summary was saved but originals remain, compare the
+A saved merge preview names any original whose text or ID changed, whose key is
+missing or whose current state blocks a merge. Check for a pin, a lock, an expiry,
+high sensitivity or an external source. The server checks the whole group on apply.
+Run `--weekly` again and review the new group. If a receipt says the summary was saved but originals remain, compare the
 summary with the active originals. The receipt lists the keys retired in that call.
 
 A recovery preview checks the saved version of each rejected or expiring memory.
 A changed version or an expiry set for a different reason shows as `check`.
-Review that memory directly. Replaying an old receipt cannot undo a later change.
+Review that memory directly. Run one review at a time. A change after the version
+check can race with clearing the timer or reopening a proposal. Read the current
+version again after recovery.
 
 The expiry count is the number of timers, not a count of deletions. At expiry,
 the worker lowers confidence and clears the timer. The next preview skips the
