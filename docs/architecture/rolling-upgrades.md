@@ -19340,23 +19340,23 @@ in ClickHouse as before.
 
 807. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
      migration). On every transport, N's `memory.for_file` fences, in its
-     `rendered`, `documents_rendered` and `printed` lines, the term a check line suggests,
-     the words a copied row's check line quotes, and the decision text a mark's note
+     `rendered`, `documents_rendered` and `printed` lines, the words a check line quotes
+     and the term it suggests on a row of any class, and the decision text a mark's note
      quotes, and names a copied document's `source_class` on each `document_marks[]` row;
-     N's `reader_block` fences a check line's suggested term, a copied hit's check words
-     and type. A decision's `line` on N's `code.why`, `code.catch_up` and
-     `code.review_brief` fences the suggested term too and is cut to fit with it. N-1
+     N's `reader_block` fences a check line's words and suggested term, and a copied hit's
+     type. A decision's `line` on N's `code.why`, `code.catch_up` and `code.review_brief`
+     fences them too and is cut to fit with them. N-1
      serves those unfenced. A coding plugin's file hook compares a row's printed line to
      leave out a line it already gave, so the first read from N after one from N-1 prints
      such a row again. N's `memory.export_evidence` names a `source_class` on each chunk,
      digest and typed link, and `loom export` on N writes it in each evidence and digest
      file's `loom:` block, `''` for Loom's own; neither build's import reads it. N's
-     `memory.import_evidence` stores every chunk under a `source_url` that reads as
-     imported: a source sent that does not is stored behind `okf:`, and a chunk sent with
-     none takes the default `source_trace`, `okf:import` on N and `okf-import` on N-1.
-     N-1 stores the source as sent, so a chunk an N-1 replica imports while both serve
-     keeps a source that reads as Loom's own, and an own export (`loom export --own`)
-     carries it, as it carries every such chunk written before N. A rollback leaves N's
+     `memory.import_evidence` stores every chunk under a `source_url` that starts with
+     `okf:`: a source sent that does not is stored behind it, and a chunk sent with none
+     takes the default `source_trace`, `okf:import` on N and `okf-import` on N-1. N-1
+     stores the source as sent, so a chunk an N-1 replica imports while both serve can
+     keep a source with no mark, and an own export (`loom export --own`) carries it, as it
+     carries every such chunk written before N. A rollback leaves N's
      `okf:` sources, which N-1 also reads as an import's mark. N's
      `memory.instructions_plan` adds no memory whose class is `imported`, `external` or
      empty, rewrites no line to such text and lists each in `copied`; N-1 adds and

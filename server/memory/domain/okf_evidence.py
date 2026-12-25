@@ -56,9 +56,9 @@ class ChunkRecord:
     line_end: int = 0
     created_at: str = ""
     source_url: str = ""
-    # `imported` or `external` when the text was copied from outside Loom, '' for Loom's
-    # own (`evidence_class`); None when the export named no class. It tells a reader of
-    # the bundle; an import does not send it.
+    # `imported` when the text was copied from outside Loom, '' for Loom's own
+    # (`evidence_class`); None when the export named no class. It tells a reader of the
+    # bundle; an import does not send it.
     source_class: str | None = None
     # The bundle file the record was read from; empty for one an export builds.
     file: str = field(default="", compare=False)
@@ -132,11 +132,12 @@ def evidence_class(item: ChunkLike | DigestLike, own_keys: Collection[str], trac
 
 
 def imported_trace(source_url: str) -> str:
-    """The source an import stores on a chunk: `source_url` when it reads as copied
-    (`provenance.class_from_trace`, as `okf:<file>` does), else `source_url` behind
-    `OKF_TRACE_PREFIX`. The chunk table keeps no class, so its source is what names an
-    imported chunk copied, whatever class the request names."""
-    if ifc.copied_class(class_from_trace(source_url)):
+    """The source an import stores on a chunk: `source_url` when it starts with
+    `OKF_TRACE_PREFIX`, as `okf:<file>` does, else `source_url` behind it. The chunk table
+    keeps no class, so its source is what names an imported chunk copied, whatever class
+    the request names: `provenance.class_from_trace` reads the prefix as imported, and an
+    own export (`loom export --own`) leaves a chunk that carries it home."""
+    if source_url.startswith(OKF_TRACE_PREFIX):
         return source_url
     return f"{OKF_TRACE_PREFIX}{source_url}"
 

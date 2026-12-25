@@ -211,21 +211,20 @@ class _Words:
     suggestion: str
 
 
-def check_line(
-    flags_of_text: Sequence[FlagWords], at: str, *, fence: bool = False, copied: bool = False
-) -> str:
+def check_line(flags_of_text: Sequence[FlagWords], at: str, *, fence: bool = False) -> str:
     """One agent line for the open flags of one text: "Check the number 18 at <at>"; a
     name or term with a near-term flag on the same text reads ", it may be <suggestion>",
     and a lone near-term flag reads "term". No "at" clause when `at` is ''. `at` is the
     first flag's served `offset_text`, built from its own quote's recording file, so no
-    offset is formatted here. With `fence`, the suggestion is fenced as data on the line
-    (`prompt_fence.fenced_line`) whatever the decision's class: it is a glossary term or
-    alias, which may be copied, and the flag keeps no class of it; with `copied` too, so
-    are the words cut from the decision, whose text was copied from outside Loom."""
+    offset is formatted here. With `fence`, the words cut from the decision and the
+    suggestion are each fenced as data on the line (`prompt_fence.fenced_line`) whatever
+    the decision's class, as `check_flags[].text` and `.suggestion` are over MCP: the words
+    come from a meeting's text and the suggestion is a glossary term or alias, either of
+    which may be copied, and the flag keeps no class of them."""
     lead = next((f for f in flags_of_text if f.category != "term_near"), flags_of_text[0])
     word = _CATEGORY_WORDS.get(lead.category, _OTHER_WORD)
     words = " ".join(lead.text.split())
-    if fence and copied:
+    if fence:
         words = prompt_fence.fenced_line("text", words)
     line = f"Check the {word} {words}"
     if at:
@@ -236,10 +235,10 @@ def check_line(
     return line
 
 
-def check_lines(flags: Iterable[Any], *, fence: bool = False, copied: bool = False) -> list[str]:
+def check_lines(flags: Iterable[Any], *, fence: bool = False) -> list[str]:
     """One `check_line` per text of the open flags among `flags` (served CheckFlagOut
     models, or their JSON objects), in the flags' order: a flag a confirm or an edit
-    reviewed prints none. `fence` and `copied` fence the line's quoted words as
+    reviewed prints none. `fence` fences the line's quoted words and suggestion as
     `check_line` says, for a block a client pastes into a prompt as served."""
     groups: dict[str, list[_Words]] = {}
     ats: dict[str, str] = {}
@@ -254,9 +253,7 @@ def check_lines(flags: Iterable[Any], *, fence: bool = False, copied: bool = Fal
         key = fold(words.text)
         ats.setdefault(key, str(_get(f, "offset_text") or ""))
         groups.setdefault(key, []).append(words)
-    return [
-        check_line(group, ats[key], fence=fence, copied=copied) for key, group in groups.items()
-    ]
+    return [check_line(group, ats[key], fence=fence) for key, group in groups.items()]
 
 
 def _get(flag: Any, name: str) -> Any:

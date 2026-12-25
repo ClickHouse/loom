@@ -580,10 +580,10 @@ def _with_checks(line: str, hit: dict[str, Any], *, fence: bool, checks: int | N
     """A row's line, then under it one `Check …` line for each text of a meeting
     decision that no person checked (`check_flags.check_lines`), the first `checks` of
     them when it is set: the row prints with them or is left out with them. With `fence`,
-    a check line fences the term it suggests, and a copied row's the words it quotes, on
-    the line."""
+    a check line fences the words it quotes and the term it suggests on the line, whatever
+    the row's class."""
     flags = hit.get("check_flags") or ()
-    said = check_flags.check_lines(flags, fence=fence, copied=_copied(hit))[:checks]
+    said = check_flags.check_lines(flags, fence=fence)[:checks]
     return "\n".join([line, *(f"  {c}" for c in said)])
 
 
@@ -707,14 +707,15 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     or constraint: for a listing over several files that keeps its own budget. On every
     transport, a row copied from outside Loom has its text, and what it names of a replaced
     decision, fenced as data after Loom's labels and warnings, as the block prints it
-    (`_fenced_on_line`), and a check line under a row fences the term it suggests
-    (`_with_checks`). A line that fences text is fit within `chars`, so a reader's cut
-    there never takes a closing marker: it keeps the most of its check lines, the last
-    dropped first, that fit beside the shortest cut of its text (`_LISTING_TEXT_MIN`), then
-    the longest cut, at most the block's, of the text and a decision's source together
-    (`_body`) that keeps it within `chars`. Only when Loom's own labels leave less than
-    `_LISTING_TEXT_MIN` beside no check line is the line fenced whole
-    (`prompt_fence.fenced_line`)."""
+    (`_fenced_on_line`), and a check line under a row fences the words it quotes and the
+    term it suggests (`_with_checks`). A line that fences text is fit within `chars`, so a
+    reader's cut there never takes a closing marker: it keeps the most of its check lines,
+    the last dropped first, that fit beside the shortest cut of its text
+    (`_LISTING_TEXT_MIN`), then the longest cut, at most the block's, of the text and a
+    decision's source together (`_body`) that keeps it within `chars`. When Loom's own
+    labels leave less than `_LISTING_TEXT_MIN` beside no check line, a row whose own line
+    fences nothing (one written in Loom) prints that line, which a cut leaves no marker
+    of, and only a copied row's line is fenced whole (`prompt_fence.fenced_line`)."""
     home = str(hit.get("namespace") or "")
     now, st = naive_utc_now(), _stage_of(hit)
 
@@ -728,6 +729,8 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     said = len(check_flags.check_lines(hit.get("check_flags") or ()))
     fit = (k for k in range(said, -1, -1) if len(line(_LISTING_TEXT_MIN, k)) <= chars)
     if (kept := next(fit, None)) is None:
+        if not prompt_fence.has_fence(bare := line(None, 0)):
+            return bare
         return prompt_fence.fenced_line("content", line(None, fence=False), chars)
     # A line grows with its text's cut: the longest cut whose line fits.
     low, high = _LISTING_TEXT_MIN, _LINE_CHARS
@@ -915,8 +918,8 @@ def render_block(
     either, or needs more of it, pays for it from its own budget or ceiling. What a row says
     of a replaced decision, and its part of the legend, no row pays for. The text of a
     row copied from outside Loom (`_copied`) is fenced as data on its line
-    (`_fenced_on_line`), and so are the words its check lines quote and the term any check
-    line suggests (`_with_checks`), on every transport, since the coding plugins' file
+    (`_fenced_on_line`), and so are the words any row's check lines quote and the terms
+    they suggest (`_with_checks`), on every transport, since the coding plugins' file
     hook prints the block as served over HTTP, where nothing else fences it. The line that
     says what the markers mean follows the rows, before the closing lines, paid for as the
     lines after the header are: from the budget or the ceiling of the row that first

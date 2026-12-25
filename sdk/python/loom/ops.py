@@ -34723,7 +34723,7 @@ class EvidenceChunk(TypedDict, total=False):
     line_end: NotRequired[int]
     created_at: NotRequired[str]
     source_url: NotRequired[str]
-    source_class: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class EvidenceDigest(TypedDict, total=False):
@@ -34735,7 +34735,7 @@ class EvidenceDigest(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     valid_at: NotRequired[str]
     created_at: NotRequired[str]
-    source_class: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class EvidenceEdge(TypedDict, total=False):

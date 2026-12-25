@@ -98674,7 +98674,7 @@ pub struct EvidenceChunk {
     #[serde(default = "default_evidence_chunk_source_url")]
     pub source_url: String,
     #[serde(default = "default_evidence_chunk_source_class")]
-    pub source_class: Option<String>,
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98695,7 +98695,7 @@ pub struct EvidenceDigest {
     #[serde(default = "default_evidence_digest_created_at")]
     pub created_at: String,
     #[serde(default = "default_evidence_digest_source_class")]
-    pub source_class: Option<String>,
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101788,9 +101788,9 @@ pub struct MemoryImportEvidenceInputEvidenceChunk {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
+        deserialize_with = "present_value"
     )]
-    pub source_class: Option<Option<String>>,
+    pub source_class: Option<String>,
 }
 impl MemoryImportEvidenceInputEvidenceChunk {
     pub fn new(session_id: impl Into<String>, content: impl Into<String>) -> Self {
@@ -101851,11 +101851,7 @@ impl MemoryImportEvidenceInputEvidenceChunk {
         self
     }
     pub fn source_class(mut self, source_class: impl Into<String>) -> Self {
-        self.source_class = Some(Some(source_class.into()));
-        self
-    }
-    pub fn source_class_null(mut self) -> Self {
-        self.source_class = Some(None);
+        self.source_class = Some(source_class.into());
         self
     }
 }
@@ -101904,9 +101900,9 @@ pub struct MemoryImportEvidenceInputEvidenceDigest {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
+        deserialize_with = "present_value"
     )]
-    pub source_class: Option<Option<String>>,
+    pub source_class: Option<String>,
 }
 impl MemoryImportEvidenceInputEvidenceDigest {
     pub fn new(session_id: impl Into<String>, summary_text: impl Into<String>) -> Self {
@@ -101950,11 +101946,7 @@ impl MemoryImportEvidenceInputEvidenceDigest {
         self
     }
     pub fn source_class(mut self, source_class: impl Into<String>) -> Self {
-        self.source_class = Some(Some(source_class.into()));
-        self
-    }
-    pub fn source_class_null(mut self) -> Self {
-        self.source_class = Some(None);
+        self.source_class = Some(source_class.into());
         self
     }
 }
@@ -168581,8 +168573,8 @@ fn default_evidence_chunk_created_at() -> String {
 fn default_evidence_chunk_source_url() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_evidence_chunk_source_class() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_evidence_chunk_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_export_evidence_output_chunks() -> Vec<EvidenceChunk> {
     serde_json::from_str("[]").expect("schema default")
@@ -168605,8 +168597,8 @@ fn default_evidence_digest_valid_at() -> String {
 fn default_evidence_digest_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
-fn default_evidence_digest_source_class() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
+fn default_evidence_digest_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_export_evidence_output_digests() -> Vec<EvidenceDigest> {
     serde_json::from_str("[]").expect("schema default")

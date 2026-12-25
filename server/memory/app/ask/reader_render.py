@@ -98,9 +98,9 @@ def reader_block(
     text of a hit copied from outside Loom (`UNTRUSTED_CLASSES`), with what it names of a
     replaced decision, its type, and the body of another claim copied so
     (`DisputeItem.copied`), is fenced as data under one nonce drawn for the block, its
-    links written as text (`prompt_fence.fence_data`); a check line fences the term it
-    suggests, and a copied hit's the words it quotes, on the line. The block then opens
-    with what was compared (`code_change.compared`) and the legend of the labels printed
+    links written as text (`prompt_fence.fence_data`); a check line fences the words it
+    quotes and the term it suggests on the line, whatever the hit's class. The block then
+    opens with what was compared (`code_change.compared`) and the legend of the labels printed
     (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
@@ -178,7 +178,7 @@ def reader_block(
         code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
         text = served_label.lead(lbl) + names_lead + (f"{lead} {text}" if lead else text)
-        checks, term = _check_part(h, copied)
+        checks, term = _check_part(h)
         fenced = fenced or term
         items = ""
         for claim in claims:
@@ -213,13 +213,11 @@ def _type_part(h: Any, raw_type: str, copied: bool, label_namespace: str, nonce:
     return mtype
 
 
-def _check_part(h: Any, copied: bool) -> tuple[str, bool]:
+def _check_part(h: Any) -> tuple[str, bool]:
     """The check lines under a hit's paragraph (`check_flags.check_lines`), each fencing
-    the term it suggests and a copied hit's the words it quotes, and whether they fence
-    any text."""
-    text = "".join(
-        f"\n  {c}" for c in check_lines(_get(h, "check_flags") or (), fence=True, copied=copied)
-    )
+    the words it quotes and the term it suggests, whatever the hit's class, and whether
+    they fence any text."""
+    text = "".join(f"\n  {c}" for c in check_lines(_get(h, "check_flags") or (), fence=True))
     return text, prompt_fence.has_fence(text)
 
 

@@ -212,7 +212,7 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     The text of an item copied from outside Loom or read live is fenced with a nonce drawn
     for the call (`prompt_fence.fence_untrusted`), and the sentence that says what the
     fence means comes before the JSON, as it does when the answer holds a line its op
-    fenced already (`prompt_fence.DATA_FENCE_MARK`); `structuredContent` is fenced only
+    fenced already (`prompt_fence.has_fence`); `structuredContent` is fenced only
     for a client whose model reads it (`fence_structured`). Non-ASCII text is written as
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
@@ -224,7 +224,7 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     looked = leaned.get("searched") if isinstance(leaned, dict) else None
     # The list an assistant's answer has under the same name is no sentence.
     lines = [looked] if isinstance(looked, str) else []
-    if count or prompt_fence.DATA_FENCE_MARK.search(text):
+    if count or prompt_fence.has_fence(text):
         lines.append(prompt_fence.UNTRUSTED_NOTE)
     if summary:
         lines.append(summary)

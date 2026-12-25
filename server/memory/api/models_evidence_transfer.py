@@ -33,8 +33,8 @@ class EvidenceChunk(BaseModel):
     source_url: str = ""
     # `imported` when an export finds the chunk's text copied from outside Loom, '' for
     # Loom's own, from the rows the chunk is linked to and its source. An import ignores
-    # it: it stores every chunk under a source that reads as imported (`source_trace`).
-    source_class: str | None = None
+    # it: it stores every chunk under a source that starts with `okf:` (`source_trace`).
+    source_class: str = ""
 
 
 class EvidenceDigest(BaseModel):
@@ -48,7 +48,7 @@ class EvidenceDigest(BaseModel):
     created_at: str = ""
     # As `EvidenceChunk.source_class`, from the rows the digest is derived from. An import
     # ignores it: a digest is written only when it repeats those rows' current text.
-    source_class: str | None = None
+    source_class: str = ""
 
 
 class EvidenceEdge(BaseModel):
@@ -126,7 +126,7 @@ class MemoryImportEvidenceInput(BaseModel):
         default_factory=list, max_length=IMPORT_MAX_ITEMS
     )
     # Stamped into memory_chunks.source_url when the chunk carries none. A source that
-    # does not read as imported (such as `okf:<file>`) is stored behind `okf:`.
+    # does not start with `okf:`, as `okf:<file>` does, is stored behind `okf:`.
     source_trace: str = Field(default="okf:import", max_length=512)
 
 

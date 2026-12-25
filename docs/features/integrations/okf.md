@@ -374,9 +374,10 @@ copied from outside Loom, as the export read it from the memories the chunk or d
 linked to ([provenance](../provenance.md#copied-text-reaching-a-model)). A chunk or digest
 linked to no memory is named `imported`. The import does not send the class, and the
 server ignores one an item names: it stores every chunk `memory.import_evidence` writes,
-from `loom import` or any other caller, with a `source_url` that reads as imported. It
-keeps one that does, such as the mark, and stores any other behind `okf:`
-(`okf:transcript:sess-a`); a chunk sent with none is stored as `okf:import`. A digest is
+from `loom import` or any other caller, with a `source_url` that starts with `okf:`,
+which reads as imported and which an own export leaves home. It keeps one that starts so,
+such as the mark, and stores any other behind `okf:` (`okf:transcript:sess-a`,
+`okf:curated_doc://handbook`); a chunk sent with none is stored as `okf:import`. A digest is
 stored only where it repeats the current text of the rows it names, so it is as copied as
 those rows.
 A session digest travels with its rows, into a session the target did not write in. The

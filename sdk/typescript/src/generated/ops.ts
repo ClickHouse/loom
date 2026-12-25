@@ -18990,7 +18990,7 @@ export interface EvidenceChunk {
   line_end?: number;
   created_at?: string;
   source_url?: string;
-  source_class?: string | null;
+  source_class?: string;
 }
 
 export interface EvidenceDigest {
@@ -19002,7 +19002,7 @@ export interface EvidenceDigest {
   derived_from?: string[];
   valid_at?: string;
   created_at?: string;
-  source_class?: string | null;
+  source_class?: string;
 }
 
 export interface EvidenceEdge {
