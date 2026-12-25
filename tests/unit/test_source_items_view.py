@@ -192,7 +192,9 @@ async def test_a_platform_admin_s_read_narrowed_to_an_audience_counts_only_the_c
     world,
 ) -> None:
     """Fails when a platform admin's read narrowed to an audience shows a channel no
-    copy admits the caller to, or counts one over the copies that do not admit it."""
+    copy admits the caller to, or counts one over the copies that do not admit it. The
+    bound plan is the stand-in the fixture answers for `prepare`: no request narrowed to
+    an audience prepares one."""
     world["platform"] = True
     audience = reach.Audience("group", name="g", sent="group:g")
     with reach.bound(reach.Reach(org=ORG, audience=audience)):

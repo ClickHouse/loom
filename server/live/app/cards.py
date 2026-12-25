@@ -897,9 +897,8 @@ async def _admitted(
 ) -> list[ActiveOp]:
     """The operations of `ops` whose audience admits the caller on `ns`, each verdict read
     once per namespace and audience into `seen`. A request narrowed to an audience is
-    admitted to those with no audience alone, as every reader is, and reads no role."""
-    if reach.narrowed:
-        return [a for a in ops if not a.operation.audience]
+    admitted to those with no audience alone and reads no role
+    (`LiveReach.audience_admits`)."""
     out: list[ActiveOp] = []
     for a in ops:
         key = (ns, a.operation.audience)
