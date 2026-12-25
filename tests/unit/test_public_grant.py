@@ -746,12 +746,14 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
 ) -> None:
     """Fails when a shadow row is counted as withheld though every namespace of its label
     set is public once the grant lands, when one naming a person or a namespace the public
-    does not reach is not, or when a label set the caller's scope does not admit is."""
+    does not reach is not, when one whose set carries items, which a read for an audience
+    never admits, is not, or when a label set the caller's scope does not admit is."""
     from server.core import label_scope, naming
 
     shadow = naming.shadow_of(COL)
 
-    read = label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5)})
+    read = label_scope.LabelScope(targets=(COL,), shadows={shadow: (1, 2, 3, 5, 6, 7)})
+    looked_up: list[set[str]] = []
 
     async def scope(org: str, names: Sequence[str]) -> Any:
         return read
@@ -765,19 +767,24 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
                     ShadowSet(3, (f"{COL}#0", "user:ana@example.com")),
                     ShadowSet(4, ("team#0",)),
                     ShadowSet(5, (f"{COL}#0", "team#0")),
+                    # A set that carries items stays withheld, though the public reaches
+                    # every namespace it names.
+                    ShadowSet(6, (f"{COL}#0", "docs#0"), item_set_id=9, item_count=1),
+                    ShadowSet(7, (), item_set_id=9, item_count=1),
                 )
             )
         }
 
     async def primitives(org: str, names: Any) -> label_scope.Primitives:
-        return label_scope.Primitives(public_direct=frozenset({"wiki"}))
+        looked_up.append(set(names))
+        return label_scope.Primitives(public_direct=frozenset({"wiki", "docs"}))
 
     async def shadow_set_rows(
         org: str, at: str, *, scope: ReadFilters, label: Any, limit: int
     ) -> dict[int, int]:
         # Read under the request's label scope, whose removal entries it applies.
         assert (at, scope, label, limit) == (shadow, OWN_USER, read, namespace_labels.SETS_READ_MAX)
-        return {1: 2, 2: 3, 3: 5, 4: 7, 5: 11}
+        return {1: 2, 2: 3, 3: 5, 4: 7, 5: 11, 6: 13, 7: 17}
 
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
@@ -785,7 +792,33 @@ async def test_shadow_rows_withheld_counts_the_sets_the_public_does_not_reach(
     monkeypatch.setattr(labels, "shadow_set_rows", shadow_set_rows)
     # The memory rows are read inside the request's read scope.
     monkeypatch.setattr(labels, "request_scope", lambda: OWN_USER)
-    assert await labels.shadow_rows_withheld(ORG, COL) == 5 + 11
+    assert await labels.shadow_rows_withheld(ORG, COL) == 5 + 11 + 13 + 17
+    # The grants of a namespace only a set that carries items names are not read.
+    assert len(looked_up) == 1 and "docs" not in looked_up[0]
+
+
+async def test_shadow_rows_withheld_refuses_a_shadow_the_scope_did_not_read_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a label scope that could not read the shadow's sets answers a count, 0
+    or one short of the sets it lost, rather than a retryable 503."""
+    from server.core import label_scope, naming
+
+    async def scope(org: str, names: Sequence[str]) -> Any:
+        return label_scope.LabelScope(
+            targets=(COL,), shadows={naming.shadow_of(COL): (1,)}, shadows_unread=True
+        )
+
+    async def unread(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("nothing is read past the scope")
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", unread)
+    monkeypatch.setattr(labels, "shadow_set_rows", unread)
+    with pytest.raises(namespace_labels.LabelStateUnavailable) as e:
+        await labels.shadow_rows_withheld(ORG, COL)
+    assert (e.value.status_code, e.value.extra["reason"]) == (503, "label_state_unavailable")
+    assert e.value.extra["retry_after_s"] > 0
 
 
 async def test_shadow_rows_withheld_reads_the_shadow_once(

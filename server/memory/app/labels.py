@@ -865,31 +865,37 @@ async def _target_facts(
 
 async def shadow_rows_withheld(org: str, namespace: str) -> int:
     """The rows of `namespace`'s derived shadow that stay withheld from the public once
-    `namespace` is granted to it: those whose label set names a person, or a namespace the
-    public does not reach then. Only the label sets the request's label scope admits, the
-    rows its removal entries do not leave out and the memory rows inside its read scope
-    are counted, so no row the caller cannot read is; past the label sets one read loads
-    (`namespace_labels.SETS_READ_MAX`), the rest are not, and the count is a lower
-    bound."""
+    `namespace` is granted to it: those whose label set carries items, which a read for an
+    audience never admits, or names a person or a namespace the public does not reach
+    then. Only the label sets the request's label scope admits, the rows its removal
+    entries do not leave out and the memory rows inside its read scope are counted, so no
+    row the caller cannot read is; past the label sets one read loads
+    (`namespace_labels.SETS_READ_MAX`), the rest are not, and the count is a lower bound.
+    Raises `LabelStateUnavailable` when the scope could not read the shadow's sets whole
+    (`shadows_unread`), rather than answer a count short of them."""
     shadow = naming.shadow_of(namespace)
     label = await label_scope.scope(org, [namespace])
+    if label.shadows_unread:
+        raise LabelStateUnavailable()
     admitted = set(label.shadows.get(shadow, ()))
     if not admitted:
         return 0
     held = (await namespace_labels.shadow_sets(org, [shadow])).get(shadow)
     sets = [
-        (s.label_set_id, {label_scope.entry_namespace(e) for e in s.entries})
+        (s.label_set_id, s.item_set_id, {label_scope.entry_namespace(e) for e in s.entries})
         for s in (held.sets if held else ())
         if s.label_set_id in admitted
     ]
-    named = set().union(*(names for _, names in sets))
+    # A set that carries items is withheld whatever it names, so only the others' grants
+    # are read.
+    named = set().union(*(names for _, items, names in sets if not items))
     public = label_scope.public_reach(
         label_scope.with_change(
             await namespace_labels.primitives(org, named),
             label_scope.GrantChange("grant", namespace, subject=PUBLIC),
         )
     )
-    withheld = {i for i, names in sets if not names <= public}
+    withheld = {i for i, items, names in sets if items or not names <= public}
     if not withheld:
         return 0
     # One read of the shadow, counted by label set: it binds no id, and stops at the first

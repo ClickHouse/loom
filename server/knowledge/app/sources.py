@@ -1779,7 +1779,7 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     if domain.is_worker_source(src):
         return False, False
     if src.credential_mode == "shared":
-        return False, _details_for_any_reader(src)
+        return False, True
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 
