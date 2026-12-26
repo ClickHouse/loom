@@ -763,6 +763,31 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
     ("a", "b"),
     [
         ("The retry limit changed from 12 to 40.", "The retry limit changed from 16 to 40."),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit changed from 12 to 40. This applies to billing.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit changed from 12 to 40 for billing.",
+        ),
+        (
+            "The retry limit is 40 for billing. Contact Pat.",
+            "The retry limit changed from 12 to 40. This applies to billing. Contact Pat.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch."
+            " This applies to billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit was 12 attempts per batch. It is now 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch. This applies to billing.",
+            "The retry limit is 40 attempts per batch, up from 12 attempts per batch for billing.",
+        ),
         ("The lead is now Dana, previously Taylor.", "The lead is now Dana, previously Chris."),
         (
             "The altitude went from 1000 ft to 1700 ft.",
@@ -830,6 +855,22 @@ async def test_only_the_restatement_leaves_the_disputed_pairs(
     result = await _check("The alarm moved from 09:00 to 10:00.", resolved_policy="manual_review")
     assert result.verdict == "conflict"
     assert [p.memory_id for p in result.peers] == [second_id]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "The retry limit changed from 12 attempts per day to 40 attempts per batch for billing.",
+        "The retry limit changed from 12 attempts per batch to 40 attempts per batch for shipping.",
+        "The retry limit changed from 12 to 40 attempts per batch. This applies to billing. Ask Pat.",
+    ],
+)
+def test_a_rate_restatement_must_match_the_units_target_and_remaining_text(change: str) -> None:
+    from server.memory.domain.conflicts import restates_current
+
+    claim = "The retry limit is 40 attempts per batch for billing."
+    assert not restates_current(claim, change)
+    assert not restates_current(change, claim)
 
 
 @pytest.mark.parametrize("object_name", ["server", "node", "station", "cluster"])
@@ -1036,6 +1077,19 @@ def test_an_alarm_change_must_quote_the_whole_time() -> None:
         (
             "The maintainer for project Robin is Robin.",
             "The maintainer for project Robin changed from Robin to Pat.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 12 requests per client each hour for billing.",
+            "The retry limit changed from 12 requests per client each hour "
+            "to 40 requests per client each hour. This applies to billing.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch instead of 12 attempts per batch for billing.",
         ),
         (
             "The retry limit is 12.",

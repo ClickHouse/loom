@@ -271,7 +271,12 @@ def plain_claim(stored: str) -> str:
 # like part of the new one. Keep ranges ("from 10 to 20") intact. A short
 # value can include units or the dots of a host, version or email address.
 _VALUE_WORD = r"(?:[^\s.,;!?()]|\.(?=\w)|,(?=\d)){1,128}"
-_OLD_VALUE = rf"{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}}"
+# A rate can repeat on both sides of a change. Keep each denominator
+# with its amount, including when the number has no separate unit word.
+_AMOUNT = _VALUE_RE.pattern + r"(?:\s+(?!(?:per|each|every)\b)[a-z]{1,20})?"
+_PER = r"(?:\s+(?:per|each|every)\s+[a-z][a-z-]{0,31})"
+_RATE = _AMOUNT + _PER + r"{0,3}"
+_OLD_VALUE = rf"(?:{_AMOUNT}{_PER}{{1,3}}|{_VALUE_WORD}(?:\s+(?!to\b){_VALUE_WORD}){{0,2}})"
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
     r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -308,8 +313,8 @@ _NAMED_ATTRIBUTE = re.compile(
     r"(?:\s+(?:of|for)(?:\s+[\w-]+){1,8})?\s+$",
     re.I,
 )
-_MEASURED_VALUE = re.compile(_VALUE_RE.pattern + r"(?:\s+[a-z]{1,20})?", re.I)
-_CURRENT_VALUE = re.compile(_OLD_VALUE)
+_MEASURED_VALUE = re.compile(_RATE, re.I)
+_CURRENT_VALUE = re.compile(_OLD_VALUE, re.I)
 _VALUE_END = re.compile(r"(?:\s+again)?[.!?]*\s*\Z", re.I)
 _HISTORY_END = re.compile(
     r"(?:,\s*(?:(?:up|down)\s+from"
@@ -381,7 +386,8 @@ def _ambiguous_change(text: str) -> bool:
     """A reversed or denied change does not establish a new value."""
     if applies := _APPLIES.search(text):
         text = text[: applies.start()]
-    change = _CHANGE_FROM.search(text) or _WAS_NOW.search(text) or _HISTORY_END.search(text)
+    claim, _ = _history_target(text)
+    change = _CHANGE_FROM.search(text) or _WAS_NOW.search(text) or _HISTORY_END.search(claim)
     return bool(change and (_REVERSAL.search(text) or "not" in negations(text)))
 
 
@@ -494,14 +500,32 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
     return previous if re.fullmatch(r"\w+ing (?:it|them)", previous, re.I) else ""
 
 
+def _history_target(text: str) -> tuple[str, str]:
+    """In “was 12, now 40 for billing” the service follows the current
+    amount. In “40, up from 12 for billing” it follows the earlier one."""
+    target = _FOR_TARGET.search(text.rstrip(".!?"))
+    if target:
+        body = text[: target.start()]
+        if history := _HISTORY_END.search(body):
+            amount = history["previous"]
+        elif change := _WAS_NOW.search(body):
+            amount = body[change.end() :]
+        else:
+            return text, ""
+        if _MEASURED_VALUE.fullmatch(amount):
+            return body, text[len(body) :]
+    return text, ""
+
+
 def _stated_values(text: str) -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
     # Read the history up to the end of its sentence. Keep the following
     # service on the claim when comparing it with another current value.
     suffix = ""
     if applies := _APPLIES.search(text):
-        suffix = text[applies.start() :]
+        suffix = text[applies.start() - 1 :]
         text = text[: applies.start()]
+    text, target = _history_target(text)
     previous: list[str] = []
     date = ""
 
@@ -531,8 +555,9 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
         if old := _previous_value(claim, tail):
             previous.append(old)
             value = claim + tail["previous"][len(old) :] + (tail["day"] or "")
+    value += target
     if suffix:
-        value = value.rstrip(".!?") + text[-1] + suffix
+        value = value.rstrip(".!?") + suffix
     return value, previous
 
 
@@ -546,7 +571,7 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
         return a, b
 
     def present(value: str) -> str:
-        value = value.strip().removesuffix(".").replace("−", "-")
+        value = _with_target(value).strip().removesuffix(".").replace("−", "-")
         value = re.sub(r"\b(is|are)\s+now\s+", r"\1 ", value, flags=re.I)
         # “The alarm moved from 09:00” can replace “The alarm is at 09:00”.
         value = re.sub(
@@ -1165,9 +1190,7 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
     return bool(names_old and names_new)
 
 
-# Read the whole rate before looking for a service. A qualifier after
-# “12 requests per client each hour” has the same role as one after “12”.
-_RATE = _MEASURED_VALUE.pattern + r"(?:\s+(?:per|each|every)\s+[a-z][a-z-]{0,31}){0,3}"
+# Read the whole rate before looking for a service.
 _QUALIFIED_MEASURE = re.compile(
     rf"{_MEASURE_VERB}(?P<value>{_RATE})"
     rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
@@ -1181,13 +1204,16 @@ _NOW = re.compile(r"[,;]\s*(?:but\s+)?(?:(?:it\s+|they\s+)?(?:is|are)\s+)?now\s+
 _NAMED_VALUE = re.compile(r"\b(?:is|are)\s+(?:(?:now|currently)\s+)?", re.I)
 
 
-def _scoped_statement(text: str) -> str:
-    """A second sentence may explicitly name the service the first one applies to."""
+def _with_target(text: str) -> str:
+    """Put the service on the claim and keep any sentences that follow it."""
     first = first_statement(text)
-    claim = first.rstrip(".!?")
     if applies := _APPLIES.match(text, len(first)):
-        return claim + " for " + first_statement(applies["scope"]).rstrip(".!?")
-    return claim
+        return first.rstrip(".!?") + " for " + applies["scope"]
+    return text
+
+
+def _scoped_statement(text: str) -> str:
+    return first_statement(_with_target(text)).rstrip(".!?")
 
 
 def _value_context(text: str) -> str:

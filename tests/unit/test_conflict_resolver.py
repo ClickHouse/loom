@@ -1676,6 +1676,31 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The retry limit is 40 instead of 12 for billing.",
         ),
         ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit changed from 12 to 40. This applies to billing.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit changed from 12 to 40 for billing.",
+        ),
+        (
+            "The retry limit is 40 for billing. Contact Pat.",
+            "The retry limit changed from 12 to 40. This applies to billing. Contact Pat.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch."
+            " This applies to billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit was 12 attempts per batch. It is now 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch. This applies to billing.",
+            "The retry limit is 40 attempts per batch, up from 12 attempts per batch for billing.",
+        ),
         ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
     ],
 )
@@ -2587,6 +2612,11 @@ async def test_the_same_service_preserves_bounds_and_measures(
         ("attempts per batch", "is 40"),
         ("requests per client each hour", "is 40"),
         ("requests per client each hour", "changed from 12 to 40"),
+        ("attempts per batch", "changed from 12 attempts per batch to 40"),
+        ("requests per client each hour", "changed from 12 requests per client each hour to 40"),
+        ("per client per day", "changed from 12 per client per day to 40"),
+        ("attempts per batch", "was 12 attempts per batch, now 40"),
+        ("attempts per batch", "was 12 attempts per batch. It is now 40"),
     ],
 )
 async def test_linked_rates_for_the_same_service_stay_in_review(
@@ -2618,6 +2648,10 @@ async def test_linked_rates_for_the_same_service_stay_in_review(
         ("The retry limit is 12.", "The retry limit is 40, up from 12."),
         ("The retry limit is 12.", "The retry limit is 40 instead of 12."),
         ("The timeout is 12 seconds.", "The timeout changed from 12 to 40 seconds."),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch.",
+        ),
         ("The release owner is Sam.", "The release owner changed from Sam to Pat."),
     ],
 )
