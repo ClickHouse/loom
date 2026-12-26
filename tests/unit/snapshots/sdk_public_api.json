@@ -3388,6 +3388,7 @@
           "include_body",
           "source_mode",
           "include_history",
+          "include_relationships",
           "include_examples",
           "example_context_lines",
           "include_lessons",

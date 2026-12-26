@@ -36099,6 +36099,12 @@ pub struct CodeSymbolInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub include_relationships: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_examples: Option<bool>,
     #[serde(
         default,
@@ -36247,6 +36253,7 @@ impl CodeSymbolInput {
             include_body: None,
             source_mode: None,
             include_history: None,
+            include_relationships: None,
             include_examples: None,
             test_examples_only: None,
             example_context_lines: None,
@@ -36366,6 +36373,10 @@ impl CodeSymbolInput {
     }
     pub fn include_history(mut self, include_history: bool) -> Self {
         self.include_history = Some(include_history);
+        self
+    }
+    pub fn include_relationships(mut self, include_relationships: bool) -> Self {
+        self.include_relationships = Some(include_relationships);
         self
     }
     pub fn include_examples(mut self, include_examples: bool) -> Self {
