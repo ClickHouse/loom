@@ -119,7 +119,9 @@ async def test_record_never_fails_the_ledger_write(
 async def test_record_for_an_entry_with_a_bare_name_writes_nothing(world: World) -> None:
     """An entry named with no owner, such as a mirror's bare name, has no address for its
     changes or issues: nothing would read, catch up or retract links written under one."""
-    cfg = SimpleNamespace(org=ORG, namespace=NS, repo="widgets", label="widgets")
+    cfg = SimpleNamespace(
+        org=ORG, namespace=NS, repo="widgets", remote_repo="widgets", label="widgets"
+    )
     await closing.record(cfg, [ledger_row(7, "Fixes #3")], {})
     assert world.batches == []
 
@@ -355,6 +357,36 @@ async def test_a_change_derived_from_its_cut_excerpt_alone_is_read_again_once_it
     assert await closing.catch_up(CFG, world, full) == 0 and world.reads == ["generation"]
 
 
+async def test_a_renamed_entry_derives_from_what_its_remote_states(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger's rows may be of the repository the entry is named after: PR 1 is the
+    remote's too, 2 is not, 3 is another change there, 4 has no text. An edit of PR 1 that
+    keeps its closing line keeps its link when a rules change derives it again."""
+    cfg = SimpleNamespace(**{**vars(CFG), "repo": "Original/Widgets"})
+    world.rows = {
+        n: ledger_row(n, text) for n, text in ((1, "Fixes #11"), (2, "Fixes #12"), (3, "Fixes #13"))
+    } | {4: ledger_row(4)}
+    fetched: list[int] = []
+    refetch = _rereads({1: "Fixes #11", 2: None, 3: "Fixes #33"}, fetched)
+
+    def closed() -> dict[int, list[str]]:
+        return {o.item.revision - 100: _closes(o) for batch in world.batches for o in batch}
+
+    assert await closing.catch_up(cfg, world, None) == 0 and world.batches == []
+    assert await closing.catch_up(cfg, world, refetch) == 4
+    assert sorted(fetched) == [1, 2, 3]
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: []}
+    assert await closing.catch_up(cfg, world, refetch) == 0 and len(fetched) == 3
+
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "changed")
+    monkeypatch.setattr(pr_links, "record_digests", lambda **_: {"rules": "changed"})
+    world.batches.clear()
+    edited = _rereads({1: "Fixes #11\n\nAdditional notes.", 2: None, 3: "Fixes #33"})
+    assert await closing.catch_up(cfg, world, edited) == 4
+    assert closed() == {1: [issue(11)], 2: [], 3: [issue(33)], 4: []}
+
+
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: ledger_row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
     refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})
@@ -405,7 +437,7 @@ async def test_with_no_second_read_a_rules_change_keeps_only_a_cut_changes_links
 
 @pytest.mark.parametrize("name", ["", "widgets"])
 async def test_an_entry_with_no_owner_name_is_skipped(world: World, name: str) -> None:
-    cfg = SimpleNamespace(org=ORG, namespace=NS, repo=name, label="local")
+    cfg = SimpleNamespace(org=ORG, namespace=NS, repo=name, remote_repo=name, label="local")
     world.rows = {7: ledger_row(7, "Fixes #3")}
     assert await closing.catch_up(cfg, world) == 0 and world.reads == []
 
@@ -565,7 +597,7 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The namespace's repository, the code plane's own ends and a source's links, each
     read recorded."""
     seen: dict[str, Any] = {"owned": [], "readable": [], "own": {}, "theirs": {}}
-    entry = SimpleNamespace(repo=REPO)
+    entry = SimpleNamespace(remote_repo=REPO)
     monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: entry)
 
     async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
@@ -613,7 +645,7 @@ async def test_closed_issues_reads_the_changes_outward(ends: dict) -> None:
     assert ends["readable"] == [([change], "out")]
 
 
-@pytest.mark.parametrize("entry", [None, SimpleNamespace(repo="widgets")])
+@pytest.mark.parametrize("entry", [None, SimpleNamespace(remote_repo="widgets")])
 async def test_a_namespace_with_no_owner_named_repository_reads_nothing(
     ends: dict, monkeypatch: pytest.MonkeyPatch, entry: Any
 ) -> None:
@@ -731,7 +763,9 @@ async def test_one_link_scopes_reads_the_callers_scope_once_for_a_requests_reads
         return {}
 
     monkeypatch.setattr(closing, "fleet_at_cached", gate)
-    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(repo=REPO))
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
     monkeypatch.setattr(closing, "load_relations", relations)
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
     monkeypatch.setattr(item_links_read, "with_keys", none_keyed)
@@ -795,7 +829,9 @@ async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_
         return {a: [_end(pr_links.change_address(REPO, 7))] if a == issue(12) else [] for a in at}
 
     monkeypatch.setattr(closing, "fleet_at_cached", gate)
-    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(repo=REPO))
+    monkeypatch.setattr(
+        closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(remote_repo=REPO)
+    )
     monkeypatch.setattr(closing, "load_relations", relations)
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
     monkeypatch.setattr(item_links_read, "with_keys", with_keys)

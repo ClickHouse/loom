@@ -69,8 +69,10 @@ Refetch = Callable[[Mapping[str, Any]], Awaitable[str | None]]
 def _owned(cfg: Any, row: Mapping[str, Any], body: str) -> item_links_write.Asserted:
     """What change `row` of the ledger states: its closing links from `body`, none for a
     tombstoned row, owned at its owner address and the row's version."""
-    change = pr_links.change_address(cfg.repo, int(row["pr_number"]))
-    refs = () if row.get("tombstoned_at") else pr_links.closing_refs(body, repository=cfg.repo)
+    change = pr_links.change_address(cfg.remote_repo, int(row["pr_number"]))
+    refs = (
+        () if row.get("tombstoned_at") else pr_links.closing_refs(body, repository=cfg.remote_repo)
+    )
     item = ItemRef(
         cfg.org,
         cfg.namespace,
@@ -79,7 +81,7 @@ def _owned(cfg: Any, row: Mapping[str, Any], body: str) -> item_links_write.Asse
         pr_links.CODE_SOURCE_KEY,
     )
     links = pr_links.assertions(
-        change, refs, repository=cfg.repo, author=str(row.get("author") or "")
+        change, refs, repository=cfg.remote_repo, author=str(row.get("author") or "")
     )
     return item_links_write.Asserted(item, links, content_sha256=sha256_text(body))
 
@@ -88,6 +90,24 @@ def _cut(row: Mapping[str, Any]) -> bool:
     """Whether a live ledger row's excerpt was cut at BODY_EXCERPT_CHARS, so its
     description may run past it."""
     return not row.get("tombstoned_at") and len(str(row["body_excerpt"])) >= BODY_EXCERPT_CHARS
+
+
+def _reread(cfg: Any, row: Mapping[str, Any]) -> bool:
+    """Whether a ledger row's links need its description from the source: a cut one, and
+    each with a text where the entry has another name than its remote, as the row may be of
+    the repository of that name."""
+    return _cut(row) or bool(
+        cfg.remote_repo != cfg.repo and row["body_excerpt"] and not row.get("tombstoned_at")
+    )
+
+
+def _read_again(cfg: Any, row: Mapping[str, Any], body: str | None) -> str:
+    """The text a row's links are derived from once its description was read again: `body`,
+    or its excerpt where the source holds no such merged change (None), but nothing then
+    where the entry has another name than its remote."""
+    if body is not None:
+        return strip_block(body)
+    return _excerpt(row) if cfg.remote_repo == cfg.repo else ""
 
 
 def _excerpt(row: Mapping[str, Any]) -> str:
@@ -126,7 +146,11 @@ async def record(cfg: Any, rows: Sequence[Mapping[str, Any]], bodies: Mapping[in
     author an entry keeps out keeps no text (`KeepOut.blank`), and nothing is derived from
     its description. Never raises: the ledger write stands, and `catch_up` derives what
     this did not write."""
-    if not rows or not pr_links.closable(cfg.repo) or not await item_links_write.links_open():
+    if (
+        not rows
+        or not pr_links.closable(cfg.remote_repo)
+        or not await item_links_write.links_open()
+    ):
         return
     kept = (int(r["pr_number"]) for r in rows if r["body_excerpt"])
     try:
@@ -178,7 +202,7 @@ def _take(stale: Iterable[PrVersion], *, cuts: int, rows: int) -> list[int]:
 
 
 async def _stored(
-    repo: Any, org: str, ns: str, stale: Sequence[PrVersion], *, rereadable: bool
+    cfg: Any, repo: Any, stale: Sequence[PrVersion], *, rereadable: bool
 ) -> dict[int, Mapping[str, Any]]:
     """The stored rows, by number, of the stale changes one pass derives, taken in
     `stale`'s order: CATCH_UP_ROWS at most, and where descriptions are read again,
@@ -188,6 +212,7 @@ async def _stored(
     gives its slot to the next cut change. Each read takes up to REFETCH_PER_PASS changes
     read as cut, however few slots are left, so a run of many-byte whole ones costs few
     reads; a cut one read past the last slot waits for the next pass."""
+    org, ns = cfg.org, cfg.namespace
     if not rereadable:
         take = [v.pr_number for v in stale[:CATCH_UP_ROWS]]
         return await repo.bodies_for(org, ns, take) if take else {}
@@ -203,7 +228,7 @@ async def _stored(
     ):
         seen.update(take)
         for n, row in (await repo.bodies_for(org, ns, take)).items():
-            if _cut(row):
+            if _reread(cfg, row):
                 if not slots:
                     continue  # read, and left for the next pass
                 slots -= 1
@@ -221,10 +246,13 @@ async def catch_up(
     cut one whose description cannot be read again. An excerpt cut at BODY_EXCERPT_CHARS
     is read in full again through `refetch`, at most REFETCH_PER_PASS a pass and while
     `stop()` holds off, the rest waiting for the next; with no `refetch` the excerpt is all
-    the text there is. Once nothing is left the ledger's generation is kept: an unchanged
-    ledger costs one aggregate read a pass, and one whose every row `record` derived under
-    this rules digest costs a second over the records. How many changes it derived."""
-    if not pr_links.closable(cfg.repo):
+    the text there is. An entry with another name than its remote derives only from what a
+    second read answers (`_read_again`), so nothing with no `refetch`. Once nothing is left the
+    ledger's generation is kept: an unchanged ledger costs one aggregate read a pass, and
+    one whose every row `record` derived under this rules digest costs a second over the
+    records. How many changes it derived."""
+    renamed = cfg.remote_repo != cfg.repo
+    if not pr_links.closable(cfg.remote_repo) or (renamed and refetch is None):
         return 0
     with query_step_tag("closing_catch_up"):
         if not await item_links_write.links_open():
@@ -238,7 +266,7 @@ async def catch_up(
         mark = f"{pr_links.rules_digest()}:{int(rereadable)}:{generation[0]}:{generation[1]}"
         if await repo.get_state(org, ns, STATE_KEY) == mark:
             return 0
-        prefix = pr_links.change_prefix(cfg.repo)
+        prefix = pr_links.change_prefix(cfg.remote_repo)
         # Every row holds a current record at its version: the count and the sum of
         # versions match. A cut change kept under an older digest fails it, and the rows
         # are read one by one.
@@ -246,10 +274,12 @@ async def catch_up(
             await repo.set_state(org, ns, STATE_KEY, mark)
             return 0
         versions = await repo.pr_versions(org, ns)
+        if renamed:  # each is read again (`_reread`)
+            versions = [v._replace(cut=True) for v in versions]
         done = await item_links_read.derivations(org, ns, prefix)
 
         def owner(n: int) -> str:
-            return pr_links.owner_of(pr_links.change_address(cfg.repo, n))
+            return pr_links.owner_of(pr_links.change_address(cfg.remote_repo, n))
 
         # Newest first: the changes questions name most are derived first.
         stale = [
@@ -257,7 +287,7 @@ async def catch_up(
             for v in reversed(versions)
             if not _current(done.get(owner(v.pr_number)), v, digests, rereadable=rereadable)
         ]
-        stored = await _stored(repo, org, ns, stale, rereadable=rereadable)
+        stored = await _stored(cfg, repo, stale, rereadable=rereadable)
         full, waiting = await _full_bodies(cfg, stored, refetch, stop)
         pass_context.check_stop()  # after the reads: a lost lease writes nothing
         derived = await _assert(cfg, (row for n, row in stored.items() if n not in waiting), full)
@@ -281,7 +311,7 @@ async def _full_bodies(
     refetch: Refetch | None,
     stop: Callable[[], bool],
 ) -> tuple[dict[int, str], set[int]]:
-    """The full descriptions of the live changes of `stored` whose excerpt was cut, read
+    """The full descriptions of the changes of `stored` that need one (`_reread`), read
     again through `refetch` newest first, none once `stop()` (`_stored` bounds how many),
     and the cut ones left waiting. A source that does not answer stops the reads: the rest
     wait for the next pass."""
@@ -290,7 +320,7 @@ async def _full_bodies(
 
     if refetch is None:
         return {}, set()
-    cut = sorted((n for n, row in stored.items() if _cut(row)), reverse=True)
+    cut = sorted((n for n, row in stored.items() if _reread(cfg, row)), reverse=True)
     full: dict[int, str] = {}
     for n in cut:
         if stop():
@@ -300,7 +330,7 @@ async def _full_bodies(
         except (GitHubError, GitError) as e:
             _worker_log.info("code_pr_history: %s description #%d unread: %s", cfg.label, n, e)
             break
-        full[n] = strip_block(body) if body is not None else _excerpt(stored[n])
+        full[n] = _read_again(cfg, stored[n], body)
     return full, set(cut) - set(full)
 
 
@@ -403,11 +433,11 @@ async def _closure(
     every reader of the namespace, a source's only for those who read it."""
     wanted = list(dict.fromkeys(int(n) for n in numbers if int(n) > 0))
     entry = repo_for_namespace(org, ns)
-    if not wanted or entry is None or not pr_links.closable(entry.repo):
+    if not wanted or entry is None or not pr_links.closable(entry.remote_repo):
         return {n: [] for n in wanted}
     at_issue = direction == "in"
     address = pr_links.issue_address if at_issue else pr_links.change_address
-    ends = {address(entry.repo, n): n for n in wanted}
+    ends = {address(entry.remote_repo, n): n for n in wanted}
     own, theirs = await asyncio.gather(
         item_links_read.owned_ends(
             org,
@@ -424,9 +454,9 @@ async def _closure(
     added = False
     for end, n in ends.items():
         mine = pr_links.numbers_in(
-            (e.other_address for e in own.get(end, ())), entry.repo, changes=at_issue
+            (e.other_address for e in own.get(end, ())), entry.remote_repo, changes=at_issue
         )
-        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.repo, changes=at_issue)
+        every = mine | pr_links.numbers_in(theirs.get(end, ()), entry.remote_repo, changes=at_issue)
         added = added or every != mine
         out[n] = sorted(every)
     if added:

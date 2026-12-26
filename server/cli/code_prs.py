@@ -195,7 +195,7 @@ async def _backfill_reviews(args: argparse.Namespace) -> int:
     fetched = written = empty = 0
     for n in todo:
         try:
-            comments = await pr_review_comments(cfg.repo, cfg.github_token, n)
+            comments = await pr_review_comments(cfg.remote_repo, cfg.github_token, n)
         except RateLimited as e:
             print(f"rate limited ({e}); {fetched} PRs done — rerun later", file=sys.stderr)
             break
@@ -242,14 +242,16 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     if args.since:
         since = datetime.fromisoformat(args.since)
     else:
-        cur = await repo.get_state(org, ns, "gh_items_cursor")
+        cur = await repo.get_state(org, ns, cfg.pr_state_key("gh_items_cursor"))
         since = (
             datetime.fromisoformat(cur)
             if cur
             else naive_utc_now() - timedelta(days=settings.code_gh_items_backfill_days)
         )
     try:
-        items = await github_items_since(cfg.repo, cfg.github_token, since, max_pages=args.pages)
+        items = await github_items_since(
+            cfg.remote_repo, cfg.github_token, since, max_pages=args.pages
+        )
     except RateLimited as e:
         print(f"rate limited ({e}); rerun later — cursor unmoved", file=sys.stderr)
         return 1
@@ -284,7 +286,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
         await repo.insert_rows("code_gh_items", rows[i : i + 1000])
     await keep.audit()
     newest = items_cursor(items) or since
-    await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
+    await repo.set_state(org, ns, cfg.pr_state_key("gh_items_cursor"), newest.isoformat())
     prs = sum(1 for it in items if it.is_pr)
     print(
         f"backfill-items: {len(items)} items ({prs} PRs, {len(items) - prs} issues) since "
@@ -310,7 +312,7 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     org, ns = cfg.org, cfg.namespace
     repo = CodeRepo()
     try:
-        fetched = await merged_pr_assignees(cfg.repo, cfg.github_token, pages=args.pages)
+        fetched = await merged_pr_assignees(cfg.remote_repo, cfg.github_token, pages=args.pages)
     except RateLimited as e:
         print(f"rate limited ({e}); rerun later", file=sys.stderr)
         return 1

@@ -80,6 +80,12 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
+A GitHub entry's PRs, issues and review comments are read from the repository its
+`git_remote` names, whatever its `repo` says, and its links and citations name that one.
+Where `git_remote` is a path on the server, `repo` names the repository. Each sync and walk
+keeps its cursor for the repository it reads, so an entry whose remote names another one
+starts that one's window from the beginning, once.
+
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one
 folded entry per decision. The worker reads a PR's lexemes, linked issues and stored
@@ -162,7 +168,9 @@ without the word it ends on, which may run on past the cut: `Closes #12` cut fro
 `Closes #12345` closes nothing. The pass tells a cut text by its size, 2,000 bytes or
 more: where no description can be read again, a whole text of many-byte characters keeps
 its links as a cut one does, and where one can, its stored row shows it whole and it takes
-none of the 50 reads. Until an entry's catch-up completes, an older PR may be missing from
+none of the 50 reads. Where an entry's name is not the one its remote has, every description
+is read again, and a PR the remote does not have closes nothing. Until an entry's catch-up
+completes, an older PR may be missing from
 closure. A pass after which the ledger is unchanged costs one aggregate read of it, and
 one whose new rows the sync already derived under the current rule costs a second, over
 the PRs' derivation records; otherwise, as for an entry that keeps cut PRs derived under

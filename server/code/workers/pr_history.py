@@ -351,7 +351,7 @@ async def walk_window(
     org, ns, token = cfg.org, cfg.namespace, cfg.github_token
     keep = KeepOut(cfg, actor)
     oldest = naive_utc_now().date() - timedelta(days=30 * months)
-    cursor = await repo.get_state(org, ns, "pr_backfill_date")
+    cursor = await repo.get_state(org, ns, cfg.pr_state_key("pr_backfill_date"))
     day = date.fromisoformat(cursor) if cursor else naive_utc_now().date()
     out, taken = WindowStep(), 0  # taken: PRs this step read
 
@@ -362,12 +362,12 @@ async def walk_window(
         _searched[token] = time.monotonic()
 
     while day >= oldest and taken < max_prs and not stop():
-        held = await repo.pr_numbers_merged_on(org, ns, day)
+        held = await repo.prs_merged_on(org, ns, day)
         read: list[Any] = []
         whole = False
         try:
             window = merged_prs_window(
-                cfg.repo, token, day.isoformat(), base=cfg.git_branch, skip=held, pace=pace
+                cfg.remote_repo, token, day.isoformat(), base=cfg.git_branch, skip=held, pace=pace
             )
             async with contextlib.aclosing(window):
                 async for pr in window:
@@ -381,7 +381,7 @@ async def walk_window(
         except GitHubError as e:
             out.error = e
         if read:
-            rows, bodies = await pr_rows(repo, org, ns, read, repository=cfg.repo)
+            rows, bodies = await pr_rows(repo, org, ns, read, repository=cfg.remote_repo)
             await keep.blank("code_pr_history", rows)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
@@ -400,7 +400,7 @@ async def walk_window(
             break
         progress(f"  {day}: {len(read)} merged PRs (total {out.prs})")
         day -= timedelta(days=1)
-        await repo.set_state(org, ns, "pr_backfill_date", day.isoformat())
+        await repo.set_state(org, ns, cfg.pr_state_key("pr_backfill_date"), day.isoformat())
     out.resume_day = day.isoformat()
     return out
 
@@ -479,7 +479,7 @@ def _forge_repo(cfg: Any) -> tuple[ModuleType, str]:
     if cfg.pr_source == "github":
         from server.clients import github
 
-        return github, cfg.repo
+        return github, cfg.remote_repo
     raise ValueError(f"{cfg.label} has no forge API to read PRs from (GitHub or Forgejo)")
 
 
@@ -519,12 +519,12 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
 # catch-up derives that change from its excerpt, as one no longer merged. A forge answers
 # 404 too for a repository the token cannot see, so the pass reads descriptions again only
 # after a sync in which the same token read the repository.
-_GONE: Final = frozenset({404, 410})
+GONE: Final = frozenset({404, 410})
 
 
 async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
     """The description of the merged PR a ledger row records, from the entry's forge in
-    one read, its files unread; None when the forge holds no such merged PR (`_GONE`).
+    one read, its files unread; None when the forge holds no such merged PR (`GONE`).
     Raises the client's `GitHubError` for any other failure, a rate limit or a refusal of
     the token among them, which stops the pass's reads."""
     from server.clients.github import GitHubError
@@ -535,7 +535,7 @@ async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
             repo, cfg.github_token, int(row["pr_number"])
         )
     except GitHubError as e:
-        if e.status in _GONE:
+        if e.status in GONE:
             return None
         raise
     return body
@@ -784,7 +784,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
 
     org, ns = cfg.org, cfg.namespace
 
-    cursor_raw = await repo.get_state(org, ns, "pr_cursor")
+    cursor_raw = await repo.get_state(org, ns, cfg.pr_state_key("pr_cursor"))
     since: datetime | None
     if cursor_raw:
         since = datetime.fromisoformat(cursor_raw)
@@ -811,7 +811,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
         result.cursor = cursor_raw
         return True
 
-    rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.repo)
+    rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.remote_repo)
     await keep.blank("code_pr_history", rows)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
@@ -830,7 +830,7 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
             cfg, repo, org, ns, [pr.number for pr in prs], keep
         )
     new_cursor = max(pr.updated_at for pr in prs).isoformat()
-    await repo.set_state(org, ns, "pr_cursor", new_cursor)
+    await repo.set_state(org, ns, cfg.pr_state_key("pr_cursor"), new_cursor)
     result.cursor = new_cursor
     return True
 
@@ -849,7 +849,7 @@ async def _sync_reviews(
     rows: list[dict[str, Any]] = []
     for n in pr_numbers:
         try:
-            comments = await pr_review_comments(cfg.repo, cfg.github_token, n)
+            comments = await pr_review_comments(cfg.remote_repo, cfg.github_token, n)
         except RateLimited:
             logger.warning("code_pr_history: rate limited fetching reviews for #%d; stopping", n)
             break
@@ -881,14 +881,14 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     from server.code.store.index import build_row
 
     org, ns = cfg.org, cfg.namespace
-    cursor_raw = await repo.get_state(org, ns, "gh_items_cursor")
+    cursor_raw = await repo.get_state(org, ns, cfg.pr_state_key("gh_items_cursor"))
     since = (
         datetime.fromisoformat(cursor_raw)
         if cursor_raw
         else naive_utc_now() - timedelta(days=settings.code_gh_items_backfill_days)
     )
     try:
-        items = await github_items_since(cfg.repo, cfg.github_token, since, max_pages=5)
+        items = await github_items_since(cfg.remote_repo, cfg.github_token, since, max_pages=5)
     except RateLimited as e:
         result.note = f"rate limited (items): {e}"
         return
@@ -928,7 +928,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     await keep.audit()
     nxt = items_cursor(items)
     if nxt is not None:
-        await repo.set_state(org, ns, "gh_items_cursor", nxt.isoformat())
+        await repo.set_state(org, ns, cfg.pr_state_key("gh_items_cursor"), nxt.isoformat())
 
 
 # ---- an open PR's head, base and files -----------------------------------------
@@ -1032,7 +1032,9 @@ async def _fill_from_github(
     out: list[dict[str, Any]] = []
     for it in [r for r in rows if not str(r.get("head_sha") or "")][: max(0, limit)]:
         try:
-            head, base = await pr_head_and_base(cfg.repo, cfg.github_token, int(it["number"]))
+            head, base = await pr_head_and_base(
+                cfg.remote_repo, cfg.github_token, int(it["number"])
+            )
         except RateLimited:
             logger.warning(
                 "code_gh_items: rate limited fetching PR head #%s; stopping", it["number"]

@@ -574,7 +574,9 @@ async def test_a_cut_description_is_read_again_from_the_mirror_after_a_rules_cha
     refetch = await w._refetch(_cfg(work / ".git"))
     assert refetch is not None
     assert await refetch({"merge_commit_sha": "f" * 40}) is None
-    entry = SimpleNamespace(org="acme", namespace="code-widgets", repo=REPO, label="widgets")
+    entry = SimpleNamespace(
+        org="acme", namespace="code-widgets", repo=REPO, remote_repo=REPO, label="widgets"
+    )
     world.rows = {12: {**ledger_row(12, cut), "merge_commit_sha": sha}}
     await closing.record(entry, [world.rows[12]], {12: f"{cut}\nCloses #7"})
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")

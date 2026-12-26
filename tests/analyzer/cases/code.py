@@ -526,7 +526,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     await repo.review_brief_heads(ORG, NS, [1, 2])
     # The history walk's held PRs for one UTC day
-    await repo.pr_numbers_merged_on(ORG, NS, date(2026, 1, 1))
+    await repo.prs_merged_on(ORG, NS, date(2026, 1, 1))
     # The bisect scan's window over the ledger
     await repo.prs_touching_in_window(
         ORG,

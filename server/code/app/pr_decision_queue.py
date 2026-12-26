@@ -63,7 +63,7 @@ async def enqueue_reads(cfg: Any, prs: Sequence[MergedPR]) -> Queued:
         held = await pr_decision_reads.heads(ch, org, ns, list(latest))
     out: list[ReadRow] = []
     for n, pr in latest.items():
-        row = _row(cfg, repo_id, pr)
+        row = queued_row(cfg, repo_id, pr)
         hs = held.get(n, [])
         newest = max(hs, key=lambda h: (h.queued_at, h.requeue), default=None)
         if newest is not None and newest.body_sha256 == row.body_sha256:
@@ -75,7 +75,7 @@ async def enqueue_reads(cfg: Any, prs: Sequence[MergedPR]) -> Queued:
     return Queued(queued=len(out), unchanged=len(latest) - len(out))
 
 
-def _row(cfg: Any, repo_id: str, pr: MergedPR) -> ReadRow:
+def queued_row(cfg: Any, repo_id: str, pr: MergedPR) -> ReadRow:
     """The PR's queued row. Its body is the stripped text read-back reads, title included,
     so a title edit is a new body too; the block's claims come from the full description,
     and only from a block nobody edited by hand."""

@@ -208,12 +208,10 @@ async def test_a_kept_out_authors_issue_is_written_without_its_title(
     assert world["audit"] == []
 
 
-async def test_without_a_web_address_each_change_keeps_its_own_audit_rows(
+async def test_an_entry_named_with_its_host_audits_the_changes_of_its_remote(
     world: dict[str, Any],
 ) -> None:
-    """An entry whose repository names its host has no web address for a change: each
-    change is keyed by the repository id and its number, so no two changes share one
-    count."""
+    """The web address of a change is its remote's, whatever the entry is named."""
     hosted = repo_config(
         org=ORG,
         namespace=NS,
@@ -229,10 +227,8 @@ async def test_without_a_web_address_each_change_keeps_its_own_audit_rows(
     ]
     await keep.blank("code_gh_items", rows)
     await keep.audit()
-    repo_id = repo_id_of_entry(hosted)
-    assert repo_id
     assert sorted(a["address_sha256"] for a in world["audit"]) == sorted(
-        address_sha256(f"{repo_id}#{n}") for n in (3, 4)
+        address_sha256(f"https://github.com/acme/app/{page}") for page in ("issues/3", "pull/4")
     )
 
 
@@ -296,7 +292,7 @@ async def test_a_pass_with_nothing_to_write_reads_no_keep_out(
     keep = w.KeepOut(CFG, w.WORKER_ACTOR)
     assert await w._sync_repo(CFG, repo, w.CodePrHistoryResult(), keep) is True
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
-    repo.pr_numbers_merged_on.return_value = set()
+    repo.prs_merged_on.return_value = set()
     assert (await w.walk_window(CFG, repo, months=1, max_prs=2)).prs == 0
     assert world["reads"] == 0 and written == {}
 
@@ -313,7 +309,7 @@ async def test_the_merged_change_walk_writes_a_kept_out_change_without_its_text(
     monkeypatch.setattr(w, "_searched", {})
     repo, written = _repo()
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
-    repo.pr_numbers_merged_on.return_value = set()
+    repo.prs_merged_on.return_value = set()
     step = await w.walk_window(CFG, repo, months=1, max_prs=2)
     assert step.prs == 2
     prs = {r["pr_number"]: r for r in written["code_pr_history"]}
