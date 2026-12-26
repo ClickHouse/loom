@@ -179,6 +179,20 @@ EXEMPT_WRITERS = {
         ("carry", "UPDATE", "loom_router.org_directory"): 1,
         ("carry", "UPDATE", "loom_router.cells"): 1,
     },
+    # The record of an org's move, held under the org's name lock and both cells' row
+    # locks: the target's `placed` counts the org while the move is open, and an abort
+    # gives it back. The placement itself changes only under its trigger.
+    "server/router/moves.py": {
+        ("_audit", "INSERT INTO", "loom_router.audit"): 1,
+        ("open_move", "INSERT INTO", "loom_router.moves"): 1,
+        ("open_move", "INSERT INTO", "loom_router.move_cells"): 1,
+        ("open_move", "UPDATE", "loom_router.cells"): 1,
+        ("take_over", "UPDATE", "loom_router.moves"): 1,
+        ("waited", "UPDATE", "loom_router.moves"): 1,
+        ("abort", "UPDATE", "loom_router.moves"): 1,
+        ("abort", "UPDATE", "loom_router.cells"): 1,
+        ("release", "DELETE FROM", "loom_router.move_cells"): 1,
+    },
     # The email-to-org index and the verified mail domains: rows a cell posts for the orgs
     # it holds, never a control.
     "server/router/identity.py": {
@@ -206,7 +220,23 @@ GENERIC_SQL_EXCLUSIONS = {
         ("purge_sql", "INSERT INTO", "{table}"): 1,
         ("purge_sql", "DELETE FROM", "{table}"): 1,
     },
-    "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
+    "server/core/ch.py": {
+        ("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1,
+        # A cell move's copy of a block into the table its caller names.
+        ("CHClient.insert_native", "INSERT INTO", "{table}"): 1,
+    },
+    # A cell move's copy at its target: a unit's delete and the first pass's clear of the
+    # org in a table the move's inventory names, and the staging table of a view's source
+    # or target. Each writes the org's rows, never a cell's control.
+    "server/cli/cell_move_copy.py": {
+        ("copy_pg_unit", "DELETE FROM", "loom.{_pg_ident(table.name)}"): 1,
+        ("clear_pg", "DELETE FROM", "loom.{_pg_ident(name)}"): 1,
+        ("copy_ch_unit", "CREATE TABLE IF NOT EXISTS", "{table.staging}"): 1,
+        ("copy_ch_unit", "ALTER TABLE", "{table.staging}"): 2,
+        ("drop_staging", "DROP TABLE IF EXISTS", "{table.staging}"): 1,
+        ("clear_ch", "ALTER TABLE", "{table.target}"): 1,
+        ("clear_ch", "DELETE FROM", "{table.target}"): 1,
+    },
     # Session-local external data and the embedded adapter's guarded data insert.
     "server/core/chdb.py": {
         ("AsyncChdbClient._with_tables", "INSERT INTO", "{table}"): 1,
@@ -858,6 +888,14 @@ MIGRATION_WRITERS = {
     },
     # A cell's `retired` state: the state check dropped and added again.
     "schemas/router_migrations/012_cell_retired.sql": {("ALTER TABLE", "loom_router.cells"): 2},
+    # A move's record, the cells it holds and the append-only record of each flip.
+    "schemas/router_migrations/013_org_moves.sql": {
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.moves"): 1,
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.move_cells"): 1,
+        ("CREATE TABLE IF NOT EXISTS", "loom_router.placement_moves"): 1,
+        ("DROP TRIGGER", "loom_router.placement_moves"): 2,
+        ("CREATE TRIGGER", "loom_router.placement_moves"): 2,
+    },
 }
 
 

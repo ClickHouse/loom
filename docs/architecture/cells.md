@@ -1805,9 +1805,9 @@ migration `166_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, 
 ## Moving an org
 
 A cell's processes read the state of an org move on the cell's own `loom.tenancy` row
-(`server/core/org_move.py`, Postgres migration `175_org_move.sql`). This build writes no
-state but `held`, the default every row reads, so it answers every org as before; the states
-below are what a cell answers once a move writes them.
+(`server/core/org_move.py`, Postgres migration `175_org_move.sql`). Of the states below,
+this build writes `incoming` at a move's target ([precopy](#precopy)) and `moved` there when
+the move is aborted; the source stays `held` while precopy copies it.
 
 | `loom.tenancy.state` | The cell answers the org                                                                                                                             |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1899,6 +1899,78 @@ sends every mutation of an org's rows through `ch.mutate_org`
 (`org_move.MUTATIONS_MIGRATION`), since neither the mutation check nor the in-flight count
 sees a mutation a process sends itself. Modules of this build still send some, so no build
 reaches that marker yet and no move starts.
+
+### Precopy
+
+`loom cell move` (`server/cli/cell_move.py`) runs with the target cell's (C2's) own
+configuration and reads the source cell's (C1's) env file, `--source-env`, for its stores
+alone: a private file (the user's own, mode 0600, in a directory only the user opens) that
+sets at least `LOOM_CELL`, `LOOM_PG_DSN` and `LOOM_CH_HOST`. Exit codes: 0 done, 2 refused, naming what clears it (a refusal of `plan`'s
+checks changes nothing), 4 an unknown outcome (run the same command again), 5 a unit that
+failed its verification, named.
+
+- **The directory's record.** `loom_router.moves` (router migration `013_org_moves.sql`)
+  holds one row per move: its org, cells, state (`open`, `flipping`, `flipped`, `done`,
+  `aborted`, `reversed`), current owner, every owner it had with its kind (`run` or `abort`)
+  and process tag, and the replaced owners not yet waited for. One unfinished move per org,
+  and `loom_router.move_cells` holds each cell to one move at a time. Opening locks the
+  org's name, its directory row and both cells' rows, refuses an org that is not active or
+  not placed on the source, a cell that is not serving, a closed or full target, and adds
+  the org to the target's `placed`; an abort takes it back. A takeover names the owner it
+  replaces; an abort's owner is replaced by no run, and only it aborts or releases. The
+  operator routes live under `/cells/v1/operator/moves` (open, list, read, and a move's
+  `owner`, `waited`, `abort` and `release`), refused 404 `NO_SUCH_MOVE` or 409
+  `MOVE_REFUSED`. Every change writes an audit row. A placement changes only by an `UPDATE`
+  of its cell while a `flipping` move of the org names both cells and the transaction's
+  `loom_router.move_owner` is that move's owner; `loom_router.placement_moves` keeps each
+  flip, appended once.
+- **The org's directory row.** While a move of the org is flipping, `org.update` to a state
+  other than `active` answers 503 `ORG_MOVING` with `Retry-After`, and while any move of the
+  org is unfinished, or aborted and still holding its cells, `org.delete` answers 409
+  `PRECONDITION_FAILED` with `detail.reason` `org_moving`.
+- **`plan`** checks, changing nothing: C2 runs the same Postgres major as C1 or a newer one
+  and the same ClickHouse version; no live process of either cell runs a build before
+  `org_move.READER_MIGRATION`; C1 holds the org `held` and C2 holds it nowhere but as a
+  move's copy; the org has no rows in a table that stops a move or whose copy rule this
+  build lacks; and C2 has every table and column of C1 that a move copies.
+- **`precopy`** opens the move, or takes it over from an earlier run and ends the replaced
+  owner's Postgres sessions on both cells, marks C1's row with the move and C2's row
+  `incoming` (each under the registry's writer lock with a fresh `change_seq`), and copies.
+  Before the move records its first unit, it deletes the org's rows at C2 in every table a
+  move copies, so nothing an earlier move left there outlives the copy.
+- **`status`** prints the router's record of the org's moves and C2's recorded units;
+  **`abort`** takes an open move over as an abort, aborts it, deletes the org's rows and
+  unit records at C2, writes C2's row `moved` naming C1, clears C1's mark and releases both
+  cells.
+
+Every table of both stores is classed for a move in `server/cli/cell_move_inventory.py`
+(`tests/unit/test_cell_move_inventory.py` holds it to the migrations and the schema): what
+the move does with the org's rows there and how it finds them. `loom.orgs` is never copied:
+C2 writes the org's row under its own `change_seq`. A ClickHouse table some writer sends
+without waiting for its insert is never `fenced`.
+
+The copy (`server/cli/cell_move_copy.py`) works unit by unit and records each verified unit
+in C2's `loom.cell_move_units`; the rules it keeps are modelled in
+`tests/unit/test_cell_move_copy_rules_model.py`.
+
+- **Postgres.** A unit is a table's rows of the org (of one namespace, when the table has a
+  `namespace` column and no cascading child), with every child its deletes cascade to. C1
+  reads it in one `REPEATABLE READ READ ONLY` transaction with `COPY ... TO STDOUT`; C2, as
+  the move's own session, deletes its copy, writes the rows with `COPY FROM`, reads them
+  back in the same format, compares the SHA-256 of both streams and records the unit in one
+  transaction. Equal majors copy in the binary format; a newer C2 reads the text format,
+  with both sessions on `DateStyle=ISO`, `IntervalStyle=postgres`, `TimeZone=UTC`,
+  `extra_float_digits=3` and `bytea_output=hex`. A unit that reads back differently three
+  times stops the move (exit 5), with nothing of the attempts committed.
+- **ClickHouse.** A unit is a table's rows of the org in one partition of C1. Its
+  fingerprint is the count and the sum of `cityHash64` over every stored column, with
+  `FINAL` on an engine that merges rows; C1's is read before and after the rows, which must
+  agree. C2 marks the unit unrecorded, deletes its copy (by mutation where the table carries
+  a projection), inserts the rows in the `Native` format under the token
+  `<move>/<owner>/<table>/<partition>/<attempt>` and records the unit once the rows written,
+  judged first, and C2's fingerprint match C1's. A view's source or target is inserted into
+  a staging table and moved into place by partition, so C2's views do not fire on the copy.
+  A refreshable view's target is neither copied nor deleted: C2's refresh fills it.
 
 ## The org directory
 

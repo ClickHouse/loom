@@ -830,6 +830,11 @@ module ClickHouse
       CODE = "MODE_REQUIRED"
     end
 
+    # `MOVE_REFUSED`: Server code
+    class MoveRefused < Error
+      CODE = "MOVE_REFUSED"
+    end
+
     # `NAMESPACE_CLAIMED`: Server code
     class NamespaceClaimed < Error
       CODE = "NAMESPACE_CLAIMED"
@@ -953,6 +958,11 @@ module ClickHouse
     # `NO_SUCH_CELL`: Server code
     class NoSuchCell < Error
       CODE = "NO_SUCH_CELL"
+    end
+
+    # `NO_SUCH_MOVE`: Server code
+    class NoSuchMove < Error
+      CODE = "NO_SUCH_MOVE"
     end
 
     # `ONE_REPO_REQUIRED`: HTTP 422. 422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several: name exactly the one repository the pull request belongs to.
@@ -1842,6 +1852,7 @@ module ClickHouse
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "MODES_CONFLICT" => ModesConflict,
       "MODE_REQUIRED" => ModeRequired,
+      "MOVE_REFUSED" => MoveRefused,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
       "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,
@@ -1867,6 +1878,7 @@ module ClickHouse
       "NO_ROOT_SECRET" => NoRootSecret,
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
+      "NO_SUCH_MOVE" => NoSuchMove,
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,

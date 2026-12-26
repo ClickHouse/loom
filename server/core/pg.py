@@ -1221,28 +1221,35 @@ async def connect_dedicated(
     statement_timeout_ms: int = 0,
     marked: bool = True,
     bind: Callable[[Any], bool] | None = None,
+    dsn: str = "",
+    extra_settings: Mapping[str, str] | None = None,
 ) -> Any:
     """Initialize a session; an explicit owner binds before initialization can wait.
 
     A successful synchronous bind transfers cleanup, including when it returns False
     to refuse initialization. A bind that raises leaves cleanup with this connector.
     Opening it, the deployment check and its codecs are bounded by the statement
-    timeout together; past it the session is an outage.
+    timeout together; past it the session is an outage. `dsn` names another cell's
+    Postgres (`loom cell move`'s source), which its caller checks by the org's tenancy
+    rows in place of this process's deployment check; `extra_settings` are more startup
+    parameters (the text format settings of a move's copy).
     """
     import asyncpg
 
     with _opening_scope() as gate:
-        _require_dsn()
+        if not dsn:
+            _require_dsn()
         conn = None
         owned = False
         try:
             async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
                 conn = await asyncpg.connect(
-                    settings.pg_dsn,
+                    dsn or settings.pg_dsn,
                     command_timeout=None,
                     server_settings={
                         **_session_settings(statement_timeout_ms),
                         **(marker_settings() if marked else {}),
+                        **(extra_settings or {}),
                     },
                 )
                 if bind is not None:
@@ -1251,7 +1258,8 @@ async def connect_dedicated(
                     if not usable:
                         raise retirement.ProcessStopping("Postgres connection owner is closed")
                 _check_unsealed(gate)
-                await _check_deployment(conn)
+                if not dsn:
+                    await _check_deployment(conn)
                 await init_connection(conn)
                 _check_unsealed(gate)
                 return conn

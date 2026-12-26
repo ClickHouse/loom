@@ -3199,6 +3199,10 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # The router's move routes name a move the directory does not hold, or a step the
+    # move's state or owner refuses: a settled answer, nothing was done.
+    "NO_SUCH_MOVE": ("input", False),
+    "MOVE_REFUSED": ("input", False),
     # A cell's administration read before `loom cell automation` registered its bots.
     "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
     # The router's administration census or point read names a cell that is not serving and

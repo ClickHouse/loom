@@ -1053,6 +1053,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
         ("server/cli/deployment_move.py", "forget_moves"): 1,
         ("server/cli/instance_absorb.py", "_forget_move"): 1,
+        # A cell move's deletes at its target, from a table the move's inventory names: the
+        # org's rows of a unit or of the whole table, by lightweight delete only on a table
+        # that carries no projection (one that does takes `ALTER TABLE ... DELETE`), and the
+        # Postgres unit's delete inside its copy transaction.
+        ("server/cli/cell_move_copy.py", "clear_ch"): 1,
+        ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
     }
 )
 

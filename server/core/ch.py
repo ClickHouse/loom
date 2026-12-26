@@ -17,7 +17,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
@@ -2513,6 +2513,32 @@ class CHClient:
         await unconfirmed.mark_direct(table, landed)
         if refused:
             raise OrgRowsRefused(table, sorted(refused))
+
+    async def insert_native(
+        self, table: str, columns: Sequence[str], block: bytes, *, settings: dict[str, Any]
+    ) -> int:
+        """Insert rows another ClickHouse sent as `FORMAT Native` into `table`, a physical
+        name, as they stand: no stamps, markers or governance journal, which the rows
+        already carry. `settings` name the attempt's `insert_deduplication_token`, so a
+        retry after a lost answer lands the block once. Returns the rows written."""
+        if not settings.get("insert_deduplication_token"):
+            raise ValueError("a copied block needs its own insert_deduplication_token")
+        sql = f"INSERT INTO {table}"
+        settings = await _guard_statement(sql, table, settings) or {}
+
+        async def _q() -> int:
+            _check_attempt()
+            summary = await self._statement_client().raw_insert(
+                table,
+                column_names=list(columns),
+                insert_block=block,
+                settings=statement_settings(sql, settings, cls="write"),
+                fmt="Native",
+            )
+            note_result_summary(summary)
+            return _written_rows(summary)
+
+        return int(await self._with_retry("insert_native", _q, cls="write"))
 
     async def _insert_by_org(
         self,
