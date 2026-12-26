@@ -128,6 +128,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # dashboard page that names both: an agent holding an admin's token must not.
         "delegation.admin_consent.set",
         "delegation.admin_consent.revoke",
+        # A person labels an answer: an agent's own label would count as a person's.
+        "assistant.feedback.submit",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
