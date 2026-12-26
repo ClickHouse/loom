@@ -5585,7 +5585,7 @@ export interface Turn {
   said_at?: string | null;
   /** The message's link in the store, for chat; '' otherwise. */
   permalink?: string;
-  /** Where the turn starts in the served text, in Unicode code points: the hit's content on a search hit, else the document's text; clipped to the served text. */
+  /** Where the turn starts in code points of the served text: a search hit's content, knowledge.get's whole served text, else the stored text; clipped to it. */
   char_start: number;
   /** Where the turn ends (exclusive), counted as char_start is. */
   char_end: number;
