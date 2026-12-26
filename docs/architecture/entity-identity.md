@@ -882,7 +882,7 @@ nothing; the call succeeds on a replica of this build. A build that reads no ent
 `knowledge.get` of an entity address as a missing document, which confirms nothing, serves
 entity nodes without `live`, and stores a new document at an entity address, which this build
 lists, searches and writes as one an earlier release stored
-([rule 874](rolling-upgrades.md#the-rules)). What an older build does with decisions, and what
+([rule 876](rolling-upgrades.md#the-rules)). What an older build does with decisions, and what
 an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

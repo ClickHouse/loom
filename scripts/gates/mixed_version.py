@@ -6423,7 +6423,7 @@ class Scenario:
             )
 
     def entity_address_across(self) -> None:
-        """`knowledge.get` of an `entity:` address no record answers (rule 874 of
+        """`knowledge.get` of an `entity:` address no record answers (rule 876 of
         `docs/architecture/rolling-upgrades.md`). N reads it as an entity record the
         reader may not read, a base build without entity addresses as a document it does
         not hold, and each answers `found: false` with no record, which confirms
