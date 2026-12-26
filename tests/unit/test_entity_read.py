@@ -190,13 +190,13 @@ class World:
 
         async def open_suggestion_forms(
             org: str, nss: Sequence[str], kinds: Sequence[str], forms: Sequence[str], **kw: Any
-        ) -> dict[str, list[str]]:
+        ) -> set[str]:
             self.form_reads.append((list(nss), list(kinds), list(forms)))
-            out: dict[str, list[str]] = {}
-            for ns, kind, form in self.open:
-                if ns in nss and kind in kinds and form in forms:
-                    out.setdefault(form, []).append(ns)
-            return out
+            return {
+                form
+                for ns, kind, form in self.open
+                if ns in nss and kind in kinds and form in forms
+            }
 
         async def context_facets(
             org: str, owners: Sequence[tuple[str, str]], fields: Sequence[str]
@@ -921,9 +921,7 @@ async def test_the_suggestion_and_facet_reads_cut_their_lists_to_a_form_field() 
     from server.knowledge.store import document_facets
 
     forms = [f"entity:service/{'y' * 500}-{i:04}" for i in range(1_200)]
-    ch = RecordingCH().on(
-        "groupUniqArray", lambda sql, p: [{"a": f, "nss": ["eng"]} for f in p["forms"]]
-    )
+    ch = RecordingCH().on("SELECT DISTINCT a", lambda sql, p: [{"a": f} for f in p["forms"]])
     got = await pairs_store.open_suggestion_forms("acme", ["eng"], ["service"], forms, ch=ch)  # type: ignore[arg-type]
     assert sorted(got) == forms and len(ch.calls) > 2 and _fits_a_field(ch.calls)
     assert max(len(c.params["forms"]) for c in ch.calls) <= pairs_store.FORMS_READ_MAX
@@ -958,8 +956,11 @@ async def test_an_unreadable_alias_resolves_as_if_it_did_not_exist(world: World)
 
 
 async def test_each_link_counts_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    counted: list[str] = []
-    monkeypatch.setattr(entity_read.metrics, "record_entity_resolution", counted.append)
+    """One counter add per outcome, its links counted together."""
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        entity_read.metrics, "record_entity_resolution", lambda o, n: counted.append((o, n))
+    )
     world.records.append(_record("eng", "billing"))
     links = [
         entity_read.MentionRef("entity:service/billing", "docs", "a.md"),
@@ -967,7 +968,7 @@ async def test_each_link_counts_once(world: World, monkeypatch: pytest.MonkeyPat
         entity_read.MentionRef("entity:service/nothing", "docs", "a.md"),
     ]
     await entity_read.resolve_links("acme", links)
-    assert counted == ["exact", "exact", "unresolved"]
+    assert sorted(counted) == [("exact", 2), ("unresolved", 1)]
 
 
 async def test_a_recent_identity_key_reads_aliases_and_decisions_sequentially(

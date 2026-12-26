@@ -4214,7 +4214,7 @@
           "maximum": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first costs one more GraphQL query, and the rest count as `commits_omitted`."
+          "description": "Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each 100 past the first 100 costs one more GraphQL query, and the rest count as `commits_omitted`. A change derives no stored pull request again: each takes the new bound at its next write."
         },
         "knowledge_chunk_terms_behind_interval_seconds": {
           "default": 10,

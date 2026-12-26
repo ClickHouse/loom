@@ -248,11 +248,13 @@ class Substrate:
         each, whose counts sum to the rows of `predicate(scope_type)`: a user scope's
         `user_branches`, each without the rows of those before it, or the predicate whole;
         none when the scope does not count the table."""
+        pred = self.predicate(scope_type)
+        if pred is None:
+            return ()
         if scope_type == "user_id" and self.user_branches:
             b = self.user_branches
             return tuple(p + "".join(f" AND NOT ({q})" for q in b[:i]) for i, p in enumerate(b))
-        pred = self.predicate(scope_type)
-        return () if pred is None else (pred,)
+        return (pred,)
 
 
 _HOLDS_TEXT = "(answer != '' OR citations != '')"

@@ -4910,7 +4910,11 @@ _UNSUPPORTED = (422, {"reason": "entity_address_unsupported", "field": "entity"}
             2,
             id="base-asks-a-retry",
         ),
-        pytest.param(_UNSUPPORTED, (200, {}), True, 0, 0, id="base-carries-the-table"),
+        pytest.param(_UNSUPPORTED, (200, {}), True, 0, 1, id="base-carries-the-table"),
+        pytest.param(
+            _UNSUPPORTED, (422, {"reason": "kind_unknown"}), True, 0, 1, id="n-reads-its-kinds"
+        ),
+        pytest.param(_UNSUPPORTED, _ROLLING_OUT, True, 1, 1, id="n-waits-beside-the-table"),
     ],
 )
 def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_table_serves(
@@ -4922,7 +4926,8 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     asked_n: int,
 ) -> None:
     """Fails when N reads before its fleet gate or an N-1 that refuses entity addresses
-    asks for a retry; skips N where N-1 carries the entity pairs migration."""
+    asks for a retry, and when N still refuses a dry run beside an N-1 that carries the
+    entity pairs migration."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     if pairs_table:

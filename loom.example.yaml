@@ -4888,8 +4888,9 @@ settings:
   # knowledge_facets_per_item_max: 64
 
   # Commits a github pull request is aliased by (merge and head first), 1 to 5,000; each
-  # 100 past the first costs one more GraphQL query, and the rest count as
-  # `commits_omitted`. [live]
+  # 100 past the first 100 costs one more GraphQL query, and the rest count as
+  # `commits_omitted`. A change derives no stored pull request again: each takes the new
+  # bound at its next write. [live]
   # knowledge_change_alias_commits_max: 50
 
   # The boards a github source reads at most, 1 to 500, selected on its repository
