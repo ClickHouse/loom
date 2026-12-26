@@ -31,6 +31,7 @@ import {
   type SpeakerResolved,
 } from "../../api/speakerErasure";
 import { type AddedRowsPage, pagesOf } from "../../lib/addedRows";
+import { LONG_CALL_MS } from "../../api";
 import { exportErasureScope, followErasureExport } from "../../api/admin";
 import { progressText, useExportFile } from "../../lib/useExportFile";
 import { useIdentity, useStore } from "../../lib/state";
@@ -594,7 +595,8 @@ export function SpeakerErasure({ onBack, start = {} }: { onBack: (started?: bool
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [erasing, setErasing] = useState(false);
-  const exportFile = useExportFile(SPEAKER_PREVIEW_MS);
+  // A page reads up to every section of the person: the export's long bound, not the preview's.
+  const exportFile = useExportFile(LONG_CALL_MS);
   // Why Export person data opened no file (the browser's save picker refused it).
   const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choices>({

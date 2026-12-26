@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { WhoAmI } from "../../api";
+import { LONG_CALL_MS, type WhoAmI } from "../../api";
 import type {
   SpeakerAddedRow,
   SpeakerDerivedRow,
@@ -1124,8 +1124,15 @@ describe("SpeakerErasure", () => {
       render(<SpeakerErasure onBack={vi.fn()} />);
       await preview();
       await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
-      await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
-      expect(await screen.findByRole("status")).toHaveTextContent("The file is saved: 1 page, 1 row written.");
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      try {
+        await userEvent.click(screen.getByRole("button", { name: "Export person data" }));
+        expect(await screen.findByRole("status")).toHaveTextContent("The file is saved: 1 page, 1 row written.");
+        // Fails when a page is aborted at the preview's bound, short of the export op's.
+        expect(timeout.mock.calls).toEqual([[LONG_CALL_MS]]);
+      } finally {
+        timeout.mockRestore();
+      }
       const [org, scope] = vi.mocked(exportErasureScope).mock.calls[0];
       expect(org).toBe("dev");
       expect(scope.scope_type).toBe("speaker");

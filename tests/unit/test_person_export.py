@@ -13,6 +13,7 @@ from typing import Any, cast
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.erasure.app import person_export as pe
 from server.erasure.app import speaker_added
@@ -1056,13 +1057,22 @@ MIRROR_DECISION = (MIRROR, "loom-decisions", "-", "-", "decision-9")
 DECISION_OPEN = ("sales", "loom-decisions", "-", "-", "decision-open")
 # a decision whose label carries items every list admits
 DECISION_PER_ITEM = ("sales~derived", "loom-decisions", "-", "-", "decision-items")
+PLATFORM_ADMIN = _auth(Role.PLATFORM_ADMIN)
 
 
 async def _export_rows(
-    record: Record, monkeypatch: pytest.MonkeyPatch, *, hidden: bool, limit: int = 2
+    record: Record,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    hidden: bool,
+    limit: int = 2,
+    caller: AuthInfo | None = PLATFORM_ADMIN,
 ) -> tuple[pe.Page, pe.Page]:
     """The `derived_rows` and `decisions` pages a requester whose every namespace check
-    passes (as a platform admin's does) is served, with the per-item rows recorded or not."""
+    passes (as a platform admin's does) is served, with the per-item rows recorded or not;
+    `caller` None for a request with no caller (auth off)."""
+    from server.auth import namespace_labels
+    from server.auth.context import current_auth, set_current_auth
     from server.core import label_scope
     from server.knowledge.store.documents import DocumentRow
 
@@ -1124,8 +1134,16 @@ async def _export_rows(
     async def scope(org, targets):
         # The label scope's per-item check admits label set 3 and leaves out 9. Set 7
         # carries items every list admits: let in only where a read lets in per-item rows.
+        # With no caller the loader reads the plain filter, which lets in no shadow.
+        if current_auth() is None:
+            return SimpleNamespace(shadows={})
         ids = (3, 7) if label_scope.lets_in_per_item() else (3,)
         return SimpleNamespace(shadows={"sales~derived": ids})
+
+    async def shadow_sets(org, shadows):
+        # The shadow's label sets: 7 and 9 carry items, 3 does not.
+        sets = (ShadowSet(3, ("sales",)), ShadowSet(7, (), 70, 1), ShadowSet(9, ("sales",), 90, 1))
+        return {s: ShadowSets(sets) for s in shadows}
 
     async def admin(org, ns, role):
         return True
@@ -1134,12 +1152,17 @@ async def _export_rows(
     monkeypatch.setattr(derived_rows, "memory_heads_at", heads_at)
     monkeypatch.setattr(pe.docs, "derived_heads", doc_heads)
     monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(pe.authz, "row_in_scope", admin)
-    p = await pe.person(ORG, _scope(), _auth(Role.PLATFORM_ADMIN))
-    return (
-        await pe.page(p, "derived_rows", None, limit),
-        await pe.page(p, "decisions", None, limit),
-    )
+    p = await pe.person(ORG, _scope(), caller)
+    set_current_auth(caller)
+    try:
+        return (
+            await pe.page(p, "derived_rows", None, limit),
+            await pe.page(p, "decisions", None, limit),
+        )
+    finally:
+        set_current_auth(None)
 
 
 async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
@@ -1156,6 +1179,26 @@ async def test_the_export_leaves_out_every_per_item_row_with_no_figure(
     assert derived[1] is None and decisions == ([], None)
     record.rows.clear()
     assert await _export_rows(record, monkeypatch, hidden=False) == (derived, decisions)
+
+
+@pytest.mark.parametrize("sent", [True, False])
+async def test_with_no_caller_a_shadow_row_is_exported_under_any_label_as_the_preview_lists_it(
+    record: Record, monkeypatch: pytest.MonkeyPatch, sent: bool
+) -> None:
+    """With no caller (auth off) the preview lists a shadow row whatever its label, and so
+    does the export: every shadow row and decision when the request sends
+    `include_per_item` true, and under false those whose label carries no items, which a
+    caller's scope leaves out too. A row stored in a mirror stays out either way."""
+    for decision in (DECISION_OPEN, DECISION_PER_ITEM):
+        value = {"kind": "decision", "basis": "quotes", "source_keys": ["k"]}
+        record.put(speaker_items.PREVIEW_DERIVED, "sales", speaker_items.key_text(decision), value)
+    with _asked(sent):
+        (rows, after), (decisions, then) = await _export_rows(
+            record, monkeypatch, hidden=True, limit=10, caller=None
+        )
+    assert [r["key"] for r in rows] == ["plain", "open"] + (["withheld"] if sent else [])
+    assert [r["key"] for r in decisions] == ["decision-open"] + (["decision-items"] if sent else [])
+    assert after is None and then is None
 
 
 @pytest.mark.parametrize("check", ["refused", "admitted", "none_ceiling"])
