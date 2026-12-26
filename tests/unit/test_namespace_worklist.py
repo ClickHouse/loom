@@ -294,7 +294,7 @@ class _Lister:
         self.sequential.append(sequential_reads_var.get())
         self.limits.append(limit)
         self.callers.append(caller)
-        self.inside.append(pg_validation._published.get())
+        self.inside.append(pg_validation._published.get() is not None)
         if self.error is not None:
             raise self.error
         return self.total, True, [_entry(self.kind, n) for n in range(min(limit, self.total))]
@@ -405,7 +405,7 @@ class _CitingRead:
         self, org: str, namespace: str, cap: int
     ) -> tuple[list[curator_citing.CitingFinding], bool]:
         self.asked.append((org, namespace, cap))
-        self.inside.append(pg_validation._published.get())
+        self.inside.append(pg_validation._published.get() is not None)
         if self.error is not None:
             raise self.error
         return list(self.findings), self.cut
@@ -3386,7 +3386,7 @@ def test_every_statement_runs_inside_the_published_barrier(
 
     def read(rows: list[dict[str, Any]]) -> Any:
         def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            inside.append(pg_validation._published.get())
+            inside.append(pg_validation._published.get() is not None)
             return rows
 
         return answer
@@ -3399,7 +3399,7 @@ def test_every_statement_runs_inside_the_published_barrier(
     _run()
     assert admitted == [("o", ["n"])]
     assert inside == [True, True, True, True]
-    assert pg_validation._published.get() is False
+    assert pg_validation._published.get() is None
 
 
 def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3422,7 +3422,7 @@ def test_every_lister_runs_inside_the_read_barrier(monkeypatch: pytest.MonkeyPat
     # One barrier for the call; a listed kind, a counted kind and a failing one read in it.
     assert admitted == [("o", ["n"])]
     assert (listers["report"].inside, listers["review"].inside) == ([True], [True])
-    assert pg_validation._published.get() is False
+    assert pg_validation._published.get() is None
 
 
 def test_the_barriers_refusal_fails_the_call_before_any_read(
