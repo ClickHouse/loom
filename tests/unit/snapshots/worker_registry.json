@@ -1599,6 +1599,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "code_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_code_pass"
@@ -1617,6 +1618,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "conversations_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_conversations_pass"
@@ -1635,6 +1637,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "entities_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_entities_pass"
@@ -1653,6 +1656,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "tracker_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_tracker_pass"
@@ -1671,6 +1675,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "other_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_other_pass"
@@ -3272,6 +3277,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "code_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_code_pass"
@@ -3290,6 +3296,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "conversations_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_conversations_pass"
@@ -3308,6 +3315,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "entities_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_entities_pass"
@@ -3326,6 +3334,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "tracker_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_tracker_pass"
@@ -3344,6 +3353,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "other_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_other_pass"
@@ -5515,6 +5525,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "code_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_code_pass"
@@ -5533,6 +5544,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "conversations_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_conversations_pass"
@@ -5551,6 +5563,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "entities_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_entities_pass"
@@ -5569,6 +5582,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "tracker_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_tracker_pass"
@@ -5587,6 +5601,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "other_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_other_pass"
@@ -7302,6 +7317,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "code_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_code_pass"
@@ -7320,6 +7336,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "conversations_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_conversations_pass"
@@ -7338,6 +7355,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "entities_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_entities_pass"
@@ -7356,6 +7374,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "tracker_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_tracker_pass"
@@ -7374,6 +7393,7 @@
    "max_pass_live": null,
    "max_pass_seconds": 420.0,
    "name": "other_vector_index",
+   "needs_llm": false,
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.class_vector_index:run_other_pass"
