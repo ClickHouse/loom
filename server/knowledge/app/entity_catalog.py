@@ -318,8 +318,9 @@ async def mark_removed(
     found again (`after_found`), so the two misses are consecutive. Nothing when `decls`
     is not complete. No miss is noted after `stop_at` (time.monotonic()): a retirement
     reads every record of its origin, so the rest wait for the next pass, which retires
-    only what is still live. One catalogue's failure is logged and retried by the next
-    pass. Answers the catalogues marked removed."""
+    only what is still live. A catalogue whose miss could not be cleared or noted, or
+    whose records could not be retired, is logged and retried by the next pass, and the
+    rest go on. Answers the catalogues marked removed."""
     if not decls.complete:
         return 0
     declared = {(r.org, r.namespace, r.key) for r in decls.refs}
@@ -327,17 +328,21 @@ async def mark_removed(
     for (org, ns, key), state in states.items():
         if not org_registry.takes_work(org, refused):
             continue
-        if (org, ns, key) in declared:
-            if domain.after_found(state) is not None:
-                await _rewrite(org, ns, key, domain.after_found)
-            continue
-        if domain.after_miss(state, now, refresh_s) is None or time.monotonic() > stop_at:
-            continue
         try:
+            if (org, ns, key) in declared:
+                if domain.after_found(state) is not None:
+                    await _rewrite(org, ns, key, domain.after_found)
+                continue
+            if domain.after_miss(state, now, refresh_s) is None or time.monotonic() > stop_at:
+                continue
             removed += await _missed(org, ns, key, now, refresh_s)
-        except Exception as e:  # noqa: BLE001 — one catalogue's removal must not stop the others
+        except Exception as e:  # noqa: BLE001 — one catalogue's failure must not stop the others
             log.warning(
-                "entity catalogue %s/%s/%s: removal failed: %s", org, ns, key, type(e).__name__
+                "entity catalogue %s/%s/%s: removal pass failed: %s",
+                org,
+                ns,
+                key,
+                type(e).__name__,
             )
     if removed:
         log.info("entity catalogues marked removed: %d", removed)

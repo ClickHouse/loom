@@ -5,6 +5,7 @@ import {
   clockTime,
   dayLabel,
   daysLeftToRestore,
+  fmtCount,
   hoursSince,
   formatBytesShort,
   momentAhead,
@@ -18,6 +19,15 @@ import {
   commaEntries,
   utcDay,
 } from "./format";
+
+describe("fmtCount", () => {
+  it("picks the noun by count, and takes an irregular plural", () => {
+    expect(fmtCount(1, "row")).toBe("1 row");
+    expect(fmtCount(0, "row")).toBe("0 rows");
+    expect(fmtCount(1200, "code chunk")).toMatch(/^1.200 code chunks$/);
+    expect(fmtCount(2, "batch", "batches")).toBe("2 batches");
+  });
+});
 
 describe("truncate", () => {
   it("returns short and exact-length strings unchanged", () => {

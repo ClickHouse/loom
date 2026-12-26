@@ -199,6 +199,38 @@ def test_an_excluded_creator_s_pages_and_those_under_them_are_not_written(
     assert world.written() == {ROOT}
 
 
+def test_the_generation_records_a_page_an_excluded_creator_made_under_its_item(
+    world: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the turn that ends a generation records no page a creator exclusion kept
+    out as `creator_excluded`, at the page's address and under the exclusion item's index,
+    records the creator's id, or records a page kept out only because the page above it
+    was."""
+    from server.knowledge.app import source_unread
+
+    rows: list[dict[str, Any]] = []
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    async def insert(found: list[dict[str, Any]]) -> None:
+        rows.extend(found)
+
+    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.store, "insert", insert)
+    theirs, under = oid(3), oid(4)
+    world.add_page(theirs, under_page(ROOT), creator=PERSON)
+    world.add_page(under, under_page(theirs))
+    world.source([{"type": "exclude_creator", "id": PERSON}])
+    assert _generation(world) == 1
+    recorded = world.detail()["unread"]
+    assert recorded["shared"]["counts"] == {"creator_excluded": 1}
+    assert [(r["reason"], r["rule_id"], r["address"]) for r in rows] == [
+        ("creator_excluded", "creator:1", world.uri(theirs))
+    ]
+    assert PERSON not in json.dumps(recorded) + json.dumps(rows, default=str)
+
+
 def test_a_page_whose_place_is_past_the_hop_bound_is_kept_unwritten_and_counted(
     world: Workspace,
 ) -> None:

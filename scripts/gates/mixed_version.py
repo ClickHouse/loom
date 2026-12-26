@@ -71,6 +71,16 @@ Then it writes from each build and reads from the other, and checks:
   before its checklist runs, and N-1 takes the add as it takes one without the tier;
   once N-1 has stopped, N's add reaches the checklist (skipped where N-1 carries the
   migration);
+- N-1 without the unfurl columns stores a card write of a source that also sets its
+  `unfurl` option and names `unfurl` in `ignored_args`; while it serves, N answers a
+  `knowledge.source.update` that sets the option with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has stopped, N
+  stores the option and its inspect answers the hosts (skipped where N-1 carries the
+  migration);
+- a document N stores with a quoted page keeps its `unfurl_json` through N-1's metadata
+  edit, and N still answers its `unfurled`; after N-1 writes other text over it, the
+  value it carried is bound to no row's hash and N answers no `unfurled` (skipped where
+  N-1 carries the migration);
 - while N-1 serves without the private receipt store, N answers `audit.reads` with a 503
   `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1 has stopped, N serves
   it (beside an N-1 with the store, at once);
@@ -1331,6 +1341,8 @@ class Scenario:
         self.facets_across()
         self.source_tier_across()
         self.live_tier_across()
+        self.unfurl_option_across()
+        self.unfurl_sections_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -6601,8 +6613,10 @@ class Scenario:
         override, in a phase of an `ivf` build; a base build that predates the blocks
         its flat `brute_force` method. A `brute_force` set through N writes the class's
         scan over `ivf`, which a base build that compares the request with `hnsw` alone
-        would answer as no change, and the base build then searches by the scan. A base
-        build with no vector search method is checked for nothing here."""
+        would answer as no change, and the base build then searches by the scan. A search
+        that sends `brute_force` names `brute_force` in `vector_methods` on either build,
+        whatever scan ranked it. A base build with no vector search method is checked for
+        nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
@@ -6669,7 +6683,8 @@ class Scenario:
             self.check(
                 bool(hits(served))
                 and hits(served) == hits(exact)
-                and (served or {}).get("vector_methods") == ["brute_force"],
+                and (served or {}).get("vector_methods") == ["brute_force"]
+                and (exact or {}).get("vector_methods") == ["brute_force"],
                 f"{label} searches a namespace whose stored method is ivf by the scan",
             )
             scans[label] = hits(exact)
@@ -9358,6 +9373,145 @@ class Scenario:
             self.check(source["name"] not in names, "N stores no live source its checklist refused")
         finally:
             base.start()
+
+    def unfurl_option_across(self) -> None:
+        """A document source's unfurl option on a mixed fleet: N-1 does not know it, and
+        names it in `ignored_args` on a card write it stores; its controls write drops the
+        column, so N stores no option while N-1 serves. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, its inspect
+        answering no option, and once N-1 has stopped stores it and answers its hosts. The
+        source is retired after the check. A base build that carries the migration is no
+        such replica."""
+        from server.knowledge.domain.sources import KnowledgeSource, retired
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_unfurl.sql")):
+            print("  skip  a source's unfurl option: N-1 stores one")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        source = KnowledgeSource(
+            **scope,
+            name="gate-unfurled",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        rows = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=rows))
+        named = {**scope, "name": source.name}
+        option = {**named, "unfurl": {"hosts": ["docs.example.com"]}}
+        try:
+            card = {**option, "description": "The team's ferry notes."}
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                "unfurl" in (wrote.get("ignored_args") or []),
+                "N-1 names a source's unfurl option it does not know in ignored_args",
+            )
+            status, detail = self.answer("N", "knowledge.source.update", option)
+            refused = (status, detail.get("code"), detail.get("retry_after_s"))
+            self.check(
+                (*refused, detail.get("reason")) == (503, "OVERLOADED", 30, "rollout_incomplete"),
+                f"N stores no unfurl option while N-1 serves {refused}",
+            )
+            shown = self.call("N", "knowledge.source.inspect", named)
+            self.check("unfurl" not in shown, "N holds no unfurl option while N-1 serves")
+            base = self.builds["N-1"]
+            base.stop()
+            try:
+                deadline = time.monotonic() + REOPEN_WAIT_S
+                while (
+                    self.answer("N", "knowledge.source.update", option)[0] == 503
+                    and time.monotonic() < deadline
+                ):
+                    time.sleep(2)
+                shown = self.call("N", "knowledge.source.inspect", named)
+                self.check(
+                    (shown.get("unfurl") or {}).get("hosts") == ["docs.example.com"],
+                    "N stores a source's unfurl option once N-1 has stopped",
+                )
+            finally:
+                base.start()
+        finally:
+            asyncio.run(sources_store.insert_source(retired(source, False), ch=rows))
+
+    def unfurl_sections_across(self) -> None:
+        """A document N stored with a quoted page, on a mixed fleet: N-1, which does not
+        know `unfurl_json`, keeps it through a metadata edit (`rmt_carry`), and its text
+        write carries the value over other text, which N's read ignores and whose item
+        hash is no longer the row's. The gate's server reaches no page host, so the
+        sections are written over the row N stored, bound to it as N's write binds them. A
+        base build that carries the migration is no such replica."""
+        from server.core.hashing import sha256_text
+        from server.knowledge.domain import unfurl
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_unfurl.sql")):
+            print("  skip  a document's quoted pages: N-1 stores them")
+            return
+        page = "https://docs.example.com/ferry"
+        item = f"The ferry notes link {page}."
+        content, sections = unfurl.append(
+            item,
+            [(page, datetime.now(UTC).replace(microsecond=0), "The ferry leaves at noon.")],
+            item_sha256=sha256_text(item),
+            skipped={},
+        )
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        doc = {**scope, "source_uri": "gate://unfurled"}
+        where = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        params = {"org": self.org, "ns": scope["namespace"], "uri": doc["source_uri"]}
+
+        def row() -> dict[str, Any]:
+            """The document's newest row: its version, `unfurl_json` and `content_sha256`."""
+            got = json.loads(
+                sql(
+                    self.ch_port,
+                    "SELECT version, unfurl_json, content_sha256 FROM loom.documents FINAL "
+                    f"WHERE {where} ORDER BY version DESC LIMIT 1 FORMAT JSONEachRow",
+                    params,
+                )
+            )
+            return {**got, "version": int(got["version"])}  # a 64-bit integer comes quoted
+
+        def quoted() -> list[str]:
+            """The pages N's read of the document names in `unfurled`."""
+            got = self.call("N", "knowledge.get", doc).get("unfurled") or {}
+            return [s.get("url") for s in got.get("sections") or []]
+
+        try:
+            self.call("N", "knowledge.add", {**doc, "content": content})
+            raw = sections.json(row_sha256=row()["content_sha256"])
+            sql(
+                self.ch_port,
+                "INSERT INTO loom.documents SELECT * REPLACE "
+                "({raw:String} AS unfurl_json, version + 1 AS version) "
+                f"FROM loom.documents FINAL WHERE {where}",
+                {**params, "raw": raw},
+            )
+            self.check(quoted() == [page], "N reads the quoted page a document stores")
+            before = row()["version"]
+            self.call("N-1", "knowledge.update_metadata", {**doc, "tags": ["ferry"]})
+            edited = row()
+            self.check(
+                edited["version"] > before and edited["unfurl_json"] == raw,
+                "N-1's metadata edit of a document keeps its quoted pages",
+            )
+            self.check(quoted() == [page], "N reads the quoted page after N-1's metadata edit")
+            self.call("N-1", "knowledge.add", {**doc, "content": "The ferry notes moved."})
+            written = row()
+            self.check(
+                written["unfurl_json"] == raw
+                and unfurl.Sections.item_for(raw, written["content_sha256"]) is None,
+                "N-1's text write carries the quoted pages over text they are not bound to",
+            )
+            self.check(quoted() == [], "N reads no quoted page over N-1's other text")
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N and N-1 answer the writes of a document with a quoted page")
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

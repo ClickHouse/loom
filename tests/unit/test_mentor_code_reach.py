@@ -73,6 +73,7 @@ _AGENT_READ = [
     tm.M_EVERY_AGENT_READS,
     tm.M_FIRST,
     tm.M_OUT,
+    tm.M_LATE_DUP,
     tm.M_RELY,
     tm.M_MISS,
     tm.M_HOT,

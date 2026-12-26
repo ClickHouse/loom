@@ -1096,6 +1096,9 @@ class AuthSettings(BaseModel):
     # continued (`run.begin` `parent_run`), and an older one reads as unknown. Rows carry
     # their expiry from the write, so a change applies to rows written after it.
     run_reads_retention_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # Seconds a per-item read counts toward the writes of its reader's sign-in session, bot
+    # or token outside the runs that read it. A run counts its reads while it lasts.
+    labels_token_run_window_s: Annotated[int, LIVE] = Field(default=28_800, ge=600, le=604_800)
     # Namespaces one write's label may name after its removals (the target, its default
     # label, what the public or everyone in the org reaches). A wider label is refused
     # (label_too_wide) rather than stored for almost nobody.
@@ -1375,9 +1378,39 @@ class ClickHouseSettings(BaseModel):
     # would be created plain: a plain table is coded only by a rebuild with every writer
     # stopped. Off, they are created plain where the Quantized codec cannot be on.
     vector_codec_required: bool = False
-    # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
-    # distance, stage 2 rescores. Only read when the codes setting is sent.
-    vector_search_quantized_fetch_multiplier: float = 3.0
+    # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep
+    # LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are
+    # rescored at full precision. A leg that sends its own shortlist keeps it.
+    vector_codes_first_multiplier_documents: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of memories, 1 to 100, as for documents.
+    vector_codes_first_multiplier_memory: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers,
+    # 1 to 100, as for documents.
+    vector_codes_first_multiplier_code: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100,
+    # as for documents.
+    vector_codes_first_multiplier_conversations: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of entities, 1 to 100, as for documents.
+    vector_codes_first_multiplier_entities: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents.
+    vector_codes_first_multiplier_tracker: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for
+    # documents.
+    vector_codes_first_multiplier_other: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
     # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
     # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
     vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
@@ -3467,14 +3500,15 @@ class KnowledgeSettings(BaseModel):
     # is as fast, and a dry run of `hnsw` warns `below_min_size`.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first`, `hnsw` or
-    # `ivf` (`ivf` once every live process serves it). Reported only: a search reads the
-    # namespace's `method` row, brute force with none, and no build begins from it.
+    # `ivf` (`ivf` once every live process serves it). A search ranks a namespace with no
+    # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it.
     vector_method_default_documents: Annotated[
         Literal["exact", "codes_first", "hnsw", "ivf"], LIVE
     ] = "hnsw"
     # The default vector search method of memories: `exact` or `codes_first` (exact on a
-    # table without a codec). Only the write-time conflict check's candidate read takes
-    # it, for a namespace with no `method` row; no search reads it.
+    # table without a codec). The main fact leg reads codes first unless it is `exact`,
+    # and the write-time conflict check's candidate read takes it for a namespace with
+    # no `method` row.
     vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # The default vector search method of a code branch's chunks, summaries and answers:
     # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
@@ -3540,6 +3574,24 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
+    # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
+    # asks for more candidates keeps that many.
+    vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
+    # Candidates a search through an HNSW graph, or through an `ivf` namespace's
+    # clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at
+    # full precision.
+    vector_hnsw_rescore_multiplier: Annotated[float, LIVE] = Field(default=8.0, ge=1.0, le=100.0)
+    # Share of a namespace's graph rows, above 0 and at most 1, that a search's filters
+    # and the label removals it does not hold must leave for the graph to serve it; a
+    # smaller share is ranked by the namespace's scan.
+    vector_filter_postfilter_min_share: Annotated[float, LIVE] = Field(default=0.3, gt=0.0, le=1.0)
+    # How many times its candidates, 1 to 100, a graph read under a filter, or under label
+    # removals counted to hide rows, asks for.
+    vector_filter_fetch_multiplier: Annotated[float, LIVE] = Field(default=10.0, ge=1.0, le=100.0)
+    # Most candidates a search asks of an HNSW graph, 100 to 10,000; a filtered read asks
+    # for at most this many. A search whose page needs more is ranked by the scan, and
+    # reads no `ivf` namespace's clusters and no namespace's coded copy either.
+    vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -4286,6 +4338,23 @@ class KnowledgeSettings(BaseModel):
         default=20, ge=0, le=UNRESOLVED_SAMPLES_CEILING
     )
 
+    # ---- unfurled links ----
+    # Links of one item's text a source unfurls, 0 to 20; 0 turns unfurl off for every
+    # source. A source may set less, never more.
+    knowledge_unfurl_links_per_item_max: Annotated[int, LIVE] = Field(default=3, ge=0, le=20)
+    # Seconds the fetches of one item's links may take together, 1 to 30. A source may set
+    # less, never more.
+    knowledge_unfurl_timeout_s: Annotated[int, LIVE] = Field(default=10, ge=1, le=30)
+    # Characters kept of one fetched page, 1,000 to 100,000. A source may set less, never
+    # more.
+    knowledge_unfurl_max_chars: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=100_000)
+    # Comma-separated hosts or IP literals, no port, that unfurl may reach on a private address
+    # and over http on any port; list only a host that serves nothing else. "" = none.
+    knowledge_unfurl_private_hosts: str = ""
+
+    def knowledge_unfurl_private_host_set(self) -> frozenset[str]:
+        return ascii_host_set(self.knowledge_unfurl_private_hosts)
+
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
         a media type without its parameters and lowercased, as routing reads it."""
@@ -4302,6 +4371,15 @@ class KnowledgeSettings(BaseModel):
             return {}
         items = json_map_items(raw, "document_extractor_tokens_json", strings_only=True)
         return {url.rstrip("/"): token for url, token in items}
+
+    @model_validator(mode="after")
+    def _check_unfurl_private_hosts(self) -> KnowledgeSettings:
+        refusal = host_list_refusal(
+            "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS", self.knowledge_unfurl_private_hosts
+        )
+        if refusal:
+            raise ValueError(refusal)
+        return self
 
     @model_validator(mode="after")
     def _check_live_search_timeout(self) -> KnowledgeSettings:
@@ -4737,6 +4815,10 @@ class MemorySettings(BaseModel):
     # Nearest vectors a write's conflict check reads before it reads their rows; it never
     # reads more. At least the 10 peers it weighs; a higher value costs both reads more.
     memory_conflict_candidates_max: Annotated[int, LIVE] = Field(default=50, ge=10, le=1000)
+    # Earlier notes near a new one that a memory.set waiting for its verdict (every call over
+    # MCP) lists in `older`, for an agent to update those the new note makes untrue. 0: none,
+    # and their read is not sent.
+    memory_set_older_max: Annotated[int, LIVE] = Field(default=5, ge=0, le=5)
     # How many writes of new keys a process may have answered, or be storing, before their
     # verdict under ClickHouse alone: each counts from before its insert until its check
     # ends. A write past it waits for its verdict, so a writer faster than the checks is
@@ -6125,18 +6207,6 @@ class MemorySearchSettings(BaseModel):
     # Which cosine the abstain gate reads: "first" = the fused rank-1 row,
     # "window" = the best cosine among returned rows.
     memory_search_abstain_top_sim_scope: Annotated[str, LIVE] = "first"
-    # Codes-first main fact leg (`vector_search_use_quantized_codes = 1`),
-    # safe only while loom.memory_embeddings has no patch part (ClickHouse
-    # skips the lazy rescore under patch parts). "auto" follows a 60 s
-    # system.parts probe (gauge loom.memory_embeddings.patch_parts); "on" /
-    # "off" pin it. The setting ships only where
-    # the replica probe finds it.
-    memory_search_fact_codes_first: Annotated[Literal["auto", "on", "off"], CaseFolded, LIVE] = (
-        "auto"
-    )
-    # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the
-    # top-10 on a quarter of queries).
-    memory_search_fact_codes_fetch_multiplier: Annotated[float, LIVE] = 3.0
     # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
     # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.
     memory_search_bm25_codes_min_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
@@ -6466,8 +6536,9 @@ class NamespaceSettings(BaseModel):
     instance_bundle_retention_hours: int = Field(default=72, ge=1, le=8760)
     # Seconds between instance-transfer passes. A pass runs one queued transfer.
     instance_transfer_interval_seconds: int = Field(default=30, ge=1)
-    # Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped
-    # three times is failed (a cancelled run counts, one a rollback held does not).
+    # Seconds one export, upload, import or absorb may run before its pass is cancelled; a
+    # transfer stopped three times is failed (a cancelled run counts, one a rollback held
+    # does not).
     instance_transfer_max_pass_seconds: int = Field(default=21600, ge=60)
     # Where a transfer writes its bundle, which it holds twice (the files and their tar);
     # "" = the system temp dir.
@@ -6896,10 +6967,11 @@ def ascii_host(host: str) -> str:
     return idna.encode(host, uts46=True).decode("ascii").lower().rstrip(".")
 
 
+@functools.lru_cache(maxsize=16)
 def ascii_host_set(hosts: str) -> frozenset[str]:
-    """The comma-separated `hosts`, each as `ascii_host` spells it. One IDNA cannot
-    encode is refused at load (`host_list_refusal`), and dropped here: no URL's host
-    can equal it."""
+    """The comma-separated `hosts`, each as `ascii_host` spells it, parsed once per value:
+    a fetch reads its setting's list at every request. One IDNA cannot encode is refused
+    at load (`host_list_refusal`), and dropped here: no URL's host can equal it."""
     out = set()
     for h in hosts.split(","):
         try:
@@ -9042,6 +9114,13 @@ def receipt_retention_cap_days() -> int:
     return upper_bound(StorageSettings, "retention_read_receipts_days")
 
 
+def token_run_window_cap_s() -> int:
+    """The longest a per-item read counts outside the runs that read it: the upper bound of
+    `labels_token_run_window_s`, whatever its value now. A writer identity's rows expire by
+    it, so a window raised after a read still finds them."""
+    return upper_bound(AuthSettings, "labels_token_run_window_s")
+
+
 def alias_max_cap() -> int:
     """The most aliases one person can hold: the upper bound of
     `knowledge_identity_alias_max_per_person`, whatever its value now, since lowering the
@@ -9887,6 +9966,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # then, under the consent's claim, its version read, the revocation, the restrictive
     # record and the tombstone version.
     "delegation.revoke": 300,
+    # The deployment's record, its last moves and both stores' versions: small reads.
+    "deployment.status": 200,
     # A strict identity read of the names (150 ms), the preview counts in the 150 ms
     # left; a commit adds the audit row, the identity key and the decision's rows.
     "entity.decide": 300,
@@ -9989,7 +10070,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "insights.sql_access": 300,
     # A ledger row or two, a part one 4 MiB insert or read; a delete adds a lease and two
     # lightweight DELETEs. An import parses its map and reads the orgs its keys name, in a
-    # thread (about 1.2 s at the 1,000,000-character cap).
+    # thread (about 1.2 s at the 1,000,000-character cap). An absorb parses two addresses,
+    # seals its credentials and reads the fleet's migrations before its row.
+    "instance.absorb": 200,
     "instance.export": 200,
     "instance.import": 2000,
     "instance.transfer.get": 50,
@@ -11201,9 +11284,17 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.source.worker.put_identities": {"last": 65000},
     # "original": a put of a document original, extracted inside the call: the extractor's
     # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
-    # put of a transcript, parsed, its turn map built and written as one document. Not
+    # put of a transcript, parsed, its turn map built and written as one document.
+    # "unfurl": a put whose source unfurls links also fetches them, side by side under one
+    # deadline of at most 30 s (`knowledge_unfurl_timeout_s`); an original's or a
+    # transcript's put is held to the larger of its two budgets. Not measured.
+    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000, "unfurl": 33_000},
+    # "unfurl": a batch whose source unfurls links fetches for at most 40 s
+    # (`unfurl.BATCH_UNFURL_S`): an entry with a link to fetch starts only while its whole
+    # timeout fits before then, so every fetch ends by it; the batch's own 60 s follow,
+    # under the 180 s the worker waits for a batch's answer (`BATCH_TIMEOUT_S`). Not
     # measured.
-    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000},
+    "knowledge.source.worker.put_batch": {"unfurl": 100_000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with

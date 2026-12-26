@@ -534,6 +534,43 @@ async def test_a_derived_replay_after_a_restore_records_the_rows_left_again(
     assert d.world.outside == first
 
 
+async def test_a_per_item_row_left_outside_is_no_copy_the_receipt_counts(
+    d: DerivedWorld,
+) -> None:
+    """The receipt's `outside_left`, which any reader of it sees, leaves out a per-item row
+    left outside, and a replay after a restore writes the row again with its flag and line,
+    so no later preview lists it."""
+    run = _derived_run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING], state="per_item", line=MIRROR)
+    d.preview_runs(PLANNING)
+    await speaker_derived.step(run)
+    [left] = d.world.outside.values()
+    assert (left.per_item, left.mirror_line) == (True, MIRROR)
+    assert outside_left(run.detail) == 0
+    d.world.outside.clear()
+    await speaker_derived.step(dataclasses.replace(run, replay=True))
+    assert list(d.world.outside.values()) == [left]
+
+
+async def test_a_mirror_row_an_older_build_left_with_no_flag_is_judged_per_item(
+    d: DerivedWorld,
+) -> None:
+    """A build before the per-item flag records a row stored in a mirror with `per_item`
+    = 0 and no line: a later confirmation still judges it per-item, in no derived figure
+    and no namespace reached."""
+    run = _run(namespaces=(WIKI,), reach="org")
+    m = d.memo("notes/ship", f"Decided: {SHIP}", ns=MIRROR)
+    _left_by_earlier(d.world, run, MIRROR, dw.memo_key(m), "memory")
+    assert await speaker_derived.step(run) == 0
+    assert "tombstone:notes/ship" in d.calls
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["per_item"], item["line"]) == ("erase", True, "")
+    assert run.counts["derived_erased_memory"] == 0
+    assert speaker_derived.line_counts(run.counts) == {}
+    assert MIRROR not in run.detail.get("reached", [])
+
+
 # ---- the receipt ----
 
 

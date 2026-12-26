@@ -133,7 +133,7 @@ def test_remember_writes_one_content_keyed_memory() -> None:
     assert fake.calls[0] == (
         "set",
         (first.id, "Alice prefers aisle seats"),
-        {"tags": ["crew", "travel"], "user_id": "alice"},
+        {"tags": ["crew", "travel"], "user_id": "alice", "wait_for_verdict": True},
     )
 
 

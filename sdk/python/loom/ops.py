@@ -201,6 +201,7 @@ OpName = Literal[
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
+    "deployment.status",
     "entity.decide",
     "entity.history",
     "entity.suggestions",
@@ -244,6 +245,7 @@ OpName = Literal[
     "insights.catalog",
     "insights.query",
     "insights.sql_access",
+    "instance.absorb",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -815,6 +817,7 @@ OP_NAMES: tuple[str, ...] = (
     "delegation.grant",
     "delegation.list",
     "delegation.revoke",
+    "deployment.status",
     "entity.decide",
     "entity.history",
     "entity.suggestions",
@@ -858,6 +861,7 @@ OP_NAMES: tuple[str, ...] = (
     "insights.catalog",
     "insights.query",
     "insights.sql_access",
+    "instance.absorb",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -2994,6 +2998,18 @@ OPS: dict[str, OpSpec] = {
         False,
         replays=False,
     ),
+    "deployment.status": OpSpec(
+        "deployment.status",
+        "DeploymentStatusInput",
+        "DeploymentStatusBody",
+        "DeploymentStatusOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
     "entity.decide": OpSpec(
         "entity.decide",
         "EntityDecideInput",
@@ -3519,6 +3535,19 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         True,
+    ),
+    "instance.absorb": OpSpec(
+        "instance.absorb",
+        "InstanceAbsorbInput",
+        "InstanceAbsorbBody",
+        "Transfer",
+        False,
+        "platform_admin",
+        "experimental",
+        200,
+        True,
+        False,
+        replays=False,
     ),
     "instance.bundle.get_part": OpSpec(
         "instance.bundle.get_part",
@@ -8908,6 +8937,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "audience": "audience",
     },
     "knowledge.source.list": {"unresolved": "", "reply_offset": "", "audience": "audience"},
+    "knowledge.source.push_configure": {"scheme": ""},
     "knowledge.source.sync_now": {"qualify": "", "profile_digest": ""},
     "knowledge.source.update": {
         "repo": "",
@@ -19581,6 +19611,71 @@ class DelegationRevokeOutput(TypedDict, total=False):
     opted_out: NotRequired[bool]
 
 
+class DeploymentStatusInput(TypedDict, total=False):
+    "This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."
+
+    moves_limit: NotRequired[int]
+
+
+class DeploymentStatusBody(TypedDict, total=False):
+    "This deployment's shape, stores, memory authority, moves and absorbs (platform admin)."
+
+    moves_limit: NotRequired[int]
+
+
+class DeploymentStatusOutput(TypedDict, total=False):
+    shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    deployment_id: Required[str]
+    authority: Required[Literal["clickhouse", "postgres"]]
+    authority_epoch: Required[int]
+    clickhouse: Required["DeploymentStore"]
+    postgres: Required[Optional["DeploymentStore"]]
+    version: Required[str]
+    build_commit: Required[str]
+    moves: Required[list["DeploymentMove"]]
+    absorbs: Required[list["DeploymentAbsorb"]]
+    next_moves: Required[list["DeploymentNextMove"]]
+    bring_in: Required[list["DeploymentBringIn"]]
+
+
+class DeploymentStore(TypedDict, total=False):
+    kind: Required[Literal["chdb", "clickhouse", "postgres"]]
+    address: Required[str]
+    version: Required[str]
+    secure: Required[bool]
+
+
+class DeploymentMove(TypedDict, total=False):
+    move_id: Required[str]
+    role: Required[Literal["source", "target"]]
+    source: Required[str]
+    target: Required[str]
+    from_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    state: Required[Literal["copying", "copied", "moved", "released"]]
+    started_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    actor: Required[str]
+
+
+class DeploymentAbsorb(TypedDict, total=False):
+    absorb_id: Required[str]
+    deployment_id: Required[str]
+    source: Required[str]
+    orgs: Required[list[str]]
+
+
+class DeploymentNextMove(TypedDict, total=False):
+    to_shape: Required[Literal["lite", "clickhouse", "clickhouse+postgres"]]
+    what: Required[str]
+    command: Required[str]
+
+
+class DeploymentBringIn(TypedDict, total=False):
+    what: Required[str]
+    command: Required[str]
+
+
 class EntityDecideInput(TypedDict, total=False):
     "Record that two names, or two entity addresses, are the same entity, that they are"
 
@@ -20079,6 +20174,7 @@ class ErasureListRow(TypedDict, total=False):
     derived_erased: NotRequired[Optional[dict[str, int]]]
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
+    mirror_lines: NotRequired[Optional[list["SpeakerReceiptMirror"]]]
 
 
 class WaitingOnHold(TypedDict, total=False):
@@ -20086,6 +20182,15 @@ class WaitingOnHold(TypedDict, total=False):
     namespace: Required[str]
     documents: Required[int]
     turns: NotRequired[int]
+
+
+class SpeakerReceiptMirror(TypedDict, total=False):
+    "A mirror line of a person erasure: the mirror's copies are erased when included."
+
+    code: Required[str]
+    choice: Required[Literal["include", "leave"]]
+    count: NotRequired[Optional[int]]
+    derived: NotRequired[Optional[int]]
 
 
 class ErasureRequestInput(TypedDict, total=False):
@@ -20380,6 +20485,7 @@ class SpeakerMirrorLine(TypedDict, total=False):
     sources: Required[list[str]]
     retiring: NotRequired[list[str]]
     count: NotRequired[Optional[int]]
+    derived: NotRequired[Optional[int]]
 
 
 class SpeakerDerivedRow(TypedDict, total=False):
@@ -20543,14 +20649,6 @@ class SpeakerReceiptId(TypedDict, total=False):
     kind: Required[str]
     id_sha256: Required[str]
     step: Required[str]
-
-
-class SpeakerReceiptMirror(TypedDict, total=False):
-    "A mirror line of a person erasure: the mirror's copies are erased when included."
-
-    code: Required[str]
-    choice: Required[Literal["include", "leave"]]
-    count: NotRequired[Optional[int]]
 
 
 class HeldDerived(TypedDict, total=False):
@@ -22037,6 +22135,66 @@ class SqlAccessGrant(TypedDict, total=False):
     updated_at: Required[str]  # date-time as ISO-8601 text
 
 
+class InstanceAbsorbInput(TypedDict, total=False):
+    "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
+
+    from_clickhouse: NotRequired[str]
+    clickhouse_password: NotRequired[str]
+    from_postgres: NotRequired[str]
+    postgres_password: NotRequired[str]
+    orgs: NotRequired[list[str]]
+    source_secret: NotRequired[str]
+    live: NotRequired[bool]
+    apply: NotRequired[bool]
+    abandon: NotRequired[str]
+
+
+class InstanceAbsorbBody(TypedDict, total=False):
+    "Queue an absorb of another deployment's orgs, read from its stores (platform admin)."
+
+    from_clickhouse: NotRequired[str]
+    clickhouse_password: NotRequired[str]
+    from_postgres: NotRequired[str]
+    postgres_password: NotRequired[str]
+    orgs: NotRequired[list[str]]
+    source_secret: NotRequired[str]
+    live: NotRequired[bool]
+    apply: NotRequired[bool]
+    abandon: NotRequired[str]
+
+
+class Transfer(TypedDict, total=False):
+    id: Required[str]
+    kind: Required[Literal["export", "upload", "import", "absorb"]]
+    status: Required[
+        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
+    ]
+    requested_by: Required[str]
+    orgs: Required[list[str]]
+    namespaces: Required[list[str]]
+    bundle_id: Required[str]
+    map_yaml: Required[str]
+    apply: Required[bool]
+    expect_plan: Required[str]
+    parts: Required[int]
+    size: Required[int]
+    sha256: Required[str]
+    result: Required[dict[str, Any]]
+    error: Required[str]
+    attempts: Required[int]
+    created_at: Required[str]  # date-time as ISO-8601 text
+    updated_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: Required[str]  # date-time as ISO-8601 text
+    source: NotRequired[Optional["AbsorbSource"]]
+
+
+class AbsorbSource(TypedDict, total=False):
+    clickhouse: Required[str]
+    postgres: Required[str]
+    live: Required[bool]
+    abandon: NotRequired[str]
+
+
 class InstanceBundleGetPartInput(TypedDict, total=False):
     "One part of a stored bundle's tar, base64 (platform admin)."
 
@@ -22081,30 +22239,6 @@ class InstanceBundlePutPartBody(TypedDict, total=False):
     data_b64: Required[str]
     last: NotRequired[bool]
     sha256: NotRequired[str]
-
-
-class Transfer(TypedDict, total=False):
-    id: Required[str]
-    kind: Required[Literal["export", "upload", "import"]]
-    status: Required[
-        Literal["receiving", "queued", "running", "ready", "expired", "done", "failed", "deleted"]
-    ]
-    requested_by: Required[str]
-    orgs: Required[list[str]]
-    namespaces: Required[list[str]]
-    bundle_id: Required[str]
-    map_yaml: Required[str]
-    apply: Required[bool]
-    expect_plan: Required[str]
-    parts: Required[int]
-    size: Required[int]
-    sha256: Required[str]
-    result: Required[dict[str, Any]]
-    error: Required[str]
-    attempts: Required[int]
-    created_at: Required[str]  # date-time as ISO-8601 text
-    updated_at: Required[str]  # date-time as ISO-8601 text
-    expires_at: Required[str]  # date-time as ISO-8601 text
 
 
 class InstanceExportInput(TypedDict, total=False):
@@ -24526,6 +24660,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
     bidi_controls: NotRequired[int]
+    unfurled: NotRequired[Optional["Unfurled"]]
     machine_omitted: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
     truncated: NotRequired[bool]
@@ -24628,6 +24763,29 @@ class HiddenPassageOut(TypedDict, total=False):
     start: Required[int]
     end: Required[int]
     excluded: Required[bool]
+
+
+class Unfurled(TypedDict, total=False):
+    "The pages a source's write quoted after the item's text from links to the hosts"
+
+    sections: NotRequired[list["UnfurledSection"]]
+    skipped: NotRequired[dict[str, int]]
+
+
+class UnfurledSection(TypedDict, total=False):
+    "A page a link in the item pointed to, quoted after the item's text."
+
+    url: Required[str]
+    fetched_at: Required[str]  # date-time as ISO-8601 text
+    range: Required["UnfurledRange"]
+    source_class: NotRequired[Literal["external"]]
+
+
+class UnfurledRange(TypedDict, total=False):
+    "Where a quoted section sits in `content`, in characters, end exclusive."
+
+    start: Required[int]
+    end: Required[int]
 
 
 class DiscussionDocument(TypedDict, total=False):
@@ -24759,6 +24917,7 @@ class FetchItemOut(TypedDict, total=False):
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
     bidi_controls: NotRequired[int]
+    unfurled: NotRequired[Optional["Unfurled"]]
     machine_omitted: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
     truncated: NotRequired[bool]
@@ -28614,6 +28773,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    unread: NotRequired[Optional["KnowledgeSourceUnread"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -28623,6 +28783,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
     tier: NotRequired[Optional[str]]
     tier_check: NotRequired[Optional["TierCheckView"]]
+    unfurl: NotRequired[Optional["UnfurlView"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -28636,6 +28797,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     copies_expired_at: NotRequired[str]
     last_full_at: NotRequired[str]
     first_full_at: NotRequired[str]
+    last_hint_at: NotRequired[str]
+    hint_share: NotRequired[Optional[float]]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
     silent: NotRequired[bool]
@@ -28706,6 +28869,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     facets_dropped: NotRequired[int]
     facet_rules: NotRequired[dict[str, dict[str, int]]]
     block_issues: NotRequired[list["KnowledgeSourceBlockIssue"]]
+    unfurl: NotRequired[Optional[dict[str, int]]]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -29092,6 +29256,31 @@ class KnowledgeSourcePass(TypedDict, total=False):
     withheld: NotRequired[int]
 
 
+class KnowledgeSourceUnread(TypedDict, total=False):
+    "The summary of the source's last complete full listing."
+
+    listing_id: Required[str]
+    at: Required[str]
+    counts: NotRequired[dict[str, int]]
+    uncounted: NotRequired[list[str]]
+    truncated: NotRequired[bool]
+    items: NotRequired[list["UnreadItem"]]
+    private_only: NotRequired[bool]
+
+
+class UnreadItem(TypedDict, total=False):
+    "One item the listing did not read, or one keep-out line."
+
+    reason: Required[str]
+    address: NotRequired[str]
+    rule_id: NotRequired[str]
+    item_key: NotRequired[str]
+    seen_at: NotRequired[str]
+    entry_id: NotRequired[str]
+    created_at: NotRequired[str]
+    count: NotRequired[int]
+
+
 class KnowledgeSourceDerivation(TypedDict, total=False):
     "The source's re-derivation of its stored items: current, a backfill after a"
 
@@ -29102,6 +29291,38 @@ class KnowledgeSourceDerivation(TypedDict, total=False):
     unprocessed: NotRequired[dict[str, int]]
     started_at: NotRequired[str]
     finished_at: NotRequired[str]
+
+
+class UnfurlView(TypedDict, total=False):
+    "A source's unfurl option as its writes apply it now."
+
+    hosts: Required[list[str]]
+    per_item: Required[int]
+    timeout_s: Required[int]
+    max_chars: Required[int]
+    key_pattern_count: Required[int]
+    limits: Required["UnfurlLimitsView"]
+    readable: NotRequired[bool]
+    active: NotRequired[bool]
+    stored: NotRequired[Optional["UnfurlStoredView"]]
+
+
+class UnfurlLimitsView(TypedDict, total=False):
+    "This deployment's unfurl settings: the most a source may set."
+
+    per_item: Required[int]
+    timeout_s: Required[int]
+    max_chars: Required[int]
+
+
+class UnfurlStoredView(TypedDict, total=False):
+    "A source's unfurl option as stored, so an edit starts from it."
+
+    hosts: Required[list[str]]
+    per_item: NotRequired[Optional[int]]
+    timeout_s: NotRequired[Optional[int]]
+    max_chars: NotRequired[Optional[int]]
+    key_patterns: NotRequired[list[str]]
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
@@ -29218,6 +29439,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    unread: NotRequired[Optional["KnowledgeSourceUnread"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
@@ -29469,6 +29691,7 @@ class KnowledgeSourcePushConfigureInput(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     enabled: NotRequired[bool]
+    scheme: NotRequired[Literal["provider", "standard_webhooks"]]
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
@@ -29481,6 +29704,7 @@ class KnowledgeSourcePushConfigureBody(TypedDict, total=False):
     namespace: NotRequired[str]
     name: Required[str]
     enabled: NotRequired[bool]
+    scheme: NotRequired[Literal["provider", "standard_webhooks"]]
     agent: NotRequired[str]
     user_id: NotRequired[str]
     session_id: NotRequired[str]
@@ -29490,6 +29714,7 @@ class PushStatusOutput(TypedDict, total=False):
     enabled: NotRequired[bool]
     status: NotRequired[str]
     provider: NotRequired[str]
+    scheme: NotRequired[str]
     generation: NotRequired[str]
     callback_url: NotRequired[str]
     provider_id: NotRequired[str]
@@ -29498,6 +29723,7 @@ class PushStatusOutput(TypedDict, total=False):
     channels: NotRequired[int]
     expires_at: NotRequired[float]
     last_delivery_at: NotRequired[str]
+    hint_share: NotRequired[Optional[float]]
 
 
 class KnowledgeSourcePushConfirmInput(TypedDict, total=False):
@@ -29844,6 +30070,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
+    unfurl: NotRequired[Optional["UnfurlInput"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -29877,6 +30104,16 @@ class KnowledgeSourceGroupEvidence(TypedDict, total=False):
 
     mode: Required[Literal["source", "org"]]
     authoritative_directory: NotRequired[bool]
+
+
+class UnfurlInput(TypedDict, total=False):
+    "A source's unfurl option, whole: an update replaces the stored one."
+
+    hosts: Required[list[str]]
+    per_item: NotRequired[Optional[int]]
+    timeout_s: NotRequired[Optional[int]]
+    max_chars: NotRequired[Optional[int]]
+    key_patterns: NotRequired[list[str]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -29934,6 +30171,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     derivation: NotRequired[Optional[Literal["cancel", "resume"]]]
     tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
     tier_override_reason: NotRequired[Optional[str]]
+    unfurl: NotRequired[Optional["UnfurlInput"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -37789,6 +38027,7 @@ class MemorySetOutput(TypedDict, total=False):
     retyped_from: NotRequired[str]
     conflict_verdict: NotRequired[str]
     peers: NotRequired[list["MemorySetPeer"]]
+    older: NotRequired[list["OlderNote"]]
     next: NotRequired[str]
     noop: NotRequired[bool]
     dry_run: NotRequired[bool]
@@ -37798,6 +38037,16 @@ class MemorySetOutput(TypedDict, total=False):
     private: NotRequired[bool]
     private_to: NotRequired[str]
     recorded_conversation_note: NotRequired[str]
+
+
+class OlderNote(TypedDict, total=False):
+    "An earlier note near a new one, which the new one may have made untrue."
+
+    memory_key: Required[str]
+    excerpt: Required[str]
+    stated: Required[str]
+    by: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryPromoteInput(TypedDict, total=False):

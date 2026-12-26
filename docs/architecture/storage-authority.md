@@ -3030,9 +3030,14 @@ A head keeps every `loom.documents` column but the text columns
 (`document_heads.TEXT_FIELDS`: the text, the description, the hidden spans and the passages
 read or shown of them, the change note) and the text's size (`content_bytes`): keys, names,
 hashes, permissions (`access_json`), metadata, the writer's kind and liveness, so a commit,
-a lock, a permission check and every read of heads alone are served from it. The text has
-one read path, `document_text.text_at` (`server/knowledge/store/document_text.py`), which
-reads a source's text at exactly the version its head names:
+a lock, a permission check and every read of heads alone are served from it. The pages a
+source's write quoted after the text (`unfurl_json`: each page's URL, time and range,
+[quoted pages](document-sources.md#quoted-pages)) are metadata, as the title is: a
+worker's unchanged check binds them to the row's hash without reading the text, a restore
+writes them back, and a deleted document's head and its held tombstone keep them until the
+head is purged. The text has one read path, `document_text.text_at`
+(`server/knowledge/store/document_text.py`), which reads a source's text at exactly the
+version its head names:
 
 - a head read as owed is read from its commit's delivery, in one Postgres statement for
   every such head;
@@ -3339,7 +3344,9 @@ fails and leaves its delivery owed; `loom.pg.published_ahead_s` and its two aler
 watch for that ([monitoring](../operations/monitoring.md#retention-sweeps)). A statement on
 the copies that does not prune their partitions (a key drop, an erasure, a purge) locks
 each one with its two indexes, three locks a partition, about 300 by default: under the
-journal's bound above, and no transaction takes both.
+journal's bound above. Only an absorb's copy takes both in one transaction, which also
+reads every other table it carries: about 1,200 locks by default
+([Postgres](../operations/postgres.md)).
 
 The copies are a peak, not a store: each holds what its delivery held for a horizon. At
 the default daily backup interval that is about 49 to 50 hours of publications. A cell's

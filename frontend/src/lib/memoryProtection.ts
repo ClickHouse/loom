@@ -1,5 +1,7 @@
 /** A namespace's Protected memories rule (`memory_protection`): the words its control says,
- *  and the save that turns it on, which waits until every server runs the release. */
+ *  and the save that turns it on, which waits until every server runs the release. Also the
+ *  create of a namespace, which can set the rule: the read of its name, then the register. */
+import { useEffect, useRef, useState } from "react";
 import {
   getNamespace,
   registerNamespace,
@@ -75,6 +77,80 @@ async function ruleStored(register: Promise<{ ignored_args?: string[] }>): Promi
     if (isRolloutIncomplete(e)) return false;
     throw e;
   }
+}
+
+/** A namespace stored under a name: live, or deleted, which keeps its row and its grants. */
+export type StoredName = "live" | "deleted";
+
+/** What is stored under the name a create is about to register: null when no namespace is,
+ *  which a name that only holds rows answers too. Null also where the server refuses the
+ *  caller the read for want of a role, as it does for a name the caller holds no role on,
+ *  registered or not: the register that follows creates the name, is refused, or writes the
+ *  settings of a namespace the server lets the caller update. Any other failure throws, so
+ *  that the create writes nothing: a lost answer, and a refusal by the org's policy or one
+ *  whose role check could not run, after which the caller may hold a role on the name. */
+async function storedName(id: Place): Promise<StoredName | null> {
+  try {
+    const row = await getNamespace(id);
+    if (!row) return null;
+    return row.active ? "live" : "deleted";
+  } catch (e) {
+    // `retryable` marks a role check that could not run: the caller may hold a role there.
+    const noRole = e instanceof ApiError && e.status === 403 && e.code === "AUTH_INSUFFICIENT";
+    if (noRole && e.detail.retryable !== true) return null;
+    throw e;
+  }
+}
+
+/** Why a create of `namespace` writes nothing, for its name field. A register of a deleted
+ *  name would make that namespace active again with the grants it kept. */
+export function takenLine(namespace: string, stored: StoredName): string {
+  return stored === "deleted"
+    ? `${namespace} is the name of a deleted namespace. Choose another name.`
+    : `${namespace} already exists. Choose another name.`;
+}
+
+/** The name field of a form whose create reads the name first. `taken` is why the name is
+ *  not created, "" until a read answers a stored name; `field` takes the focus with it.
+ *  `read` is `storedName`, and answers "dropped" for a read that `forget` or the form's
+ *  leaving the page ended first, a failed one too: nobody waits for that create, which shows
+ *  no reason and sends no register. `forget`, for an edit of the name and a reset of the
+ *  form, clears the reason and says whether a read was in flight. */
+export function useNameTaken() {
+  const [taken, setTaken] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  // The focus goes to the field the reason is on, where a screen reader says it.
+  useEffect(() => {
+    if (taken) field.current?.focus();
+  }, [taken]);
+  // The read a create waits on, until it answers.
+  const reading = useRef<object | null>(null);
+  useEffect(
+    () => () => {
+      reading.current = null;
+    },
+    [],
+  );
+  const read = async (id: Place): Promise<StoredName | null | "dropped"> => {
+    const mine = {};
+    reading.current = mine;
+    try {
+      const stored = await storedName(id);
+      return reading.current === mine ? stored : "dropped";
+    } catch (e) {
+      if (reading.current === mine) throw e;
+      return "dropped";
+    } finally {
+      if (reading.current === mine) reading.current = null;
+    }
+  };
+  const forget = (): boolean => {
+    const waited = reading.current !== null;
+    reading.current = null;
+    setTaken("");
+    return waited;
+  };
+  return { taken, setTaken, field, read, forget };
 }
 
 /** Registers the name, with the rule on when `protect`. `ruleKept` is false when the

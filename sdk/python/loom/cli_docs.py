@@ -386,11 +386,14 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.vector_scanned": "vector search {methods} ({reasons})",
     "cli.search.method.hnsw": "hnsw index",
     "cli.search.method.brute_force": "brute force",
-    # Why a search ranked an indexed namespace by the exact scan, by the server's word.
+    # Why a search ranked a namespace by a scan rather than by its method, by the
+    # server's word.
     "cli.search.skip.building": "index building",
     "cli.search.skip.merging": "index merging",
     "cli.search.skip.filtered": "filtered search",
+    "cli.search.skip.permission": "label removals",
     "cli.search.skip.page_size": "large page",
+    "cli.search.skip.version_resolved": "past record time",
     "cli.search.skip.requested": "brute force requested",
     "cli.search.skip.unverified": "index not verified",
     "cli.search.skip.failed": "index failed",

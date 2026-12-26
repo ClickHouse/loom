@@ -80,6 +80,10 @@ DERIVED_LABEL_MIGRATION: Final = 420
 # Every build at or above it runs each item's check before it serves a row whose label set
 # carries items; no such row is written before every live build runs it.
 PER_ITEM_LABEL_MIGRATION: Final = 427
+# The migration that records per-item reads (schemas/migrations/435_run_read_items.sql): a
+# read records the mirrored items it serves once every live build runs it, and a bot is
+# declared to keep contexts apart only then.
+PER_ITEM_MIGRATION: Final = 435
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -877,7 +881,8 @@ class LabelScope:
 
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
-        vector index read, which filters only the rows its graph returned, scans it."""
+        read through a namespace's clusters, whose probed clusters are the query's nearest
+        whatever the reader may see in them, scans it."""
         return self.summary_unread or bool(self.unheld.get(target))
 
     @property
@@ -1998,6 +2003,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.knowledge_source_passes",
                 "loom.knowledge_source_push",
                 "loom.knowledge_source_stats",
+                "loom.knowledge_source_unread",
                 "loom.knowledge_uploads",
                 "loom.knowledge_source_archive_imports",
                 "loom.knowledge_catalog_index",

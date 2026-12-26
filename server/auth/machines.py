@@ -82,6 +82,7 @@ class FlagColumns(TypedDict):
     require_audience: bool
     companion_writer: str  # the bot that writes what this one reads; '' for none
     declares_derivation: bool
+    isolates_contexts: bool
     delegation: str
     public_client: bool
     client_id_url: str
@@ -225,10 +226,14 @@ def is_machine_subject(subject_: str) -> bool:
     return subject_.lower().startswith(SUBJECT_PREFIX)
 
 
-def moved(name: str) -> GrantBusyError:
-    """A replace moved bot `name` to another org after its org was admitted or read: the
-    caller retries, and the org it is in then is admitted or read."""
-    return GrantBusyError(f"bot {name!r} moved to another org; send this again")
+class Moved(GrantBusyError):
+    """Bot `name` is in another org than the one its caller admitted or read: a replace
+    moved it, or an absorb landed the name since. Nothing was saved; the caller retries,
+    and the org it is in then is admitted or read."""
+
+
+def moved(name: str) -> Moved:
+    return Moved(f"bot {name!r} moved to another org; send this again")
 
 
 async def get(name: str, *, active_only: bool = True, ch: Any = None) -> Machine | None:
@@ -276,6 +281,7 @@ def _machine(row: dict[str, Any]) -> Machine:
         "require_audience": bool(row.get("require_audience", 0)),
         "companion_writer": str(row.get("companion_writer") or ""),
         "declares_derivation": bool(row.get("declares_derivation", 0)),
+        "isolates_contexts": bool(row.get("isolates_contexts", 0)),
         "delegation": str(row.get("delegation") or ""),
         "public_client": bool(row.get("public_client", 0)),
         "client_id_url": str(row.get("client_id_url") or ""),
@@ -406,7 +412,12 @@ async def listed() -> list[dict[str, Any]]:
         )
 
 
-async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
+async def save(
+    m: Machine, *, by: str, active: bool, ch: Any = None, replaces: str | None = None
+) -> None:
+    """Save bot `m`. Under Postgres, `replaces` is the org of the row of its name the caller
+    read, which the save may delete, and it raises Moved when another org holds the name
+    (an absorb landed it since); ClickHouse keys a bot by its name alone."""
     row = {
         **m,
         "platform_admin": int(m.get("platform_admin", False)),
@@ -420,21 +431,22 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
     await governance_journal.governed_write(
         TABLE,
         [row],
-        lambda: _save(row, ch=ch),
+        lambda: _save(row, ch=ch, replaces=replaces),
         # Postgres keys a name's row by its org too.
         stored=lambda: governance_journal.one_row(_stored(m["name"], active_only=False, ch=ch)),
     )
 
 
-async def _save(row: dict[str, Any], *, ch: Any) -> None:
+async def _save(row: dict[str, Any], *, ch: Any, replaces: str | None) -> None:
     from server.auth.authz import forget_ended
 
     name = row["name"]
     if pg.enabled():
-        # In place, the name's row in another org deleted with it.
+        # In place, the name's row in the org it replaces deleted with it.
         forget_ended("bot", name)
         try:
-            await pg_machines.save(row)
+            if not await pg_machines.save(row, replaces=replaces):
+                raise moved(name)
         finally:  # a write that raised may have landed
             forget_ended("bot", name)
         return

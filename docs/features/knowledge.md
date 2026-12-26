@@ -456,6 +456,16 @@ operation.
   mismatch stopped; `loom call knowledge.source.update`. Over MCP an update that sends
   `tier_override_reason` is refused: only a namespace admin, a person, gives it
   ([environment tiers](../architecture/security.md#environment-tiers)).
+- A source's unfurl option (`unfurl` on `knowledge.source.update`, answered by
+  `knowledge.source.inspect`; the last sync turn's counts in `sync.unfurl` on
+  `knowledge.source.list` and `.inspect`; the quoted sections in `unfurled` on
+  `knowledge.get`): in the dashboard, the source's details, **Unfurl links** with
+  **Edit…**; `loom knowledge source update` with `--unfurl-host`,
+  `--unfurl-per-item`, `--unfurl-timeout-s`, `--unfurl-max-chars`, `--unfurl-key-pattern`,
+  `--no-unfurl-key-patterns` and `--no-unfurl`, and `loom knowledge source inspect` prints it;
+  `loom call knowledge.source.update`. Over MCP an update that names hosts is refused:
+  only a namespace admin, a person, chooses them; turning it off is not
+  ([unfurling links](#unfurling-links-to-allowlisted-hosts)).
 - A Drive source's rolling window (`kind_options.rolling_days` and `rolling_rederive` on
   `knowledge.source.update`): in the dashboard, a shared Drive source's Edit items, with
   **Rolling window (days)** and **Re-derive copies within the window**;
@@ -2427,6 +2437,103 @@ or the current rate marked "(not declared)", with a tip that names the limit. An
 else reads no `rate` and causes no budget read. When the budget store does not answer,
 `rate` is left out of a list entry and of inspect, a card's `rate` is null, and the
 answer notes `rate_unread`.
+
+### Unfurling links to allowlisted hosts
+
+An item often says little more than a link: a ticket that points at a design page, a
+message that names a runbook. A namespace admin can have a source quote the pages its
+items link to, from hosts the admin lists. When the source writes an item, Loom reads
+the http(s) links in its text, in order, fetches the page each listed link points to and
+appends its text after the item's own, as a Markdown block quote under a header line that
+names the link and when it was read:
+
+```text
+> Unfurled from https://docs.example.com/runbooks/restart at 2026-01-14T09:30:00Z
+>
+> Restart the queue workers one zone at a time ...
+```
+
+The option applies to a source Loom syncs into its namespace and to a source assigned to a
+worker subject, whatever its access; a mirrored source Loom syncs, a connected source and a
+source worker's registration answer 422 `not_governable`. It is set alone, by a namespace
+admin: in the dashboard, the source's details show every reader an **Unfurl links** row
+with the hosts, the limits in force and the last sync's counts, and its **Edit…** opens
+the option as stored; or from the command line:
+
+```bash
+loom knowledge source update --namespace team-docs --name tickets \
+  --unfurl-host docs.example.com --unfurl-host wiki.example.com --unfurl-per-item 2
+loom knowledge source update --namespace team-docs --name tickets --unfurl-max-chars 5000
+loom knowledge source update --namespace team-docs --name tickets --no-unfurl
+```
+
+`unfurl` holds `hosts`, exact host names or IP literals with no scheme, port, path or
+wildcard, each once (`invalid_host` and `duplicate_host` otherwise, with `field` naming the
+host); `per_item`, the links quoted per item; `timeout_s`, the seconds one item's fetches
+may take together; `max_chars`, the characters kept per page; and `key_patterns`, RE2
+patterns of links that carry a key. A null limit takes the deployment's setting
+(`LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`, `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`,
+`LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`), and a value above the setting is refused with
+`out_of_range`; a setting lowered later binds every source at once. An update replaces the
+whole option, so the command line reads the stored one first and changes only what its
+flags name; `hosts: []` turns it off.
+
+The outbound host allowlist bounds the hosts only under `outbound_hosts_mode=enforce`:
+then each host must be on it (`host_not_allowlisted` otherwise), and a link to a host it
+stops admitting is not fetched. Under `off`, the default, or `report`, the source's own
+list alone decides which hosts are fetched from. A host on a private address is reached
+only when `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` lists it, in every mode.
+
+What is fetched:
+
+- A link that may carry a key is never requested and counts `capability_url`: one with
+  user information, a fragment that is not a plain anchor, a query parameter whose name
+  holds a key word (`token`, `key`, `sig`, `session`, `auth` and the like), a match of
+  one of the source's key patterns, or a value the secret screen would mask, whatever the
+  source's secret policy lets through.
+- A link to a host the source does not list, or that the outbound host allowlist refuses
+  under `enforce`, counts `not_allowlisted`, and so does an `http` link: pages are read
+  over https, except from a host `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS` lists. A link past
+  the per-item limit counts `over_limit`. A link in a passage no read serves is left
+  alone: one the item's file hides, a comment, or an element its markup hides.
+- The rest are fetched side by side under the item's timeout, from the address the host
+  resolved to when checked, with no cookie, credential or identity, following no
+  redirect. A text, Markdown or HTML page is quoted (an HTML page without the passages it
+  hides, read within the same timeout); a redirect, another status or media type, an empty
+  page or one not read in time counts `failed`, and so does a host that does not answer.
+  After two unanswered fetches in a row a host is skipped for that source for ten minutes,
+  and a sync turn waits at most a minute in all on hosts that do not answer: the links it
+  skips count `failed` and are tried at the item's next change.
+
+The quoted text is the page's, not the item's: its chunks are stored as `source_class:
+external`, with the page's URL and read time in their metadata, and a link found in it is
+at most a lead. `knowledge.get` answers `unfurled`, each section's URL, read time and
+range in `content`, and the links not quoted by outcome; a sync turn records its counts
+in the source's `sync.unfurl`. The secret screen reads the quoted text after the item's
+own, and masks a value it finds there even under a `refuse` policy: the page is text the
+item's author did not write, so it keeps no item out, while a value in the item's own text
+is refused as before. A file stored with its original keeps it when the screen changes
+only the quoted text, since the original holds the item alone, and a hidden-text recheck
+(`loom docs recheck-hidden`) compares the original with the item's own text and keeps the
+quoted pages as they are. A person erasure's
+keep-out reads each page as fetched: a page that writes a form of a person an erasure
+erased the document for is not quoted and counts `failed`, and the item is written
+without it, as its own text allows.
+
+Changing the option leaves stored quotes in place until the source rewrites the item.
+A sync that skips an unchanged item makes no page requests. If the source sends a new
+revision with the same text and tags, a single upload can keep the existing chunks and
+quotes. A batch rewrites the item and fetches its links under the current option.
+With the option off, or its link gone, the rewritten item has no quote from that link.
+In `knowledge.search`, set `collapse_sections` to `false` to see both the item and quotes
+under the same heading. Only the imported item carries `synced_from`.
+
+An edit of the copy keeps
+a quoted page while the copy still names it, by a link in the item's own text or by the
+page's block still in place under its header line: an edit that drops the link alone
+keeps the page, and one that removes the block, or both its header and the link, drops
+it. A speaker erasure or a retention cut that removes the only turn linking a page
+removes the page and its URL with the turn.
 
 ### Source cards
 
@@ -4476,11 +4583,65 @@ Sources' Progress column, with the rate after them as `· 1,210/h`, and when the
 and the last complete listing ended; Health → Sources shows the first under **First
 complete**. The metric `loom.source.pass_records` counts the records by `result`.
 
+#### What the last full listing did not read
+
+Each complete full listing of a source records what it saw and did not read, and why, and
+`knowledge.source.list` and `knowledge.source.inspect` answer it as `unread` to an admin of
+the namespace; anyone else gets `null`. A delta pass changes nothing, so the record always
+describes the last complete full listing.
+
+| Reason             | What was not read                                                                                                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `excluded`         | An item a rule or the retention kept out, a Slack channel the follow item's patterns refuse, or a document a person erasure keeps out                                                          |
+| `not_member`       | A Slack channel the app is not in                                                                                                                                                              |
+| `shared_channel`   | A Slack channel shared with another organisation                                                                                                                                               |
+| `pending_notice`   | A followed Slack channel waiting for its notice                                                                                                                                                |
+| `over_cap`         | A Slack channel past the follow limit, or documents a worker's listing left past its cap                                                                                                       |
+| `acl_stale`        | Documents a worker did not send because their access list is older than the source's permission lag, which an assignment that states none takes from `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` |
+| `ignored_label`    | A `github` issue or pull request with a label the repository's `ignore_labels` names; its `rule_id` is `label:<name>`                                                                          |
+| `creator_excluded` | A `notion` workspace page whose creator an `exclude_creator` item names; its `rule_id` is `creator:<index>`, the item's position in the source's items, never the person                       |
+| `too_large`        | Documents a worker did not send because they are over the size a copy may have                                                                                                                 |
+| `over_budget`      | Documents not imported because the model gateway refused the embedding call for the namespace's identity                                                                                       |
+
+`unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
+reason, `uncounted` for a reason whose count could not be read, and `items`: on list and
+inspect one line per person-erasure entry that kept documents out (`rule_id` `person`, the
+entry's id, its date and how many documents it held, never an address), and on inspect
+then a sample of the addresses, at most 500 a part, drawn evenly across the reasons.
+`truncated` says the sample leaves out an address the listing noted, or on inspect that its
+rows expired, 30 days after the listing. A worker source records its counts only, with no
+address.
+
+The items of a mirrored source and of a Slack source that reads private channels are
+private entries: a platform admin sees them summed with the rest, and for such a source
+every other admin gets `private_only: true` and no counts, never a record that reads as
+nothing missed. A Slack listing, a `notion` workspace's reading and a `github` source's
+repository listings span many turns, and their counts of items kept out one by one
+(`excluded`, `ignored_label`, `creator_excluded`) cover only what the turn that ended the
+listing kept out; when that Slack turn could not list every channel of the follow item,
+`excluded` is in `uncounted`. A summary that could not be read answers `null` and names `unread_failed` in
+`degraded`. `loom knowledge source list --unread` prints one row a source:
+
+```text
+SOURCE       LISTING                    NOT READ
+design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1
+orders       —                          —
+shares       —                          platform admins only: every item of the source is private
+```
+
+`loom knowledge source inspect` prints the summary, the keep-out lines and the first rows
+of the sample under "Not read". The dashboard shows them under Coverage in a source's
+details, to an admin of the namespace. The metric `loom.source.unread_items` counts the
+items each record did not read, by `reason`.
+
 ### Change notifications
 
 A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have
-its provider notify Loom of a change, so an edit is searchable after one gap at most and
-the turn that reads it, without waiting for the next pass. A source under a hold, which
+its provider notify Loom of a change, and a `slack`, `recording`, `github` or `linear`
+one can take the notifications of a sender that signs them as
+[Standard Webhooks](../architecture/source-push.md#standard-webhooks-change-hints), so an
+edit is searchable after one gap at most and the turn that reads it, without waiting for
+the next pass. A source under a hold, which
 the bounds below describe, waits for the hold's end instead. A notification is a hint:
 it asks for the source's turn, writes no content, and chooses nothing the turn reads.
 The pass every sync interval stays behind every source and serves a notification that
@@ -4505,13 +4666,15 @@ An operator turns notifications on with two switches and a public address:
 | `LOOM_PUBLIC_BASE_URL`                    | The deployment's HTTPS origin, with no path. A provider posts to `<origin>/hooks/knowledge/<namespace>/<source id>/<setup>?org=<org>`, so that path must reach the server from the provider. |
 
 A namespace administrator then sets up each source, from its **Push notifications**
-menu item in the dashboard or with the three operations:
+menu item in the dashboard, whose **Signing** choice picks Standard Webhooks for a
+`linear` source, or with the three operations:
 
-| Source kind | Setup                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gdrive`    | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                       |
-| `linear`    | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                     |
-| `notion`    | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`. |
+| Source kind                              | Setup                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gdrive`                                 | `knowledge.source.push_configure` creates the channels for the account and up to 19 shared drives it belongs to and answers `active`. There is nothing to choose at the provider.                                                                                                                                                                                                                                                          |
+| `linear`                                 | `push_configure` answers `pending` with the notification address (`callback_url`). Create a webhook in Linear with that address, subscribed to Documents and Projects (and Issues and Comments for a source of teams), then call `knowledge.source.push_confirm` with the answer's `generation` and the webhook's `signing_secret`.                                                                                                        |
+| `notion`                                 | `push_configure` answers `pending` with the notification address. Add it to the Notion connection, subscribed to the page, database and data source events. `knowledge.source.push_status` with `reveal_challenge: true` shows the verification token Notion sent; verify it in Notion, then call `push_confirm` with the `generation` and the `challenge_fingerprint`.                                                                    |
+| `slack`, `recording`, `github`, `linear` | `push_configure` with `scheme: standard_webhooks` answers `pending` with the notification address. Give it to a sender that signs change events as [Standard Webhooks](../architecture/source-push.md#standard-webhooks-change-hints), then call `push_confirm` with the `generation` and the `whsec_` secret the sender signs with as `signing_secret`. A lifecycle event asks for a full turn, every other event for an incremental one. |
 
 From a terminal,
 `loom knowledge source push enable --namespace <ns> --name <source>` sends
@@ -4520,8 +4683,9 @@ prints the setup's state and its generation (`--reveal-challenge` also prints th
 verification token a pending `notion` setup holds),
 `loom knowledge source push confirm --namespace <ns> --name <source> --generation <n>`
 confirms it, with `--challenge-fingerprint <value>` for a `notion` source or
-`--signing-secret-file <file>` for a `linear` one, whose secret is read from the file or
-standard input and is never an argument, and
+`--signing-secret-file <file>` for a `linear` one or a Standard Webhooks setup
+(`enable --scheme standard_webhooks`), whose secret is read from the file or standard
+input and is never an argument, and
 `loom knowledge source push disable --namespace <ns> --name <source>` ends the setup;
 `enable`, `confirm` and `disable` write at once.
 
@@ -4536,6 +4700,10 @@ has run, `sync.last_synced_at` of `knowledge.source.inspect` moves and the edit 
 searchable. A notification that arrives while a request already waits joins that request
 and leaves `last_delivery_at` as it is, so under a run of notifications the time is that
 of the first.
+`push_status` also answers `hint_share`: since a notification first started a turn, of
+the documents that notifications' turns and scheduled turns wrote, the share that
+notifications' turns wrote. A turn a person asked for counts on neither side. A share
+that stays low says that polling finds the changes first.
 
 | `status` of `push_status`  | Meaning                                                                                 | Remedy                                                                                                        |
 | -------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -6196,7 +6364,7 @@ an exact-key leg, and fuses them by weighted reciprocal rank
 | `include_turns`      | `false`     | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last ([who said a passage](#who-said-a-passage-of-a-meeting-or-chat)).                                                                                        |
 | `top_k`              | `5`         | 1 to `search_top_k_max` (100 by default); a larger value is refused naming the setting.                                                                                                                                                          |
 | `rerank`             | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
-| `brute_force`        | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
+| `brute_force`        | `false`     | Rank this request by the exact scan of every namespace, whatever its method: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                           |
 | `lifecycle`          | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
 | `literal`            | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
 | `prefer`             | `[]`        | Bounded ranking preferences: `recent` ranks a newer passage higher, `current` a passage of a document neither replaced nor archived, `authoritative` one of a graded source ([preferences](#fusion-preferences-and-rewriting)).                  |
@@ -6324,43 +6492,66 @@ under each hit, with the recording's link beside the row.
 
 ### How the vector leg was ranked
 
-The vector leg ranks a namespace's chunks by brute force: an exact scan of the
-namespace. A namespace whose document vector search method is `hnsw` or `ivf` has a
-vector index, and a search reads it when the index is verified and the request is one it
-can answer in full. An administrator of the namespace chooses the method with
-`knowledge.vector_search_set`, after a dry run says what it costs
-([document vector search method](document-vector-search.md)). The index proposes the nearest chunks and Loom reads those chunks from
-the namespace's documents before it returns them, so a retired, deleted or moved
-document is never served from the index. The answer says what ranked the leg:
+The vector leg ranks each namespace by its document vector search method
+([document vector search method](document-vector-search.md)): a scan of the namespace's
+chunks, exact or of their compressed codes first and rescored at full precision, read
+from the namespace's coded copy once that is complete, the namespace's `hnsw` vector
+index, or its `ivf` clusters. A namespace with no method of its own takes the documents
+default, and one whose `hnsw` or `ivf` comes from that default alone is ranked by its
+scan: an index or clusters are built only for a namespace an administrator set to
+`hnsw` or `ivf` with `knowledge.vector_search_set`, after a dry run says what it costs.
+A search reads an index when it is verified and the request is one it can answer in
+full. The index proposes the nearest chunks and Loom reads those chunks from the
+namespace's documents before it returns them, so a retired, deleted or moved document is
+never served from the index. The answer says what ranked the leg:
 
-| Field                  | Holds                                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vector_methods`       | The methods that ranked the vector leg: `brute_force`, `hnsw` or both, when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). |
-| `vector_index_skipped` | Each searched namespace whose method is `hnsw` or `ivf`, or whose complete coded copy could not be read, that this search ranked by brute force, as `{namespace, reason}`.      |
+| Field                  | Holds                                                                                                                                                                                                                                                                                                                                    |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_methods`       | The methods that ranked the vector leg: `brute_force` (either scan, of the chunks or of a coded copy), `hnsw`, `ivf`, or more than one when the search read several namespaces. Empty when no vector leg ran (`lexical` mode, `order: recent`). `coverage.legs[].vector` names each namespace's `exact`, `codes_first`, `hnsw` or `ivf`. |
+| `vector_index_skipped` | Each searched namespace this search ranked otherwise than by its method, or by brute force in place of its complete coded copy, as `{namespace, reason}`: one whose method is `hnsw` or `ivf` by its scan, or any by the exact scan under `brute_force`.                                                                                 |
 
 `hnsw` in `vector_methods` says the vector ranking is approximate: a graph search can
-miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking;
-a request can only ask for the more exact method.
+miss a near chunk that the scan finds. Send `brute_force: true` for the exact ranking:
+every namespace is then ranked by the exact scan, whatever its method. A request can
+only ask for the more exact method. `coverage.legs[].vector` names a scan as it read:
+`codes_first` reads full precision, and is named `exact`, while the codes are switched
+off (`LOOM_VECTOR_SEARCH_QUANTIZED_CODES`) or the chunks table holds patch parts.
 
-| `reason`     | The search was ranked by brute force because                                                                    | In `degraded` |
-| ------------ | --------------------------------------------------------------------------------------------------------------- | ------------- |
-| `building`   | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model   | no            |
-| `merging`    | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both  | no            |
-| `filtered`   | the request carries a filter, a source of the namespace is withheld, or the caller's reads leave rows of it out | no            |
-| `page_size`  | the request asks for more rows than an index read returns (a vector leg over 125 rows)                          | no            |
-| `requested`  | the request sent `brute_force`                                                                                  | no            |
-| `unverified` | nothing vouched for the index in the last ten minutes, or its state could not be read                           | yes           |
-| `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s  | yes           |
+| `reason`           | The namespace was ranked by its scan because                                                                                                                                                                                                                           | In `degraded` |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `building`         | the index is not ready: it is being built, or built again after an erasure or a change of the embedding model                                                                                                                                                          | no            |
+| `merging`          | the index is in too many parts for this page size, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                         | no            |
+| `filtered`         | the request's filters keep too few of the namespace's rows, or their count failed; the request reads hidden chunks; a source of the namespace is withheld; the caller's reads leave rows of a clustered namespace out; or a filtered read of the index came back short | no            |
+| `permission`       | the label removals the caller does not hold leave too few of the namespace's rows, or their count failed                                                                                                                                                               | no            |
+| `page_size`        | the request asks for more rows than an index read returns (a vector leg over 125 rows)                                                                                                                                                                                 | no            |
+| `version_resolved` | the request reads a past record time (`known_as_of`), which no index holds                                                                                                                                                                                             | no            |
+| `requested`        | the request sent `brute_force`, and the exact scan ranked the namespace                                                                                                                                                                                                | no            |
+| `unverified`       | nothing vouched for the index in the last ten minutes, or its state could not be read                                                                                                                                                                                  | yes           |
+| `failed`           | a read of the index, the clusters or the coded copy failed, passed its one-second limit or could not fill the page; that read is left for 30 s                                                                                                                         | yes           |
 
-A filtered search is always ranked by the scan, which filters before it ranks and is
-exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`
-and `contains`: an index would apply
-them to the rows its graph returned and give short pages. The vector leg reads more
-rows than `top_k`: three times as many with `collapse_sections`, `dedupe`,
-`collapse_documents` or `exclude`, three times that again in hybrid mode, and at least a
-reranker's head, plus one row per ref `exclude` names. A hybrid search with the default
-`collapse_sections` therefore passes 125 rows from a `top_k` of 14.
+A filtered search reads the index when its filters keep at least
+`LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3) of the namespace's rows, by a count that
+stops at a quarter second and is kept a minute; label removals the caller does not hold
+are weighed the same way, by a count of the chunk rows they leave. The index read then
+asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most
+`LOOM_VECTOR_INDEX_CANDIDATE_CEILING` (1,000), and the filters apply to the chunks read
+for them; label removals the server could not read add no candidates. A page they leave
+short is read once more at the ceiling, where that stays within the rows an index read may
+rescore, then ranked by the scan, named `filtered`, or `permission` when only label
+removals filtered it. A filtered read the ceiling cuts, and whose page the index serves,
+is named in `applied` (`field` `candidates`, the candidates it wanted and the ceiling,
+`setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
+since the entry would say that a row of the namespace is hidden from the caller. Under the
+share the namespace is ranked by its scan, codes first or exact as its class reads, which
+filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
+and one read through its coded copy under any filter but `shared_only`, which the copy
+applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
+`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
+vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
+`dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
+least a reranker's head, plus one row per ref `exclude` names. A hybrid search with the
+default `collapse_sections` therefore passes 125 rows from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
 the answer's `degraded` list: the answer is whole and exact, and slower than the index
@@ -8280,6 +8471,10 @@ false` and no retry hint; nothing is written. Until every replica screens, the o
 503 `OVERLOADED` (`reason: "rollout_incomplete"`). A release or a purge waits longer, until
 every replica runs the build whose purge of older versions keeps a decision: an older
 build's purge deletes it.
+Where a [field class](../architecture/sharing.md#field-classes) of the namespace is
+hidden from the request, the list and a release or a purge without its `confirm` are
+refused 403 `field_class_not_granted`, as they mask no title and no preview; one sent
+with its `confirm` is not refused this way.
 
 Each confirmed release and purge writes one `knowledge.source.held` audit row with the
 source, the action, the item id, the state and the revision once its decision is stored,
@@ -9610,6 +9805,8 @@ already lives under another URI. The caller decides whether to keep both.
 supersedes one side (`keep_canonical` supersedes the duplicate, `swap` the canonical);
 it requires `confirm_duplicate_uri` equal to `duplicate_uri` so a mis-picked dropdown
 cannot supersede the wrong document.
+The list masks no title: it is refused 403 `field_class_not_granted` to a request a
+[field class](../architecture/sharing.md#field-classes) of the namespace is hidden from.
 
 Where a [required regression suite](regression-suites.md#a-document) covers a
 document's address, a write of a new title or text is held until the suite has passing

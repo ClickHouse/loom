@@ -354,10 +354,11 @@ def test_a_reader_not_shown_a_sources_counts_sees_only_what_it_may_read() -> Non
 
 def test_a_mirrored_sources_counts_stay_in_its_mirror() -> None:
     """Fails when the home namespace's record of a mirrored source carries a count."""
-    record = _record()
+    record = _record(hint_first=3, poll_first=1)
     assert passes.copy_records(record, mirrored=False, mirror="") == [record]
     home, mirror = passes.copy_records(record, mirrored=True, mirror="mirror-1")
     assert (home.namespace, home.listed, home.written, home.total_estimate) == (NS, 0, 0, None)
+    assert (home.hint_first, home.poll_first, mirror.hint_first, mirror.poll_first) == (0, 0, 3, 1)
     assert (home.status, home.ended_at) == (record.status, record.ended_at)
     assert (mirror.namespace, mirror.listed, mirror.home_namespace) == ("mirror-1", 9, NS)
     # A turn that did not learn its mirror leaves the home's record alone.
@@ -365,7 +366,7 @@ def test_a_mirrored_sources_counts_stay_in_its_mirror() -> None:
 
 
 # The columns no pass fills yet, each kept at its default.
-_UNFILLED = {"fields_seen", "hint_first", "poll_first"}
+_UNFILLED = {"fields_seen"}
 
 
 def test_the_row_fills_every_column() -> None:
@@ -576,6 +577,43 @@ def test_a_platform_admin_reads_a_mirrored_sources_progress_from_its_mirror(
     assert (good.listed, good.written, good.unchanged) == (9, 4, 5)
     [rows] = ch.statements("last_ended_at")
     assert rows.params["nss"] == sorted([NS, "mirror-1"])
+
+
+def test_coverage_takes_the_mirror_the_request_read_and_shows_it_only_with_its_figures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when coverage reads the mirror again beside the read the request made for the
+    unread record (`mirror_side`), or shows a caller not shown a mirror's figures the
+    listing it was handed."""
+    from server.knowledge.app import mirrors
+
+    _coverage_ch(monkeypatch, [], [])
+
+    async def live_mirror(org: str, namespace: str) -> str:
+        raise AssertionError("the mirror is read once, by the request")
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    mirrored = _source("private", access=MIRRORED_ACCESS)
+    listing = passes.ListingProgress(T0, "", None, 40, None)
+    side = app.MirrorSide("mirror-1", {"sid-private": {passes.LISTING: listing.stored()}})
+
+    def covered(figures_shown: bool) -> Any:
+        found = asyncio.run(
+            app.coverage(
+                ORG,
+                NS,
+                [mirrored],
+                {"private": {}},
+                mirror_figures_shown=figures_shown,
+                op="knowledge.source.list",
+                sync_block_shown=(),
+                side=side,
+            )
+        )
+        return found["private"].progress
+
+    assert covered(True).documents_done == 40
+    assert covered(False).documents_done is None
 
 
 def test_a_mirrored_turn_keeps_its_counts_and_listing_in_the_mirror(

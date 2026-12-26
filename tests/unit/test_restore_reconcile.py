@@ -1132,6 +1132,7 @@ def test_later_writes_counts_a_session_s_postgres_rows(monkeypatch: pytest.Monke
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     }
     after = done.replace(tzinfo=UTC) + timedelta(seconds=1)
     assert asyncio.run(_LATER_WRITES(_now())) == [(entry, 4)]
@@ -6722,6 +6723,7 @@ def test_session_saga_replayed_after_clickhouse_restore(monkeypatch: pytest.Monk
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     )
     replayed = [s for s in SESSION_STEPS if s[0] not in pg_steps]
     assert replay._replayed("session", "clickhouse") == replayed
@@ -6762,6 +6764,7 @@ def test_a_postgres_restore_replays_the_session_postgres_steps_alone() -> None:
         "pg_threads.delete",
         "pg_conversation_states.delete",
         "pg_run_reads.delete",
+        "pg_run_read_items.delete",
     ]
 
 

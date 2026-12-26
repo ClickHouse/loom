@@ -196,3 +196,30 @@ def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
     assert (some.tags, some.exclude_tags) == (["kind:decision"], ["wip"])
     blank = _input(tags=[""], exclude_tags=[""])
     assert (blank.tags, blank.exclude_tags) == ([], [])
+
+
+def test_brute_force_reaches_the_knowledge_leg() -> None:
+    """Fails when `search.query` drops `brute_force`: its knowledge section would be
+    ranked by each namespace's method instead of the exact scan the caller asked for."""
+    asked = loom_plan.knowledge_input(_input(brute_force=True), "all_mine", order="relevance")
+    assert asked.brute_force is True
+    plain = loom_plan.knowledge_input(_input(), "all_mine", order="relevance")
+    assert plain.brute_force is False
+
+
+async def test_the_knowledge_section_carries_how_its_vector_leg_ranked() -> None:
+    """Fails when `search.query` drops the knowledge search's vector legs: its coverage
+    would not name the path that ranked each namespace, or why one was not its method."""
+    from server.core.read_envelope import VectorLeg
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+
+    found = KnowledgeSearchOutput(results=[], embedding_model="m")
+    found._vector = [VectorLeg(namespace=HOME, method="exact", skipped="requested")]
+    plan: Any = SimpleNamespace(agent="*", min_similarity=0.0, input=_input(), order="relevance")
+
+    async def widen(k: int) -> KnowledgeSearchOutput:
+        raise AssertionError("an empty page is not widened")
+
+    knowledge = await fanout._filtered_knowledge(found, widen, plan, 5)
+
+    assert knowledge.vector == (VectorLeg(namespace=HOME, method="exact", skipped="requested"),)
