@@ -1270,9 +1270,10 @@ admitted the caller on its namespace
   store answered (by a check of its arguments too), keeps no arguments in the ledger, so
   while one sits in the window such a leaf is unknown for every key where that call could
   change its verdict (a `formerly` with no matching call, a count it could carry past the
-  bound, any `not_since`), and an enforcing rule refuses with `errors: ["protected history
-  unavailable"]`; `success: true` leaves refused calls out ([the request ledger of
-  labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
+  bound, any `not_since`), and an enforcing rule refuses with
+  `errors: ["protected history unavailable"]`; `success: true` leaves refused calls out
+  ([the request ledger of labelled
+  rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)).
 
 Leaves are `formerly`, `count_within`, `not_since` and `breadth_within` (how many distinct
 memory keys the verified subject was shown in the window, as a `value` or a `fraction` of

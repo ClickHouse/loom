@@ -2353,8 +2353,8 @@ class OverloadedError(LoomServerError):
     `knowledge.source.update` that sends mail fields while a store of people's addresses
     the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
     `retry_after_s` 5; nothing was written).
-    Safe to resend on an idempotent op, when it came before the handler ran, or when it
-    names `retryable`; `retry_after_s` is the wait."""
+    Safe to resend on an idempotent op, when it came before the handler ran, or when the
+    raise names `retryable` itself; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
     status_code = 503
@@ -3253,6 +3253,19 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
     if status >= 500:
         return "internal", False
     return "input", False
+
+
+def coded_statuses() -> dict[str, int]:
+    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
+    code alone. Walked on each call, not cached: a subclass imported later must not read
+    as a code no class declares."""
+    out: dict[str, int] = {}
+    stack: list[type[LoomServerError]] = [LoomServerError]
+    while stack:
+        cls = stack.pop()
+        out[cls.code] = int(cls.status_code)
+        stack.extend(cls.__subclasses__())
+    return out
 
 
 def classified(detail: dict[str, Any], status: int) -> dict[str, Any]:

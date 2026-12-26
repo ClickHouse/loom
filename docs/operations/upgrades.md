@@ -3592,7 +3592,7 @@ alone, and reads a build held before it was placed as one that holds partitions:
 would begin every such build at once, past `vector_index_builds_in_flight`, on tables
 already at the part budget. `vector_index_tables_per_class` at `1` releases no held
 build: the build still counts the parts of the one table offered, which held it already
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 921).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 922).
 
 ```sql
 SELECT org, namespace FROM loom.chunk_vector_state FINAL

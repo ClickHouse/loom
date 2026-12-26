@@ -26,14 +26,20 @@ before the claim when the file states the rule; a file of retired subtypes, unde
 type it adds or one retired too, applies to an empty namespace; a retire under a type the
 file adds is written before every add, so the add may take its names, and `skip` keeps it
 when the add is refused; a hide of a seed relation the namespace stores no row of is
-written before a term that takes its words; and tune drafts' rejects sent as one file
-with `create_only` store, column for column, the rows their registers store."""
+written before a term that takes its words; tune drafts' rejects sent as one file with
+`create_only` store, column for column, the rows their registers store; an export at the
+document bound applies back, while one past it is refused with how to apply it in parts,
+each of which applies back; a part's base cut from the earlier whole version applies a
+term that moved between parts, and retires once what no part holds; and parts whose
+writes need each other's apply in passes with `on_refusal: skip` until a pass refuses no
+term."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -54,13 +60,14 @@ from server.core.errors import (
 from server.identity.api.models_ontology_files import (
     NamespaceApplyOntologyInput,
     NamespaceApplyOntologyOutput,
+    NamespaceExportOntologyInput,
     NamespacePlanOntologyInput,
     NamespacePlanOntologyOutput,
 )
-from server.identity.app import code_refs, namespace_kinds, ontology_lease
+from server.identity.app import code_refs, namespace_kinds, ontology_files, ontology_lease
 from server.identity.app import namespace_ontology as onto
 from server.identity.app import ontology_plan_apply as opa
-from server.identity.domain import ontology_offer, relation_map, relations
+from server.identity.domain import ontology_doc, ontology_offer, relation_map, relations
 from server.identity.store import ontology_files as files_store
 from server.knowledge.app import facet_reads
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
@@ -1162,3 +1169,190 @@ async def test_the_facets_a_rule_projects_are_read_once_per_plan_before_the_clai
     edited = _doc({**plain, "description": "Issues a change reaches."})
     [row] = [r for r in (await _plan(edited, base=_doc(plain))).rows if r.name == "affects"]
     assert (row.action, held) == ("change", [False])
+
+
+async def test_an_export_at_the_document_bound_applies_back_and_one_past_it_in_parts(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an export at the document bound does not apply back, or when the refusal
+    of one past it does not say how to apply it. The bound is lowered to the export's size,
+    where the export plans every term `same`; a byte lower it is refused, and its parts,
+    each a run of its terms under the file's head, apply back, each planning its own terms
+    `same` and leaving the others untouched."""
+    names = ("customer", "invoice", "order", "refund")
+    for name in names:
+        await _register(kind="entity_type", name=name, description=f"A {name} of the shop.")
+    exported = await ontology_files.handle_namespace_export_ontology(
+        NamespaceExportOntologyInput(org="acme", namespace="eng")
+    )
+    text = exported.document
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", len(text.encode()))
+    planned = await _plan(text, format="yaml")
+    assert {r.name: r.action for r in planned.rows} == dict.fromkeys(names, "same")
+    assert (await _apply(text, format="yaml")).applied.written == 0
+    bound = len(text.encode()) - 1
+    monkeypatch.setattr(ontology_doc, "MAX_BYTES", bound)
+    with pytest.raises(ValidationError) as caught:
+        await _apply(text, format="yaml")
+    extra = caught.value.extra
+    assert (extra["reason"], extra["size"], extra["limit"]) == (
+        "document_too_large",
+        bound + 1,
+        bound,
+    )
+    assert "; split it into parts of at most " in caught.value.message
+    head, *terms = re.split(r"(?m)^(?=  - kind: )", text)
+    assert len(terms) == len(names)
+    for held, run in ((names[:2], terms[:2]), (names[2:], terms[2:])):
+        part = head + "".join(run)
+        planned = await _plan(part, format="yaml")
+        actions = {r.name: r.action for r in planned.rows}
+        assert actions == {n: "same" if n in held else "untouched" for n in names}
+        assert (await _apply(part, format="yaml")).applied.written == 0
+
+
+def _cut(terms: list[dict[str, Any]], *names: str) -> str:
+    """A part: the document of the terms of `terms` named `names`."""
+    return _doc(*(t for t in terms if t["name"] in names))
+
+
+async def test_a_part_s_base_cut_from_the_earlier_whole_version_follows_a_moved_term(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a term that moved to another part between two versions is retired by the
+    part it left or conflicts in the part it joined, under the documented base: the
+    earlier version, all its parts, cut to the terms the part holds now, and in one part
+    also the earlier terms no part holds now, which that part alone retires."""
+    v1 = [{"name": n, "description": f"A {n} of the shop."} for n in ("customer", "invoice")]
+    v1 += [{"name": n, "description": f"A {n} of the shop."} for n in ("order", "refund")]
+    for part in (_cut(v1, "customer", "invoice"), _cut(v1, "order", "refund")):
+        assert (await _apply(part)).applied.written == 2
+    # an edit made in Loom since, which only Loom changed
+    said = {"description": "A invoice of the shop.", "usage_notes": "Billed monthly."}
+    await _register(kind="entity_type", name="invoice", **said)
+    # v2: customer grew, so invoice moved to the second part with a new description, and
+    # refund left the file
+    v2 = [
+        {"name": "customer", "description": "A paying account, with its plan and its seats."},
+        {"name": "invoice", "description": "A bill sent to a customer."},
+        {"name": "order", "description": "A order of the shop."},
+    ]
+    first, second = _cut(v2, "customer"), _cut(v2, "invoice", "order")
+    # each part's earlier part as its base retires invoice from the first part, and plans
+    # it both_added in the second
+    naive = await _plan(first, base=_cut(v1, "customer", "invoice"), prune=True)
+    assert {r.name: r.action for r in naive.rows}["invoice"] == "retire"
+    naive = await _plan(second, base=_cut(v1, "order", "refund"))
+    [row] = [r for r in naive.rows if r.name == "invoice"]
+    assert (row.action, row.cause) == ("conflict", "both_added")
+    # the documented bases: v1 cut to each part's terms, refund in the first alone
+    out = await _apply(first, base=_cut(v1, "customer", "refund"), prune=True)
+    assert out.totals == {"change": 1, "retire": 1, "untouched": 2}
+    out = await _apply(second, base=_cut(v1, "invoice", "order"), prune=True)
+    assert out.totals == {"change": 1, "same": 1, "untouched": 2}
+    stored = _stored(table)
+    assert stored["invoice"]["description"] == "A bill sent to a customer."
+    assert stored["invoice"]["usage_notes"] == "Billed monthly."
+    assert stored["customer"]["description"] == v2[0]["description"]
+    assert (stored["refund"]["status"], stored["order"]["status"]) == ("tombstoned", "accepted")
+
+
+async def _in_passes(parts: list[str]) -> list[list[str]]:
+    """The terms each pass refuses, applying `parts` in turn with `on_refusal: skip` until
+    a pass refuses no term."""
+    refused_by_pass: list[list[str]] = []
+    while not refused_by_pass or refused_by_pass[-1]:
+        refused: list[str] = []
+        for part in parts:
+            out = await _apply(part, on_refusal="skip")
+            refused += [t.name for t in out.applied.skipped]
+        refused_by_pass.append(refused)
+        assert len(refused_by_pass) <= len(parts)
+    return refused_by_pass
+
+
+async def test_parts_whose_writes_need_each_other_apply_in_passes_until_none_is_refused(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a part whose term needs another part's write first is not refused alone,
+    or when applying the parts in turn with `on_refusal: skip` until a pass refuses no term
+    does not land a parent chain split over three parts, the child first."""
+    chain = [
+        {"name": "a_leaf", "parent_type": "b_mid"},
+        {"name": "b_mid", "parent_type": "c_root"},
+        {"name": "c_root"},
+    ]
+    assert await _in_passes([_doc(term) for term in chain]) == [["a_leaf", "b_mid"], ["a_leaf"], []]
+    stored = _stored(table)
+    assert {n: (r["status"], r["parent_type"]) for n, r in stored.items()} == {
+        "a_leaf": ("accepted", "b_mid"),
+        "b_mid": ("accepted", "c_root"),
+        "c_root": ("accepted", ""),
+    }
+
+
+async def test_an_alias_moved_to_a_term_of_an_earlier_part_lands_in_the_second_pass(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when an alias the file moves from a term of the second part to a term of the
+    first is not refused alone in the first pass, while the term that holds it in Loom
+    still does, or does not land once the second part freed it."""
+    await _apply(_doc({"name": "customer"}, {"name": "invoice", "aliases": ["bill"]}))
+    parts = [_doc({"name": "customer", "aliases": ["bill"]}), _doc({"name": "invoice"})]
+    [row] = [r for r in (await _plan(parts[0])).rows if r.name == "customer"]
+    assert row.refusal is not None and row.refusal.reason == "alias_taken"
+    assert await _in_passes(parts) == [["customer"], []]
+    stored = _stored(table)
+    assert (list(stored["customer"]["aliases"]), list(stored["invoice"]["aliases"])) == (
+        ["bill"],
+        [],
+    )
+
+
+def _seed_state(table: Ontology, name: str) -> tuple[Any, ...]:
+    """A seed relation's stored row as a prune moves it: its status, its relation fields
+    and its usage notes."""
+    row = _stored(table)[name]
+    return (row["status"], row["inverse"], list(row["aliases"]), row["usage_notes"])
+
+
+async def test_a_prune_sent_again_with_its_base_leaves_a_followed_copy_as_it_left_it(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when a prune applied again under the same base, as a pass of a file in parts
+    or the rerun `files_unrecorded` asks for, steps a seed copy it already followed on to
+    a follow without its usage notes: the second apply writes nothing, and the namespace
+    holds what one apply left."""
+    copy = {"kind": "relation_verb", "name": "references", "copy_of": "seed"}
+    copy |= {"inverse": "cites", "usage_notes": "Only for citations."}
+    base = _doc({"name": "customer"}, copy)
+    assert (await _apply(base)).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    first = await _apply(dropped, base=base, prune=True)
+    assert (first.applied.written, first.totals["follow"]) == (1, 1)
+    once = _seed_state(table, "references")
+    assert once == ("follows", "", [], "Only for citations.")
+    again = await _apply(dropped, base=base, prune=True)
+    assert (again.applied.written, "follow" in again.totals) == (0, False)
+    assert _seed_state(table, "references") == once
+
+
+async def test_a_dropped_hide_applied_three_times_shows_once(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when each apply of a prune under the same base moves a dropped hide a step
+    further: shown as a copy, then followed, then followed without its usage notes."""
+    hide = {"kind": "relation_verb", "name": "blocks", "hide": "seed"}
+    hide |= {"inverse": "held_up_by", "usage_notes": "Only for work items."}
+    base = _doc({"name": "customer"}, hide)
+    assert (await _apply(base)).applied.written == 2
+    dropped = _doc({"name": "customer"})
+    first = await _apply(dropped, base=base, prune=True)
+    assert (first.applied.written, first.totals["show"]) == (1, 1)
+    once = _seed_state(table, "blocks")
+    # shown as a copy: a seed row that follows the seed with relation fields of its own
+    assert once == ("follows", "held_up_by", [], "Only for work items.")
+    for _ in range(2):
+        again = await _apply(dropped, base=base, prune=True)
+        assert again.applied.written == 0
+        assert _seed_state(table, "blocks") == once

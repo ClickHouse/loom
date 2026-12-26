@@ -2836,7 +2836,15 @@ operation](../reference/cli.md#calling-an-operation)):
 loom call knowledge.suites.decision_sample action=get --namespace <namespace>
 ```
 
-`action=report` computes a fresh one. In the answer:
+`action=report` computes a fresh one. The SDK's CLI computes one too and prints each
+origin's figures as a table, then the origins below the gate
+([deployment decision strata from a terminal](../features/memory/decision-strata.md#from-a-terminal)):
+
+```bash
+loom suites decisions report --namespace <namespace>
+```
+
+In the answer:
 
 - `figures` gives each figure of each drawn origin with its counts (`hits` of `n`), its
   value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the

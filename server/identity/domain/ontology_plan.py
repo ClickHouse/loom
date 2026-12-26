@@ -155,6 +155,11 @@ def _planned(
         if loom is None or not opts.prune or (base is not None and b is None):
             # a term the file never listed, or one Loom added since the base: never pruned
             return Planned(key, "untouched", base=b, loom=loom, file=file)
+        if b is not None and loom.layer != b.layer:
+            # Loom holds the row at another layer than the base's, moved by an earlier
+            # apply of this prune or in Loom since the base: that move wins over the
+            # prune with no conflict, so a prune sent again writes nothing.
+            return Planned(key, "untouched", base=b, loom=loom, file=file)
         reset = _reset(key, b, loom, opts)
         if key in opts.keep_loom and reset.action != "untouched":
             return Planned(key, "kept", base=b, loom=loom)

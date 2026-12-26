@@ -2210,9 +2210,10 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
 async def _screen_term_reads(client: _SettingsRecorder) -> None:
     """The reads of an org's outbound screen terms, which decide what an answer for a
-    shared audience may carry: the screen's probe and load (`outbound_screen.held`) and a
-    page of the list. Each reads at sequential consistency too, so a change through one
-    replica applies to the next screen on another."""
+    shared audience may carry: the screen's probe and load
+    (`outbound_screen.current_terms`) and a page of the list. Each reads at sequential
+    consistency too, so a change through one replica applies to the next screen on
+    another."""
     recorder: Any = client
     await screen_terms_store.probe("acme", ch=recorder)
     await screen_terms_store.load("acme", 10, ch=recorder)
