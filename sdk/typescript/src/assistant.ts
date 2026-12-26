@@ -230,7 +230,7 @@ export interface AssistantHistoryUsed {
  *  unchanged. */
 export interface AssistantChart {
   title: string;
-  mark: "bar" | "line" | "point" | "arc" | string;
+  mark: "bar" | "line" | "point" | "arc" | (string & {});
   x: string;
   y: string;
   color: string | null;

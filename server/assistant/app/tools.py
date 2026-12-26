@@ -130,6 +130,9 @@ _NAMED_CALL: Final = (
 # not a setting: the least time worth sending a live call in, before the answer's
 # wrap-up threshold; with less left, the call is refused
 LIVE_MIN_DEADLINE_MS: Final = 1000
+# The refusal of a chart declaration past the tool budget, uncounted: it spends nothing,
+# so it never ends the answer as an op call past the budget does.
+_NO_CALLS_LEFT: Final = Recoverable("TOOL_BUDGET", "the answer has no tool calls left")
 
 
 def set_app(app: Any) -> None:
@@ -534,19 +537,18 @@ class Tools:
 
     def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
         """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
-        nothing, so no scope, schema or wrap-up check applies. As an op call, a repeat of
-        an identical one is answered with that call's id, uncounted, and past the tool
-        budget the answer ends; any other is counted. The host runs it, never `dispatch`,
-        and holds the key of one it refused only until the answer holds a new query result
-        (`hold_refusal`)."""
+        nothing, so no scope, schema or wrap-up check applies, and past the tool budget it
+        is refused unrun and uncounted (`_NO_CALLS_LEFT`), never ending the answer. As an
+        op call, a repeat of an identical one is answered with that call's id, uncounted;
+        any other is counted. The host runs it, never `dispatch`, and holds the key of one
+        it refused only until the answer holds a new query result (`hold_refusal`)."""
         key = repeat_key(record.op, record.arguments)
         if (first := self.seen.get(key)) is not None:
             record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
             return record
         if self.calls_used >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError(
-                "the answer exceeded its tool budget", reason="tool_budget"
-            )
+            metrics.record_assistant_recoverable(_NO_CALLS_LEFT.code)
+            return _refused(record, "recoverable", _NO_CALLS_LEFT)
         self.seen[key] = Sent(record.call_id, key)
         self.calls_used += 1
         return Prepared(record, record.op, key, key)

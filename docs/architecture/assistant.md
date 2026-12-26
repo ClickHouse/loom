@@ -494,17 +494,17 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 `[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
 `completion` (`server/assistant/app/completion.py`):
 
-| Field                           | Meaning                                                                                                                                                                                                                                       |
-| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                             |
-| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                                  |
-| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                              |
-| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                             |
-| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request, chart declarations and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted |
-| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                            |
-| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                            |
-| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                  |
-| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send        |
+| Field                           | Meaning                                                                                                                                                                                                                                                                           |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                                                                 |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                                                                      |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                                                                  |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                                                                 |
+| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request, chart declarations and calls refused as the model can correct included; a repeat, a call refused after the wrap-up and a declaration past the tool budget are not counted |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                                                                |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                                                                |
+| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                                                      |
+| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send                                            |
 
 The cost is the answer's model turns priced from their reported usage, plus the cost
 each tool call it sent observed, a call refused as the model can correct included, plus
@@ -740,11 +740,13 @@ A declaration counts as one tool call against `assistant_max_tool_calls` and
 call's id and not counted. A refused declaration sent again repeats its refusal,
 uncounted, until the answer holds a new query result; after one, it is checked against
 what the answer then holds, and counted, because that result may be the one it names or
-change its rows. It spends nothing, so the [wrap-up](#wrap-up) never refuses it, but
-after the wrap-up a turn with a declaration that draws no chart counts toward switching
-the tools off. It leaves no receipt, so no citation, support, coverage or name check
-reads it. Its step is in the `charting` phase, "Drawing a chart", or "A chart was
-dropped" for a refusal, and never holds its title ([steps](#steps)).
+change its rows. It spends nothing, so the [wrap-up](#wrap-up) never refuses it and the
+tool budget never ends the answer for it: past the budget it is refused unrun as
+`TOOL_BUDGET`, uncounted and listed in no `charts_dropped`. After the wrap-up a turn with
+a declaration that draws no chart counts toward switching the tools off. It leaves no
+receipt, so no citation, support, coverage or name check reads it. A declaration the host
+runs takes a step in the `charting` phase, "Drawing a chart", or "A chart was dropped" for
+a refusal, which never holds its title ([steps](#steps)).
 
 The charts go out once the answer passes its checks, after its text: a streamed answer
 sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
@@ -1028,12 +1030,13 @@ Once the answer is wrapping up, each call the model asks for is answered with
 `{"error": {"code": "WRAPPED_UP", "message": "This answer is wrapping up: answer from the
 evidence you hold."}}`, unsent and uncounted, unless it is outside the answer's plan,
 which still ends it with `tool_outside_plan`. A [chart declaration](#charts) is never
-refused for the wrap-up, but one that draws no chart makes its turn one of such calls.
-After two turns of such calls the next turn is sent with tools switched off where the
-route has a switch (`tool_choice` `none` on the Anthropic and OpenAI routes, function
-calling mode `NONE` on Vertex); the tool list is the same on every turn, so the
-provider's cached prefix stays warm. The hard budgets still end an answer that does not
-fit, with the reasons under [failures and next steps](#failures-and-next-steps).
+refused for the wrap-up, but one that draws no chart, a declaration past the tool budget
+included, makes its turn one of such calls. After two turns of such calls the next turn
+is sent with tools switched off where the route has a switch (`tool_choice` `none` on the
+Anthropic and OpenAI routes, function calling mode `NONE` on Vertex); the tool list is
+the same on every turn, so the provider's cached prefix stays warm. The hard budgets
+still end an answer that does not fit, with the reasons under
+[failures and next steps](#failures-and-next-steps).
 
 An answer that wrapped up completes with `outcome` `ok_partial` unless it claims nothing,
 and carries `wrapped_up: true` and `not_checked`, the calls refused after the wrap-up in

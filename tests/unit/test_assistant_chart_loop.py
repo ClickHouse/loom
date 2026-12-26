@@ -421,9 +421,12 @@ def test_each_answer_charts_only_its_own_results(monkeypatch: pytest.MonkeyPatch
     assert second.charts_dropped == [ChartDropped(title=TITLE, reason="unknown_receipt")]
 
 
-def test_a_declaration_counts_as_a_tool_call_and_a_repeat_does_not(
+def test_a_declaration_counts_as_a_tool_call_and_a_repeat_or_one_past_the_budget_does_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A declaration spends nothing, so past the tool budget it is refused unrun and the
+    answer goes on: two turns after the wrap-up that draw no chart switch the tools off,
+    and the answer ends with its text."""
     other = {**CHART, "mark": "line", "title": "Trend"}
     turns = [
         Turn(calls=[(QUERY, {"sql": SQL})]),
@@ -431,14 +434,20 @@ def test_a_declaration_counts_as_a_tool_call_and_a_repeat_does_not(
         Turn(calls=[(CHART_TOOL, CHART)]),
         Turn(calls=[(CHART_TOOL, other)]),
         Turn(calls=[(CHART_TOOL, {**other, "title": "Again"})]),
+        TEXT,
     ]
     # The host's own search, the query, and two declarations.
     answer, events, played = _run(monkeypatch, turns, assistant_max_tool_calls=4)
     # The same declaration again is answered by the first call's id, uncounted.
     assert _shown(played, "call-3-0") == {"repeat_of": "call-2-0"}
-    assert answer.state is not None and answer.state.calls_used == 4
-    assert [c.title for c in answer.state.charting.charts] == [TITLE, "Trend"]
-    assert events[-1]["error"]["reason"] == "tool_budget"
+    assert _shown(played, "call-5-0")["error"]["code"] == "TOOL_BUDGET"
+    assert answer.state is not None
+    assert (answer.state.calls_used, answer.state.refused_turns) == (4, 2)
+    assert [c.title for c in answer.charts] == [TITLE, "Trend"]
+    assert answer.charts_dropped == []
+    assert "".join(answer.text) == TEXT
+    (done,) = _of(events, "loom.done")
+    assert (done["completion"]["outcome"], done["completion"]["tool_calls"]) == ("ok_partial", 4)
 
 
 def test_a_refused_declaration_is_checked_again_once_the_answer_holds_a_new_result(
@@ -541,17 +550,44 @@ def test_a_chart_of_a_later_page_of_a_cut_facet_count_is_refused(
     assert answer.charts_dropped == [ChartDropped(title="By priority", reason="rows_cut")]
 
 
-def test_a_declaration_past_the_budget_beside_a_query_ends_the_answer(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("beside", [True, False])
+def test_a_declaration_after_a_live_request_spent_the_last_calls_never_ends_the_answer(
+    monkeypatch: pytest.MonkeyPatch, beside: bool
 ) -> None:
-    turns = [
-        Turn(calls=[(QUERY, {"sql": SQL})]),
-        Turn(calls=[(CHART_TOOL, CHART), (CHART_TOOL, {**CHART, "title": "Second"})]),
-    ]
-    # The host's own search, the query and the first declaration.
-    answer, events, _ = _run(monkeypatch, turns, assistant_max_tool_calls=3)
-    assert events[-1]["error"]["reason"] == "tool_budget"
-    assert answer.state is not None and answer.state.calls_used == 3
+    """A live request may spend every tool call the answer has left. A declaration after
+    it, in the same turn or once the answer wraps up, is refused unrun and uncounted, and
+    the answer ends with its text."""
+    calls = [_live_call(f"c{n}", f"T-{n}", [{"label": "open", "value": n}]) for n in (1, 2, 3)]
+
+    def answered(name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"request_id": "r", "calls": calls} if name == LIVE else {"results": []}
+
+    request = {"calls": [{"op": STATUS, "params": {"ticket": c["id"]}} for c in calls]}
+    bar = {"receipt": calls[0]["receipt"]["digest"], "mark": "bar", "x": "label", "y": "value"}
+    declared = (CHART_TOOL, {**bar, "title": "Open"})
+    turns = (
+        [Turn(calls=[(LIVE, request), declared])]
+        if beside
+        else [Turn(calls=[(LIVE, request)]), Turn(calls=[declared])]
+    )
+    played = ScriptedModel([*turns, "Three open."])
+    # The host's own search and the three calls of the live request.
+    answer, events = run_answer(
+        monkeypatch,
+        "How many open?",
+        agent_model=played,
+        tools_answer=answered,
+        live_operations=OFFERED,
+        assistant_max_tool_calls=4,
+    )
+    refused = _shown(played, "call-1-1" if beside else "call-2-0")
+    assert refused["error"]["code"] == "TOOL_BUDGET"
+    assert "".join(answer.text) == "Three open."
+    assert (answer.charts, answer.charts_dropped) == ([], [])
+    assert answer.state is not None and answer.state.calls_used == 4
+    assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ["tool_calls"]
+    (done,) = _of(events, "loom.done")
+    assert done["completion"]["outcome"] == "ok_partial"
 
 
 def test_declarations_beside_a_query_in_one_turn_chart_it_and_answer_in_call_order(
