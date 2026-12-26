@@ -211,15 +211,18 @@ async def examples(row: SourceRow, tables: Sequence[str]) -> list[Offer]:
     """Up to `EXAMPLES_MAX` proven queries of the live source `row` over `tables` (lower-case
     `db.table`), one per shape, the most tables in common first, then the newest, each
     with the record the request is served it from: a record whose value is not a proven
-    query's, or that a registration of the same name removed since wrote, is left out.
-    Only those a refusal lists are served (`note_served`). Best effort: a store that fails
-    answers none. Its statements carry the request's tag and this step's."""
+    query's, or that a registration of the same name removed since wrote, is left out, of
+    the `EXAMPLE_KEYS_READ` the store reads. Only those a refusal lists are served
+    (`note_served`). Best effort: a store that fails answers none. Its statements carry
+    the request's tag and this step's."""
     tags = table_tags(tables)
     if not tags:
         return []
     try:
         with query_step_tag("live.proven.examples"):
-            keys = await store.example_keys(row.org, row.namespace, row.source_name, tags)
+            keys = await store.example_keys(
+                row.org, row.namespace, row.source_name, row.source_id, tags
+            )
             found = {r.memory_key: r for r in await shared_rows(row.org, row.namespace, keys)}
         offered: list[tuple[MemoryRow, ProvenValue]] = []
         for key in keys:

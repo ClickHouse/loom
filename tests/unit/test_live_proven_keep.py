@@ -31,7 +31,13 @@ from server.core.ch import current_query_tag, query_tag
 from server.live.app import proven
 from server.live.domain import digests
 from server.live.domain.model import Operation, Registration, SourceRow, Spec
-from server.live.domain.proven import CitedStatement, record_key, run_tag
+from server.live.domain.proven import (
+    EXAMPLE_KEYS_READ,
+    EXAMPLES_MAX,
+    CitedStatement,
+    record_key,
+    run_tag,
+)
 from server.live.domain.sqltext import parameterize
 from server.live.store import proven as proven_store
 from server.memory import store as memory_store
@@ -420,8 +426,10 @@ def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
         "k7": _record("k7", proven_value(example={"p1": 5})),
     }
 
-    async def example_keys(org: str, ns: str, name: str, tags: list[str], **_: Any) -> list[str]:
-        asked.append((org, ns, name, tags))
+    async def example_keys(
+        org: str, ns: str, name: str, source_id: str, tags: list[str], **_: Any
+    ) -> list[str]:
+        asked.append((org, ns, name, source_id, tags))
         return ["k5", "k1", "k2", "k3", "k4", "k6", "k7"]
 
     async def shared_rows(org: str, ns: str, keys: list[str]) -> list[Any]:
@@ -435,7 +443,7 @@ def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
         ("k1", "k1", {"p1": 7}),
         ("k6", "k6", {"p1": 6}),
     ]
-    assert asked == [("acme", NS, NAME, ["live-table:shop.orders"])]
+    assert asked == [("acme", NS, NAME, "src-1", ["live-table:shop.orders"])]
     # Nothing is served before a refusal lists them.
     assert world.counted == [] and world.noted == []
     # No table of the source named: no read.
@@ -487,12 +495,29 @@ def test_the_examples_read_under_the_request_s_tag_and_their_step_s(
     assert tags == ["live.query req-1 live.proven.examples"] * 2
 
 
+def test_the_candidates_read_takes_the_registration_s_records_with_room_for_look_alikes() -> None:
+    """Fails when a live source of the same name that was removed, or a record whose value
+    is not a proven query's, takes the places of the registration's own: the read leaves
+    out the removed one's before it keeps one per shape, and reads more than a refusal
+    offers."""
+    ch = RecordingCH().on("FROM loom.memory", [{"memory_key": "k1"}])
+    keys = asyncio.run(
+        proven_store.example_keys("acme", NS, NAME, "src-1", ["live-table:shop.orders"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert keys == ["k1"]
+    (read,) = ch.calls
+    assert "AND JSONExtractString(value, 'source_id') = {source_id:String}" in read.sql
+    assert read.sql.index("source_id") < read.sql.index("LIMIT 1 BY")
+    assert read.params["source_id"] == "src-1"
+    assert read.params["limit"] == EXAMPLE_KEYS_READ > EXAMPLES_MAX
+
+
 def test_a_record_classed_high_is_never_offered(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an offer reads a `high` record into a model's context: the candidates'
     read leaves them out, and so does the read of their rows."""
     ch = RecordingCH().on("FROM loom.memory", [{"memory_key": "k1"}])
     keys = asyncio.run(
-        proven_store.example_keys("acme", NS, NAME, ["live-table:shop.orders"], ch=ch)  # type: ignore[arg-type]
+        proven_store.example_keys("acme", NS, NAME, "src-1", ["live-table:shop.orders"], ch=ch)  # type: ignore[arg-type]
     )
     assert keys == ["k1"]
     assert "AND sensitivity != 'high'" in ch.calls[0].sql

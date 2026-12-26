@@ -94,15 +94,7 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import (
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Collection,
-    Iterator,
-    Mapping,
-    Sequence,
-)
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
@@ -151,10 +143,9 @@ from server.erasure.store.predicates import (
     RESOLVER_ERASED,
     label_actors,
     pg_names_user,
-    pg_proven_query_actor,
     resolver_pattern,
 )
-from server.erasure.store.steps_proven import PROVEN_PREFIX, PROVEN_STEP
+from server.erasure.store.steps_proven import PG_PROVEN_RESIDUE, PROVEN_STEP, proven_records
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import (
@@ -2738,69 +2729,9 @@ _PRINCIPALS_STEP = "pg_memory_principals.scrub"
 PG_PRINCIPAL_CENSUS = {
     f"{c}:pg:{t}": _PRINCIPALS_STEP for t in _PG_MEMORY_ROWS for c in MEMORY_PRINCIPALS
 }
-# A user's shared proven-query records, found by the principal their writer names as
-# `steps_proven` finds them in ClickHouse: the heads and the journal's rows, each with its
-# predicate over the user's spellings bound as `$2`. Counted in a user scope beside the
-# ClickHouse rows, and purged by the same step.
-_PG_PROVEN: dict[str, str] = {
-    _MEMORY_HEADS: pg_proven_query_actor("row", "row->>'actor'", "$2"),
-    _MEMORY_JOURNAL: pg_proven_query_actor("(payload->'row')", "actor", "$2"),
-}
-PG_PROVEN_CENSUS = {f"{PROVEN_PREFIX}pg:{t}": PROVEN_STEP for t in _PG_PROVEN}
-# Of the keys bound as `$3` (namespaces) and `$4` (keys), those whose journal holds a
-# version a writer other than the user wrote: the step leaves them (`steps_proven`).
-_PG_PROVEN_SHARED = (
-    f"SELECT DISTINCT namespace, memory_key FROM {_MEMORY_JOURNAL}"
-    " WHERE org = $1 AND user_id = '-' AND agent = '-' AND session_id = '-'"
-    " AND (namespace, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))"
-    f" AND NOT ({pg_names_user('actor', '$2')})"
-)
-
-
-async def pg_proven_own_keys(
-    org: str, spellings: Sequence[str], found: Collection[tuple[str, str]]
-) -> set[tuple[str, str]]:
-    """`found`, the (namespace, key) of the records ClickHouse holds that the user
-    (`spellings`, lower-cased) wrote, with those the authority holds, less each key whose
-    journal holds a version a writer other than the user wrote: both read on one
-    connection of its own, over the org's shared rows, with no statement timeout."""
-    names = _storable(spellings)
-    if not names or pg.unstorable(org):
-        return set(found)  # no row holds what Postgres cannot store
-    async with pg.dedicated(session_class="long") as conn:
-        keys = set(found).union(*(await _pg_proven_rows(conn, org, names)).values())
-        return keys - await _pg_proven_shared(conn, org, names, keys)
-
-
-async def _pg_proven_rows(
-    conn: Any, org: str, names: list[str]
-) -> dict[str, dict[tuple[str, str], int]]:
-    """The heads and journal rows of the user's records, counted by key, per table: none
-    for no storable name."""
-    out: dict[str, dict[tuple[str, str], int]] = {t: {} for t in _PG_PROVEN}
-    if not names:
-        return out
-    for table, pred in _PG_PROVEN.items():
-        rows = await conn.fetch(
-            f"SELECT namespace, memory_key, count(*) AS n FROM {table} WHERE org = $1 AND {pred}"
-            " GROUP BY namespace, memory_key",
-            org,
-            names,
-        )
-        out[table] = {(str(r["namespace"]), str(r["memory_key"])): int(r["n"]) for r in rows}
-    return out
-
-
-async def _pg_proven_shared(
-    conn: Any, org: str, names: list[str], keys: Collection[tuple[str, str]]
-) -> set[tuple[str, str]]:
-    bound = sorted(k for k in keys if not any(map(pg.unstorable, k)))
-    if not bound:
-        return set()
-    rows = await conn.fetch(
-        _PG_PROVEN_SHARED, org, names, [ns for ns, _ in bound], [k for _, k in bound]
-    )
-    return {(str(r["namespace"]), str(r["memory_key"])) for r in rows}
+# A user's shared proven-query records in the heads and the journal, counted in a user
+# scope with ClickHouse's (`steps_proven.proven_records`) and purged by the same step.
+PG_PROVEN_CENSUS = dict.fromkeys(PG_PROVEN_RESIDUE, PROVEN_STEP)
 
 
 def _memory_row(table: str) -> str:
@@ -5662,8 +5593,7 @@ async def _residue_no_user_id_finds(
     """A user scope's rows that no user id finds, as the user's steps take them: the org's
     curator drafts whose report is gone, whatever the user id (a candidate has no user
     column), the rows written by the user (`_BY_ACTOR`) or that name the user
-    (`_BY_PERSON`) under any spelling (`_names_held`, over the storable `names`), the
-    shared proven-query records the user alone wrote (`_PG_PROVEN`), and the
+    (`_BY_PERSON`) under any spelling (`_names_held`, over the storable `names`), and the
     memory rows of any writer that name the user as the principal of an act on the memory
     (`PG_PRINCIPAL_CENSUS`), the writer and the resolver on the memories `named`, read
     here under all the `spellings` when the caller passes None."""
@@ -5675,10 +5605,6 @@ async def _residue_no_user_id_finds(
     for table, (held, bound) in _names_held(org, names).items():
         sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
         out["pg:" + table] = await _count_named(conn, sql, org, bound)
-    proven = await _pg_proven_rows(conn, org, names)
-    shared = await _pg_proven_shared(conn, org, names, set().union(*proven.values()))
-    for table, by_key in proven.items():
-        out[f"{PROVEN_PREFIX}pg:{table}"] = sum(n for k, n in by_key.items() if k not in shared)
     return out | await _count_principals(conn, org, names, named)
 
 
@@ -5710,8 +5636,12 @@ async def pg_residue(
     head names, and its upload records older than the sweep's minimum age whose original
     has no catalog row (`_lone_records`). A user's memory rows naming them as a writer or
     a resolver are counted on the memories `named`, read here unless the caller read them
-    (`memory_names.named_memories`). A session scope counts its thread head, its message
-    heads, its extraction jobs, its runs' reads and their item entries (`PG_SESSION`)."""
+    (`memory_names.named_memories`). A user's shared proven-query records are counted in
+    ClickHouse too, as the step reads them (`steps_proven.proven_records`), on a session
+    of their own: a key either store shows another writer at is in neither count, and
+    `census.table_residue` leaves ClickHouse's count to this one. A session scope counts
+    its thread head, its message heads, its extraction jobs, its runs' reads and their
+    item entries (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -5733,6 +5663,7 @@ async def pg_residue(
     else:
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
+        out |= (await proven_records(org, spellings)).residue()
     if pg.unstorable(org) or (scope_type == "namespace" and not held):
         return out  # no row holds what Postgres cannot store
     # Its own connection, with no statement timeout: the evidence of a large erasure

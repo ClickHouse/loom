@@ -2214,7 +2214,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         spellings=["ada"],
     ),
     # The shared proven-query records a user erasure purges by their writer.
-    "proven query keys": lambda c: steps_proven.proven_query_keys(
+    "proven query rows": lambda c: steps_proven.proven_query_rows(
         "acme",
         ["ada"],
         ch=c,  # type: ignore[arg-type]

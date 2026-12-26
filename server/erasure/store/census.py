@@ -143,7 +143,7 @@ from server.erasure.store.steps_pg import (
     pg_people_args,
     pg_residue,
 )
-from server.erasure.store.steps_proven import PROVEN_RESIDUE, PROVEN_STEP, count_proven_queries
+from server.erasure.store.steps_proven import PROVEN_RESIDUE, PROVEN_STEP, proven_records
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -2560,7 +2560,10 @@ async def table_residue(
         for table, n in (await _erased_message_residue(org, params, ch)).items():
             out[table] += n
         out.update(await count_principals(org, params["spellings"], named=named, ch=ch))
-        out.update(await count_proven_queries(org, params["spellings"], ch=ch))
+        # Under the authority `pg_residue` counts them with its own, as the step reads
+        # both stores.
+        if not pg.enabled():
+            out.update((await proven_records(org, params["spellings"], ch=ch)).residue())
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
 

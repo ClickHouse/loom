@@ -820,7 +820,9 @@ flowchart TD
   tables the step sends none of its own and fails, and the saga runs it again without
   counting the attempt. The census counts the rows left of the records the user alone
   wrote (`proven_query:<table>`, and under the Postgres authority
-  `proven_query:pg:<table>`). Another person's records stay.
+  `proven_query:pg:<table>`), from the same read of both stores the step makes, so a
+  record either store shows another writer's version of is counted in neither. Another
+  person's records stay.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and that no other writer's live document,

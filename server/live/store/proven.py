@@ -2,8 +2,10 @@
 primary-key range read over the source's key prefix in its namespace, at the shared
 identity, since `loom.memory` sorts by (org, namespace, agent, user_id, session_id,
 memory_key). Only a record the live plane wrote answers: its type, its reserved trace and
-its key together, which no caller's write carries. A record classed `high` is read by key
-alone, never offered. The caller reads the rows themselves as the request is served them."""
+its key together, which no caller's write carries, and of the registration its value
+names, so a live source of the same name that was removed leaves its records out. A
+record classed `high` is read by key alone, never offered. The caller reads the rows
+themselves as the request is served them."""
 
 from __future__ import annotations
 
@@ -11,7 +13,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from server.core.repo_base import _CHClient, _default_client
-from server.live.domain.proven import EXAMPLES_MAX, key_prefix
+from server.live.domain.proven import EXAMPLE_KEYS_READ, key_prefix
 from server.memory.domain.delete_marks import PROVEN_TRACE
 from server.memory.domain.memory_types import PROVEN_QUERY
 
@@ -26,6 +28,7 @@ WHERE org = {org:String} AND namespace = {ns:String}
   AND startsWith(memory_key, {prefix:String})
   AND memory_type = {type:String}
   AND startsWith(source_trace, {trace:String})
+  AND JSONExtractString(value, 'source_id') = {source_id:String}
   AND tombstoned_at IS NULL AND status = 'active' AND sensitivity != 'high'
   AND hasAny(tags, {table_tags:Array(String)})
 ORDER BY length(arrayIntersect(tags, {table_tags:Array(String)})) DESC, version DESC,
@@ -39,13 +42,15 @@ async def example_keys(
     org: str,
     namespace: str,
     source_name: str,
+    source_id: str,
     table_tags: Sequence[str],
     *,
-    limit: int = EXAMPLES_MAX,
+    limit: int = EXAMPLE_KEYS_READ,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The keys of up to `limit` records of `source_name` in `namespace` that carry one
-    of `table_tags`, one per shape, best overlap first, then newest."""
+    """The keys of up to `limit` records of the live source `source_name` in `namespace`,
+    as registered now (`source_id`), that carry one of `table_tags`, one per shape, best
+    overlap first, then newest."""
     if not table_tags:
         return []
     ch = ch or _default_client()
@@ -57,6 +62,7 @@ async def example_keys(
             "prefix": key_prefix(source_name),
             "type": PROVEN_QUERY,
             "trace": PROVEN_TRACE,
+            "source_id": source_id,
             "table_tags": list(table_tags),
             "limit": limit,
         },

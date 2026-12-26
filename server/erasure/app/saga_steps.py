@@ -642,7 +642,8 @@ _PROVEN_IDENTITY: Final = ("-", "-", "-")
 async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     """The shared proven-query records the user alone wrote, found by the principal their
     actor names under every spelling the directory ties to them, in ClickHouse's rows and
-    history and in the Postgres authority, purged with every version, copy and search row
+    history and in the Postgres authority, as the census counts them
+    (`steps_proven.proven_records`), purged with every version, copy and search row
     (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
     version at, in either store, stays. A key a purge leaves unconfirmed is purged again
     once the purge's own mutations, which carry the step's tag, finish, each waited for up
@@ -650,11 +651,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
     whose attempt the saga gives back); with none of those either, the step purges once
     more, then fails, and the saga runs it again, which finds the key by its history."""
-    spellings = await folded_spellings(org, user_id)
-    keys = await proven_steps.proven_query_keys(org, spellings)
-    if pg.enabled():
-        keys = await pg_steps.pg_proven_own_keys(org, spellings, keys)
-    own = keys - await proven_steps.shared_keys(org, spellings, keys)
+    own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
         return 0

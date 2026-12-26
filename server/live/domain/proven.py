@@ -29,14 +29,18 @@ SOURCE_TAG: Final = "live-source:"
 TABLE_TAG: Final = "live-table:"
 # not a setting: the proven queries a refusal offers at most
 EXAMPLES_MAX: Final = 3
+# not a setting: the records a refusal reads for them, so a look-alike whose value is not
+# a proven query's (a build that does not reserve the trace lets a caller write one)
+# leaves room for those that are
+EXAMPLE_KEYS_READ: Final = 2 * EXAMPLES_MAX
 # not a setting: the tags one record carries at most; its value keeps every table
 TABLE_TAGS_MAX: Final = 16
 # The statuses of a call that answered.
 _ANSWERED: Final = ("ok", "partial")
 # The statuses of a call whose reply carries rows it read: an answer, or one cut short.
 _READ_ROWS: Final = (*_ANSWERED, "cut_off")
-# The hex digits of a run's tag in a record's key and trace.
-_RUN_TAG_LEN: Final = 12
+# The hex digits of a run's tag, and of a shape's in a record's key.
+_TAG_HEX: Final = 12
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,7 +121,7 @@ def _time(raw: Any) -> datetime | None:
 def run_tag(run_id: str) -> str:
     """The tag of an answer's run in its records' keys, traces and values: 12 hex of its
     sha256, so none of them holds the run's id."""
-    return hashlib.sha256(run_id.encode()).hexdigest()[:_RUN_TAG_LEN]
+    return hashlib.sha256(run_id.encode()).hexdigest()[:_TAG_HEX]
 
 
 def key_prefix(source_name: str) -> str:
@@ -128,7 +132,7 @@ def key_prefix(source_name: str) -> str:
 def record_key(source_name: str, shape: str, run_id: str) -> str:
     """`proven_query:<source>:<12 hex of the shape>:<run tag>`: one record per shape and
     answer."""
-    return f"{key_prefix(source_name)}{shape[:_RUN_TAG_LEN]}:{run_tag(run_id)}"
+    return f"{key_prefix(source_name)}{shape[:_TAG_HEX]}:{run_tag(run_id)}"
 
 
 def table_tags(tables: Iterable[str]) -> list[str]:

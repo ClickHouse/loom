@@ -712,6 +712,12 @@ written after the answer as its asker. Its value holds:
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.
 
+An answer is offered ad hoc SQL only beside the approved operations it may run: its system
+block lists those operations, and a call names a live source as their addresses do. A set
+whose live sources have no operation the answer may run offers no `live.query`, so an
+answer over it keeps no proven query, whatever ad hoc SQL its sources run
+([assistant](../architecture/assistant.md#live-operations)).
+
 A literal that shapes the statement stays as written: the count of a `LIMIT`, `OFFSET`,
 `TOP` or `SAMPLE`, a tuple index, a positional `ORDER BY` or `GROUP BY` item, a type's
 argument and a number written with a leading zero. Only a `SELECT` or `WITH` query is

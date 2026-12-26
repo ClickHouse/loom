@@ -559,7 +559,9 @@ before it plans, and keeps it as the catalogue is kept.
 
 The answer offers `live.query` beside its roster, in corpus mode or not, only when it has
 an operation to offer and its `live` option is not `false`; an unread catalogue offers
-none, and one cut short the operations of the cards it holds. The set runs ad hoc SQL
+none, and one cut short the operations of the cards it holds. A set whose live sources
+run ad hoc SQL and have no operation to offer is offered none either: the block lists
+operations, and a call names a live source as their addresses do. The set runs ad hoc SQL
 when the card of one of its live sources that serves now says the source runs it
 (`ad_hoc_sql`, which holds the deployment's `live_sql_enabled` and the source's own
 switch) and the source's engine reads SQL. `live.query`'s description is then one that

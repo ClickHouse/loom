@@ -285,7 +285,7 @@ def test_a_refusal_that_offers_a_proven_query_receipts_its_record(
     async def handler(_input: Any) -> Any:
         offered = await proven.examples(source_row(), ["shop.orders"])
         rewrite = {"proven_queries": [q.model_dump(mode="json") for _, q in offered]}
-        proven.served(source_row(), offered, rewrite)
+        proven.note_served(source_row(), offered, rewrite)
         refused = LiveCallResult(
             id="c0",
             op=f"{NS}/orders",

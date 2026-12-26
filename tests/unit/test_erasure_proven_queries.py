@@ -1,11 +1,11 @@
 """A user erasure's proven-query step: it finds the versions the live plane wrote for the
 user by the principal their actor names, under every spelling, in both ClickHouse tables
 and under the Postgres authority in its heads and journal, leaves a key another writer
-also wrote a version at, and purges the rest by key with no lineage, its mutations
-tagged; a key left unconfirmed is purged again once the step's own mutations finish, a
-mutation another writer runs fails the step with its attempt given back, and a key
-still left with nothing running fails it; the census counts the records left and
-reopens the step."""
+also wrote a version at in either store, and purges the rest by key with no lineage, its
+mutations tagged; a key left unconfirmed is purged again once the step's own mutations
+finish, a mutation another writer runs fails the step with its attempt given back, and a
+key still left with nothing running fails it; the census counts the records left from
+the step's own read, so it leaves the keys the step leaves, and reopens the step."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.store import census, steps_pg, steps_proven
 from server.erasure.store.mutations import MutationsAhead
 from server.erasure.store.predicates import ACTOR_SUBJECT
+from server.erasure.store.steps_proven import ProvenRecords
 from tests.unit.ch_fake import RecordingCH
 
 ORG = "acme"
@@ -50,7 +51,8 @@ def test_the_rows_read_takes_the_live_plane_s_versions_of_the_user_s_records() -
         assert "startsWith(source_trace, 'live.proven:')" in read.sql
         assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in read.sql
     # No spelling, no read.
-    assert asyncio.run(steps_proven.proven_query_keys(ORG, [], ch=ch)) == set()  # type: ignore[arg-type]
+    none = asyncio.run(steps_proven.proven_query_rows(ORG, [], ch=ch))  # type: ignore[arg-type]
+    assert none == {"loom.memory": {}, "loom.memory_versions": {}}
     assert len(ch.calls) == 2
 
 
@@ -67,15 +69,22 @@ def test_a_key_another_writer_wrote_a_version_at_is_shared() -> None:
     assert len(ch.calls) == 1
 
 
-def test_the_census_counts_the_versions_left_of_the_records_the_user_alone_wrote() -> None:
+def test_the_census_counts_the_versions_left_of_the_records_the_user_alone_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
     ch = (
         RecordingCH()
         .on(ROWS_HISTORY, _keyed(A, B, n=2))
         .on(ROWS_MEMORY, _keyed(A, B))
         .on(SHARED, _keyed(B))
     )
-    counts = asyncio.run(steps_proven.count_proven_queries(ORG, SPELLINGS, ch=ch))  # type: ignore[arg-type]
-    assert counts == {"proven_query:loom.memory": 1, "proven_query:loom.memory_versions": 2}
+    records = asyncio.run(steps_proven.proven_records(ORG, SPELLINGS, ch=ch))  # type: ignore[arg-type]
+    assert records.own() == {A}
+    assert records.residue() == {
+        "proven_query:loom.memory": 1,
+        "proven_query:loom.memory_versions": 2,
+    }
 
 
 def test_a_hot_count_reopens_the_step_in_a_user_scope_alone() -> None:
@@ -130,13 +139,33 @@ def conn(monkeypatch: pytest.MonkeyPatch) -> _ProvenConn:
     return held
 
 
-def test_the_authority_s_heads_and_journal_name_the_user_s_records(conn: _ProvenConn) -> None:
-    """Fails when the step's Postgres read leaves out a record the authority holds, keeps
-    a key a second writer wrote a version at there, whichever store found it, or opens
-    more than one connection."""
-    # C, which ClickHouse alone found, a second writer revised under the authority.
-    conn.shared = [B, C]
-    assert asyncio.run(steps_pg.pg_proven_own_keys(ORG, SPELLINGS, {C})) == {A}
+def test_the_census_and_the_step_leave_a_key_either_store_shows_another_writer_at(
+    conn: _ProvenConn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the census counts a key the step leaves, or the step purges one the
+    census does not count: B, whose second writer's version the journal holds and
+    ClickHouse has not received, and C, whose second writer's version only ClickHouse's
+    history holds, past the journal's horizon."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    conn.rows = {"loom.memory_current": [A, C], "loom.memory_journal": [A, C]}
+    conn.shared = [B]
+    ch = (
+        RecordingCH()
+        .on(ROWS_HISTORY, _keyed(A, B, n=2))
+        .on(ROWS_MEMORY, _keyed(A, B))
+        .on(SHARED, _keyed(C))
+    )
+    records = asyncio.run(steps_proven.proven_records(ORG, SPELLINGS, ch=ch))  # type: ignore[arg-type]
+    assert records.own() == {A}
+    assert records.residue() == {
+        "proven_query:loom.memory": 1,
+        "proven_query:loom.memory_versions": 2,
+        "proven_query:pg:loom.memory_current": 1,
+        "proven_query:pg:loom.memory_journal": 1,
+    }
+    assert set(records.residue()) == {*steps_proven.PROVEN_RESIDUE, *steps_proven.PG_PROVEN_RESIDUE}
+    # One session; each key is asked of the journal, and of ClickHouse only when the
+    # journal did not answer it.
     assert conn.opened == 1
     *found, (sql, args) = conn.asked
     for read, bound in found:
@@ -146,21 +175,66 @@ def test_the_authority_s_heads_and_journal_name_the_user_s_records(conn: _Proven
         assert "agent = '-' AND user_id = '-' AND session_id = '-'" in read
     assert args == (ORG, SPELLINGS, ["shop"] * 3, [A[1], B[1], C[1]])
     assert "FROM loom.memory_journal" in sql and "AND NOT (lower(" in sql
-    # A user with no name Postgres can store holds no row there: ClickHouse's keys stand.
-    assert asyncio.run(steps_pg.pg_proven_own_keys(ORG, [], {C})) == {C}
-    assert conn.opened == 1
+    assert ch.calls[-1].params["keys"] == [A, C]
 
 
-def test_the_postgres_census_leaves_out_a_key_another_writer_shares(conn: _ProvenConn) -> None:
-    counts = asyncio.run(steps_pg._pg_proven_rows(conn, ORG, SPELLINGS))
-    shared = asyncio.run(steps_pg._pg_proven_shared(conn, ORG, SPELLINGS, {A, B}))
-    assert counts == {"loom.memory_current": {A: 1}, "loom.memory_journal": {A: 1, B: 1}}
-    assert shared == {B}
-    # A user with no name Postgres can store holds no row there.
-    asked = len(conn.asked)
-    none = asyncio.run(steps_pg._pg_proven_rows(conn, ORG, []))
-    assert none == {"loom.memory_current": {}, "loom.memory_journal": {}}
-    assert len(conn.asked) == asked
+@pytest.mark.parametrize(("org", "spellings"), [(ORG, ["ada\x00"]), ("acme\x00", SPELLINGS)])
+def test_a_name_postgres_cannot_store_reads_clickhouse_alone(
+    conn: _ProvenConn, monkeypatch: pytest.MonkeyPatch, org: str, spellings: list[str]
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = RecordingCH().on(ROWS_HISTORY, _keyed(A)).on(ROWS_MEMORY, []).on(SHARED, [])
+    records = asyncio.run(steps_proven.proven_records(org, spellings, ch=ch))  # type: ignore[arg-type]
+    assert records.own() == {A} and set(records.residue()) == set(steps_proven.PROVEN_RESIDUE)
+    assert conn.opened == 0
+
+
+def test_the_census_counts_the_records_with_the_store_the_step_reads_them_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a census counts a store's records apart from the other's, or counts
+    ClickHouse's twice: without the authority ClickHouse's count holds them, with it the
+    authority's count holds both stores'."""
+    read: list[str] = []
+
+    async def records(org: str, spellings: list[str], **_: Any) -> ProvenRecords:
+        read.append(org)
+        held = {"pg:loom.memory_journal": {A: 2}} if pg.enabled() else {}
+        return ProvenRecords({"loom.memory": {A: 1}, **held}, frozenset())
+
+    monkeypatch.setattr(census, "proven_records", records)
+    monkeypatch.setattr(steps_pg, "proven_records", records)
+    monkeypatch.setattr(census, "_live_substrates", _no_substrates)
+    monkeypatch.setattr(census, "_erased_message_residue", _none)
+    monkeypatch.setattr(census, "count_principals", _none)
+    monkeypatch.setattr(census, "copy_residue", _none)
+    monkeypatch.setattr(census.steps_held, "bind_held", _none)
+    for enabled, counted in ((False, {"proven_query:loom.memory": 1}), (True, {})):
+        monkeypatch.setattr(pg, "enabled", lambda on=enabled: on)
+        out = asyncio.run(
+            census.table_residue(
+                ORG,
+                "user_id",
+                "ada",
+                ch=RecordingCH(),  # type: ignore[arg-type]
+                spellings=SPELLINGS,
+                contact_keys=[],
+            )
+        )
+        assert {k: n for k, n in out.items() if k.startswith("proven_query:")} == counted
+    assert read == [ORG]
+    monkeypatch.setattr(pg, "unstorable", lambda _: True)
+    out = asyncio.run(steps_pg.pg_residue(ORG, "user_id", "ada", spellings=SPELLINGS))
+    assert out["proven_query:loom.memory"] == 1 and out["proven_query:pg:loom.memory_journal"] == 2
+    assert read == [ORG, ORG]
+
+
+async def _no_substrates(*_: Any) -> tuple[()]:
+    return ()
+
+
+async def _none(*_: Any, **__: Any) -> dict[str, int]:
+    return {}
 
 
 def test_the_step_runs_before_the_rows_are_stamped_and_their_writers_rewritten() -> None:
@@ -179,6 +253,10 @@ class _Purge:
         self.pending: list[bool] = []
         self.running: list[bool] = []
         self.waited: list[str] = []
+        # The user's records: one ClickHouse holds, and one whose send to it is owed.
+        self.records = ProvenRecords(
+            {"loom.memory": {A: 1}, "pg:loom.memory_journal": {A: 1, B: 1}}, frozenset()
+        )
 
     async def purge_keys(self, org: str, keys: list[Any], **kw: Any) -> list[Any]:
         self.calls.append({"keys": list(keys), **kw})
@@ -203,21 +281,12 @@ def purge(monkeypatch: pytest.MonkeyPatch) -> _Purge:
     async def spellings(org: str, user_id: str) -> list[str]:
         return SPELLINGS
 
-    async def ch_keys(org: str, spelled: list[str], **_: Any) -> set[tuple[str, str]]:
-        return {A}
-
-    async def pg_own(org: str, spelled: list[str], found: Any) -> set[tuple[str, str]]:
-        # A record whose send to ClickHouse is owed, and one both stores hold.
-        return {*found, A, B}
-
-    async def none_shared(*_: Any, **__: Any) -> set[tuple[str, str]]:
-        return set()
+    async def records(org: str, spelled: list[str]) -> ProvenRecords:
+        assert (org, spelled) == (ORG, SPELLINGS)
+        return p.records
 
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
-    monkeypatch.setattr(saga_steps.proven_steps, "proven_query_keys", ch_keys)
-    monkeypatch.setattr(saga_steps.proven_steps, "shared_keys", none_shared)
-    monkeypatch.setattr(saga_steps.pg_steps, "pg_proven_own_keys", pg_own)
-    monkeypatch.setattr(saga_steps.pg, "enabled", lambda: True)
+    monkeypatch.setattr(saga_steps.proven_steps, "proven_records", records)
     monkeypatch.setattr(saga_steps, "current_saga", lambda: ("e1", "memory.proven_query_by_actor"))
     monkeypatch.setattr(saga_steps, "step_tag", lambda: "erasure:e1:step")
     monkeypatch.setattr(saga_steps.decision_purge, "purge_keys", p.purge_keys)
@@ -246,26 +315,10 @@ def test_the_step_purges_every_record_either_store_holds_with_no_lineage(purge: 
     )
 
 
-@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
-def test_a_key_a_second_writer_shares_is_left_with_its_versions(
-    purge: _Purge, monkeypatch: pytest.MonkeyPatch, store: str
-) -> None:
+def test_a_key_a_second_writer_shares_is_left_with_its_versions(purge: _Purge) -> None:
     """Fails when a user's erasure purges a record another writer revised, pinned or
     deleted, which deletes that writer's versions."""
-
-    async def b_shared(org: str, spelled: list[str], keys: Any, **_: Any) -> set[Any]:
-        assert set(keys) == {A, B}
-        return {B}
-
-    async def b_shared_in_pg(org: str, spelled: list[str], found: Any) -> set[Any]:
-        # The authority holds B too, and a second writer's version of it.
-        assert set(found) == {A}
-        return set(found)
-
-    if store == "clickhouse":
-        monkeypatch.setattr(saga_steps.proven_steps, "shared_keys", b_shared)
-    else:
-        monkeypatch.setattr(saga_steps.pg_steps, "pg_proven_own_keys", b_shared_in_pg)
+    purge.records = ProvenRecords(purge.records.rows, frozenset({B}))
     purge.rounds = [{A[1]}]
     assert _run() == 1
     (call,) = purge.calls
@@ -309,13 +362,7 @@ def test_outside_a_saga_no_mutation_is_the_step_s(purge: _Purge) -> None:
     assert purge.pending == [True] * 3 and purge.waited == []
 
 
-def test_a_user_who_wrote_no_record_purges_nothing(
-    purge: _Purge, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def none(*_: Any, **__: Any) -> set[tuple[str, str]]:
-        return set()
-
-    monkeypatch.setattr(saga_steps.proven_steps, "proven_query_keys", none)
-    monkeypatch.setattr(saga_steps.pg_steps, "pg_proven_own_keys", none)
+def test_a_user_who_wrote_no_record_purges_nothing(purge: _Purge) -> None:
+    purge.records = ProvenRecords({"loom.memory": {}, "loom.memory_versions": {}}, frozenset())
     assert _run() == 0
     assert purge.calls == []
