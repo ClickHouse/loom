@@ -18,6 +18,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, error_class
 from server.core.hashing import sha256_value
+from server.core.naming import shadow_of
 from server.knowledge.app import suite_checks
 from server.knowledge.domain.suite_pins import Current
 from server.memory import store
@@ -508,6 +509,36 @@ async def test_required_only_reads_no_counts_for_a_key_no_required_suite_covers(
     assert set(read) == {("deploy/window", sha)} and read[("deploy/window", sha)].required
     # Without it the advisory suite's checks are read, as a listing shows them.
     assert set(await suite_checks.for_keys("o", "ns", uncovered)) == {("notes/style", sha)}
+
+
+async def test_a_derived_shadow_answers_to_the_suites_of_its_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row stored in a derived shadow, which has no suite of its own, is asked
+    about there: the required suite of the target would not hold it."""
+    read: list[str] = []
+
+    async def _selections(_org: str, namespace: str, **_k: Any) -> list[dict[str, Any]]:
+        read.append(namespace)
+        cover = {"memory_keys": ["deploy_window"], "memory_key_prefixes": []}
+        return [{"suite": _SUITE, "revision": _REVISION, "required": 1, **cover}]
+
+    async def _counts(_org: str, namespace: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        read.append(namespace)
+        return []
+
+    async def _no_pins(*_a: Any, **_k: Any) -> dict[str, list[str]]:
+        return {}
+
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "pinned_cases", _no_pins)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
+    shadow, pair = shadow_of("ns"), ("deploy_window", "a" * 64)
+    answer = await suite_holds.read_required("o", shadow, [pair], ch=None)
+    assert answer.answered == {("o", shadow, *pair)}, "asked under the name the row has"
+    assert answer.checks[("o", shadow, *pair)].state == "missing"
+    assert (await suite_checks.required_cover("o", shadow)).covers("deploy_window")
+    assert read == ["ns"] * 3
 
 
 async def test_the_store_reads_once_a_namespace_and_never_for_a_batch_that_serves_nothing(

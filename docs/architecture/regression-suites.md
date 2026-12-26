@@ -555,6 +555,8 @@ refusal.
   candidate passes when no required suite covers its key, or when the state of its hash
   under the covering suite is `satisfied` at the suite's current revision. The identity
   of the row does not matter: a covered key is held under every agent, user and session.
+  A labelled write, stored in the namespace's derived shadow, answers to the suites of the
+  namespace it is written to: a shadow has none of its own.
 - **What never is.** A pin, a tag, a lock, an expiry, a change between `active` and
   `conflicted`, a deletion, a rejection and a proposal write no new served content.
 - **The read.** The commit function reads the suites before it takes its fences or opens its

@@ -48,10 +48,12 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.hashing import sha256_value
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
+from tests.integration import test_proposal_checks_requirement as memory_suites
 from tests.integration._answer_fixtures import finished_answer, rows_of, seed_answer
 from tests.integration._audience_world import person_token
 from tests.integration._eventually import (
@@ -24521,6 +24523,35 @@ def test_a_labelled_write_over_a_protected_memory_is_the_persons_own(
     r = space.send("confined", "memory.delete", {"memory_key": row.key})
     assert r.status_code == 200 and not r.json()["found"], r.text[:400]
     assert row.held() == before
+
+
+def test_a_labelled_write_answers_to_the_required_suite_of_its_target(
+    control_plane_url, mint_test_token
+) -> None:
+    """A text drawn from another namespace is stored in the derived shadow of the one it is
+    written to, which has no suite of its own. Fails when such a write, alone or in a batch,
+    stores unchecked text under a covered key, or is still refused once the text is checked."""
+    with httpx.Client(base_url=control_plane_url, timeout=60) as http:
+        queue = memory_suites._Queue(http)
+        queue.publish(required=True)
+        bot = {"org": queue.org, "subject": "sa:labelled", "is_service_account": True}
+        both = [memory_suites.NS, "elsewhere"]
+        queue.tokens["labelled"] = mint_test_token(**bot, namespaces=both, roles=["writer"])
+        drawn = {"value": memory_suites.TEXT, "labels": ["elsewhere"]}
+        free = {"agent": "helper", "memory_key": "notes/free", **drawn}
+        stored = queue.call("memory.set", free, "labelled")
+        assert stored["input_namespaces"] == ["elsewhere"], stored
+
+        covered = {**free, "memory_key": memory_suites.KEY}
+        r = queue.post("memory.set", covered, "labelled")
+        assert (r.status_code, r.json()["detail"]["code"]) == (409, "CHECKS_REQUIRED"), r.text
+        batch = {"agent": "helper", "entries": [{"memory_key": memory_suites.KEY, **drawn}]}
+        [held] = queue.call("memory.bulk_set", batch, "labelled")["skipped_checks_required"]
+        assert (held["memory_key"], held["state"]) == (memory_suites.KEY, "missing"), held
+
+        queue.record(sha256_value(memory_suites.TEXT))
+        stored = queue.call("memory.set", covered, "labelled")
+        assert stored["input_namespaces"] == ["elsewhere"], stored
 
 
 def test_the_other_ops_leave_a_protected_memory(
