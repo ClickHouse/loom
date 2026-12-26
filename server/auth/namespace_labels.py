@@ -702,6 +702,13 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
 _unread_at: dict[str, float] = {}
 
 
+def removals_unread(org: str) -> bool:
+    """Whether this process's last read of the org's removals failed, so a scope reads
+    them as unread (`summary_unread`) for that and not because the org holds more than
+    `label_removals_max`."""
+    return org in _unread_at
+
+
 async def _removals(org: str) -> tuple[Removal, ...] | None:
     """The org's removal entries, kept as `grant_cache.org_value` keeps a value; None,
     which hides every row that carries one, past `label_removals_max` or when the read

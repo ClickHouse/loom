@@ -3023,9 +3023,10 @@ class ContextSettings(BaseModel):
     session_brief_window_chars: Annotated[int, LIVE] = Field(default=24_000, ge=2000)
     # Most windows (and model revision calls) per brief save; the last window takes the rest.
     session_brief_max_windows: Annotated[int, LIVE] = 4
-    # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
-    # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
-    # the mentor everywhere (no pack section, no call hints, empty mentor.brief).
+    # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
+    # scope is cached; the profile as each token is told it for one audience is kept at
+    # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+    # section, no call hints, empty mentor.brief).
     mentor_ttl_seconds: Annotated[int, LIVE] = 3600
     # At most this many hints per session, each code once, counted in each namespace
     # the session calls and for each user it names there.
@@ -3796,6 +3797,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_mail_messages_per_thread_max: Annotated[int, LIVE] = Field(
         default=1_000, ge=10, le=10_000
     )
+    # Mailboxes one mail source names at most; the personal-mailbox guard reads every form of
+    # each address in one statement per person store.
+    knowledge_mail_mailboxes_per_source_max: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
 
     # ---- timeouts, budgets and caches ----
     # Seconds the repository-docs read for a brief may take.

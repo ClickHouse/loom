@@ -2003,6 +2003,12 @@ type EntityHistoryInput = wire.EntityHistoryInput
 // EntityHistoryOutput is the response from entity.history.
 type EntityHistoryOutput = wire.EntityHistoryOutput
 
+// EntityLive is a model used by Loom operations.
+type EntityLive = wire.EntityLive
+
+// EntityOut is a model used by Loom operations.
+type EntityOut = wire.EntityOut
+
 // EntityResolution is a model used by Loom operations.
 type EntityResolution = wire.EntityResolution
 
@@ -3251,6 +3257,15 @@ type KnowledgeSourceLiveInput = wire.KnowledgeSourceLiveInput
 // KnowledgeSourceLiveOutput is the response from knowledge.source.live.
 type KnowledgeSourceLiveOutput = wire.KnowledgeSourceLiveOutput
 
+// KnowledgeSourceMailbox is a model used by Loom operations.
+type KnowledgeSourceMailbox = wire.KnowledgeSourceMailbox
+
+// KnowledgeSourceMailboxAttestation is a model used by Loom operations.
+type KnowledgeSourceMailboxAttestation = wire.KnowledgeSourceMailboxAttestation
+
+// KnowledgeSourceMailboxEvidence is a model used by Loom operations.
+type KnowledgeSourceMailboxEvidence = wire.KnowledgeSourceMailboxEvidence
+
 // KnowledgeSourceMissingScope is a model used by Loom operations.
 type KnowledgeSourceMissingScope = wire.KnowledgeSourceMissingScope
 
@@ -3472,6 +3487,12 @@ type KnowledgeSourceWorkerLinkOutput = wire.KnowledgeSourceWorkerLinkOutput
 
 // KnowledgeSourceWorkerLinkPatternCheck is a model used by Loom operations.
 type KnowledgeSourceWorkerLinkPatternCheck = wire.KnowledgeSourceWorkerLinkPatternCheck
+
+// KnowledgeSourceWorkerMailbox is a model used by Loom operations.
+type KnowledgeSourceWorkerMailbox = wire.KnowledgeSourceWorkerMailbox
+
+// KnowledgeSourceWorkerMailboxEvidence is a model used by Loom operations.
+type KnowledgeSourceWorkerMailboxEvidence = wire.KnowledgeSourceWorkerMailboxEvidence
 
 // KnowledgeSourceWorkerObservation is a model used by Loom operations.
 type KnowledgeSourceWorkerObservation = wire.KnowledgeSourceWorkerObservation

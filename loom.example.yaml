@@ -3429,9 +3429,10 @@ settings:
   # rest. [live]
   # session_brief_max_windows: 4
 
-  # Seconds a per-process (org, namespace, agent) mentor profile is cached; the profile
-  # as each token is told it is kept at most as long (a failed read ≤ 300 s). 0 disables
-  # the mentor everywhere (no pack section, no call hints, empty mentor.brief). [live]
+  # Seconds a per-process mentor profile of one (org, namespace, agent) under one label
+  # scope is cached; the profile as each token is told it for one audience is kept at
+  # most as long (a failed read ≤ 300 s). 0 disables the mentor everywhere (no pack
+  # section, no call hints, empty mentor.brief). [live]
   # mentor_ttl_seconds: 3600
 
   # At most this many hints per session, each code once, counted in each namespace the
@@ -4273,6 +4274,10 @@ settings:
   # Messages one mail thread document holds; a longer thread continues in a further
   # document that names the one before it. [live]
   # knowledge_mail_messages_per_thread_max: 1000
+
+  # Mailboxes one mail source names at most; the personal-mailbox guard reads every form
+  # of each address in one statement per person store. [live]
+  # knowledge_mail_mailboxes_per_source_max: 50
 
   # --- timeouts, budgets and caches ---
 

@@ -824,6 +824,29 @@ def draw_scope() -> Iterator[DrawScope]:
 
 
 @pytest.fixture(autouse=True)
+def _no_address_history(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A provisioning write records each address it drops from its user row in
+    `loom.person_address_history` (`person_addresses.record`), and a mail source's guard
+    reads it (`held`). The unit fakes hold no history: each record is dropped and each read
+    finds none, unless a test is marked `address_history`. No `monkeypatch`, as above."""
+    from server.knowledge.store import person_addresses
+
+    before = (person_addresses.record, person_addresses.held)
+    if not request.node.get_closest_marker("address_history"):
+
+        async def _dropped(*_args: Any, **_kwargs: Any) -> int:
+            return 0
+
+        async def _none(*_args: Any, **_kwargs: Any) -> set[Any]:
+            return set()
+
+        person_addresses.record = _dropped  # type: ignore[assignment]
+        person_addresses.held = _none  # type: ignore[assignment]
+    yield
+    person_addresses.record, person_addresses.held = before
+
+
+@pytest.fixture(autouse=True)
 def _no_removal_requests() -> Iterator[None]:
     """A document removal record that changes state and a speaker erasure that finishes
     look for the removal requests waiting on them (`removal_requests.after_removals`,
@@ -1078,6 +1101,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "write_card": _none,
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
+            "read_mail": _no_map,
         },
         unread: {
             "insert": _none,

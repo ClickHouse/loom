@@ -235,6 +235,7 @@ CACHE_NAMES = frozenset(
         "knowledge.facet_dictionary_names",
         "knowledge.facets.compiled",
         "knowledge.github_installations",
+        "knowledge.index_filter_shares",
         "knowledge.index_skips",
         "knowledge.ivf_routers",
         "knowledge.link_audit_arms",

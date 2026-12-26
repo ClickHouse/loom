@@ -413,7 +413,12 @@ class _Sent:
         return "INSERT 0 0"
 
 
-def _answer(key: str, checks: dict[Any, Any], served: list[Any] | None = None) -> dict[str, Any]:
+def _answer(
+    key: str,
+    checks: dict[Any, Any],
+    served: list[Any] | None = None,
+    items: list[tuple[Any, Any]] | None = None,
+) -> dict[str, Any]:
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     return {
         "idempotency_key": key,
@@ -429,6 +434,7 @@ def _answer(key: str, checks: dict[Any, Any], served: list[Any] | None = None) -
         "row_namespace": "team",
         "handler_checks": checks,
         "served_namespaces": served or [],
+        "served_items": items or [],
     }
 
 
@@ -447,7 +453,7 @@ async def test_the_idempotency_copy_carries_the_roles_a_replay_checks() -> None:
     assert await authority_switch._copy_idempotency(ch, conn) == 2
     [(sql, args)] = conn.sent
     assert sql == authority_switch._IDEMPOTENCY_INSERT
-    assert len(args) == 13
+    assert len(args) == 14
     assert args[1] == ["k-checked", "k-none"]
     assert [json.loads(a) if a else a for a in args[11]] == [
         {"ops": "reader", "notes": "writer"},
@@ -471,6 +477,27 @@ async def test_the_idempotency_copy_carries_the_namespaces_a_replay_served_from(
     [(_, args)] = conn.sent
     assert args[1] == ["k-served", "k-none"]
     assert [json.loads(a) if a else a for a in args[12]] == [["ops", "team"], None]
+
+
+async def test_the_idempotency_copy_carries_the_documents_a_replay_served() -> None:
+    """A replay records each mirrored document the first call served
+    (`run_reads.record_replay`), as `_pg_store` keeps them: pairs of mirror and source URI,
+    null for none. One Postgres cannot store leaves the answer out."""
+    ch = _Answers(
+        [
+            _answer("k-items", {}, ["team"], [(b"docs", b"s3://a"), ("docs", "s3://b")]),
+            _answer("k-none", {}),
+            _answer("k-nul-item", {}, [], [("docs", "s3://bad\x00")]),
+        ]
+    )
+    conn = _Sent()
+    assert await authority_switch._copy_idempotency(ch, conn) == 2
+    [(_, args)] = conn.sent
+    assert args[1] == ["k-items", "k-none"]
+    assert [json.loads(a) if a else a for a in args[13]] == [
+        [["docs", "s3://a"], ["docs", "s3://b"]],
+        None,
+    ]
 
 
 @pytest.mark.parametrize(

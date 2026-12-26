@@ -35,11 +35,11 @@ Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
 `loom backup run` takes ClickHouse's native `BACKUP` of Loom's tables in three table
 groups, each on its own schedule, and records every attempt in `loom.backup_points`:
 
-| Group        | Tables                                                                                                                                                       | Backed up        | Recovery point |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | -------------- |
-| `governance` | grants, holds, revocations, sign-in and service accounts, the audit log and its keys, rules, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour         |
-| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                | every 30 minutes | 1 hour         |
-| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands                                                                      | daily            | 24 hours       |
+| Group        | Tables                                                                                                                                                                            | Backed up        | Recovery point |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | -------------- |
+| `governance` | grants, holds, revocations, sign-in and service accounts, the address history, the audit log and its keys, rules, the erasure ledger, the governance outbox, `loom.backup_points` | every 30 minutes | 1 hour         |
+| `memory`     | live memory, its versions, refusals and corrections, shared copies, records and read receipts                                                                                     | every 30 minutes | 1 hour         |
+| `content`    | every other MergeTree table of the schema, so a new table is backed up the day it lands                                                                                           | daily            | 24 hours       |
 
 `server/core/backup_groups.py` lists the first two groups. The KeeperMap tables (leases,
 heartbeats, latches) and the migration runner's `_` tables hold coordination state that a

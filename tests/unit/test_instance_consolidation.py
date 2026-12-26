@@ -2676,6 +2676,7 @@ _GROUPED = {
     "model_calls_off",
     "org_retention",
     "directory_erasures",
+    "address_history",
 }
 
 
@@ -2685,15 +2686,16 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
     nobody decided it since its last ask, a rejected one never; an inbox counts under its
     owner's namespace while it is not deleted; a stewardship target counts while its newest
     assignment names a review interval, the namespace's own while it names a steward; a
-    composite read counts once while a version of it serves or waits for approval; a
-    tracker source, the model-call switch, the default retention and an address kept out of
-    the org's directory count with the org's own settings (namespace '') while the source
-    is active, the switch off, the retention set and the address erased; a skill counts
-    while its acts hold a revision that is not void; a closed correction counts while its
-    plan waits for review or was applied in part; a page's link counts when its writer named
-    it in a field, not in the text's frontmatter; an item's link counts when an agent or a
-    person asserted it, not a source's rule; an offload counts until it expires, and a
-    search page never; a session's chunk and a long value's count apart while live."""
+    composite read counts once while a version of it serves or waits for approval; a tracker
+    source, the model-call switch, the default retention and an address kept out of the
+    org's directory count with the org's own settings (namespace '') while the source is
+    active, the switch off, the retention set and the address erased, and so does an address
+    that was a person's, once whichever stores saw it; a skill counts while its acts hold a
+    revision that is not void; a closed correction counts while its plan waits for review or
+    was applied in part; a page's link counts when its writer named it in a field, not in
+    the text's frontmatter; an item's link counts when an agent or a person asserted it, not
+    a source's rule; an offload counts until it expires, and a search page never; a
+    session's chunk and a long value's count apart while live."""
     from server.cli import instance_export as exp
 
     def ago(minutes: int) -> str:
@@ -2777,6 +2779,13 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         "('o', 'h1', 'active', 1), ('o', 'h1', 'erased', 18446744073709551615), "
         "('o', 'h2', 'active', 1), ('o', 'h3', 'removed', 1), ('p', 'h1', 'erased', 1)"
     )
+    # o's h1 was a user's address and an alias, h2 an alias; p is another org, and org ''
+    # holds the cell's own users' addresses.
+    setup.append(
+        "INSERT INTO loom.person_address_history (org, address_sha256, source, version) "
+        "VALUES ('o', 'h1', 'provisioning', 1), ('o', 'h1', 'alias', 1), "
+        "('o', 'h2', 'alias', 1), ('p', 'h1', 'alias', 1), ('', 'h3', 'provisioning', 1)"
+    )
     setup.append(
         "INSERT INTO loom.corrections (org, namespace, correction_id, version, state, "
         "plan_state) VALUES ('o', 'n', 'c1', 1, 'closed', 'awaiting_review'), "
@@ -2828,6 +2837,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         return [(r["kind"], r["namespace"], r["n"]) for r in left["rows"]]
 
     assert await counted(None) == [
+        ("address_history", "", 2),
         ("change_requests", "n", 2),
         ("change_requests", "other", 2),
         ("composite_reads", "n", 1),
@@ -2851,6 +2861,7 @@ async def test_the_left_behind_counts_fold_the_rows_of_one_thing() -> None:
         ("verbatim_chunks", "n", 1),
     ]
     assert await counted({"o": ["n"]}) == [
+        ("address_history", "", 2),
         ("change_requests", "n", 2),
         ("composite_reads", "n", 1),
         ("context_offloads", "n", 1),

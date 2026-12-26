@@ -5886,6 +5886,11 @@ fn knowledge_get() {
         "knowledge.get:facet_explain"
     );
     assert_eq!(
+        encoded["entity_record"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:entity_record"
+    );
+    assert_eq!(
         encoded["audience_label"],
         serde_json::from_str::<serde_json::Value>("\"unknown\"").unwrap(),
         "knowledge.get:audience_label"
@@ -7305,6 +7310,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:table_contract"
     );
     assert_eq!(
+        encoded["mailboxes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:mailboxes"
+    );
+    assert_eq!(
         encoded["rate_budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:rate_budget"
@@ -7643,6 +7653,11 @@ fn knowledge_source_update() {
         "knowledge.source.update:preview_sha256"
     );
     assert_eq!(
+        encoded["mailboxes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:mailboxes"
+    );
+    assert_eq!(
         encoded["profile"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:profile"
@@ -7934,6 +7949,11 @@ fn knowledge_source_worker_assign() {
         "knowledge.source.worker_assign:changed"
     );
     assert_eq!(
+        encoded["mailboxes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign:mailboxes"
+    );
+    assert_eq!(
         encoded["switch"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign:switch"
@@ -7991,6 +8011,11 @@ fn knowledge_source_worker_assign_preview() {
         encoded["readers"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.worker_assign_preview:readers"
+    );
+    assert_eq!(
+        encoded["mailboxes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_assign_preview:mailboxes"
     );
     assert_eq!(
         encoded["preview_sha256"],

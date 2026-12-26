@@ -69,6 +69,7 @@ from server.core.past_time import record_bound_ns
 from server.core.read_envelope import SERVED_STATES, Coverage, continues, current_budget
 from server.insights.domain.audit_chain import MarkRemoved
 from server.knowledge.app import live_search
+from server.knowledge.domain.addresses import parse_entity
 from server.memory.app import read_batch, recall_credit, receipt_commit
 from server.memory.app.served_reads import printed_rows, reader, served_hits, stack_keys
 from server.memory.domain.read_receipts import (
@@ -1350,11 +1351,16 @@ def knowledge_get_items(input: Any, out: Any) -> list[Item] | None:
     """knowledge.get: the source's copy the answer serves (`_source_copy`); None for a
     namespace's own document or a card, which the handler notes. A read of several
     documents (`items`): each item it serves, as such a read names it, its own document at
-    its revision; never a deferred item, which the call may have read and noted."""
+    its revision; never a deferred item, which the call may have read and noted, nor an
+    entity record, which is no document."""
     if input.items is None:
         copy = out._source_copy
         return None if copy is None else [source_copy_item(copy)]
-    return [_fetched_item(item) for item in out.items or () if item.found and not item.deferred]
+    return [
+        _fetched_item(item)
+        for item in out.items or ()
+        if item.found and not item.deferred and parse_entity(item.source_uri) is None
+    ]
 
 
 def _fetched_item(item: Any) -> Item:

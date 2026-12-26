@@ -125,3 +125,9 @@ async def entry_ids(org: str, namespace: str) -> frozenset[str]:
     if len(ids) > cap:
         raise _past(cap)
     return frozenset(ids)
+
+
+async def emails_held(org: str, hashes: Sequence[str]) -> set[str]:
+    """Of the email hashes `hashes`, those a keep-out entry of any namespace of `org` holds,
+    in any state; raises when they cannot be read."""
+    return await store.email_hashes_held(org, hashes)

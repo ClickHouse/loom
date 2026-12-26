@@ -5436,3 +5436,39 @@ def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there
     scenario.public_grant_across()
     assert len(scenario.failures) == failures, scenario.failures
     assert [c.get("preview_sha256") for c in confirms] == (["a" * 64] if confirmed else [])
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param({}, 0, id="each-answers-missing"),
+        pytest.param({"N-1": {"found": True, "source_uri": "entity:gate_kind/absent"}}, 1),
+        pytest.param({"N": {"found": False, "entity_record": {"key": "absent"}}}, 1),
+        pytest.param({"N": AssertionError("knowledge.get -> 500")}, 1, id="refused"),
+    ],
+)
+def test_entity_address_across_checks_each_build_answers_found_false(
+    answers: dict[str, Any], failures: int
+) -> None:
+    """Fails when a build that answers an entity address no record answers otherwise than
+    `found: false` with no record, or that refuses the read, passes the check."""
+    asked: list[tuple[str, str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        asked.append((build, op, body["source_uri"]))
+        got = answers.get(build, {"found": False, "source_uri": body["source_uri"]})
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(), "N": SimpleNamespace()}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.entity_address_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert asked == [
+        ("N-1", "knowledge.get", "entity:gate_kind/absent"),
+        ("N", "knowledge.get", "entity:gate_kind/absent"),
+    ]
