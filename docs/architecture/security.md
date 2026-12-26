@@ -3765,6 +3765,58 @@ only with a live direct grant there. A row whose person was erased no longer cou
 bot while the ledger cannot be read. Keep such a bot's roles to what everyone it answers
 may read.
 
+### Chat app audiences
+
+An answer posted in a shared conversation is read by everyone in it, so the chat app
+asks Loom to read it under an audience no wider than those readers
+([audiences and delivery](chat-app.md#audiences-and-delivery)). Loom reads the answer
+for the asker and the audience both, and echoes the audience and the namespaces it read;
+an answer whose echo differs from what the app sent is never posted.
+
+- **A private conversation is answered under a group only when every member is in
+  it.** The bot checks its members with `identity.members_in`, which answers one boolean
+  for the whole list and names no person or group. A bot may check only the groups it
+  was registered with (`loom bot create --audience-groups`), and the check is never
+  kept once it fails. A member with no verified email counts as outside. Who the
+  members are is read afresh at least every `audience.membership_cache_s`; each one's
+  guest, deactivated and email flags come from the workspace's directory, which a
+  replica reads every `audience.group_check_s` and serves for up to two of them. So a
+  full member made a guest may still read the answers posted in a conversation they are
+  in for up to two periods, two hours at the default.
+- **An audience never names a person.** The load refuses `user:<person>` as
+  `audience.workspace`, `audience.private` or a map entry (`audience_names_person`):
+  Loom would read the answer for what the asker and that person both read, while every
+  member of the conversation reads it.
+- **A group an audience names is trusted by its count.** A conversation read under
+  `audience.workspace` or `audience.private` is not checked member by member: its group
+  is used while the last count found every full member of the workspace in it. Someone
+  removed from the group, or a full member who joined the workspace after the last
+  count, counts as outside only from the next count that succeeds, so the answers read
+  under the group are posted where that person reads them until then: about a period
+  after the last count plus the next count's own run, or two periods once a count
+  fails. A member the directory does not yet hold is looked up alone, and is not checked
+  against the group either.
+- **A map entry is never used for a public conversation.** Anyone in the workspace can
+  join a public conversation, so its members say nothing of who reads the answer; it is
+  read under the workspace's audience instead, and the owner is told the entry is
+  wrong.
+- **Every fallback narrows what an answer reads.** A failed membership check, a member
+  outside the group, a guest in the conversation, or a group that full members of the
+  workspace are outside sends the answer to the asker alone in a direct message, or
+  reads it under `everyone`, which admits only what everyone may read: never under the
+  group asked for. A lookup of the conversation's members that fails refuses the turn,
+  as does a membership check that finds no reader among them, and a directory read that
+  lists no one fails the group's count: the asker is in both, so neither can be right.
+  A group's count is used for two periods of `audience.group_check_s`, as long as the
+  directory serves a person for, and past them only while the next count runs and none
+  failed since: while counts keep failing, the group falls back as one with someone
+  outside once its last count is two periods old, and from the first failed count
+  readiness warns `audience_group_incomplete` with `unchecked` and the owner is alerted.
+  One operator setting widens: under `audience.public_while_incomplete: keep`, a public
+  conversation is read under its group even while full members are outside it or it is
+  unchecked, and readiness warns `audience_group_incomplete` once a count finds someone
+  outside or fails.
+
 ## Response headers
 
 Every response carries these except an unhandled 500, which Starlette's error middleware

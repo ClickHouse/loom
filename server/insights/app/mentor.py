@@ -60,7 +60,6 @@ import contextvars
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
@@ -174,8 +173,7 @@ _reading: SingleFlight[_ReadKey, _AgentRead] = SingleFlight()
 # A token's profile key (`_profile_key`): org, namespace, agent, window seconds, the token's
 # claims (None with no principal bound), the audience its profile is counted for
 # (`_audience_of`: its claim, else the request's; '' for the caller alone; `_FOREIGN` in a
-# request bound to another principal) and the host org
-# of its request ('' off an org host).
+# request bound to another principal) and the host org of its request ('' off an org host).
 type _ProfileKey = tuple[str, str, str, int, AuthInfo | None, str, str]
 # The token's profile key -> the profile as that token is told it there: the agent's read,
 # the repositories `code.repos` lists to the token as readable, the `code.*` calls made in
@@ -247,8 +245,8 @@ def _shown_codes(profile: MentorProfile | None) -> set[str]:
 
 
 # The audience key of a profile asked for a token with no claim in a request bound to
-# another principal, which `_keyed_reach` counts for nothing: no audience is spelled so, so
-# no call of the token for an audience is told it.
+# another principal, which `_keyed_reach` counts for nothing: no audience is spelled `?`,
+# so no call of the token for an audience is told it.
 _FOREIGN = "?"
 
 
@@ -696,7 +694,9 @@ async def _readable_code(auth: AuthInfo | None, org: str) -> tuple[list[str], in
     from server.code.domain.index.repos import configured_repos
 
     bound = reach.current()
-    with reach.bound(bound, metered=False) if bound is not None else nullcontext():
+    # `_keyed_reach` answers None only for a reach already bound, so `_tell` reads under one.
+    assert bound is not None
+    with reach.bound(bound, metered=False):
         readable = await known_readable_namespaces(auth, org)
     if readable is None:
         return None

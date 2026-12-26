@@ -174,9 +174,11 @@ CODE_PR_COLS: dict[str, Any] = {
     # The column's own DEFAULT toDateTime(0): open time unknown (git history records none).
     # The column is not Nullable, so None fails the insert; the transport reads 0 as null.
     "opened_at": datetime(1970, 1, 1),
-    # App-tokenized title + description + linked-issue
-    # titles, and the issues the description closes.
+    # App-tokenized title + description + the titles of the issues the description closes.
     "lexemes": "",
+    # Read by nothing: closure comes from `fixes` links. [] on every row `pr_history_row`
+    # builds; a copied row (`_mirror_row`, the assignees backfill) keeps its stored value.
+    # The column stays, as migrations are additive; a test checks this map against schema.sql.
     "linked_issues": [],
     # The branch the PR merged into (GitHub's base.ref);
     # '' = written before the column or not resolved.
@@ -525,14 +527,12 @@ def pr_history_row(
     deletions: int = 0,
     merge_commit_sha: str = "",
     opened_at: Any = None,
-    linked: Iterable[int] = (),
     issue_titles: Iterable[str] = (),
     target_branch: str = "",
     head_ref: str = "",
 ) -> dict[str, Any]:
     """One full `code_pr_history` row (every persisted column) with its lexemes derived
-    here. `linked` fills `linked_issues`: the issues the full description closes in the
-    change's own repository (`pr_links.closing_numbers`)."""
+    here; `issue_titles` are the titles of the issues the description closes."""
     return build_row(
         "code_pr_history",
         org=org,
@@ -550,7 +550,6 @@ def pr_history_row(
         merged_at=merged_at,
         **({"opened_at": opened_at} if opened_at is not None else {}),
         lexemes=pr_lexemes(title, body_excerpt, issue_titles),
-        linked_issues=[int(n) for n in linked],
         target_branch=str(target_branch or ""),
         head_ref=str(head_ref or ""),
     )

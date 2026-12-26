@@ -420,21 +420,21 @@ async def pr_rows(
     repo: Any, org: str, ns: str, prs: list[Any], *, repository: str
 ) -> tuple[list[dict[str, Any]], dict[int, str]]:
     """Full code_pr_history rows for fetched PRs of `repository` (the entry's
-    `owner/name`; `repo` is the store), lexemes included: title +
-    description with the template stripped + the titles of
-    the linked issues the items sync already holds, and each PR's full description
-    without its Loom block, by number, which the closing links read. The title lookup
-    is one read; a missing title leaves the numbers in linked_issues regardless.
-    The numbers are the issues the full description closes in `repository`
-    (`pr_links.closing_numbers`), not the capped excerpt's."""
+    `owner/name`; `repo` is the store), with lexemes from the title, the description with
+    its template stripped and the stored titles of the issues the full description closes
+    in `repository` (`pr_links.closing_numbers`, not the capped excerpt).
+
+    The second value is each PR's full description without its Loom block, by number,
+    which the closing links read. The title lookup is one read; a missing title leaves
+    its words out."""
     from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
     from server.code.domain.pr_links import closing_numbers
     from server.code.store.index.rows import pr_history_row
     from server.memory.domain.pr_block import strip_block
 
     bodies = {pr.number: strip_block(pr.body) for pr in prs}
-    linked = {n: closing_numbers(body, repository=repository) for n, body in bodies.items()}
-    wanted = sorted({n for numbers in linked.values() for n in numbers})
+    closes = {n: closing_numbers(body, repository=repository) for n, body in bodies.items()}
+    wanted = sorted({n for numbers in closes.values() for n in numbers})
     titles: dict[int, str] = {}
     if wanted:
         try:
@@ -457,8 +457,7 @@ async def pr_rows(
             merge_commit_sha=pr.merge_commit_sha,
             merged_at=pr.merged_at,
             opened_at=pr.opened_at,
-            linked=linked[pr.number],
-            issue_titles=[titles[n] for n in linked[pr.number] if titles.get(n)],
+            issue_titles=[titles[n] for n in closes[pr.number] if titles.get(n)],
             target_branch=str(getattr(pr, "target_branch", "") or ""),
             head_ref=str(getattr(pr, "head_ref", "") or ""),
         )
@@ -561,10 +560,11 @@ async def _git_description(git_dir: str, row: Mapping[str, Any]) -> str | None:
         "--end-of-options",
         sha,
     )
-    for c in git_history.parse_list(listing):
-        change = git_history.merged_change(c.subject, c.body)
-        return change.body if change is not None else None
-    return None
+    commits = git_history.parse_list(listing)
+    if not commits:
+        return None
+    change = git_history.merged_change(commits[0].subject, commits[0].body)
+    return change.body if change is not None else None
 
 
 def no_source_note(cfg: Any) -> str:

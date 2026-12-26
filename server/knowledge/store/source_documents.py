@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -385,6 +385,71 @@ async def chunk_candidates(
         sql, {"org": org, "ns": namespace, "uri": source_uri, "model": model}
     ) as rows:
         yield rows
+
+
+# not a setting: it holds an admin's interactive link check to a short wait on every
+# deployment; a read that reaches it fails, and the check answers 503
+_LINK_READ_SECONDS = 10
+
+
+async def uris_by_link(
+    org: str, namespace: str, links: Sequence[str], *, per_link: int, tag: str = ""
+) -> list[tuple[str, str]]:
+    """`(source_uri, link)` of the documents of `namespace` whose stored source link is one
+    of `links`, at most `per_link` a link in address order, so a link many documents store
+    takes no other link's rows. `tag`, a source's `source:` tag, holds the read to that
+    source's documents, so no other source's rows take the bound. Read with no FINAL,
+    superseded versions included, so a retired document's link is found too: the caller
+    confirms each address by its head. The links are bound a part that fits one value at
+    a time (`ch_params.chunks`), a statement each."""
+    out: list[tuple[str, str]] = []
+    for part in ch_params.chunks(sorted(set(links))):
+        rows = await get_client().query_all(
+            "SELECT DISTINCT source_uri, source_link FROM loom.documents "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_link IN {links:Array(String)} "
+            "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+            "ORDER BY source_link, source_uri LIMIT {per:UInt32} BY source_link LIMIT {n:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "links": part,
+                "tag": tag,
+                "per": per_link,
+                "n": len(part) * per_link,
+            },
+            settings={"max_execution_time": _LINK_READ_SECONDS},
+        )
+        out.extend((str(r["source_uri"]), str(r["source_link"])) for r in rows)
+    return out
+
+
+@asynccontextmanager
+async def link_copies(
+    org: str, mirror: str, links: Sequence[str]
+) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+    """Stream `(namespace, source_uri, source_link)` of every copy in `mirror` whose
+    stored source link is one of `links`, by link then address, as `uris_by_link` reads
+    them but with no row bound: which copies a caller is shown is decided row by row by
+    the caller's access check, so no copy it may not read can take another's place. The
+    sorted links are bound a part that fits one value at a time, a statement each, one
+    after another, so the rows keep their order across the parts."""
+    sql = (
+        "SELECT DISTINCT namespace, source_uri, source_link FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_link IN {links:Array(String)} "
+        f"ORDER BY source_link, source_uri SETTINGS max_execution_time = {_LINK_READ_SECONDS} "
+        "FORMAT JSONEachRow"
+    )
+
+    async def rows() -> AsyncGenerator[dict[str, Any], None]:
+        for part in ch_params.chunks(sorted(set(links))):
+            async with candidates(sql, {"org": org, "ns": mirror, "links": part}) as stream:
+                async for row in stream:
+                    yield row
+
+    async with aclosing(rows()) as stream:
+        yield stream
 
 
 async def contents(

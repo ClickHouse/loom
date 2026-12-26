@@ -413,3 +413,114 @@ async def test_one_process_at_a_time_owns_an_embedded_file(store: Store, backend
         assert await second.take_owner()
     finally:
         await second.close()
+
+
+async def test_set_delivery_records_where_the_answer_went_and_keeps_it(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    assert (await row(store, q)).delivery == "thread"
+    assert await store.pick_stored("a", TTL) is not None
+    assert await store.set_delivery(q.turn_id, "a", "asker")
+    landed = {"dm_conversation": "D1", "dm_message_key": "171.2"}
+    assert await store.set_delivery(q.turn_id, "a", "asker", **landed)
+    # A later call that names no direct message keeps the one recorded.
+    assert await store.set_delivery(q.turn_id, "a", "asker")
+    stored = await row(store, q)
+    assert (stored.delivery, stored.dm_conversation, stored.dm_message_key) == (
+        "asker",
+        "D1",
+        "171.2",
+    )
+
+
+async def test_set_delivery_writes_only_under_the_turns_lease(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    assert not await store.set_delivery(q.turn_id, "a", "asker")  # not running
+    assert await store.pick_stored("a", TTL) is not None
+    assert not await store.set_delivery(q.turn_id, "b", "asker")
+    assert (await row(store, q)).delivery == "thread"
+
+
+async def older_meta(backend: Backend, seconds: int) -> None:
+    """Every meta row written `seconds` earlier, as if that much time passed."""
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_app_meta SET updated_at = updated_at - make_interval(secs => $1)",
+            seconds,
+        )
+    else:
+        backend.clock.advance(seconds)
+
+
+async def test_a_meta_claim_is_taken_once_until_dropped_or_released(
+    store: Store, backend: Backend
+) -> None:
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:a")
+    await store.meta_delete(["alerted:kind:a"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert await store.meta_claim("alerted:kind:b")
+    assert await store.meta_claim("alerted:kind:c")
+    assert await store.meta_claim("alerted:other:a")
+    await store.meta_delete(["alerted:kind:a", "alerted:kind:b"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert await store.meta_claim("alerted:kind:b")
+    await store.meta_release("alerted:kind:", keep=["alerted:kind:b"])
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:b")
+    assert await store.meta_claim("alerted:kind:c")
+    assert not await store.meta_claim("alerted:other:a")
+    # Only the keys written at least that long ago go.
+    await older_meta(backend, 600)
+    assert await store.meta_claim("alerted:kind:d")
+    await store.meta_release("alerted:kind:", keep=["alerted:kind:b"], older_than_s=600)
+    assert await store.meta_claim("alerted:kind:a")
+    assert not await store.meta_claim("alerted:kind:b")
+    assert not await store.meta_claim("alerted:kind:d")
+
+
+async def test_a_meta_lease_is_held_for_its_period(store: Store, backend: Backend) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    assert not await store.meta_lease("lease:a", "replica-b", 600)
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_app_meta SET updated_at = updated_at - interval '601 seconds' "
+            "WHERE key = 'lease:a'"
+        )
+    else:
+        backend.clock.advance(601)
+    assert await store.meta_lease("lease:a", "replica-b", 600)
+    assert await store.meta_get("lease:a") == "replica-b"
+
+
+async def test_a_meta_lease_its_holder_renews_starts_its_period_again(
+    store: Store, backend: Backend
+) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    assert not await store.meta_renew("lease:a", "replica-b")
+    await older_meta(backend, 500)
+    assert await store.meta_renew("lease:a", "replica-a")
+    await older_meta(backend, 500)
+    # Taken a thousand seconds ago, but renewed half way.
+    assert await store.meta_lease_held("lease:a", 600)
+    assert not await store.meta_lease("lease:a", "replica-b", 600)
+    assert not await store.meta_renew("lease:missing", "replica-a")
+    await older_meta(backend, 101)
+    assert not await store.meta_lease_held("lease:a", 600)
+    assert not await store.meta_lease_held("lease:missing", 600)
+
+
+async def test_a_meta_lease_is_released_only_by_its_holder(store: Store) -> None:
+    assert await store.meta_lease("lease:a", "replica-a", 600)
+    await store.meta_release_lease("lease:a", "replica-b")
+    assert await store.meta_get("lease:a") == "replica-a"
+    await store.meta_release_lease("lease:a", "replica-a")
+    assert await store.meta_lease("lease:a", "replica-b", 600)
+
+
+async def test_meta_put_writes_a_value_meta_get_reads(store: Store) -> None:
+    assert await store.meta_get("group_check:group:staff") is None
+    await store.meta_put("group_check:group:staff", '{"outside": 1}')
+    await store.meta_put("group_check:group:staff", '{"outside": 0}')
+    assert await store.meta_get("group_check:group:staff") == '{"outside": 0}'
