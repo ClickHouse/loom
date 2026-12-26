@@ -21,8 +21,9 @@ The scan serves, and the leg is named with why, when:
   beside its own, a readable shadow (`filtered`);
 - the graph is not built (`building`), no `ready` row vouches for it (`unverified`), or
   this process saw a read of it fail in the last 30 s (`failed`);
-- the statement's rows pass `vector_index_candidate_ceiling`, which no read can fill
-  (`page_size`), or the rows its candidates rescore pass the bound (`merging`);
+- the statement's rows pass half `vector_index_candidate_ceiling`, which a read whose
+  candidates are half key rows cannot fill (`page_size`), or the rows its candidates
+  rescore pass the bound (`merging`);
 - the label removals the request does not hold keep less than
   `vector_filter_postfilter_min_share` of the scope's index rows (`permission`), or
   its filters and those removals together do (`filtered`). The base is the scope's
@@ -72,6 +73,7 @@ from server.core.vectors.patch_parts import fact_codes_first
 from server.knowledge.app import vector_index_read
 from server.knowledge.app.vector_index_read import LegPlan
 from server.memory.app.retrieval.fact_sql import candidate_params, fact_limit
+from server.memory.app.retrieval.retry import _spanned
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.search_sql import label_of, names_key_sql, names_sql
 from server.memory.domain.search_types import SearchQuery, _CHClient
@@ -252,14 +254,15 @@ def _narrowing(q: SearchQuery, where: Sequence[str]) -> Narrowing:
 
 def _candidate_count(limit: int) -> int | None:
     """The candidates a graph read of a statement of `limit` rows asks for, at most
-    `vector_index_candidate_ceiling`; None when the statement's rows pass the ceiling,
-    where a full read could not fill it. The statement orders as the scan does, by the
-    value distance on either axis, where a key row ranks nothing: the read asks for
-    twice `vector_hnsw_rescore_multiplier` candidates a row, and four at least, since
-    half of them may be key rows. A read clamped to the ceiling names fewer keys than
-    that may: a page it leaves short falls to the scan (`fact_rows`)."""
+    `vector_index_candidate_ceiling`. The statement orders as the scan does, by the value
+    distance on either axis, where a key row ranks nothing: the read asks for twice
+    `vector_hnsw_rescore_multiplier` candidates a row, and four at least, since half of
+    them may be key rows. None when the statement's rows pass half the ceiling: a read of
+    the ceiling's candidates, half of them key rows, would name fewer keys than the
+    statement holds, and the search would pay for the graph read and the keyed read
+    before it scans. A page a clamped read leaves short falls to the scan (`fact_rows`)."""
     ceiling = settings.vector_index_candidate_ceiling
-    if limit > ceiling:
+    if 2 * limit > ceiling:
         return None
     count = max(vi.candidate_count(limit, settings.vector_hnsw_rescore_multiplier), 2 * limit)
     return min(2 * count, ceiling)
@@ -300,7 +303,12 @@ async def plan_leg(
         if shares.kept is not None and shares.kept < cut:
             return _scanned(q, scan, vi.SKIP_FILTERED)
         if shares.kept is None or shares.kept < 1.0:
-            count, fallback = vi.postfilter_count(count)[0], narrowing.reason()
+            count, _ = vi.postfilter_count(
+                count,
+                settings.vector_filter_fetch_multiplier,
+                settings.vector_index_candidate_ceiling,
+            )
+            fallback = narrowing.reason()
     if vi.rescored_by(verified.states[q.namespace].rescored_rows(), count) >= (
         vi.RESCORING_BOUND_ROWS
     ):
@@ -314,15 +322,18 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
     `INDEX_SKIP_SECONDS`. The read takes the process's client, under the request's
     read consistency as every statement of it does."""
     try:
-        rows = await repo.candidates(
-            q.org,
-            q.namespace,
-            model=q.embedding_model,
-            scope=q.scope,
-            vector=q.query_vec,
-            count=count,
-            candidate_list=max(settings.vector_hnsw_ef_search, count),
-            seconds=vi.SEARCH_READ_SECONDS,
+        rows = await _spanned(
+            "ch.query.memory_vectors",
+            repo.candidates(
+                q.org,
+                q.namespace,
+                model=q.embedding_model,
+                scope=q.scope,
+                vector=q.query_vec,
+                count=count,
+                candidate_list=max(settings.vector_hnsw_ef_search, count),
+                seconds=vi.SEARCH_READ_SECONDS,
+            ),
         )
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
         log.warning(
@@ -434,7 +445,7 @@ async def _counted(
     async def once() -> int | None:
         try:
             answer: int | None = await count(names_key_sql(q, bound), bound)
-        except Exception as e:
+        except Exception as e:  # a time-out is an answer; any other failure is CountFailed
             if ch_error_code(e) != TIMEOUT_EXCEEDED_CODE:
                 log.warning(
                     "memory filter count failed for org %s; its scope is scanned: %s",

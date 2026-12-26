@@ -293,7 +293,7 @@ def _coverage(
     input: MemorySearchInput,
     out: MemorySearchOutput,
     tally: coverage_tally.Tally,
-    vectors: vector_index_read.Report | None = None,
+    vectors: vector_index_read.Report,
 ) -> Coverage:
     """The coverage (`input.coverage`) of a memory.search answer: its memory leg searched,
     or partly searched with the readable namespaces left unread, past the fan-out's limit
@@ -311,7 +311,7 @@ def _coverage(
     settled = out._settled_input or _settle_scope(input)
     reason = "scope_ceiling" if settled.namespace_scope == "taken_up" else "fanout_limit"
     leg = fanout_leg("memory", out.namespaces_skipped, reason=reason, hits=len(out.results))
-    leg.vector = (vectors.vector_legs() if vectors is not None else []) or None
+    leg.vector = vectors.vector_legs() or None
     empty = not out.results and not out.taken_up_results
     counted = out._settled_input is not None and settled.namespace_scope == "all_mine"
     lost = coverage_tally.uncounted(tally) if counted else reach.audience_cut()

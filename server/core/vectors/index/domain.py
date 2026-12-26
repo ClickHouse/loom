@@ -750,14 +750,12 @@ def filter_digest(terms: Iterable[str], values: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def postfilter_count(base: int) -> tuple[int, int]:
+def postfilter_count(base: int, multiplier: float, ceiling: int) -> tuple[int, int]:
     """The candidates of a graph read under filters, or under label removals that hide
-    rows, and those it wants: `vector_filter_fetch_multiplier` times `base`, at most
-    `vector_index_candidate_ceiling`."""
-    from server.settings import settings
-
-    want = math.ceil(base * settings.vector_filter_fetch_multiplier)
-    return min(want, settings.vector_index_candidate_ceiling), want
+    rows, and those it wants: `multiplier` times `base` (`vector_filter_fetch_multiplier`),
+    at most `ceiling` (`vector_index_candidate_ceiling`)."""
+    want = math.ceil(base * multiplier)
+    return min(want, ceiling), want
 
 
 def rescored_by(estimate: int, candidates: int) -> float:

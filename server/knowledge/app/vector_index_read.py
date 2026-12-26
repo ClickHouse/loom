@@ -465,7 +465,9 @@ def _postfilter_count(org: str, namespace: str, base: int) -> tuple[int, tuple[i
     """The candidates of a graph read under filters, or under removals that hide rows
     (`vi.postfilter_count`); and, where the ceiling caps them, the candidates wanted and
     those asked for. A cap is logged at debug."""
-    count, want = vi.postfilter_count(base)
+    count, want = vi.postfilter_count(
+        base, settings.vector_filter_fetch_multiplier, settings.vector_index_candidate_ceiling
+    )
     if want <= count:
         return count, None
     log.debug(

@@ -4,8 +4,8 @@
 A defect these fail on: a scope whose method is not `hnsw` whose statement changes, or
 a scan named otherwise than the statement reads it; a graph read for a mode that ranks
 by more than the distance, a widened status or type, a readable shadow, an unbuilt,
-unvouched or failing graph, a statement whose rows pass the candidate ceiling or rows
-past the rescoring bound; filters or label removals that keep a small share of the
+unvouched or failing graph, a statement whose rows pass half the candidate ceiling or
+rows past the rescoring bound; filters or label removals that keep a small share of the
 scope's index rows read through the graph, removals named as filters, a count that
 found no row or failed read as a share, one past its time limit that turns the graph
 off rather than serve it with the filtered candidate count and the scan behind a short
@@ -186,10 +186,10 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
         (10, 8.0, 960),  # a page of ten: a statement of 60 rows
         (30, 8.0, 1000),  # the pool of a standard search of ten: clamped
         (60, 8.0, 1000),  # the pool of a reranked search of ten
-        (250, 8.0, 1000),  # a statement of as many rows as the ceiling
+        (125, 8.0, 1000),  # a statement of half the ceiling's rows
         (10, 1.5, 240),  # four candidates a row of the statement at least
     ],
-    ids=["page", "pool", "reranked-pool", "ceiling-rows", "low-multiplier"],
+    ids=["page", "pool", "reranked-pool", "half-ceiling-rows", "low-multiplier"],
 )
 @pytest.mark.parametrize("key_axis", [False, True])
 async def test_the_graph_is_asked_for_twice_the_candidates_on_either_axis(
@@ -268,8 +268,9 @@ async def test_a_table_with_a_patch_part_is_named_the_exact_scan(world: dict[str
         ({"search_mode": "temporal"}, vi.SKIP_FILTERED),
         ({"include_superseded": True}, vi.SKIP_FILTERED),
         ({"memory_type": "reflection"}, vi.SKIP_FILTERED),
-        # A statement of 1,004 rows: no read of the ceiling's candidates fills it.
-        ({"top_k": 251}, vi.SKIP_PAGE_SIZE),
+        # A statement of 504 rows: a read of the ceiling's candidates, half of them key
+        # rows, names fewer keys.
+        ({"top_k": 126}, vi.SKIP_PAGE_SIZE),
     ],
 )
 async def test_a_request_the_graph_cannot_answer_is_scanned_with_why(
@@ -390,7 +391,12 @@ async def test_a_count_past_its_time_serves_the_graph_with_the_scan_behind_it(
         plan = await _plan(_q(**over), ch)
         assert (plan.leg.method, plan.leg.skipped, plan.leg.fallback) == ("hnsw", None, fallback)
     assert len(ch.counts()) == sent
-    assert [r["count"] for r in world["reads"]] == [vi.postfilter_count(_asked(_q()))[0]] * 2
+    filtered, _ = vi.postfilter_count(
+        _asked(_q()),
+        settings.vector_filter_fetch_multiplier,
+        settings.vector_index_candidate_ceiling,
+    )
+    assert [r["count"] for r in world["reads"]] == [filtered] * 2
 
 
 async def test_searches_that_miss_a_count_while_it_runs_wait_for_it(

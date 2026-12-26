@@ -369,7 +369,9 @@ After the upgrade a namespace admin turns a namespace's memory graph on with
 `knowledge.vector_search_set`, here for `support`; the server before this one refuses
 the memory class's `hnsw` (`method_unavailable`). `memory_vector_index` then builds the
 graph, and searches read it once the build is ready. A
-`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph.
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph, and a save of it with
+`loom settings set` is refused (`fleet_not_ready`) until every live process runs the
+migration.
 
 ```bash
 loom knowledge vector-search set hnsw --namespace support --class memory --apply

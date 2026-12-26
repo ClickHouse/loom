@@ -21987,7 +21987,10 @@ in ClickHouse as before.
      serve the scope's live heads under the same rank expression and order, the graph
      within its recall. N's `knowledge.vector_search_set` takes the memory class's
      `hnsw`, which N-1 refuses (`method_unavailable`) and reads as the scan
-     (`method_not_served`). The migration writes `default` over each memory `method` row
+     (`method_not_served`). N's `vector_method_default_memory` takes `hnsw`, which N-1's
+     field does not: N-1 would ignore such an override and keep its own default, so N
+     refuses a save of it until the same mark (`setting_gates.FLEET_GATED`). The
+     migration writes `default` over each memory `method` row
      the index worker wrote `hnsw` in its own name, which both builds read as the class
      default and turn the index off for. A rollback needs nothing beyond rule 886's:
      N-1's audit counts a key row as a row held twice and builds that index again from an
@@ -21995,8 +21998,11 @@ in ClickHouse as before.
      checks the gate and that the index's migration is the key leg's,
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column and what its data step writes, `tests/unit/test_vector_staging_structure.py`
-     that the staging gate changes the staging table, and the mixed-version gate does not
-     check this rule.
+     that the staging gate changes the staging table, and
+     `tests/unit/test_setting_gates.py` the default's gate. The mixed-version gate does
+     not check this rule: it runs every build with its workers off, so no build of N-1
+     walks an index beside N's writes, and N-1's build could see a key row only from N's
+     write path or N's build, whose gates those unit tests check.
 
 ## What checks them
 

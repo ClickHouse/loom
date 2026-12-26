@@ -1964,7 +1964,9 @@ ready and vouched for is ranked from its graph in
    candidate per memory key at the nearer of its rows' distances. The statement holds
    four rows per row of the search's pool, at least 60, so at the defaults (8 and
    1,000) a search whose statement holds 60 rows asks for 960 candidates, and a
-   standard search of ten (a pool of 30) is clamped to 1,000.
+   standard search of ten (a pool of 30) is clamped to 1,000. The statement orders by the
+   value distance, so a key row adds a row to a page only where the read missed that
+   memory's value row ([two legs](clickhouse.md#the-memory-vector-index)).
 2. The fact statement ranks those keys' rows of `memory_embeddings`, the keys in its
    identity `PREWHERE` and in the set its [head test](clickhouse.md#the-fact-legs-head-test)
    reads, with the scan's rank expression, order and limit and every term of the
@@ -1983,9 +1985,10 @@ The scan serves instead, and coverage names the leg's reason (`coverage.legs[].v
 when the request's mode ranks by more than the vector distance, it widens the statuses
 or types, or it reads a readable shadow (`filtered`); when the graph is not built
 (`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
-30 seconds (`failed`); when the statement's rows pass `vector_index_candidate_ceiling`,
-which no read can fill (`page_size`: a pool above 250 at the defaults), or the rows the
-candidates rescore pass the bound (`merging`); when the label removals the request does
+30 seconds (`failed`); when the statement's rows pass half
+`vector_index_candidate_ceiling`, which a read whose candidates are half key rows cannot
+fill (`page_size`: a pool above 125 at the defaults), or the rows the candidates rescore
+pass the bound (`merging`); when the label removals the request does
 not hold keep less than `vector_filter_postfilter_min_share` of the scope's rows
 (`permission`); and when the request's filters, with those removals, keep less than
 that (`filtered`). The base of both shares is the scope's value rows in the index, the

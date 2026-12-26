@@ -194,7 +194,7 @@ def _fact_rows_task(
         return _query_all_retrying_empty_block(ch, sql, {**params, **own} if own else params)
 
     async def _with_overlay() -> list[dict[str, Any]]:
-        planned = await _spanned("ch.query.memory_vectors", plan())
+        planned = await plan()
         fact = _spanned(
             "ch.query.memory_embeddings.ann",
             memory_vector_leg.fact_rows(planned, read, fact_sql, keyed_sql, limit=limit),

@@ -2080,17 +2080,20 @@ copy of a vector: the version's value vector (`leg` `value`), or its key vector 
 Every version is its own row, so the table needs no `FINAL`.
 
 **Two legs.** A version whose key vector has the build's width gets a key row beside its
-value row. The graph folds a key's two rows into one candidate at the nearer of their
-distances, so a memory near the query by its key alone is among the candidates, and the
-keyed read orders the candidates by the value distance, as the scan does. A read asks
-for twice the candidates a read of value rows would, since a key's two rows can both be
-among them, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`; a statement of more rows
-than the ceiling is scanned (`page_size`). Writes send key rows once every live process
-runs migration 448 (`instances.fleet_at_cached`, [rolling upgrades](rolling-upgrades.md)),
-which is also the index's migration: no build begins while a process below it is live,
-so a build's walk always copies both legs. Its fill reads both vector columns of each
-head and writes up to two rows a head, up to twice the rows and vector bytes of a fill
-of value rows alone. The recall check samples both legs, at least ten rows of each the staging table holds,
+value row, so the graph holds both vectors the fact statement scores a memory by, and
+its build checks recall on each. The graph folds a key's two rows into one candidate at
+the nearer of their distances, and the keyed read orders the candidates by the value
+distance, as the scan does: a key row adds a row to a page only where the read missed
+that memory's value row, never one the scan's order leaves out. The cost: key rows
+double a graph's rows and the vector bytes its fill reads and writes, and take up to
+half of each read's candidates. So a read asks for twice the candidates a read of value
+rows would, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`, and a statement of more
+rows than half the ceiling, which a read of half key rows could not fill, is scanned
+(`page_size`: a pool above 125 at the defaults). Writes send key rows once every live
+process runs migration 448 (`instances.fleet_at_cached`,
+[rolling upgrades](rolling-upgrades.md)), which is also the index's migration: no build
+begins while a process below it is live, so a build's walk always copies both legs. The
+recall check samples both legs, at least ten rows of each the staging table holds,
 scores each one against the exact scan of its own source column, and passes a graph
 only when each leg reaches the floor; the `build` row keeps each leg's recall under
 `checked_recall_legs`.
