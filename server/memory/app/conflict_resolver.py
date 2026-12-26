@@ -406,15 +406,17 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
         )
 
     written: list[dict[str, Any]] = []
-    await memory_repo.write_versions_by_ids(
-        org,
-        [str(row.memory_id)],
-        update,
-        namespace=row.namespace,
-        skip=skip,
-        strong=True,
-        on_written=written.extend,
-        judged=True,
+    await protection_gate.rejudged_apart(
+        lambda held: memory_repo.write_versions_by_ids(
+            org,
+            [str(row.memory_id)],
+            update,
+            namespace=row.namespace,
+            skip=lambda r: skip(r) or held(r),
+            strong=True,
+            on_written=written.extend,
+            judged=True,
+        )
     )
     # The write mirrors only a hiding status; search penalises on the vector row's.
     active = [r for r in written if r.get("status") == "active"]

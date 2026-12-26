@@ -33406,6 +33406,10 @@ class LiveCallResult(TypedDict, total=False):
     generated: NotRequired[bool]
     rewrite: NotRequired[Optional[dict[str, Any]]]
     receipt: NotRequired[Optional["LiveReceipt"]]
+    composite: NotRequired[Optional["CompositeRef"]]
+    params: NotRequired[Optional[dict[str, Any]]]
+    coverage: NotRequired[Optional["Coverage"]]
+    parts: NotRequired[Optional[list["CompositePart"]]]
 
 
 class LiveCallSource(TypedDict, total=False):
@@ -33458,6 +33462,41 @@ class LiveReceipt(TypedDict, total=False):
     params: Required[dict[str, Any]]
     params_digest: Required[str]
     rows: Required[int]
+
+
+class CompositeRef(TypedDict, total=False):
+    "The composite read a call ran: its name, the approved digest that served it, and"
+
+    name: Required[str]
+    digest: Required[str]
+    receipt: NotRequired[Optional[str]]
+
+
+class CompositePart(TypedDict, total=False):
+    "One part of a composite read's answer, in the declaration's order."
+
+    id: Required[str]
+    kind: Required[Literal["search", "fetch", "query", "live"]]
+    status: Required[
+        Literal[
+            "ok",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "refused",
+            "unavailable",
+            "not_found",
+            "skipped",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    rewrite: NotRequired[Optional[dict[str, Any]]]
+    coverage: Required["Coverage"]
+    receipt: NotRequired[Optional[str]]
+    elapsed_ms: NotRequired[int]
+    applied: NotRequired[list["Applied"]]
+    result: NotRequired[Optional[dict[str, Any]]]
+    truncated: NotRequired[bool]
 
 
 class LiveSourceAddInput(TypedDict, total=False):

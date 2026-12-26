@@ -92231,6 +92231,72 @@ pub struct LiveReceipt {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CompositeRef {
+    pub name: String,
+    pub digest: String,
+    #[serde(default = "default_composite_ref_receipt")]
+    pub receipt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CompositePartKind {
+    #[serde(rename = "search")]
+    Search,
+    #[serde(rename = "fetch")]
+    Fetch,
+    #[serde(rename = "query")]
+    Query,
+    #[serde(rename = "live")]
+    Live,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CompositePartStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "cut_off")]
+    CutOff,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "not_found")]
+    NotFound,
+    #[serde(rename = "skipped")]
+    Skipped,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CompositePart {
+    pub id: String,
+    pub kind: CompositePartKind,
+    pub status: CompositePartStatus,
+    #[serde(default = "default_composite_part_reason")]
+    pub reason: Option<String>,
+    #[serde(default = "default_composite_part_rewrite")]
+    pub rewrite: Option<std::collections::HashMap<String, Value>>,
+    pub coverage: Coverage,
+    #[serde(default = "default_composite_part_receipt")]
+    pub receipt: Option<String>,
+    #[serde(default = "default_composite_part_elapsed_ms")]
+    pub elapsed_ms: Integer,
+    #[serde(default = "default_composite_part_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_composite_part_result")]
+    pub result: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_composite_part_truncated")]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LiveCallResult {
     pub id: String,
     pub op: String,
@@ -92281,6 +92347,14 @@ pub struct LiveCallResult {
     pub rewrite: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_live_call_result_receipt")]
     pub receipt: Option<LiveReceipt>,
+    #[serde(default = "default_live_call_result_composite")]
+    pub composite: Option<CompositeRef>,
+    #[serde(default = "default_live_call_result_params")]
+    pub params: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_call_result_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_live_call_result_parts")]
+    pub parts: Option<Vec<CompositePart>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175542,6 +175616,42 @@ fn default_live_call_result_rewrite() -> Option<std::collections::HashMap<String
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_call_result_receipt() -> Option<LiveReceipt> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_ref_receipt() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_composite() -> Option<CompositeRef> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_params() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_call_result_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_part_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_part_rewrite() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_part_receipt() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_part_elapsed_ms() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_composite_part_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_composite_part_result() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_composite_part_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_call_result_parts() -> Option<Vec<CompositePart>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_live_operation_card_tags() -> Vec<String> {
