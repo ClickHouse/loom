@@ -1767,8 +1767,10 @@ class CodeSettings(BaseModel):
     code_sandbox_cpu_seconds: int = 7200
     # Data memory (heap and private mappings, RLIMIT_DATA) one process of a sandboxed
     # repository job may use, in MiB. Not address space: node reserves far more of
-    # that than it uses. Linux only: macOS refuses to lower the limit.
-    code_sandbox_memory_mb: int = 16384
+    # that than it uses. Linux only: macOS refuses to lower the limit. At least 1024:
+    # a tier job's heap is capped at three quarters of it, which stays above
+    # code_scip_jvm_heap_mb's floor of 512.
+    code_sandbox_memory_mb: int = Field(default=16384, ge=1024)
     # Processes and threads one job may run at once (RLIMIT_NPROC, set inside
     # the job's user namespace, so other jobs and the server do not count;
     # Linux 5.14+, older kernels count the uid's tasks host-wide). macOS: processes
