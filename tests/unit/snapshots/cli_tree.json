@@ -79606,8 +79606,6 @@
                 "org",
                 "to",
                 "source_env",
-                "threads",
-                "statement_timeout",
                 "router"
                ]
               }
@@ -79673,36 +79671,6 @@
                "type": null,
                "required": true,
                "help": "The env file of the cell that holds the org (the user's own, mode 0600)",
-               "metavar": null
-              },
-              {
-               "option_strings": [
-                "--threads"
-               ],
-               "dest": "threads",
-               "action": "_StoreAction",
-               "default": 4,
-               "const": null,
-               "choices": null,
-               "nargs": null,
-               "type": "builtins:int",
-               "required": false,
-               "help": "ClickHouse max_threads for a unit's reads (default 4)",
-               "metavar": null
-              },
-              {
-               "option_strings": [
-                "--statement-timeout"
-               ],
-               "dest": "statement_timeout",
-               "action": "_StoreAction",
-               "default": 3600.0,
-               "const": null,
-               "choices": null,
-               "nargs": null,
-               "type": "builtins:float",
-               "required": false,
-               "help": "The deadline in seconds of each ClickHouse statement, which may copy or delete one whole partition of the org's rows (default 3600)",
                "metavar": null
               },
               {
@@ -79827,7 +79795,7 @@
                "nargs": null,
                "type": "builtins:float",
                "required": false,
-               "help": "The deadline in seconds of each ClickHouse statement, which may copy or delete one whole partition of the org's rows (default 3600)",
+               "help": "The deadline in seconds of each ClickHouse statement, which may delete one whole partition of the org's rows (default 3600)",
                "metavar": null
               },
               {
@@ -79939,7 +79907,7 @@
             },
             {
              "dest": "precopy",
-             "help": "Open or take over the move and copy the org's rows.",
+             "help": "Copy the org's rows; refused in this build.",
              "metavar": "precopy"
             },
             {

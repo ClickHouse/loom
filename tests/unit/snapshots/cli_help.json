@@ -4671,7 +4671,7 @@
  ],
  "loom cell move": [
   "usage: loom cell move [-h] {plan,precopy,abort,status} ...",
-  "positional arguments: {plan,precopy,abort,status} plan Check what moving the org needs; change nothing. precopy Open or take over the move and copy the org's rows. abort End the org's open move and delete its copy here. status Print the org's moves and this cell's copied units.",
+  "positional arguments: {plan,precopy,abort,status} plan Check what moving the org needs; change nothing. precopy Copy the org's rows; refused in this build. abort End the org's open move and delete its copy here. status Print the org's moves and this cell's copied units.",
   "options: -h, --help show this help message and exit"
  ],
  "loom cell move plan": [
@@ -4679,12 +4679,12 @@
   "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell move precopy": [
-  "usage: loom cell move precopy [-h] --org ORG --to TO --source-env SOURCE_ENV [--threads THREADS] [--statement-timeout STATEMENT_TIMEOUT] [--router ROUTER]",
-  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --threads THREADS ClickHouse max_threads for a unit's reads (default 4) --statement-timeout STATEMENT_TIMEOUT The deadline in seconds of each ClickHouse statement, which may copy or delete one whole partition of the org's rows (default 3600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+  "usage: loom cell move precopy [-h] --org ORG --to TO --source-env SOURCE_ENV [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell move abort": [
   "usage: loom cell move abort [-h] --org ORG --to TO --source-env SOURCE_ENV [--statement-timeout STATEMENT_TIMEOUT] [--router ROUTER]",
-  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --statement-timeout STATEMENT_TIMEOUT The deadline in seconds of each ClickHouse statement, which may copy or delete one whole partition of the org's rows (default 3600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --statement-timeout STATEMENT_TIMEOUT The deadline in seconds of each ClickHouse statement, which may delete one whole partition of the org's rows (default 3600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell move status": [
   "usage: loom cell move status [-h] --org ORG [--router ROUTER]",

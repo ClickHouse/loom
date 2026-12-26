@@ -73,7 +73,8 @@ _UNRECORD = (
 
 
 class CopyFailed(Exception):
-    """A unit failed its verification `ATTEMPTS` times; the move stops with exit 5."""
+    """A unit failed its verification `ATTEMPTS` times, or an abort's sweeps still found
+    rows of the org; the move stops with exit 5."""
 
 
 class NotCopyable(Exception):

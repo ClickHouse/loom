@@ -3,10 +3,11 @@ server/auth/tenancy.py): a ClickHouse unit's steps in order, with a fresh token 
 the rows streamed whole and the rows written judged before C2's fingerprint; a unit whose
 source keeps changing fails with nothing deleted; a unit C1 no longer lists deleted at C2
 with its record; a delete sent only where a read finds the org; the statements a copy
-builds; the directory's and the stores' refusals; the router's check route; a replaced
-run's statements ended; an abort that reads C2 until nothing of X is left; a store that
-does not open; the source settings a move refuses; the command tree; and a cell's answer to
-the router's refusals of a moving org."""
+builds; the directory's and the stores' refusals; a security mirror read in its head; the
+router's check route; a replaced run's statements ended, a KILL that finds none passing; an
+abort that reads C2 until nothing of X is left; a store that does not open; the source
+settings a move refuses; the command tree; and a cell's answer to the router's refusals of
+a moving org."""
 
 from __future__ import annotations
 
@@ -326,16 +327,19 @@ async def test_a_move_refuses_stores_that_are_not_the_cells_the_directory_record
 
 class _Killer:
     """A ClickHouse with `servers` in its cluster, whose process list holds `left`
-    statements of the tag once KILL QUERY has run."""
+    statements of the tag once KILL QUERY has run, and whose KILL raises `refusal` when
+    one is given."""
 
-    def __init__(self, servers: int, left: int = 0) -> None:
-        self.servers, self.left, self.sent = servers, left, []
+    def __init__(self, servers: int, left: int = 0, refusal: str = "") -> None:
+        self.servers, self.left, self.refusal, self.sent = servers, left, refusal, []
 
     async def query_all(self, sql: str, params: Any) -> list[dict[str, Any]]:
         return [{"host_name": f"h{i}", "port": 9000, "shard_num": 1} for i in range(self.servers)]
 
     async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
         self.sent.append(sql.split(" WHERE ")[0])
+        if self.refusal:
+            raise RuntimeError(self.refusal)
         return 0
 
     async def query_one(self, sql: str, params: Any) -> dict[str, Any]:
@@ -356,6 +360,41 @@ async def test_a_takeover_ends_a_replaced_runs_statements_on_every_server_of_the
     assert one.sent == ["KILL QUERY", "SELECT count() AS n FROM system.processes"]
     with pytest.raises(RuntimeError, match="still run"):
         await cell_move.end_statements(_Killer(servers=1, left=1), "tag", "default")
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_of_an_owner_that_runs_nothing_passes_its_kill() -> None:
+    # ClickHouse 26.12 refuses a KILL that matches nothing (`kill_throw_if_noop`), the
+    # usual case for an owner that has exited.
+    idle = _Killer(
+        servers=1, refusal="Code: 785. DB::Exception: Nothing to kill. (NOTHING_TO_KILL)"
+    )
+    await cell_move.end_statements(idle, "tag", "default")
+    assert idle.sent == ["KILL QUERY", "SELECT count() AS n FROM system.processes"]
+    failing = _Killer(servers=1, refusal="Code: 241. DB::Exception: (MEMORY_LIMIT_EXCEEDED)")
+    with pytest.raises(RuntimeError, match="MEMORY_LIMIT_EXCEEDED"):
+        await cell_move.end_statements(failing, "tag", "default")
+
+
+class _Heads:
+    """C1's Postgres, logging each read; every table holds rows of the org."""
+
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    async def fetchval(self, sql: str, *args: Any) -> bool:
+        self.read.append(sql)
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_security_mirrors_rows_are_read_in_its_head_at_the_source() -> None:
+    # No ClickHouse client: a read of the mirror itself would fail.
+    heads = _Heads()
+    source: Any = SimpleNamespace()
+    cells = cell_move.Cells(source, heads, None, None, None)
+    assert await cell_move._has_rows(cells, "x", "clickhouse", "loom.namespaces")
+    assert heads.read == ["SELECT EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1)"]
 
 
 @pytest.mark.asyncio
@@ -541,9 +580,12 @@ def test_the_move_commands_parse() -> None:
         "eu-2",
         cell_move.cmd_precopy,
     )
-    assert (args.threads, args.statement_timeout) == (4, 3600.0)
+    # precopy refuses in this build, so it takes no tuning flag yet.
+    assert not hasattr(args, "threads") and not hasattr(args, "statement_timeout")
+    abort = parser.parse_args(["move", "abort", "--org", "x", "--to", "eu-2", "--source-env", "s"])
+    assert abort.statement_timeout == 3600.0
     plan = parser.parse_args(["move", "plan", "--org", "x", "--to", "eu-2", "--source-env", "s"])
-    assert not hasattr(plan, "threads") and not hasattr(plan, "statement_timeout")
+    assert not hasattr(plan, "statement_timeout")
     status = parser.parse_args(["move", "status", "--org", "x"])
     assert status.func is cell_move.cmd_status and not hasattr(status, "source_env")
 

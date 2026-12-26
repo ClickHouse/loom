@@ -274,6 +274,7 @@ _CH_FENCED = (
     "decision_proposals",
     "decision_reviews",
     "decision_sources",
+    "decision_strata",
     "delegation_consents",
     "delete_version_checks",
     "discussion_turns",

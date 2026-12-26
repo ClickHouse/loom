@@ -1941,8 +1941,8 @@ the directory records for that cell, so the two configurations name the cells' o
   C2 runs the same Postgres major as C1 or a newer one and the same ClickHouse version; no
   live process of either cell runs a build before `org_move.READER_MIGRATION`; C1 holds the
   org `held` and C2 holds it nowhere but as a move's copy; the org has no rows in a table
-  that stops a move or whose copy rule this build lacks; and C2 has every table and column
-  of C1 that a move copies.
+  that stops a move or whose copy rule this build lacks (a security mirror's rows are read
+  in its Postgres head at C1); and C2 has every table and column of C1 that a move copies.
 - **`precopy`** refuses in this build (exit 2): an erasure at C1 would complete its receipt
   while C2 still holds a copy of the erased rows. It runs once an erasure's receipt waits
   for the move's next pass and the move puts the store's fence on both cells' tables first,
@@ -1951,19 +1951,21 @@ the directory records for that cell, so the two configurations name the cells' o
   (each under the registry's writer lock with a fresh `change_seq`), drop the staging tables
   of the runs it replaced, and copy. Before the move records its first unit, they delete the
   org's rows at C2 in every table a move copies, so nothing an earlier move left there
-  outlives the copy. `--threads` caps each ClickHouse read's `max_threads`, and
-  `--statement-timeout` (default 3600 s) is each ClickHouse statement's deadline, which may
-  copy or delete one whole partition of the org's rows.
+  outlives the copy.
 - **A takeover** ends every replaced owner's Postgres sessions on both cells
   (`application_name`) and its ClickHouse statements (`http_user_agent` carries the same
   process tag): `KILL QUERY ... SYNC` on every server of the cell's `LOOM_CH_CLUSTER` when
   it lists several, else on the connected one, then a read that none still runs there; the
-  router is told they were waited for only after that.
+  router is told they were waited for only after that. A KILL on one server that finds
+  nothing, which ClickHouse 26.12 refuses with `NOTHING_TO_KILL` by default
+  (`kill_throw_if_noop`), counts as done: a replaced owner has usually exited.
 - **`status`** prints the router's record of the org's moves and C2's recorded units;
   **`abort`** takes an open move over as an abort, aborts it, deletes the org's rows and
   every staging table at C2 and reads again until a sweep finds none (three sweeps that each
   find rows stop with exit 5), deletes the unit records, writes C2's row `moved` naming C1,
-  clears C1's mark and releases both cells.
+  clears C1's mark and releases both cells. Its `--statement-timeout` (default 3600 s) is
+  each ClickHouse statement's deadline, which may delete one whole partition of the org's
+  rows.
 
 Every table of both stores is classed for a move in `server/cli/cell_move_inventory.py`
 (`tests/unit/test_cell_move_inventory.py` holds it to the migrations and the schema): what
