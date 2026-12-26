@@ -226,6 +226,13 @@ EXEMPT: dict[str, str] = {
         "a row only while an accepted entry of the name still stores its ref, so a row "
         "goes with the configuration it follows"
     ),
+    "loom.ontology_files": (
+        "the file versions the vocabulary loom.namespace_ontology stores was applied from: "
+        "labels, commit ids, a count and the applying principal, as that vocabulary's rows "
+        "hold, no content; they stay with that vocabulary, which a later owner of the name "
+        "keeps too, so the commit a plan takes as its base still describes the terms the "
+        "name holds"
+    ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,

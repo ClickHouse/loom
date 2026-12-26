@@ -465,6 +465,22 @@ type Applied struct {
 	LeftOut   Optional[int64]  `json:"left_out,omitempty"`
 }
 
+// AppliedCounts is a model used by Loom operations.
+type AppliedCounts struct {
+	Written  int64      `json:"written"`
+	Skipped  *[]TermRef `json:"skipped,omitempty"`
+	Recorded *bool      `json:"recorded,omitempty"`
+}
+
+// AppliedFile is a model used by Loom operations.
+type AppliedFile struct {
+	Source       string `json:"source"`
+	Commit       string `json:"commit"`
+	At           string `json:"at"`
+	By           string `json:"by"`
+	TermsWritten int64  `json:"terms_written"`
+}
+
 // AppliesTo is a model used by Loom operations.
 type AppliesTo struct {
 	Kinds    *[]string `json:"kinds,omitempty"`
@@ -9971,6 +9987,13 @@ type ExpandLinks struct {
 // ExpandRequest is a model used by Loom operations.
 type ExpandRequest struct {
 	Links Optional[ExpandLinks] `json:"links,omitempty"`
+}
+
+// ExpectRow is a model used by Loom operations.
+type ExpectRow struct {
+	Kind   string `json:"kind"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
 }
 
 // ExpectedCall is a model used by Loom operations.
@@ -22215,6 +22238,50 @@ type NamespaceAccessibleEntry struct {
 	Role      string `json:"role"`
 }
 
+// NamespaceApplyOntologyInput is the request to namespace.apply_ontology.
+type NamespaceApplyOntologyInput struct {
+	Audience       Optional[string]      `json:"audience,omitempty"`
+	Org            string                `json:"org"`
+	Namespace      string                `json:"namespace"`
+	Document       string                `json:"document"`
+	Format         *string               `json:"format,omitempty"`
+	Base           Optional[string]      `json:"base,omitempty"`
+	Mode           *string               `json:"mode,omitempty"`
+	Prune          *bool                 `json:"prune,omitempty"`
+	TakeFile       *[]TermRef            `json:"take_file,omitempty"`
+	KeepLoom       *[]TermRef            `json:"keep_loom,omitempty"`
+	Only           Optional[[]TermRef]   `json:"only,omitempty"`
+	Retarget       *bool                 `json:"retarget,omitempty"`
+	Source         Optional[string]      `json:"source,omitempty"`
+	Commit         Optional[string]      `json:"commit,omitempty"`
+	KeepSource     *bool                 `json:"keep_source,omitempty"`
+	OnRefusal      *string               `json:"on_refusal,omitempty"`
+	Status         *string               `json:"status,omitempty"`
+	Expect         Optional[[]ExpectRow] `json:"expect,omitempty"`
+	IncludePerItem json.RawMessage       `json:"include_per_item,omitempty"`
+}
+
+// NamespaceApplyOntologyOutput is the response from namespace.apply_ontology.
+type NamespaceApplyOntologyOutput struct {
+	IgnoredArgs     *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                 `json:"mirrored,omitempty"`
+	Degraded        *[]string             `json:"degraded,omitempty"`
+	Audience        Optional[string]      `json:"audience,omitempty"`
+	Org             string                `json:"org"`
+	Namespace       string                `json:"namespace"`
+	Rows            []PlanRow             `json:"rows"`
+	Totals          map[string]int64      `json:"totals"`
+	PlanSHA256      string                `json:"plan_sha256"`
+	Expect          []ExpectRow           `json:"expect"`
+	ScopeMismatch   Optional[string]      `json:"scope_mismatch,omitempty"`
+	LastApplied     Optional[AppliedFile] `json:"last_applied,omitempty"`
+	FirstTypes      Optional[string]      `json:"first_types,omitempty"`
+	TypesAccepted   *int64                `json:"types_accepted,omitempty"`
+	OfferedPerInput *int64                `json:"offered_per_input,omitempty"`
+	Applied         AppliedCounts         `json:"applied"`
+}
+
 // NamespaceAuditFinding is a model used by Loom operations.
 type NamespaceAuditFinding struct {
 	Kind            string                        `json:"kind"`
@@ -22811,6 +22878,7 @@ type NamespaceListOntologyInput struct {
 	Origin          Optional[string] `json:"origin,omitempty"`
 	Names           *[]string        `json:"names,omitempty"`
 	Counts          *bool            `json:"counts,omitempty"`
+	FilesSource     Optional[string] `json:"files_source,omitempty"`
 	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
@@ -22829,6 +22897,8 @@ type NamespaceListOntologyOutput struct {
 	Extraction      Optional[ExtractionOffer]    `json:"extraction,omitempty"`
 	SectionWarnings *[]TermWarning               `json:"section_warnings,omitempty"`
 	TypeCounts      Optional[map[string]int64]   `json:"type_counts,omitempty"`
+	Files           *[]AppliedFile               `json:"files,omitempty"`
+	FilesTruncated  *bool                        `json:"files_truncated,omitempty"`
 }
 
 // NamespaceListOutput is the response from namespace.list.
@@ -22887,6 +22957,49 @@ type NamespaceOntologyVerbsOutput struct {
 	Truncated   *bool              `json:"truncated,omitempty"`
 	StoredForms *map[string]string `json:"stored_forms,omitempty"`
 	Skipped     Optional[string]   `json:"skipped,omitempty"`
+}
+
+// NamespacePlanOntologyInput is the request to namespace.plan_ontology.
+type NamespacePlanOntologyInput struct {
+	Audience       Optional[string]    `json:"audience,omitempty"`
+	Org            string              `json:"org"`
+	Namespace      string              `json:"namespace"`
+	Document       string              `json:"document"`
+	Format         *string             `json:"format,omitempty"`
+	Base           Optional[string]    `json:"base,omitempty"`
+	Mode           *string             `json:"mode,omitempty"`
+	Prune          *bool               `json:"prune,omitempty"`
+	TakeFile       *[]TermRef          `json:"take_file,omitempty"`
+	KeepLoom       *[]TermRef          `json:"keep_loom,omitempty"`
+	Only           Optional[[]TermRef] `json:"only,omitempty"`
+	Retarget       *bool               `json:"retarget,omitempty"`
+	Source         Optional[string]    `json:"source,omitempty"`
+	Commit         Optional[string]    `json:"commit,omitempty"`
+	KeepSource     *bool               `json:"keep_source,omitempty"`
+	OnRefusal      *string             `json:"on_refusal,omitempty"`
+	Status         *string             `json:"status,omitempty"`
+	ReplyChars     Optional[int64]     `json:"reply_chars,omitempty"`
+	IncludePerItem json.RawMessage     `json:"include_per_item,omitempty"`
+}
+
+// NamespacePlanOntologyOutput is the response from namespace.plan_ontology.
+type NamespacePlanOntologyOutput struct {
+	IgnoredArgs     *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                 `json:"mirrored,omitempty"`
+	Degraded        *[]string             `json:"degraded,omitempty"`
+	Audience        Optional[string]      `json:"audience,omitempty"`
+	Org             string                `json:"org"`
+	Namespace       string                `json:"namespace"`
+	Rows            []PlanRow             `json:"rows"`
+	Totals          map[string]int64      `json:"totals"`
+	PlanSHA256      string                `json:"plan_sha256"`
+	Expect          []ExpectRow           `json:"expect"`
+	ScopeMismatch   Optional[string]      `json:"scope_mismatch,omitempty"`
+	LastApplied     Optional[AppliedFile] `json:"last_applied,omitempty"`
+	FirstTypes      Optional[string]      `json:"first_types,omitempty"`
+	TypesAccepted   *int64                `json:"types_accepted,omitempty"`
+	OfferedPerInput *int64                `json:"offered_per_input,omitempty"`
 }
 
 // NamespacePolicy is a model used by Loom operations.
@@ -23679,6 +23792,7 @@ type OntologyEntry struct {
 	ParentType       *string                       `json:"parent_type,omitempty"`
 	Derived          Optional[OntologyDerivedRule] `json:"derived,omitempty"`
 	SHA256           *string                       `json:"sha256,omitempty"`
+	Source           *string                       `json:"source,omitempty"`
 	Reserved         *bool                         `json:"reserved,omitempty"`
 	Shadowed         *bool                         `json:"shadowed,omitempty"`
 }
@@ -24863,6 +24977,40 @@ type PlaceOut struct {
 	Name      *string `json:"name,omitempty"`
 	StartLine *int64  `json:"start_line,omitempty"`
 	EndLine   *int64  `json:"end_line,omitempty"`
+}
+
+// PlanField is a model used by Loom operations.
+type PlanField struct {
+	Field    string          `json:"field"`
+	Base     json.RawMessage `json:"base,omitempty"`
+	Loom     json.RawMessage `json:"loom,omitempty"`
+	File     json.RawMessage `json:"file,omitempty"`
+	Result   json.RawMessage `json:"result,omitempty"`
+	Conflict *bool           `json:"conflict,omitempty"`
+}
+
+// PlanRefusal is a model used by Loom operations.
+type PlanRefusal struct {
+	Reason string `json:"reason"`
+	Field  string `json:"field"`
+	Text   string `json:"text"`
+}
+
+// PlanRow is a model used by Loom operations.
+type PlanRow struct {
+	Kind        string                               `json:"kind"`
+	Name        string                               `json:"name"`
+	Action      string                               `json:"action"`
+	Cause       *string                              `json:"cause,omitempty"`
+	By          *string                              `json:"by,omitempty"`
+	At          Optional[string]                     `json:"at,omitempty"`
+	Fields      *[]PlanField                         `json:"fields,omitempty"`
+	Consequence *string                              `json:"consequence,omitempty"`
+	SHA256      string                               `json:"sha256"`
+	Refusal     Optional[PlanRefusal]                `json:"refusal,omitempty"`
+	LayerMove   Optional[string]                     `json:"layer_move,omitempty"`
+	Inherited   Optional[map[string]json.RawMessage] `json:"inherited,omitempty"`
+	TypeDelta   *int64                               `json:"type_delta,omitempty"`
 }
 
 // PointerIn is a model used by Loom operations.
@@ -30793,6 +30941,12 @@ type TemplateReadiness struct {
 type TemplateRule struct {
 	Kind        string               `json:"kind"`
 	Generations []TemplateGeneration `json:"generations"`
+}
+
+// TermRef is a model used by Loom operations.
+type TermRef struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // TermWarning is a model used by Loom operations.

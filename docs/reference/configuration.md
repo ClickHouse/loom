@@ -1004,6 +1004,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
 | `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off. |
 | `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past it is not delivered, and the pack's meta and namespace.list_ontology count it. |
+| `LOOM_NAMESPACE_ONTOLOGY_ENTRIES_MAX` | `int` | `5000` | live | Live terms a namespace's vocabulary holds, every kind together (a seed relation's row counts unless hidden); a write that would add one past it is refused. |
 | `LOOM_VOCABULARY_CACHE_BYTES` | `int` | `67108864` |  | Bytes of compiled vocabularies each server process keeps, least recently used dropped first; read when the cache is first used, so a change takes effect at the next restart. |
 
 ## Erasure

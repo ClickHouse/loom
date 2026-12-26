@@ -677,15 +677,32 @@ went](../../guides/debugging.md#where-a-writes-time-went)).
   ([`LoomTraceOrphans`](../../operations/alerts.md#loomtraceorphans)). Sampling follows
   `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` (every trace when unset). See
   [Loom call observations](../../operations/monitoring.md#loom-call-observations).
-- **Model calls.** Each LLM and embedding call is its own span, `llm.<stage>` or
-  `embed.provider`, with the OpenTelemetry GenAI attributes: `gen_ai.provider.name`,
-  `gen_ai.operation.name` (`chat` or `embeddings`), `gen_ai.request.model`,
-  `gen_ai.usage.input_tokens` and `output_tokens`, the provider prompt-cache share in
-  `gen_ai.usage.cache_read.input_tokens` and `cache_creation.input_tokens` (both part
-  of `input_tokens`), and `gen_ai.usage.cost` from Loom's price table. The leg that made
-  the call is `loom.llm.stage`. Tokens served by Loom's own embedding cache are
-  `loom.embed.cached_tokens`, apart from the billed input. HyperDX's LLM view and
-  Langfuse read these keys as they are.
+- **Model calls.** Each LLM call is an `llm.<stage>` span that covers its retries, so
+  its `loom.provider.latency_ms` is the time its caller waited. It carries
+  `loom.llm.stage`, `loom.llm.provider`, `loom.llm.model` and `loom.llm.attempts`, the
+  number of requests it sent, and no `gen_ai.*` key. Under it, each request sent is a
+  generation span named `chat <model>` (kind `CLIENT`, numbered by `loom.llm.attempt`)
+  with the OpenTelemetry GenAI attributes of the pinned convention release, 0.1.0 (the
+  server's `GENAI_CONVENTION_VERSION`): `gen_ai.operation.name`,
+  `gen_ai.provider.name` (`aws.bedrock`, `gcp.vertex_ai` and `gcp.gemini` for those
+  providers, Loom's provider name for the others), `gen_ai.request.model`,
+  `gen_ai.response.model`, `gen_ai.usage.input_tokens` and `output_tokens`, the
+  provider prompt-cache shares in `gen_ai.usage.cache_read.input_tokens` and
+  `cache_write.input_tokens` (both part of `input_tokens`), and the reasoning share in
+  `gen_ai.usage.reasoning.output_tokens` (part of `output_tokens`). A request the
+  provider billed carries its usage and `gen_ai.usage.cost` from Loom's price table, or
+  `loom.llm.cost_unknown` for an unpriced model, or `loom.llm.estimated_cost_usd` when
+  the provider reported no usage; the costs of a call's requests add up to what the
+  ledger books for the call. A failed request carries `error.type` (its HTTP status,
+  else the exception's type) and no usage or `gen_ai.usage.cost`; an assistant answer
+  that failed after its request went out also carries the estimate the ledger books
+  for it. Each embedding call is one `embed.provider` span with the same keys,
+  operation `embeddings`, and `loom.provider.latency_ms`. Tokens served by Loom's own
+  embedding cache are `loom.embed.cached_tokens`, apart from the billed input. A fake
+  provider's spans carry `loom.llm.provider_fake=true`. HyperDX's LLM view and Langfuse
+  read these keys as they are. Besides the two departures named under roots, the
+  embedding span keeps the name `embed.provider` rather than the release's
+  `embeddings <model>`, so the `embed.*` blocks it nests in stay apart.
 - **Logs.** `docker logs loom-server` and `docker logs loom-workers`, and the OTel log
   export to `default.otel_logs`. `LOOM_LOG_FORMAT=json` for a log pipeline,
   `LOOM_LOG_LEVEL` for verbosity. The boot log names the resolved providers and each
@@ -1059,7 +1076,8 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.ontology.notes`                                                            | counter   | [ontology notes](../team-vocabulary.md#notes-on-a-write) memory writes answered, by `reason`: `alias`, `unregistered`, `pending`, `retired` (a verb), `type_unregistered`, `type_pending`, `type_ambiguous` (a type), `endpoint_type`; counted per write or `memory.bulk_set` entry, and per fact for `memory.set_from_messages`, once the write stored the facts they are about                                                                                                                                                                         |
 | `loom.ontology.fold`                                                             | counter   | stated triples a memory write stored under their relation's name in place of the alias they were stated with, counted when they land                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `loom.policy.decisions`                                                          | counter   | history-policy gate decisions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `loom.ontology.lease_wait`                                                       | histogram | seconds a [team vocabulary](../team-vocabulary.md) save waited for its namespace's claim, by `outcome`: `held` (it went on to its checks) or `busy` (it answered 503 `OVERLOADED` after the 5 s wait); a rising `busy` count means saves of one namespace queue behind each other                                                                                                                                                                                                                                                                        |
+| `loom.ontology.lease_wait`                                                       | histogram | seconds a [team vocabulary](../team-vocabulary.md) save or an [ontology file](../ontology-files.md#plan-and-apply) apply waited for its namespace's claim, by `outcome`: `held` (it went on to its checks) or `busy` (it answered 503 `OVERLOADED` after its wait, 5 s for a save and 10 s for an apply); a rising `busy` count means saves of one namespace queue behind each other                                                                                                                                                                     |
+| `loom.ontology.apply_terms_written`                                              | counter   | term rows [ontology file](../ontology-files.md#plan-and-apply) applies stored, the dashboard's in-memory applies included; an apply that writes nothing counts none                                                                                                                                                                                                                                                                                                                                                                                      |
 | `loom.procedure.runs`, `loom.procedure.evolve`                                   | counter   | procedure runs by outcome; `procedure.evolve` results                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 `loom drops --namespace NS [--hours 24]` prints the drop counts by stage and reason. An
