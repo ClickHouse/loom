@@ -41,7 +41,8 @@ _TEST_SUPPORT = re.compile(
 )
 _OTHER_INTENT = re.compile(
     r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"
-    r"jest|vitest|mocha|junit|rspec|(?:re|unit|doc|py|g)?test\w*|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e|end[- ]to[- ]end|"
+    r"(?:re|unit|doc|py|g)?test\w*|"
     r"docs?|document\w*|docstring\w*|guides?|tutorials?|manuals?|readmes?|changelogs?)\b",
     re.I,
 )
@@ -50,7 +51,7 @@ _OTHER_INTENT = re.compile(
 def _location_questions(query: str) -> int:
     """Count explicit requests for a location, without treating alternatives as two requests."""
     # An explicit path can have an extension the file detector does not recognize.
-    if any(c in query for c in "\n\r/\\") or _OTHER_INTENT.search(query):
+    if re.search(r"[\n\r/\\]|\.\w", query) or _OTHER_INTENT.search(query):
         return 0
     parts = _WHERE.split(query)
     if len(parts) == 2:

@@ -271,6 +271,14 @@ def queue_page(page):
     return units, run
 
 
+@pytest.mark.parametrize("name", ["queue.c", "`queue.c`", "queue.h", "queue.m", "queue.jsx"])
+async def test_preview_preserves_an_explicit_file_with_any_extension(queue_page, name):
+    units, run = queue_page
+    units[2].path = "src/tests/" + name.strip("`")
+    result = await run(query=f"Where is {name}?")
+    assert [u.path for u in result.units] == [u.path for u in units[:3]]
+
+
 @pytest.mark.parametrize("other", [True, False])
 async def test_preview_makes_room_for_functions_when_every_file_is_a_test(queue_page, other):
     units, run = queue_page
@@ -303,6 +311,10 @@ async def test_preview_keeps_two_source_files_for_two_location_questions(queue_p
         {"query": "Where are the queue specs?"},
         {"query": "Where are the Jest cases for queue dispatch?"},
         {"query": "Where does Jest exercise queue dispatch?"},
+        {"query": "Where does Cypress exercise queue dispatch?"},
+        {"query": "Where are the e2e checks for the queue?"},
+        {"query": "Where is end-to-end queue behavior verified?"},
+        {"query": "Where does Playwright run the queue workflow?"},
         {"query": "Where are the queue dispatch assertions?"},
         {"query": "Where are the queue guides?"},
         {"query": "Where are the queue tutorials?"},
