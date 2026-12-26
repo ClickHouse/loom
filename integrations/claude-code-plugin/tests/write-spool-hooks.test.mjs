@@ -293,7 +293,7 @@ test("an answered write leaves no spool: a 2xx, a 422, a token with no jti", asy
     assert.deepEqual(spoolFiles(box), []);
     const ok = await standIn();
     try {
-      await capture(box, ok.url, { SESSION_NOTE: "x" });
+      await capture(box, ok.url);
       assert.ok(await until(() => ok.ofOp("observe.record").length === 1));
       assert.deepEqual(spoolFiles(box), []);
     } finally {
@@ -563,6 +563,7 @@ test("startReplay: nothing waiting starts nothing; a waiting spool starts one re
       assert.equal(starts[0].opts.tmp, box.tmp);
       assert.equal("LOOM_GATE_OFF" in starts[0].opts.env, false, "the replayer checks each session itself");
       assert.equal(starts[0].opts.env.LOOM_API_KEY, TOKEN);
+      assert.equal(starts[0].opts.env.LOOM_HOOK_TIMEOUT_MS, "15000", "a slow server gets longer than a hook gives it");
       // Within the minute, from this hook or another: no second start.
       assert.equal(startReplay({ tmp: box.tmp, now: now + 59_000, spawn }), false);
       assert.equal(startReplay({ tmp: box.tmp, now: now + 59_000, spawn, srv: url, tid: "t" }), false);
@@ -581,6 +582,11 @@ test("startReplay: nothing waiting starts nothing; a waiting spool starts one re
         false,
       );
     });
+    // A longer bound of the person's own stays.
+    withEnv({ ...vars, LOOM_HOOK_TIMEOUT_MS: "20000" }, () =>
+      startReplay({ tmp: box.tmp, now: Date.now() + 400_000, spawn }),
+    );
+    assert.equal(starts.at(-1).opts.env.LOOM_HOOK_TIMEOUT_MS, "20000");
     // A token with no jti has no spool to replay.
     withEnv({ ...vars, LOOM_API_KEY: "opaque" }, () => assert.equal(startReplay({ tmp: box.tmp, spawn }), false));
   } finally {
@@ -658,6 +664,30 @@ test("session start starts the replayer and returns without waiting for it", asy
       await until(() => spoolFiles(box).length === 0 && replayers(box).length === 0 && claims(box).length === 0, 10000),
     );
     assert.equal(loom.seen.filter((x) => x.key === key).length, 1);
+  } finally {
+    await loom.close();
+    cleanup(box);
+  }
+});
+
+test("a server slower than the hook's bound still takes a spooled write from the replayer", async () => {
+  const box = sandbox();
+  const slow = "00000000-0000-4000-8000-000000000001";
+  const loom = await standIn({ heldKey: slow });
+  try {
+    assert.equal(spoolWrite(box, loom.url), true);
+    const r = await run(
+      SESSION_START,
+      ["SessionStart"],
+      envOf(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "3000" }),
+      JSON.stringify({ hook_event_name: "SessionStart", session_id: "other-session", cwd: box.cwd, source: "startup" }),
+    );
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(await until(() => loom.seen.some((x) => x.key === slow), 10000), "the replayer never posted");
+    await sleep(5000);
+    loom.release();
+    assert.ok(await until(() => claims(box).length === 0, 10000));
+    assert.deepEqual(spoolFiles(box), [], "the server took it");
   } finally {
     await loom.close();
     cleanup(box);

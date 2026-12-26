@@ -51,6 +51,9 @@ const CLAIM_STALE_MS = 10 * 60 * 1000;
 export const REPLAY_DEADLINE_MS = 60 * 1000;
 // A replayer starts at most this often for one server and token.
 const REPLAY_EVERY_MS = 60 * 1000;
+// The least bound of a replayed post, as dispatchFlush gives a flusher: no hook waits for it, and
+// under the hook's own few seconds a slow server would never take a write.
+const REPLAY_POST_MS = 15 * 1000;
 const REPLAYER = fileURLToPath(new URL("../hooks/loom-write-replay.mjs", import.meta.url));
 
 const LINES_EXT = ".writes.jsonl";
@@ -365,7 +368,8 @@ function countLost(srv, tid, { tmp, now }) {
  * to `now`), the request as it was sent. Only those fields are written, with
  * `authorization` and any cookie dropped from `headers`. Nothing is written for
  * a line with no `tid` (a token with no jti), one that holds `bearer`, the
- * token the request was sent with (given, never read or written here), or one
+ * token the request was sent with (given, never read or written here), one
+ * whose server URL holds a user or password, or one
  * over MAX_BYTES (counted as evicted). Returns whether the line was written;
  * never throws, and never reads the network or renews a token, so it may run
  * in a process's exit.
@@ -390,6 +394,7 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       body: line.body,
     });
     if (bearer && raw.includes(bearer)) return false;
+    if (/^\w+:\/\/[^/]*@/.test(line.srv)) return false; // a user or password in the server's URL
     if (Buffer.byteLength(raw) + 2 > MAX_BYTES) {
       countLost(line.srv, line.tid, { tmp, now });
       return false;
@@ -677,7 +682,11 @@ export function startReplay({
     // A marker from the future was written before the clock was set back: it holds off nothing.
     if (age >= 0 && age < REPLAY_EVERY_MS) return false;
     writeJsonFile(marker, { ts: now });
-    const env = { ...process.env, LOOM_CLIENT: hookClient() };
+    const env = {
+      ...process.env,
+      LOOM_CLIENT: hookClient(),
+      LOOM_HOOK_TIMEOUT_MS: String(Math.max(REPLAY_POST_MS, requestTimeoutMs())),
+    };
     delete env.LOOM_GATE_OFF;
     return spawn([REPLAYER], JSON.stringify({ v: 1 }), { kind: "write-replay", env, tmp });
   } catch {

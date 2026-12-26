@@ -1111,10 +1111,17 @@ test("a replayed line whose cited run the server does not know goes once more wi
     assert.deepEqual(keys(tmp), []);
   }));
 
+test("a write to a server URL that holds a password never reaches the disk", () =>
+  inTmp(({ tmp }) => {
+    assert.equal(appendWrite(write({ srv: "https://user:pw@loom.example" }), { tmp }), false);
+    assert.deepEqual(named(tmp, SPOOL_RE), []);
+  }));
+
 test("a deadline or an off-record switch during the refusal of a cited run stops the second post", (t) =>
   inTmp(async ({ tmp }) => {
     let clock = Date.now();
     t.mock.method(Date, "now", () => clock);
+    t.mock.method(performance, "now", () => 0);
     for (const stop of ["deadline", "off"]) {
       const w = { ...cited(0), session_id: stop, tid: "t" };
       appendWrite(w, { tmp });
