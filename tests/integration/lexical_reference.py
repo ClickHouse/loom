@@ -61,6 +61,9 @@ async def statement(
             agent,
             session_id,
             toString(source_class) AS source_class,
+            toString(author_kind) AS author_kind,
+            label_set_id,
+            reach_removed,
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
             {bm25_expr} AS lexical
         FROM loom.chunks
