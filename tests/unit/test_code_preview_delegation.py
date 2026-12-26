@@ -7,12 +7,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.code.app.search import pipeline, preview
 from server.code.domain.extract.lang_python import parse_python
 from server.code.domain.extract.py_decorated_chunks import python_chunks
 from server.code.domain.index.question_kind import question_kind
 from server.code.domain.units import CodeUnit
+from server.core.errors import BACKEND_NOT_NOW
 
 _QUERY = "how does queued message delivery work"
 _DOC = (
@@ -543,8 +545,16 @@ async def test_indexed_wrapper_lookup_cannot_hide_a_refusal(page):
         await _projected(units, lookup)
 
 
-@pytest.mark.parametrize("cause", [TimeoutError, ConnectionError])
-async def test_a_failed_optional_read_keeps_the_ranking(page, cause, monkeypatch):
+@pytest.mark.parametrize(
+    "error",
+    [
+        TimeoutError("transient read failure"),
+        ConnectionError("no answer"),
+        *(kind("busy") for kind in BACKEND_NOT_NOW),
+        DatabaseError("Code: 202. DB::Exception: Too many simultaneous queries."),
+    ],
+)
+async def test_a_failed_optional_read_keeps_the_ranking(page, error, monkeypatch):
     from unittest.mock import Mock
 
     from server.code.app.search import preview_delegation
@@ -552,8 +562,15 @@ async def test_a_failed_optional_read_keeps_the_ranking(page, cause, monkeypatch
     units, _ = page
     partial = Mock()
     monkeypatch.setattr(preview_delegation.degradations, "partial", partial)
-    error = cause("transient read failure")
     result = await _projected(units, AsyncMock(side_effect=error))
     assert [u.unit_id for u in result.units] == ["sender", "public", "queue"]
     assert "preview_delegates" not in result.retrieval_work
     partial.assert_called_once_with("code_index", "preview_delegation_unavailable", error)
+
+
+@pytest.mark.parametrize("code", [62, 497])
+async def test_a_refused_statement_is_not_an_unavailable_backend(page, code):
+    units, _ = page
+    error = DatabaseError(f"Code: {code}. DB::Exception: Refused.")
+    with pytest.raises(DatabaseError, match="Refused"):
+        await _projected(units, AsyncMock(side_effect=error))

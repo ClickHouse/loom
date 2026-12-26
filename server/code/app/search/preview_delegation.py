@@ -16,7 +16,8 @@ from server.code.domain.index.question_kind import RESPONSIBILITY
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
-from server.core.errors import BackendUnavailableError, OverloadedError
+from server.core.ch_errors import is_passing_state
+from server.core.errors import BACKEND_NOT_NOW
 from server.observability import degradations
 
 _MAX_BODY_CHARS = 6000  # not a setting: bound inspection to a single default retrieval chunk
@@ -119,7 +120,12 @@ async def _load(
     keys = [(u.path, u.unit_id) for u in candidates.values()]
     try:
         rows = await repo.chunks_by_keys(org, ns, model, keys)
-    except (BackendUnavailableError, OverloadedError, TimeoutError, ConnectionError) as exc:
+    except Exception as exc:
+        # Temporary read failures keep the ranking. A refusal must reach the caller.
+        if not isinstance(
+            exc, (*BACKEND_NOT_NOW, TimeoutError, ConnectionError)
+        ) and not is_passing_state(exc):
+            raise
         degradations.partial("code_index", "preview_delegation_unavailable", exc)
         return {}
     if len(rows) != len(keys):
