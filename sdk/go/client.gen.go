@@ -2780,6 +2780,9 @@ type KeepCall = wire.KeepCall
 // KeepCallArguments is a model used by Loom operations.
 type KeepCallArguments = wire.KeepCallArguments
 
+// KeptIn is a model used by Loom operations.
+type KeptIn = wire.KeptIn
+
 // KeptOldEdge is a model used by Loom operations.
 type KeptOldEdge = wire.KeptOldEdge
 
@@ -7532,6 +7535,9 @@ type WaitingErasure = wire.WaitingErasure
 // WaitingOnHold is a model used by Loom operations.
 type WaitingOnHold = wire.WaitingOnHold
 
+// WayForward is a model used by Loom operations.
+type WayForward = wire.WayForward
+
 // WebhookDeliveriesInput is the request to webhook.deliveries.
 type WebhookDeliveriesInput = wire.WebhookDeliveriesInput
 
@@ -7564,6 +7570,9 @@ type WebhookRemoveOutput = wire.WebhookRemoveOutput
 
 // WhyPr is a model used by Loom operations.
 type WhyPr = wire.WhyPr
+
+// Withheld is a model used by Loom operations.
+type Withheld = wire.Withheld
 
 // WithheldTarget is a model used by Loom operations.
 type WithheldTarget = wire.WithheldTarget
@@ -17072,7 +17081,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"profile", ""}, {"dry_run", ""}, {"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
 	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},
 	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}, {"audience", "audience"}},
-	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"audience", "audience"}},
+	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].expected_revision", "outcomes"}, {"entries[].labels", "labels_applied"}, {"entries[].replaces", "replaces_linked"}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"knowledge.delete":                       {{"expected_revision", "outcome"}, {"audience", "audience"}},
 	"knowledge.get":                          {{"chars", ""}, {"draft", ""}, {"draft_id", ""}, {"explain", ""}, {"fresh", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"items", "items"}, {"lines", ""}, {"links", ""}, {"machine_authored", ""}, {"reply_unit", ""}, {"turns_cursor", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"knowledge.catalog":                      {{"cursor", ""}, {"audience", "audience"}},
@@ -17087,7 +17096,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}, {"discover_org_wide", ""}, {"modes", ""}, {"lag_bounds", ""}, {"terms", ""}, {"deletion_lag_action", ""}},
 	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}, {"audience", "audience"}},
 	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}, {"audience", "audience"}},
-	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"labels", "label_checked"}, {"replaces", ""}, {"audience", "audience"}},
+	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"labels", "label_checked"}, {"replaces", ""}, {"per_item_outcome", ""}, {"audience", "audience"}},
 	"knowledge.vector_search_set":            {{"scope", ""}, {"vector_class", ""}},
 	"knowledge.vector_search_status":         {{"vector_class", ""}, {"reply_offset", ""}},
 	"live.source.add":                        {{"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
@@ -17096,16 +17105,16 @@ var appliedFieldOperations = map[string][]appliedField{
 	"memory.for_file":                        {{"include_documents", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.get":                             {{"include_embedding_models", ""}, {"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.get_by_id":                       {{"with_entity_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
-	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].valid_to", "valid_to_written"}},
+	"memory.import":                          {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].valid_to", "valid_to_written"}},
 	"memory.search":                          {{"entity_type", ""}, {"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"audience", "audience"}},
 	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
-	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.pin":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.record.write":                    {{"if_record_version", ""}, {"audience", "audience"}},
-	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
+	"memory.set":                             {{"derived_from", "label_checked"}, {"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}, {"entity_types", ""}, {"only_for", ""}, {"private", ""}, {"stage", ""}, {"audience", "audience"}},
 	"memory.update":                          {{"entity_types", ""}},
 	"memory.update_by_id":                    {{"entity_types", ""}},
-	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}},
+	"memory.bulk_set":                        {{"entries[].derived_from", "labels_applied"}, {"entries[].derived_from_complete", "labels_applied"}, {"entries[].derived_from_run", "labels_applied"}, {"entries[].labels", "labels_applied"}, {"per_item_outcome", ""}, {"entries[].entity_types", "types_resolved"}, {"audience", "audience"}},
 	"memory.set_from_messages":               {{"source_class", ""}, {"audience", "audience"}},
 	"namespace.worklist":                     {{"upstream_key", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"ops.capabilities":                       {{"cursor", ""}},
@@ -17120,9 +17129,9 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"tracker.source.set_mapping":             {{"allow_address_ids", "store"}, {"store", "store"}, {"store_spec", "store"}},
-	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"per_item_outcome", ""}},
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.feedback.list":                {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},

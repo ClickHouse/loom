@@ -31,7 +31,12 @@ from pydantic import ValidationError as InvalidBody
 
 from server.core import naming
 from server.core.background import bounded_gather
-from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    LoomServerError,
+    PerItemLabelOverLimitError,
+    ValidationError,
+)
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -104,7 +109,14 @@ async def write_labelled(
     row that holds a restated or merged fact, and a write alone the row it merges into.
     `batch`: the other options of the batch path (`handle_memory_bulk_set`) for the
     entries it writes. Every result carries `label_checked` and `input_namespaces`."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op, dry_run=dry_run)
+    ctx = labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        op,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+        dry_run=dry_run,
+    )
     keys = [e.memory_key for e in input.entries]
     identity = Identity(
         org=input.org,
@@ -165,7 +177,7 @@ async def write_labelled(
             stored = bool(r.version) and not dry_run
             if stored:
                 labels.count_stored(op, _label(found[i]))
-            results[i] = r.model_copy(update=labels.reply_fields(_label(found[i]), stored=stored))
+            results[i] = r.model_copy(update=labels.row_fields(_label(found[i]), stored=stored))
     skipped = _call_options_skipped(input)
     done = await _write_keys(ctx, {i: (body, _label(found[i])) for i, body in bodies.items()})
     listed = MemoryBulkSetOutput(written=[])  # the lists of the entries written alone
@@ -181,6 +193,7 @@ async def write_labelled(
         typed = sum(a._types_resolved for a in answers if isinstance(a, MemorySetOutput))
         out.types_resolved = (out.types_resolved or 0) + typed
     out.written = [r for r in results if r is not None]
+    out.applied = labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     out.labels_applied = sum(
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
@@ -358,7 +371,7 @@ def _answer_alone(
         peers=done.peers,
         ontology_notes=done.ontology_notes,
         next=" ".join(n for n in (done.next, note) if n),
-        **labels.reply_fields(done._label or label, stored=not done.noop),
+        **labels.row_fields(done._label or label, stored=not done.noop),
     )
 
 
@@ -392,7 +405,11 @@ def _write_refused(
     memory_key: str, e: HTTPException | LoomServerError, out: MemoryBulkSetOutput, label: LabelSet
 ) -> _BulkSetResult:
     """The result of a labelled entry its own write refused with a 4xx (`_answer_refusal`);
-    a refusal that names no code is answered by its status."""
+    a refusal that names no code is answered by its status. Past `kept_label_max_items`
+    once settled over the version it revises, the entry is answered as when its own reads
+    pass it (`_refused`): one cause, one reason."""
+    if isinstance(e, PerItemLabelOverLimitError):
+        return _refused(memory_key, e)
     # Served as the batch serves its own: the entry carried its value.
     held = [
         suite_holds.held_entry(h, value_carried=True)

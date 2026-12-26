@@ -84,6 +84,10 @@ PER_ITEM_LABEL_MIGRATION: Final = 427
 # read records the mirrored items it serves once every live build runs it, and a bot is
 # declared to keep contexts apart only then.
 PER_ITEM_MIGRATION: Final = 435
+# The write gate of per-item rows (schemas/migrations/454_per_item_write_gate.sql): a write
+# drawn from per-item reads is stored with its items only once every live build runs it,
+# since every build at or above it keeps a row's items on each write over that row.
+PER_ITEM_WRITE_MIGRATION: Final = 454
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(
@@ -238,6 +242,22 @@ def kept_entry(person: str) -> str:
 def is_kept_entry(entry: str) -> bool:
     """Whether a label entry is a kept person entry (`user:<P>#kept`)."""
     return is_person_entry(entry) and entry.endswith(KEPT_SUFFIX)
+
+
+# The writer identities a kept entry names in place of a person, for a write whose writer
+# has none: a bot's family (`bot:<family>`), a token alone (`tok:<jti>`), or a sign-in
+# session that reads as nobody (`ses:<sid>`).
+_WRITER_IDENTITIES: Final = ("bot:", "tok:", "ses:")
+# The same, as a regular expression a lower-cased user that is spelled like one matches:
+# the statements that find a user's entries leave out the kept entry it would name.
+WRITER_IDENTITY_PATTERN: Final = "^(" + "|".join(_WRITER_IDENTITIES) + ")"
+
+
+def is_writer_entry(entry: str) -> bool:
+    """Whether a label entry is the kept entry of a writer identity
+    (`user:bot:<family>#kept`, `user:tok:<jti>#kept`, `user:ses:<sid>#kept`), read by that
+    writer identity alone (`entry_admitted`)."""
+    return is_kept_entry(entry) and person_of(entry).startswith(_WRITER_IDENTITIES)
 
 
 def person_of(entry: str) -> str:
@@ -670,15 +690,24 @@ class AdmitContext:
     audience); the person it reads as, lower-cased (`reader`: a person's own or personal
     token, a delegation's or a strict acting-for caller's person; '' for none); the run
     family of a request that follows the bot rules (`bot`); and the audience it reads for
-    (`audience`, lower-cased; '' for the caller alone)."""
+    (`audience`, lower-cased; '' for the caller alone); and the writer identity its writes
+    are attributed to (`writer`, `reader_identity.writer_identity`; '' for none)."""
 
     allowed: frozenset[str] = frozenset()
     reader: str = ""
     bot: str = ""
     audience: str = ""
+    writer: str = ""
     # The person entries the context holds, worked out once: every entry of every label
     # set a read checks asks for them.
     persons: HeldPersons = field(init=False, repr=False, compare=False)
+
+    @property
+    def writer_entry(self) -> str:
+        """The kept entry of the request's writer identity, when it is one a kept entry
+        names in place of a person (`is_writer_entry`); '' for none."""
+        entry = kept_entry(self.writer) if self.writer else ""
+        return entry if is_writer_entry(entry) else ""
 
     def __post_init__(self) -> None:
         """The person read as holds their own entry and every bot's form of it, with no
@@ -705,9 +734,12 @@ def entry_admitted(entry: str, ctx: AdmitContext) -> bool:
     with no audience or the audience `user:<P>`; its bot form `user:<P>/<bot>` by those too,
     and by that bot's request under the audience exactly `user:<P>` that reads as nobody
     else, never under no audience, where the bot's answer could reach a group. A kept
-    entry is held as the entry it extends."""
+    entry is held as the entry it extends; the kept entry of a writer identity by a request
+    of that writer identity alone, under any audience."""
     if not is_person_entry(entry):
         return entry in ctx.allowed
+    if is_writer_entry(entry):
+        return entry == ctx.writer_entry
     entry = entry.removesuffix(KEPT_SUFFIX)
     held = ctx.persons
     return entry in held.exact or bool(held.prefix and entry.startswith(held.prefix))
@@ -922,11 +954,11 @@ class LabelScope:
         key render one condition under one per-item mode. Two that render one condition can
         still differ in key (an `allowed` set the condition does not read), which costs a
         cache entry, never another reader's answer. A shadow judged in SQL (`_shadow_term`)
-        binds the org and what the request holds (`admit`, its person entries too), so both
-        are part of it, and a read under a mode other than `admitted` leaves out the sets of
-        `per_item`, so they are part of it too. The mode itself is not: a caller that caches
-        by the key and reads under another mode than `admitted`, by its `per_item` or a
-        block's ceiling, keys on that mode as well."""
+        binds the org and what the request holds (`admit`, its person entries and its writer
+        identity's kept entry too), so both are part of it, and a read under a mode other
+        than `admitted` leaves out the sets of `per_item`, so they are part of it too. The
+        mode itself is not: a caller that caches by the key and reads under another mode than
+        `admitted`, by its `per_item` or a block's ceiling, keys on that mode as well."""
         return (
             self.targets,
             tuple(sorted(self.unheld.items())),
@@ -935,9 +967,14 @@ class LabelScope:
             tuple(sorted(self.allowed)),
             tuple(sorted(self.capped)),
             self.org,
-            None if self.admit is None else (tuple(sorted(self.admit.allowed)), self.admit.persons),
+            None if self.admit is None else _admit_key(self.admit),
             tuple((s, tuple(sorted(ids))) for s, ids in sorted(self.per_item.items())),
         )
+
+
+def _admit_key(admit: AdmitContext) -> tuple[Any, ...]:
+    """What `_admitted_sql` binds of `admit`, for `LabelScope.cache_key`."""
+    return (tuple(sorted(admit.allowed)), admit.persons, admit.writer_entry)
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:
@@ -1196,15 +1233,25 @@ def _shadow_term(
     return f"({col} = {{{shadow_name}:String}} AND {sets})"
 
 
+def _others_writer(exact: Iterable[str], writer: set[str]) -> set[str]:
+    """The kept forms of `exact` that are a writer identity's entry other than the
+    request's own (`writer`): `entry_admitted` holds none of them."""
+    return {k for e in exact if is_writer_entry(k := e + KEPT_SUFFIX)} - writer
+
+
 def _admitted_sql(ctx: AdmitContext, params: dict[str, Any], name: str) -> str:
     """`set_admitted` over a label set's `input_namespaces`, for `ctx`, each value bound in
     `params` under a name that starts with `name`: every entry a namespace entry `ctx`
     holds, or a person entry it holds exactly or by its bot-form prefix, or the kept form
-    of one it holds exactly."""
+    of one it holds exactly, or the kept entry of its writer identity."""
     exact = ctx.persons.exact
+    writer = {ctx.writer_entry} - {""}
     params[name], params[f"{name}_pe"], params[f"{name}_pp"] = (
         sorted(ctx.allowed),
-        sorted({*exact, *(e + KEPT_SUFFIX for e in exact)}),
+        # A person read as a writer identity's spelling holds no writer identity's entry.
+        sorted(
+            {*exact, *(e + KEPT_SUFFIX for e in exact), *writer} - _others_writer(exact, writer)
+        ),
         ctx.persons.prefix,
     )
     return (

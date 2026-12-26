@@ -2114,15 +2114,15 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
 
 
 # What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
-_LABEL_COLUMNS = ("namespace", "input_namespaces", "reach_removed")
+_LABEL_COLUMNS = ("source_uri", "namespace", "label_set_id", "input_namespaces", "reach_removed")
 
 
 async def readable_heads(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> list[dict[str, Any]]:
-    """The namespace and label columns (`documents.head_reach`) of the live documents
-    `knowledge.get` serves the caller at `source_uris`, read together and without noting
-    them as served (a write's label reads them, `server.memory.app.labels`): the
+    """The address, namespace and label columns (`documents.head_reach`) of the live
+    documents `knowledge.get` serves the caller at `source_uris`, read together and without
+    noting them as served (a write's label reads them, `server.memory.app.labels`): the
     namespace's own, else the admitted copy of a mirror the namespace marks; an address
     that holds neither is left out. Raises `StampsUnread` when what the namespace withholds
     could not be read (`copy_freshness.served` with `strict`), and `LabelStateUnavailable`

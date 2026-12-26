@@ -43,6 +43,21 @@ fn memory_set() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.set:audience"
@@ -176,6 +191,21 @@ fn memory_pin() {
     let value: clickhouse_loom::MemorySetOutput = serde_json::from_str("{\"version\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.pin:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.pin:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.pin:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -1888,6 +1918,11 @@ fn memory_bulk_set() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.bulk_set:applied"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.bulk_set:audience"
@@ -1995,6 +2030,11 @@ fn memory_append_batch() {
         serde_json::from_str("{\"written\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.append_batch:applied"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -4587,6 +4627,11 @@ fn memory_import() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.import:applied"
+    );
+    assert_eq!(
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.import:dry_run"
@@ -5167,6 +5212,21 @@ fn knowledge_upsert() {
     let value: clickhouse_loom::KnowledgeUpsertOutput = serde_json::from_str("{\"doc_id\":\"sample\",\"chunks_created\":1,\"chunks_superseded\":1,\"embedding_model\":\"sample\",\"embedding_dim\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.upsert:withheld_from_readers"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -6334,6 +6394,11 @@ fn knowledge_bulk_add() {
             .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:applied"
+    );
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -16900,6 +16965,21 @@ fn working_memory_set() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.set:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.set:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.set:withheld_from_readers"
+    );
+    assert_eq!(
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.set:label_checked"
@@ -16926,6 +17006,21 @@ fn working_memory_append() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.append:withheld_from_readers"
+    );
     assert_eq!(
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
@@ -16956,6 +17051,21 @@ fn working_memory_replace() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.replace:applied"
+    );
+    assert_eq!(
+        encoded["withheld"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.replace:withheld"
+    );
+    assert_eq!(
+        encoded["withheld_from_readers"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "working_memory.replace:withheld_from_readers"
+    );
     assert_eq!(
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

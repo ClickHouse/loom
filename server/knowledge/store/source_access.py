@@ -243,12 +243,43 @@ async def group_members(
     it names one of the reader's verified `emails` (`holds`, each member compared with
     its spaces trimmed and lower-cased), and for an over-cap row (group `CAP_GROUP`)
     whether it names every reader (`everyone`). No member leaves the store."""
+    return await _group_members(org, groups, emails, named=False, ch=ch)
+
+
+async def named_group_members(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    emails: frozenset[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """`group_members` read once for several readers, whose verified addresses `emails`
+    holds: each row also says which of `emails` it names (`named`). No other member leaves
+    the store."""
+    return await _group_members(org, groups, emails, named=True, ch=ch)
+
+
+async def _group_members(
+    org: str,
+    groups: list[tuple[str, str, str]],
+    emails: frozenset[str],
+    *,
+    named: bool,
+    ch: _CHClient | None,
+) -> list[dict[str, Any]]:
     wanted = sorted(set(groups))
     if not wanted:
         return []
+    which = (
+        "arrayIntersect(arrayMap(m -> lowerUTF8(trimBoth(m)), members), "
+        "{emails:Array(String)}) AS named, "
+        if named
+        else ""
+    )
     return await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, `group`, read_at, deleted, "
         "arrayExists(m -> lowerUTF8(trimBoth(m)) IN {emails:Array(String)}, members) AS holds, "
+        f"{which}"
         "`group` = {cap_group:String} AND has(members, {all:String}) AS everyone "
         f"FROM {GROUPS} FINAL WHERE org = {{org:String}} "
         "AND (namespace, source_id, `group`) IN {groups:Array(Tuple(String, String, String))} "

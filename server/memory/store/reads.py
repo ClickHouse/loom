@@ -2123,7 +2123,13 @@ async def head_versions_by_keys(
 
 
 # What a write's label reads of a memory it cites: the head's namespace and label columns.
-_LABEL_HEAD_COLUMNS = ("memory_key", "namespace", "input_namespaces", "reach_removed")
+_LABEL_HEAD_COLUMNS = (
+    "memory_key",
+    "namespace",
+    "label_set_id",
+    "input_namespaces",
+    "reach_removed",
+)
 
 
 async def label_heads_by_keys(

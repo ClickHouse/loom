@@ -171,7 +171,13 @@ from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_entity import RecordState
-from server.memory.api.models_labels import LabelFields, LabelReply
+from server.memory.api.models_labels import (
+    LabelFields,
+    LabelReply,
+    PerItemApplied,
+    PerItemOutcomeField,
+    PerItemRow,
+)
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
@@ -394,7 +400,7 @@ class KnowledgeAddOutput(_TextWriteAnswer, AudienceEcho):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
+class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     """The fields of knowledge.add, and what the write declares it came from beside what its
     run recorded. Behavior: replaces existing chunks for the same (org, namespace,
     source_uri); old chunks are superseded by listing their ingestion in
@@ -406,7 +412,7 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput):
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho):
+class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
     # Id of the document version this call wrote (a fresh UUID per write); with
     # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
@@ -1325,7 +1331,7 @@ class _KnowledgeBulkEntry(LabelFields):
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
 
 
-class KnowledgeBulkAddInput(PerItemInput, AudienceInput):
+class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     """Batched ingestion: many documents in one CH round-trip.
 
     Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
@@ -1386,7 +1392,7 @@ class _KnowledgeEntryRefusal(BaseModel):
     message: str = ""
 
 
-class _KnowledgeBulkEntryOutcome(LabelReply):
+class _KnowledgeBulkEntryOutcome(LabelReply, PerItemRow):
     source_uri: str
     # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
     # `refused` says why (`VALIDATION_FAILED` with the label's reason, such as
@@ -1443,7 +1449,7 @@ class DocumentChecksHeld(BaseModel):
     content_sha256: str = ""
 
 
-class KnowledgeBulkAddOutput(AudienceEcho):
+class KnowledgeBulkAddOutput(AudienceEcho, PerItemApplied):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
     written: list[_KnowledgeBulkEntryResult]

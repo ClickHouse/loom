@@ -6745,6 +6745,18 @@
       "string"
      ]
     },
+    "per_item_outcome": {
+     "default": "auto",
+     "enum": [
+      "auto",
+      "labelled",
+      "kept"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "replace": {
      "default": false,
      "required": false,
@@ -6775,6 +6787,55 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "applied": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "applied[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "applied[].field": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "applied[].left_out": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "applied[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "applied[].requested": {
+     "required": true,
+     "type": []
+    },
+    "applied[].served": {
+     "required": true,
+     "type": []
+    },
+    "applied[].setting": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "audience": {
@@ -7178,6 +7239,114 @@
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "outcomes[].withheld": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "outcomes[].withheld.items": {
+     "maxItems": 512,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "outcomes[].withheld.items[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld.items_total": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "outcomes[].withheld.kept_in": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "outcomes[].withheld.kept_in.namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld.kept_in.user_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld.message": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld.reason": {
+     "enum": [
+      "derived_from_mirror",
+      "per_item_label_too_wide"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld.ways_forward": {
+     "maxItems": 8,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "outcomes[].withheld.ways_forward[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "outcomes[].withheld.ways_forward[].change": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "outcomes[].withheld.ways_forward[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "outcomes[].withheld.ways_forward[].route": {
+     "enum": [
+      "isolates_contexts",
+      "label_person_writes",
+      "publish_in_dashboard"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "outcomes[].withheld_from_readers": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     },
     "outcomes[].written": {
@@ -29647,6 +29816,18 @@
       "string"
      ]
     },
+    "per_item_outcome": {
+     "default": "auto",
+     "enum": [
+      "auto",
+      "labelled",
+      "kept"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "run_id": {
      "default": "-",
      "required": false,
@@ -29675,6 +29856,55 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "applied": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "applied[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "applied[].field": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "applied[].left_out": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "applied[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "applied[].requested": {
+     "required": true,
+     "type": []
+    },
+    "applied[].served": {
+     "required": true,
+     "type": []
+    },
+    "applied[].setting": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "audience": {
@@ -30126,6 +30356,114 @@
      "type": [
       "integer"
      ]
+    },
+    "written[].withheld": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "written[].withheld.items": {
+     "maxItems": 512,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "written[].withheld.items[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.items_total": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "written[].withheld.kept_in": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "written[].withheld.kept_in.namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.kept_in.user_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.message": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.reason": {
+     "enum": [
+      "derived_from_mirror",
+      "per_item_label_too_wide"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld.ways_forward": {
+     "maxItems": 8,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "written[].withheld.ways_forward[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "written[].withheld.ways_forward[].change": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "written[].withheld.ways_forward[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "written[].withheld.ways_forward[].route": {
+     "enum": [
+      "isolates_contexts",
+      "label_person_writes",
+      "publish_in_dashboard"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "written[].withheld_from_readers": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
     }
    }
   },
@@ -30459,6 +30797,18 @@
       "string"
      ]
     },
+    "per_item_outcome": {
+     "default": "auto",
+     "enum": [
+      "auto",
+      "labelled",
+      "kept"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "pinned": {
      "default": false,
      "required": false,
@@ -30702,6 +31052,55 @@
     "advisories[]": {
      "required": true,
      "type": [
+      "string"
+     ]
+    },
+    "applied": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "applied[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "applied[].field": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "applied[].left_out": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "applied[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "applied[].requested": {
+     "required": true,
+     "type": []
+    },
+    "applied[].served": {
+     "required": true,
+     "type": []
+    },
+    "applied[].setting": {
+     "required": false,
+     "type": [
+      "null",
       "string"
      ]
     },
@@ -31004,6 +31403,114 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "withheld": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "withheld.items": {
+     "maxItems": 512,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "withheld.items[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.items_total": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "withheld.kept_in": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "withheld.kept_in.namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.kept_in.user_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.message": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.reason": {
+     "enum": [
+      "derived_from_mirror",
+      "per_item_label_too_wide"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.ways_forward": {
+     "maxItems": 8,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "withheld.ways_forward[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "withheld.ways_forward[].change": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "withheld.ways_forward[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "withheld.ways_forward[].route": {
+     "enum": [
+      "isolates_contexts",
+      "label_person_writes",
+      "publish_in_dashboard"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld_from_readers": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     }
    }
@@ -37331,6 +37838,18 @@
       "string"
      ]
     },
+    "per_item_outcome": {
+     "default": "auto",
+     "enum": [
+      "auto",
+      "labelled",
+      "kept"
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "run_id": {
      "default": "-",
      "required": false,
@@ -37359,6 +37878,55 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "applied": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "applied[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "applied[].field": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "applied[].left_out": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "applied[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "applied[].requested": {
+     "required": true,
+     "type": []
+    },
+    "applied[].served": {
+     "required": true,
+     "type": []
+    },
+    "applied[].setting": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "block_key": {
@@ -37408,6 +37976,114 @@
      "required": true,
      "type": [
       "integer"
+     ]
+    },
+    "withheld": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "withheld.items": {
+     "maxItems": 512,
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "withheld.items[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.items_total": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "withheld.kept_in": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "withheld.kept_in.namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.kept_in.user_id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.message": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.reason": {
+     "enum": [
+      "derived_from_mirror",
+      "per_item_label_too_wide"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld.ways_forward": {
+     "maxItems": 8,
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "withheld.ways_forward[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "withheld.ways_forward[].change": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "withheld.ways_forward[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "withheld.ways_forward[].route": {
+     "enum": [
+      "isolates_contexts",
+      "label_person_writes",
+      "publish_in_dashboard"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "withheld_from_readers": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
      ]
     }
    }

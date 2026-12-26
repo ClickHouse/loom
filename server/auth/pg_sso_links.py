@@ -11,7 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import governance_journal, grant_cache, mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -169,6 +169,47 @@ async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]
         subject,
         owner,
         owner.lower(),
+    )
+
+
+# The handles `reader_rows_many`'s subjects ($2) are read as, as `reader_identity` reads them.
+_HANDLES: Final = (
+    f"SELECT {folded('n.owner_email')} AS handle FROM loom.namespaces AS n "
+    f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
+    f"AND {folded('n.contact_email')} = ANY($2::text[]) "
+    "UNION SELECT a.person FROM loom.person_aliases AS a "
+    "WHERE a.org = $1 AND a.state = 'verified' AND a.address = ANY($2::text[])"
+)
+
+
+async def reader_rows_many(org: str, subjects: Sequence[str], limit: int) -> list[dict[str, Any]]:
+    """`reader_rows` for many readers in one statement: the active verified accounts of
+    `org` whose handle or email is one of `subjects` (each lower-cased), or whose handle is
+    one those addresses are read as (the owner of a verified account at one, the person of
+    a verified alias at one), with each link's signed domain and issuer, and the verified
+    aliases of those handles and at those addresses, each a row of its person with no
+    password, domain or issuer; at most `limit`."""
+    from server.auth import pg_alias_rows
+
+    await mode_steps.ready(STEP)
+    await mode_steps.ready(pg_alias_rows.STEP)
+    return await pg.fetch_rows(
+        f"WITH handles AS ({_HANDLES}) "
+        "(SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash, "
+        "coalesce(l.hosted_domain, '') AS hosted_domain, coalesce(l.issuer, '') AS issuer "
+        "FROM loom.namespaces AS n LEFT JOIN loom.sso_links AS l ON l.org = n.org "
+        "AND l.namespace = n.namespace AND l.email = n.contact_email AND l.linked "
+        f"WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL} "
+        f"AND ({folded('n.owner_email')} = ANY($2::text[]) "
+        f"OR {folded('n.contact_email')} = ANY($2::text[]) "
+        f"OR {folded('n.owner_email')} IN (SELECT handle FROM handles)) LIMIT $3) "
+        "UNION ALL (SELECT '' AS namespace, a.person, a.address, '', '', '' "
+        "FROM loom.person_aliases AS a WHERE a.org = $1 AND a.state = 'verified' "
+        "AND (a.person = ANY($2::text[]) OR a.address = ANY($2::text[]) "
+        "OR a.person IN (SELECT handle FROM handles)) LIMIT $3) LIMIT $3",
+        org,
+        list(subjects),
+        limit,
     )
 
 

@@ -2298,15 +2298,17 @@ async def _labelled(
 ) -> _Labelled:
     """`input` ready to store under `label` over the address's documents `pair`
     (`source_claims.document_pair`): a label that holds a person's entry makes the
-    document that person's (`labels.person_user`); each document under the other name
-    than the one the write is stored under that the caller is served is judged as this
-    write over it (`_judge_removed`), so a write stored apart from a protected or mirrored
-    document is refused as a write over it is; a label that names a namespace addresses
-    the body to the target's derived shadow (`_apart`, which refuses `replaces`), and the
-    label's columns go on the body (`_label_columns`)."""
+    document that person's (`labels.person_user`), which its answer's `kept_in` names
+    (`labels.stored_under`); each document under the other name than the one the write is
+    stored under that the caller is served is judged as this write over it
+    (`_judge_removed`), so a write stored apart from a protected or mirrored document is
+    refused as a write over it is; a label that names a namespace addresses the body to
+    the target's derived shadow (`_apart`, which refuses `replaces`), and the label's
+    columns go on the body (`_label_columns`)."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
+        label = write_labels.stored_under(label, person)
     store_in = write_labels.store_namespace(input.namespace, label)
     elsewhere = tuple(d for d in pair.live if d.namespace != store_in)
     await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
@@ -2376,21 +2378,29 @@ async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUp
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
-    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
+    ctx = write_labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        KNOWLEDGE_UPSERT,
+        user_id=authorship(input)["user_id"],
+        requested=input.per_item_outcome,
+    )
     # The document the caller is served at the address, under the namespace or its derived
-    # shadow: a revision keeps every namespace its text came from.
+    # shadow: a revision keeps every namespace its text came from, and every item it was
+    # drawn from (`labels.with_revised_items`).
     pair = await source_claims.document_pair(input.org, input.namespace, input.source_uri)
     label = await write_labels.label_for_write(
         ctx,
         write_labels.Declared.of(input, _refs(input.namespace, input.derived_from)),
         replaced=_row_label(pair.served),
     )
+    label = await write_labels.with_revised_items(input.org, label, pair.served, ctx=ctx)
     w = await _labelled(ctx, input, label, pair)
     # A write stored apart answers no hint about the shadow's other documents.
     out = await _write_labelled(KNOWLEDGE_UPSERT, w, duplicate_hints=w.stored_in == input.namespace)
     # A write stored in a shadow answers under its target's name.
     shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [w.stored_in])
-    return shown.model_copy(update=write_labels.reply_fields(label, stored=bool(out.written)))
+    return shown.model_copy(update=write_labels.answer_fields(w.label, stored=bool(out.written)))
 
 
 async def _judge_removed(org: str, docs: Sequence[DocumentRow], route: str) -> None:
@@ -5038,13 +5048,20 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         bulk=True,
     )
     served = await source_claims.served_documents(input.org, input.namespace, uris)
-    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_BULK_ADD)
+    ctx = write_labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        KNOWLEDGE_BULK_ADD,
+        user_id=authorship(input)["user_id"],
+        requested=input.per_item_outcome,
+    )
     with write_labels.one_call():
         found = [
             await write_labels.entry_label(
                 ctx,
                 write_labels.Declared.of(e, _refs(input.namespace, e.derived_from)),
                 replaced=_row_label(served.get(e.source_uri)),
+                served=served.get(e.source_uri),
             )
             for e in input.entries
         ]
@@ -5077,7 +5094,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
     for o in out.outcomes or ():
         if o.written or o.outcome == "draft":
             write_labels.count_stored(KNOWLEDGE_BULK_ADD, batch_labels[o.source_uri])
-        update = write_labels.reply_fields(batch_labels[o.source_uri], stored=o.written)
+        update = write_labels.row_fields(batch_labels[o.source_uri], stored=o.written)
         outcomes[o.source_uri] = o.model_copy(update=update)
     written = {w.source_uri: w for w in out.written}
     ended = await bounded_gather(
@@ -5105,6 +5122,7 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         e.labels is not None and isinstance(f, LabelSet)
         for e, f in zip(input.entries, found, strict=True)
     )
+    out.applied = write_labels.per_item_applied(f for f in found if isinstance(f, LabelSet))
     return out
 
 
@@ -5227,7 +5245,7 @@ async def _bulk_entry_alone(
         link_warnings=r.link_warnings,
         marks_cleared=r.marks_cleared,
         marks_open=r.marks_open,
-        **write_labels.reply_fields(label, stored=bool(r.written)),
+        **write_labels.row_fields(w.label, stored=bool(r.written)),
     ), []
 
 
