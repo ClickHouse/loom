@@ -62,6 +62,7 @@ def test_the_worker_gauges_are_each_registered_once() -> None:
             "loom.worker.consecutive_failures",
             "loom.worker.partial_failures",
             "loom.repair.walk_age_seconds",
+            "loom.after_write.oldest_step_seconds",
             "loom.governance.labelled_awaiting_review",
             "loom.governance.labelled_awaiting_review_oldest_s",
             "loom.knowledge.purge.lag_s",
@@ -81,6 +82,5 @@ def test_the_worker_gauges_are_each_registered_once() -> None:
             "loom.live.probe_failing_operations",
             "loom.credentials.overdue",
             "loom.langfuse.breaker",
-            "loom.after_write.oldest_step_seconds",
         }
     )
