@@ -204,6 +204,26 @@ async function listening(t, { cached, age = 0, repos = [], stall = 0, remotes } 
 
 const SILENT = { code: 0, out: "", err: "" };
 const sent = (result) => JSON.parse(result.out).hookSpecificOutput.additionalContext;
+
+for (const client of ["claude-code", "codex"]) {
+  test(`auto: bare continuations skip requests and pointers but a recheck runs (${client})`, async (t) => {
+    const { seen, ask, bodies } = await listening(t, { repos: [LISTED] });
+    const env = { LOOM_CLIENT: client };
+    const recheck = "Please continue. Recheck the parser code.";
+    assert.match(sent(await ask(env)), /src\/parser\.py:10-14 combine/);
+    const short = await ask(env, "Please continue.");
+    const long = await ask(env, "Please continue with the same task and let me know when done.");
+    assert.match(sent(await ask(env, recheck)), /src\/parser\.py:10-14 combine/);
+    assert.deepEqual(seen, ["/v1/code.repos", "/v1/code.index_status", "/v1/code.search", "/v1/code.search"]);
+    assert.deepEqual(
+      bodies.slice(2).map((body) => JSON.parse(body).query),
+      [PROMPT, recheck],
+    );
+    assert.deepEqual(short, SILENT);
+    assert.deepEqual(long, SILENT);
+  });
+}
+
 /** Every setting that leaves the prompt's code pointers off. */
 const POINTERS_OFF = [
   ["the option off", { CLAUDE_PLUGIN_OPTION_PROMPT_PACK: "false" }],
