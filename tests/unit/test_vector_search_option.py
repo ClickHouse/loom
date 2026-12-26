@@ -723,8 +723,8 @@ async def test_a_placed_index_keeps_its_table_and_its_figures_go_to_a_platform_a
 
     scope = _scope(await _status())
     assert (scope.table, scope.part_budget) == ("chunk_vectors_3", None)
-    # IVF waits for the graph in place to be dropped; no method waits for the budget.
-    assert list(scope.refused) == [vi.IVF]
+    # No method waits for the budget: a move off the graph keeps it serving until then.
+    assert list(scope.refused) == []
 
     world.platform = True
     scope = _scope(await _status())

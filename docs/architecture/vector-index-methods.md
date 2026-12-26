@@ -210,8 +210,8 @@ name and the scan as `serving`, with no `built_at`, `verified_at`, `recall`,
 search reads.
 
 The graph of the documents whole-namespace scope lives in that scope's partitions of
-one of the document graph tables, which the index build drops when the method row turns to a scan or
-`default` (it writes the `build` row `off`).
+one of the document graph tables, which the index build drops when the method row
+turns to a scan or `default` (it writes the `build` row `off`).
 
 ## Moves to a scan or to clusters
 

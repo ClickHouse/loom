@@ -3714,7 +3714,7 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     the graph's rows in the index table. The hourly sweep drops them once the `ivf`
     build's row is old enough that no writer or search still reads the graph under the
     move's; a row written just now, or a move's, keeps them. A namespace whose index
-    holds no row costs no partition read: the sweep's one read of the index table's
+    holds no row costs no partition read: the sweep's one read of the graph tables'
     namespaces, which finds the orphans, finds those that hold rows."""
     ch.add(1, 2)
     ch.ready()
@@ -3734,7 +3734,7 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     held = len(ch.calls)
     assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
     assert [sql for _, sql, _, _ in ch.calls[held:] if "_partition_id" in sql] == []
-    assert len(ch.statements(repo.INDEXED_NAMED)) == 4
+    assert len(ch.statements(repo.INDEXED)) == 4
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(

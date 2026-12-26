@@ -412,7 +412,7 @@ def test_a_move_serves_the_method_it_moves_from_until_its_check_passes(store: st
         {"namespace": "done", **method, "value": vi.IVF},
         _moved(store, "done", vi.READY, vi.IVF, vi.IVF),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
 
     def served(ns: str) -> tuple[object, ...]:
         found = methods.method_from(values, ns, "documents")
@@ -434,7 +434,7 @@ def test_a_move_from_a_graph_it_keeps_no_figures_of_serves_the_scan(store: str) 
         {"namespace": NS, "slot": vi.METHOD, "value": vi.EXACT},
         _moved(store, NS, vi.QUEUED, vi.EXACT, vi.HNSW, graph=False),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
     found = methods.method_from(values, NS, "documents")
     scan = methods.class_scan("documents")
     assert (found.serving, found.phase, found.reason, found.table) == (
@@ -465,7 +465,7 @@ def test_a_move_of_another_scope_or_a_target_already_serving_is_none() -> None:
         {"namespace": "scanned", "slot": vi.METHOD, "value": vi.IVF},
         _moved("clickhouse", "scanned", vi.FAILED, vi.IVF, vi.BRUTE_FORCE),
     ]
-    values = state._State(rows, frozenset(), 0).values
+    values = state._State(DOCUMENT_INDEX, rows, frozenset(), 0).values
     assert methods.method_from(values, NS, "code").serving == "codes_first"
     assert (NS, "build/code/") not in values.moves and ("again", vi.BUILD) not in values.moves
     again = methods.method_from(values, "again", "documents")

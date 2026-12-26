@@ -128,6 +128,17 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
         frozenset({"loom.conversation_threads"}),
         "the twin a thread projection's rebuild fills and exchanges for it",
     ),
+    ("server/knowledge/store/vector_index.py", "insert_index_rows"): (
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
+            }
+        ),
+        "a chunk batch's index rows, in the graph table the namespace's index is placed in",
+    ),
     ("server/llm/cache.py", "_bg"): (
         frozenset(),
         "the model response cache, whose table a setting names",

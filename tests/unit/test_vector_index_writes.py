@@ -279,6 +279,29 @@ async def test_a_namespace_whose_build_has_not_begun_takes_no_index_row(
     assert await index_state.copy_tables(DOCUMENT_INDEX, "o") == {}
 
 
+@pytest.mark.parametrize("build", [vi.QUEUED, vi.VERIFYING, vi.FAILED])
+async def test_a_move_that_keeps_its_graph_serving_writes_into_the_table_it_is_in(
+    install: Any, build: str
+) -> None:
+    """A move off `hnsw` keeps the graph serving until its check passes
+    (`domain.move_of`): its writes go on taking index rows, in the graph table its slot
+    names, though its `method` row is no longer `hnsw`. Once the move keeps no graph,
+    the scan serves and no index row is written."""
+    placed = {"namespace": "docs", "slot": DOCUMENT_INDEX.graph_slot, "detail": "{}"}
+    move = {"method": vi.EXACT, vi.SERVING: vi.HNSW, vi.GRAPH: {"rows": 2}}
+    state = [_method("docs", vi.EXACT), placed | {"value": DOCUMENT_INDEX.tables[1]}]
+    ch = install(_CH([*state, _build("docs", build, **move)]))
+
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+
+    assert ch.writes() == ["loom.chunk_vectors_2", "loom.chunks"]
+
+    unserved = {"method": vi.EXACT, vi.SERVING: vi.BRUTE_FORCE}
+    ch = install(_CH([*state, _build("docs", build, **unserved)]))
+    await chunk_writes.insert_chunks([_chunk()])  # type: ignore[list-item]
+    assert ch.writes() == ["loom.chunks"]
+
+
 @pytest.mark.parametrize(
     ("build", "detail"),
     [
