@@ -123,7 +123,8 @@ _OPEN = "state IN ('open', 'taken', 'needs_evidence')"
 _TARGETED = "target_kind <> ''"
 _KINDS: tuple[str, ...] = get_args(TargetKind)  # what a targeted report's target_kind holds
 _TAKEN = "kind = 'remove' AND state = 'taken'"
-# A queue row holds every column but `search`, as the ClickHouse list's does.
+# A queue row holds every column of the head but `search`: the ClickHouse list's, less the
+# label columns.
 _LIST_COLUMNS = ", ".join(c for c in PG_COLUMNS if c != "search")
 # What a fold reads of each walked row: its group, what it counts, what it filters on and
 # the walk's order.
@@ -315,10 +316,11 @@ async def list_reports(
     oldest_first: bool = False,
 ) -> ReportPage:
     """The namespace's reports, newest change first, or with `oldest_first` the oldest
-    filed first, under the queue's filters, each row every column but `search`: the
-    ClickHouse list's answer over the rows of one walk in the page's order (`_list_walk`),
-    at most `knowledge_reports_scan_cap` of them. A page short of `limit` asks whether the
-    walk stopped at the cap (`capped`) when its filters could have left matches past it."""
+    filed first, under the queue's filters, each row every column of the head but `search`:
+    the ClickHouse list's answer less its label columns, over the rows of one walk in the
+    page's order (`_list_walk`), at most `knowledge_reports_scan_cap` of them. A page short
+    of `limit` asks whether the walk stopped at the cap (`capped`) when its filters could
+    have left matches past it."""
     f = _filters(
         org,
         namespace,

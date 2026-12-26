@@ -4,12 +4,12 @@ concurrent filings of one report write one head and concurrent changes lose none
 beside an erasure page answers the reports' busy error and writes nothing; no report op, nor
 another op's read of the reports, sends a ClickHouse statement naming their table; while a
 user erasure is open a write reads the directory on its transaction's connection, and the
-writer's own erasure refuses it; every read answers what the ClickHouse read answers on one
-seed less the label columns, a walk says when it stopped at its scan cap and reads its index
-under a generic plan; the first boot's step copies each report's newest version, resuming
-after a stop and leaving what Postgres cannot store; and a change that removes a copied
-report's note rewrites its frozen ClickHouse versions (server/knowledge/store/pg_reports.py,
-server/knowledge/app/reports_boot.py)."""
+writer's own erasure refuses it; every read answers on one seed what the ClickHouse read
+answers less its label columns, a walk says when it stopped at its scan cap and reads its
+index under a generic plan; the first boot's step copies each report's newest version,
+resuming after a stop and leaving what Postgres cannot store; and a change that removes a
+copied report's note rewrites its frozen ClickHouse versions
+(server/knowledge/store/pg_reports.py, server/knowledge/app/reports_boot.py)."""
 
 from __future__ import annotations
 
@@ -674,7 +674,8 @@ async def test_the_first_boot_copies_each_report_s_newest_version_and_resumes(
     """Reports with several versions, one whose key Postgres cannot store and one whose
     newest version holds a count past bigint, in pages of two keys, the walk stopped after
     its first page and resumed: each storable report's newest version is its head, read
-    back as ClickHouse answers it without its labels, and every ClickHouse row stays."""
+    back as ClickHouse answers it less its label columns, and every ClickHouse row
+    stays."""
     rows = [
         _row(org, 1, version=1, state="open"),
         _row(org, 1, version=2, state="taken", assignee="adm-0"),
