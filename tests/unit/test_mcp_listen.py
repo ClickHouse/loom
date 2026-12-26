@@ -54,6 +54,7 @@ from server.transport.mcp_listen import (
     token_ended,
     token_watch,
 )
+from server.transport.mcp_schemas import PLUGIN_SCHEMA_PROFILE, loads_on_demand, set_tool_loading
 from server.transport.request_scope import HTTPApplication
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import principal
@@ -410,6 +411,37 @@ def test_streams_on_one_listing_build_it_once_a_tick_and_a_private_one_by_its_he
     assert built[-1] == ("core", None, False) and len(built) == 5
 
 
+def test_plugin_streams_share_a_digest_only_under_one_tool_loading(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """A plugin connection's `tools/list` follows `X-Loom-Tool-Loading`: two streams that
+    differ only in it keep a digest each, so neither reads the other's listing as a change."""
+    settings_override(runtime_overrides_refresh_seconds=10)
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    built: list[bool] = []
+
+    async def lists(_method: str, _toolset: str | None, profile: str | None) -> dict[str, Any]:
+        built.append(loads_on_demand(profile))
+        tools = [{"name": f"on-demand:{built[-1]}"}]
+        return {"tools": tools, "ttlMs": LIST_TTL_MS, "cacheScope": "private"}
+
+    def digest(loading: str | None) -> str:
+        listing = {"toolset": None, "schema_profile": PLUGIN_SCHEMA_PROFILE}
+
+        def opened() -> contextvars.Context:
+            set_tool_loading(loading)  # as the request's headers set it
+            return contextvars.copy_context()
+
+        context = contextvars.copy_context().run(opened)
+        return asyncio.run(listing_digest("tools/list", listing, lists, context))
+
+    on_demand, upfront = digest("on-demand"), digest(None)
+    assert on_demand != upfront
+    assert digest("on-demand") == on_demand and digest(None) == upfront
+    assert built == [True, False]
+
+
 def test_a_listing_read_across_a_toolset_change_is_not_shared_under_the_old_toolset(
     settings_override: Any,
 ) -> None:
@@ -471,25 +503,6 @@ def test_a_read_only_bots_token_is_judged_by_the_roles_its_claim_names(
         verify_token(token, secret=secret)
 
 
-def test_an_end_users_token_is_judged_by_its_user_in_its_org(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """As verification judges it: `<org>/user:<id>` revokes it, the bare subject does not."""
-    user = principal(
-        "viewer",
-        org="acme",
-        subject="user:alice",
-        service_account=False,
-        token_id="tok-2",
-        issued_at=1,
-    )
-    assert not token_ended(user)
-    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"user:alice"}))
-    assert not token_ended(user)
-    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"acme/user:alice"}))
-    assert token_ended(user)
-
-
 def test_a_token_that_ends_mid_stream_ends_it_with_the_final_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -512,10 +525,16 @@ def test_the_stream_rereads_its_persons_state_each_recheck_and_ends_once_refused
 ) -> None:
     """Past the token, as verification judges it: a person no longer provisioned, a
     delegation no longer held, or that state unread (fail closed) ends the stream at its
-    next re-read, `RECHECK_S` after the last."""
+    next re-read, `RECHECK_S` after the last, and counts the refusal as a request's."""
     held = principal("viewer", token_id="tok-1", issued_at=1, act="sa:helper")
     clock = ManualClock()
     reads: list[str] = []
+    counted: list[tuple[str, str]] = []
+
+    def record(error: TokenError, *, transport: str) -> None:
+        counted.append((error.reason, transport))
+
+    monkeypatch.setattr(mcp_listen, "record_auth_refusal", record)
 
     async def refuses_auth(auth: Any, **_kw: Any) -> bool:
         reads.append(auth.subject)
@@ -539,5 +558,11 @@ def test_the_stream_rereads_its_persons_state_each_recheck_and_ends_once_refused
 
     assert not ends_after(RECHECK_S - 1) and reads == []
     assert not ends_after(1) and reads == ["sa:viewer"]  # read, and still admitted
-    assert not ends_after(RECHECK_S - 1) and len(reads) == 1
+    assert not ends_after(RECHECK_S - 1) and len(reads) == 1 and counted == []
     assert ends_after(1) and len(reads) == 2
+    reason = {
+        "deprovisioned": "provisioning",
+        "delegation_ended": "delegation_inactive",
+        "unread": "unavailable",
+    }[refusal]
+    assert counted == [(reason, "mcp")]

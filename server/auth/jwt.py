@@ -1267,22 +1267,18 @@ def _check_revoked_in_org(decoded: dict[str, Any], org: str) -> None:
 
 def no_longer_holds(auth: AuthorizationClaims) -> bool:
     """Whether a token verified earlier would be refused now: past its `exp`, or revoked
-    as verification judges it, by its id, its sign-in session, its holders or its org. An
-    end user's is judged by its id and its user in its org alone: its AuthInfo keeps no
-    `sid` or parent chain, which `_verify_end_user` also checks, so a revocation of either
-    refuses the token at its next verification and not here. A revocation list that is
-    not loaded or is stale refuses, as it does there. For an answer that outlives the
-    request that verified its token; it reads no store, so the state verification reads
-    past the token, the person's provisioning and a delegation, is `check_admitted`'s."""
-    from server.core.principals import USER, end_user_revocation_subject, principal_id
-
+    as verification judges it, by its id, its sign-in session, its holders or its org. A
+    revocation list that is not loaded or is stale refuses, as it does there. For an
+    answer that outlives the request that verified its token, an MCP listen stream: an
+    end user's token, which MCP refuses, is not judged here. It reads no store, so the
+    state verification reads past the token, the person's provisioning and a delegation,
+    is `check_admitted`'s."""
     if auth.expires_at is not None and time.time() >= auth.expires_at:
         return True
-    end_user = bool(principal_id(auth.subject, USER))
     claims: dict[str, Any] = {
         "jti": auth.token_id,
         "sid": auth.session_id,
-        "sub": end_user_revocation_subject(auth.org, auth.subject) if end_user else auth.subject,
+        "sub": auth.subject,
         "iat": auth.issued_at,
         "parents": list(auth.parents),
         "parent_subjects": list(auth.parent_subjects),
@@ -1291,8 +1287,6 @@ def no_longer_holds(auth: AuthorizationClaims) -> bool:
     }
     try:
         _check_not_revoked(claims)
-        if end_user:
-            return False
         org_admin = Role.ORG_ADMIN in auth.roles or auth.org_admin_at_viewer
         if org_admin and auth.org not in ("", "*"):
             _check_org_admin_kept(claims, auth.org)

@@ -32,6 +32,7 @@ from server.core.errors import LoomServerError
 from server.core.hashing import sha256_value
 from server.core.ratelimit import caller_org
 from server.core.ttl_cache import TtlCache
+from server.observability.metrics import record_auth_refusal
 from server.tasks.app.watch_routes import SSE_HEADERS
 from server.transport.mcp_config import (
     INVALID_PARAMS,
@@ -175,7 +176,7 @@ def token_watch(
     expiry and the revocation list (`token_ended`), and each `RECHECK_S` also by the state
     its verification read past the token (`jwt.check_admitted`): its person no longer
     provisioned, or the delegation it reads under no longer held. That state unread ends it
-    too (fail closed)."""
+    too (fail closed). Such a refusal is counted in `loom.auth.refusals`, as a request's is."""
     read_at = clock()
 
     async def ended() -> bool:
@@ -187,7 +188,8 @@ def token_watch(
         read_at = clock()
         try:
             await check_admitted(auth)
-        except TokenError:  # AuthUnavailable is one: an unread state refuses, as there
+        except TokenError as e:  # AuthUnavailable is one: an unread state refuses, as there
+            record_auth_refusal(e, transport="mcp")
             return True
         return False
 

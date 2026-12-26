@@ -1117,10 +1117,11 @@ _NOT_BY_SESSION = {
         "TtlCache[str, _Window]",
         "keyed by the op and its tenant: it holds no session id",
     ),
-    "_PUBLIC_DIGESTS": (
-        "TtlCache[tuple[str, str, str], str]",
-        "keyed by a list method and the toolset and profile its URL resolves to: a "
-        "listing alike for every caller, and no session id",
+    "_DIGESTS": (
+        "TtlCache[ListingKey, str]",
+        "keyed by a list method, the toolset and profile its URL resolves to and, for a "
+        "private listing, the plane and tool loading its headers give: no caller and no "
+        "session id",
     ),
 }
 
