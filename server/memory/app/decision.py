@@ -614,6 +614,25 @@ def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str,
     return (f". {resting.sentence([key])}" if resting.total else ""), fields
 
 
+def _key_of(input: DecisionRecordInput) -> str:
+    """The decision's key, once the call is one that can be recorded: an undecided row
+    supersedes nothing, and the category and scenario need a letter or digit to key on."""
+    if input.supersedes and input.stage == "proposed":
+        # An undecided row retires nothing (`key_supersession.same_key_victims`).
+        raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
+    empty = svc.fields_without_key_text(input.category, input.scenario)
+    if empty:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "MISSING_IDENTITY_FIELD",
+                "message": f"category and scenario need a letter or digit to key on: {empty}",
+                "fields": empty,
+            },
+        )
+    return svc.decision_key(input.category, input.scenario)
+
+
 async def handle_decision_record(
     input: DecisionRecordInput,
     *,
@@ -629,20 +648,7 @@ async def handle_decision_record(
     stored as given once every live server keeps them (none before): its decision maker is
     the one a quote names, never the extractor itself. A call under the extractor's own
     name, such as a body the extractor printed, stores no maker in its place."""
-    if input.supersedes and input.stage == "proposed":
-        # An undecided row retires nothing (`key_supersession.same_key_victims`).
-        raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
-    empty = svc.fields_without_key_text(input.category, input.scenario)
-    if empty:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "MISSING_IDENTITY_FIELD",
-                "message": f"category and scenario need a letter or digit to key on: {empty}",
-                "fields": empty,
-            },
-        )
-    key = svc.decision_key(input.category, input.scenario)
+    key = _key_of(input)
     depends_on = edge_keys(input.depends_on, key, field="depends_on")
     not_applied: list[str] = []
     if provenance is None:
