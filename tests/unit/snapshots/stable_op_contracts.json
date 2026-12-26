@@ -36863,6 +36863,7 @@
      ]
     },
     "not_checked": {
+     "maxItems": 64,
      "required": true,
      "type": [
       "array"
@@ -38860,6 +38861,7 @@
      ]
     },
     "not_checked": {
+     "maxItems": 64,
      "required": true,
      "type": [
       "array"

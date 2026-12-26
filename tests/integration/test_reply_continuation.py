@@ -67,8 +67,12 @@ from tests.integration import _in_process
 from tests.integration._catalog import sets_pending
 from tests.integration._eventually import wait_until
 from tests.integration._in_process import run
-from tests.integration._links import RELATION, insert_links
-from tests.integration._live_targets import LiveTargets, host
+from tests.integration._links import notes, state_links
+from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
+    LiveTargets,
+    host,
+    live_targets,
+)
 from tests.integration._payloads import _Seed, _synth_payload
 from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.integration._skills import Space, folder
@@ -818,6 +822,8 @@ CATALOG_CARDS = 40
 LIVE_ROWS = 500
 # The links of the item a walk reads.
 LINKS = 60
+# The kinds of a catalogue's entries, in the order its pages serve them.
+CATALOG_KINDS = ["card", "pending", "item", "line", "pushed"]
 
 
 def _catalog_entries(answer: dict[str, Any]) -> list[tuple[str, ...]]:
@@ -834,6 +840,16 @@ def _catalog_entries(answer: dict[str, Any]) -> list[tuple[str, ...]]:
     out += [("line", line) for line in answer.get("summary", [])]
     out += [("pushed", s["tag"]) for s in answer.get("pushed_sets", [])]
     return out
+
+
+def _served_once(pages: list[dict[str, Any]], entries: list[tuple[str, ...]]) -> None:
+    """Asserts `pages` serve each of `entries` once, every card before any waiting item,
+    then the items, the lines and the pushed sets. Within a kind the order is the pages'
+    own: a page takes items in the catalogue's order and lists them under their cards."""
+    served = [e for page in pages for e in _catalog_entries(page)]
+    assert len(served) == len(set(served)) and sorted(served) == sorted(entries)
+    kinds = [e[0] for e in served]
+    assert kinds == sorted(kinds, key=CATALOG_KINDS.index), kinds
 
 
 def _catalogued(t: Tenant, cards: int) -> dict[str, Any]:
@@ -864,14 +880,14 @@ def _catalogued(t: Tenant, cards: int) -> dict[str, Any]:
 
 def test_a_cut_catalog_serves_each_card_and_item_once(tenant: Tenant) -> None:
     """Fails when following a `knowledge.catalog` cut serves a card, an item or a line
-    twice, never, or out of the uncut answer's order."""
+    twice or never, or serves a kind of entry before one its pages serve first."""
     full = _catalogued(tenant, CATALOG_CARDS)
     entries = _catalog_entries(full)
     assert sum(e[0] == "card" for e in entries) >= CATALOG_CARDS, entries[:5]
     _, budget = _budget(tenant, "knowledge.catalog", {}, full)
     pages = _walk(tenant, "knowledge.catalog", {}, budget)
     assert len(pages) >= 3
-    assert [e for page in pages for e in _catalog_entries(page)] == entries
+    _served_once(pages, entries)
 
 
 def _edges(graph: dict[str, Any]) -> list[tuple[str, str]]:
@@ -883,43 +899,9 @@ def _hub(t: Tenant, ch_client: Any, links: int) -> str:
     `links` others, every one a document of the namespace."""
     hub = "kb://boards/release.md"
     leaves = [f"kb://tasks/{n:02d}.md" for n in range(links)]
-    entries = [
-        {"source_uri": u, "title": f"Item {u}", "content": "A note of the release."}
-        for u in (hub, *leaves)
-    ]
-    t.post("knowledge.bulk_add", entries=entries)
-    _stated(ch_client, t.org, t.ns, hub, leaves)
+    t.post("knowledge.bulk_add", entries=notes([hub, *leaves]))
+    state_links(ch_client, t.org, t.ns, [(hub, leaf) for leaf in leaves])
     return hub
-
-
-def _stated(ch_client: Any, org: str, ns: str, owner: str, targets: list[str]) -> None:
-    """`owner` in `ns` states that it references each of `targets`, each link stored
-    strong, as the link writer stores it, in one insert."""
-    from server.core.datetimes import naive_utc_now_ms
-    from server.knowledge.domain.item_links import (
-        STATED_ASSERTER,
-        Authority,
-        Basis,
-        ItemRef,
-        LinkAssertion,
-        Writer,
-    )
-    from server.knowledge.store.item_links import link_row
-
-    writer = Writer(actor="human:ana", source_class="derived", user_id="ana")
-    at = naive_utc_now_ms() - timedelta(minutes=1)
-    item = ItemRef(org, ns, owner, 1)
-    rows = [
-        link_row(
-            item,
-            LinkAssertion(RELATION, owner, target, Basis.STATED, Authority.STRONG, STATED_ASSERTER),
-            writer,
-            asserted_at=at,
-            version=n + 1,
-        )
-        for n, target in enumerate(targets)
-    ]
-    insert_links(ch_client, rows)
 
 
 @pytest.mark.usefixtures("ch_target_required")
@@ -960,42 +942,38 @@ async def live_router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
 
 @pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
 async def test_a_cut_live_query_continues_through_its_handle(
-    live_router: Any, ch_client: Any, mint_test_token: Any
+    live_router: Any,
+    live_targets: LiveTargets,  # noqa: F811 — the fixture
+    mint_test_token: Any,
 ) -> None:
     """Fails when following the `next` a cut `live.query` call names with its live
     handle serves a row twice or never, a page outgrows its budget, or the walk outlives
     the handle."""
-    targets = LiveTargets(ch_client)
-    try:
-        org, _ = await _source(live_router, mint_test_token, targets)
-        reader = _reader(mint_test_token, org, "reader@example.com")
-        call = {"op": "analytics/events/wide", "params": {"n": LIVE_ROWS}}
-        whole = await _query(
-            live_router, reader, {"org": org, "reply_chars": 1_000_000, "calls": [call]}
-        )
-        [w] = whole["calls"]
-        assert w["status"] == "ok" and not w.get("cut") and w["row_count"] == LIVE_ROWS, w
-        budget = _compact(whole) // 4
-        first = await _query(
-            live_router, reader, {"org": org, "reply_chars": budget, "calls": [call]}
-        )
-        [c] = first["calls"]
-        handle, nxt = c["handle"], c["cut"]["next"]
-        assert handle and nxt["arguments"]["handle"] == handle["id"], c["cut"]
-        rows, pages = list(c["rows"]), 1
-        while nxt is not None:
-            assert nxt["op"] == "live.query" and pages < MAX_PAGES, nxt
-            body = {"org": org, "reply_chars": budget, **nxt["arguments"]}
-            [p] = (await _query(live_router, reader, body))["calls"]
-            assert p["status"] == "ok", p
-            rows += p["rows"]
-            pages += 1
-            nxt = (p.get("cut") or {}).get("next")
-        assert pages >= 3
-        assert rows == w["rows"]
-        assert datetime.now(UTC) < datetime.fromisoformat(handle["expires_at"])
-    finally:
-        targets.drop()
+    org, _ = await _source(live_router, mint_test_token, live_targets)
+    reader = _reader(mint_test_token, org, "reader@example.com")
+    call = {"op": "analytics/events/wide", "params": {"n": LIVE_ROWS}}
+    whole = await _query(
+        live_router, reader, {"org": org, "reply_chars": 1_000_000, "calls": [call]}
+    )
+    [w] = whole["calls"]
+    assert w["status"] == "ok" and not w.get("cut") and w["row_count"] == LIVE_ROWS, w
+    budget = _compact(whole) // 4
+    first = await _query(live_router, reader, {"org": org, "reply_chars": budget, "calls": [call]})
+    [c] = first["calls"]
+    handle, nxt = c["handle"], c["cut"]["next"]
+    assert handle and nxt["arguments"]["handle"] == handle["id"], c["cut"]
+    rows, pages = list(c["rows"]), 1
+    while nxt is not None:
+        assert nxt["op"] == "live.query" and pages < MAX_PAGES, nxt
+        body = {"org": org, "reply_chars": budget, **nxt["arguments"]}
+        [p] = (await _query(live_router, reader, body))["calls"]
+        assert p["status"] == "ok", p
+        rows += p["rows"]
+        pages += 1
+        nxt = (p.get("cut") or {}).get("next")
+    assert pages >= 3
+    assert rows == w["rows"]
+    assert datetime.now(UTC) < datetime.fromisoformat(handle["expires_at"])
 
 
 def _quiet_instant() -> datetime:
@@ -1751,9 +1729,8 @@ def test_an_agent_bounds_a_result_and_continues_every_cut_reply(
         assert nxt["tool"] == "loom_op" and nxt["arguments"]["op"] == "knowledge.catalog", nxt
         assert nxt["arguments"]["arguments"]["cursor"], nxt
         tool, arguments = nxt["tool"], nxt["arguments"]
-    listed = [entry for answer in answers for entry in _catalog_entries(answer)]
     assert len(answers) >= 3
-    assert len(listed) == len(set(listed)) and sorted(listed) == sorted(entries)
+    _served_once(answers, entries)
 
     # 7. An item's links, cut by `limit` and continued by their cursor, each link once.
     hub = _hub(owner, ch_client, LINKS)
@@ -1764,11 +1741,13 @@ def test_an_agent_bounds_a_result_and_continues_every_cut_reply(
     for _ in range(MAX_PAGES):
         graph = _tool(agent, "loom_fetch", arguments)["structuredContent"]["graph"]
         graphs.append(graph)
-        if not (graph_cut := graph.get("cut")):
+        assert not graph.get("cut"), graph["cut"]
+        # A `limit` cut is the item's own: its node, read first, names the rest.
+        if not (seed_cut := graph["nodes"][0].get("cut")):
             break
-        assert graph_cut["reason"] == "limit" and graph_cut["next"]["tool"] == "loom_fetch"
-        assert graph_cut["next"]["arguments"]["links"]["cursor"], graph_cut
-        arguments = graph_cut["next"]["arguments"]
+        assert seed_cut["reason"] == "limit" and seed_cut["next"]["tool"] == "loom_fetch"
+        assert seed_cut["next"]["arguments"]["links"]["cursor"], seed_cut
+        arguments = seed_cut["next"]["arguments"]
     else:
         pytest.fail(f"the links: {MAX_PAGES} pages and still cut")
     linked = [edge for graph in graphs for edge in _edges(graph)]

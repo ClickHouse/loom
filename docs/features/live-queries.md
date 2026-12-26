@@ -9,8 +9,8 @@ current rows. A namespace admin registers a live source and approves its spec
 namespace then calls the spec's operations by name, with typed parameters. One request
 holds up to 16 calls. They run in parallel, through the [live broker](../architecture/live-broker.md),
 and answer in request order, each with its own `status`. Where an admin turned it on, a
-call may send one SQL statement instead ([ad hoc SQL](#ad-hoc-sql)). The op is
-experimental.
+call may send one SQL statement instead ([ad hoc SQL](#ad-hoc-sql)). The op is stable,
+at [contract 1](../reference/operations.md#stable-contracts).
 
 ## Call an operation
 

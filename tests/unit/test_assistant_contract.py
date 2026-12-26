@@ -537,8 +537,9 @@ def test_schemas_agree_with_the_stable_snapshot() -> None:
     assert chat["path"] in pinned["routes"]
     assert chat["request"]["body"] == sorted(ChatCompletionsRequest.model_fields)
     # The `ok` answer sets none of the keys sent only when set.
-    sometimes = {"mirrored", "audience", "live", "ignored_args"}
-    assert chat["whole_keys"] == sorted(ChatCompletionAnswer.model_fields.keys() - sometimes)
+    fields = ChatCompletionAnswer.model_fields
+    sometimes = {name for name, f in fields.items() if f.exclude_if is not None}
+    assert chat["whole_keys"] == sorted(fields.keys() - sometimes)
 
 
 def test_each_stream_event_holds_to_its_pinned_model() -> None:

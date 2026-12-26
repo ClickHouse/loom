@@ -15,6 +15,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.assistant.api.models import (
+    NOT_CHECKED_MAX,
     AskOptions,
     AssistantCitation,
     AssistantCompletion,
@@ -161,7 +162,7 @@ class AnswerChecks(BaseModel):
     searched: list[str]
     coverage: Coverage | None
     wrapped_up: bool
-    not_checked: list[AssistantNotChecked]
+    not_checked: list[AssistantNotChecked] = Field(max_length=NOT_CHECKED_MAX)
     history_used: AssistantHistoryUsed
 
 
