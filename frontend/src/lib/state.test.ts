@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readPlace } from "./place";
 import { closeEntryThread } from "../views/conversationsEntry";
 import {
+  ALL_VIEWS,
   loadHref,
   loadPath,
   missingPage,
@@ -220,8 +221,8 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
 
 describe("view ↔ path", () => {
   it("round-trips every view", () => {
-    const views: View[] = ["memories", "graph", "code", "browse", "setup", "admin:review_queue", "admin:users"];
-    for (const v of views) expect(pathToView(viewToPath(v))).toBe(v);
+    expect(ALL_VIEWS.length).toBeGreaterThan(0);
+    for (const v of ALL_VIEWS) expect(pathToView(viewToPath(v))).toBe(v);
   });
 
   it("a page's path reads like its label, and only that path resolves", () => {

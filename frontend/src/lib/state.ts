@@ -10,6 +10,7 @@ import {
   postDefaultNamespace,
   setSavedNamespace,
 } from "../api";
+import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
@@ -58,38 +59,8 @@ export type View =
   | "admin:transfers"
   | "admin:deployment";
 
-export const ALL_VIEWS: View[] = [
-  "memories",
-  "clean-up",
-  "recall",
-  "copy-rules",
-  "profile",
-  "knowledge",
-  "skills",
-  "sharing",
-  "sessions",
-  "runs",
-  "graph",
-  "browse",
-  "code",
-  "tasks",
-  "setup",
-  "connected-accounts",
-  "worker-connect",
-  "admin:review_queue",
-  "admin:health",
-  "admin:guardrails",
-  "admin:policies",
-  "admin:legal_holds",
-  "admin:suites",
-  "admin:activity",
-  "admin:usage",
-  "admin:users",
-  "admin:orgs",
-  "admin:settings",
-  "admin:transfers",
-  "admin:deployment",
-];
+// The registry `satisfies Record<View, …>`, so its keys are the views, each once.
+export const ALL_VIEWS = Object.keys(VIEW_LOADERS) as View[];
 
 /** A page's URL reads like its label. The view ids stay (they are the stable keys in
  *  code, tests and the ledger); a view without an entry here uses its id as its path. */
