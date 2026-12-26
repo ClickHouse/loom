@@ -398,11 +398,13 @@ _UNENDED_SINCE = (
     "OR abandoned_at >= date_trunc('second', $1::timestamptz))"
 )
 # One requested within the days the recovery worker resumes, a session erasure's being
-# fewer, less the margin. The days are in the text: `_rows` binds times alone.
+# fewer, less the margin, as elapsed hours: each bound then sits a day inside the worker's
+# whatever the time zone of the session. The hours are in the text: `_rows` binds times
+# alone.
 _RESUMED = (
-    f"requested_at > now() - interval '{LIVE_LEDGER_DAYS - _RECOVERY_MARGIN_DAYS} days' "
+    f"requested_at > now() - interval '{(LIVE_LEDGER_DAYS - _RECOVERY_MARGIN_DAYS) * 24} hours' "
     "AND (scope_type <> 'session' OR requested_at > now() - "
-    f"interval '{SESSION_ROW_LIVE_DAYS - _RECOVERY_MARGIN_DAYS} days')"
+    f"interval '{(SESSION_ROW_LIVE_DAYS - _RECOVERY_MARGIN_DAYS) * 24} hours')"
 )
 
 
@@ -418,8 +420,9 @@ async def past_recovery(point: datetime) -> list[dict[str, Any]]:
     """The rest of the erasures with no terminal state or abandoned from the whole second
     of `point` on, oldest request first: those requested before the days the recovery
     worker resumes, which a reconcile of ClickHouse restored to `point` names for a new
-    request. Read after `still_open`, so one whose request crosses the bound between the
-    two reads is in both lists and never in neither."""
+    request. Read after `still_open`, and each bound moves with the store's clock alone, so
+    one whose request crosses a bound between the two reads is in both lists and never in
+    neither."""
     return await _rows(f"{_UNENDED_SINCE} AND NOT ({_RESUMED})", point)
 
 

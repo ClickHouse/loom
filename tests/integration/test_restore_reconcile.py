@@ -5794,9 +5794,7 @@ async def test_the_postgres_ledger_lists_the_unended_erasures_the_worker_resumes
                 }
             )
             await pg_ledger.abandon(org, erasure_id, second + timedelta(seconds=5))
-        # Four with no terminal state, two hours either side of each bound of the open
-        # list: an interval of days counts calendar days, which a clock change inside the
-        # span moves by an hour.
+        # Four with no terminal state, two hours either side of each bound of the open list.
         margin = timedelta(hours=2)
         bounds = {"a user's": ("user_id", "u2", 88), "a session's": ("session", session, 5)}
         for whose, (scope_type, scope_value, days) in bounds.items():

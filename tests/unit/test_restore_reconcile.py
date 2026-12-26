@@ -5822,9 +5822,10 @@ def test_the_postgres_ledger_splits_the_erasures_a_clickhouse_restore_left_unend
         "requested_at > now() - INTERVAL 89 DAY "
         "AND (scope_type != 'session' OR requested_at > now() - INTERVAL 6 DAY)"
     )
+    # 88 days and five, as elapsed hours: a day inside each bound of the worker's read.
     resumed = (
-        "requested_at > now() - interval '88 days' "
-        "AND (scope_type <> 'session' OR requested_at > now() - interval '5 days')"
+        "requested_at > now() - interval '2112 hours' "
+        "AND (scope_type <> 'session' OR requested_at > now() - interval '120 hours')"
     )
     since = "abandoned_at >= date_trunc('second', $1::timestamptz)"
     assert asyncio.run(pg_ledger.still_open(point)) == []
