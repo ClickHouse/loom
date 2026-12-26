@@ -1185,9 +1185,12 @@ python scripts/codegen/docs_reference.py
 | `loom cell move apply` | Fence the org at its cell, copy what changed and flip it here. | `--org`, `--to`, `--source-env`, `--router`, `--max-window`, `--drain-timeout`, `--wait` |
 | `loom cell move abort` | End the org's open or flipping move and delete its copy here. | `--org`, `--to`, `--source-env`, `--router` |
 | `loom cell move status` | Print the org's moves and this cell's copied units. | `--org`, `--router` |
+| `loom cell move backed-up` | Record this cell's backups once the org flipped here. | `--org`, `--to`, `--router`, `--postgres-start`, `--postgres-backup`, `--clickhouse-start` |
+| `loom cell move remove` | Delete the org's copy at its earlier cell and end the move. | `--org`, `--to`, `--source-env`, `--router` |
+| `loom cell move recover` | End the org's move after a restore of either cell. | `--org`, `--to`, `--source-env`, `--router` |
 | `loom cell prepare` | Register this cell in the router's directory and write its rows. | `--cell`, `--host`, `--credential-sha256`, `--probe-url`, `--upstream-url`, `--wait`, `--router` |
 | `loom cell attach` | Attach a prepared cell: place its orgs, serve. | `--cell`, `--wait`, `--scan-budget`, `--dry-run`, `--ch-allow-user`, `--ch-allow-user-directory`, `--ch-allow-object`, `--ch-allow-replica`, `--pg-allow-role`, `--revoke-unprovisioned`, `--router` |
-| `loom cell restore` | Repair a stopped cell's metadata before reconciliation. | `--cell`, `--router`, `--wait` |
+| `loom cell restore` | Repair a stopped cell's metadata before reconciliation. | `--cell`, `--router`, `--wait`, `--postgres-point`, `--clickhouse-point`, `--accept-loss` |
 | `loom cell update` | Reserve configuration, finish or revert its rollout, or refresh verified addresses. | `--cell`, `--config`, `--finish`, `--revert`, `--probe-url`, `--revoke-unprovisioned`, `--router`, `--wait` |
 | `loom tracker-probe` | Read-only first contact with the tracker source: counts and newest timestamps per upstream table per credential, breaker states, each org's configured tracker namespaces. |  |
 | `loom tracker-contract-check` | Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? | `--source`, `--namespace`, `--org`, `--json` |

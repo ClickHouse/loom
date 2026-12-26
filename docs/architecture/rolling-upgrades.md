@@ -21187,6 +21187,20 @@ in ClickHouse as before.
      state they read in place, and a complete full listing there comes only from a
      worker source, whose listing writes no row on either build.
 
+873. **A cell a move touched, and a router that recorded a move or a retired cell, never
+     runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration
+     `435_org_move_readers.sql`, and router migrations `013_org_moves.sql` and
+     `014_org_move_removal.sql`): a build before them reads every `loom.tenancy` row as
+     held, so on a cell holding a row that is not `held`, or a row a move names, it would
+     serve an org the cell has sealed, moved away or not yet taken in; and a router before
+     them neither keeps a move's cells to one move nor reads a `retired` cell. Each step of
+     a move that writes a state waits until every live process of both cells reports the
+     reader migration, and `loom cell move remove`, `recover` and `loom cell restore` read
+     the move's records only through the router's routes of this build. The floor is
+     permanent: removal leaves the source's row `moved` and an abort the target's, both kept
+     for good, so no cell a move touched, and no router that recorded a move, runs an
+     earlier build again. The mixed-version gate does not check this rule: it boots no cell.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

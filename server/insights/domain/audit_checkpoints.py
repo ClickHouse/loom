@@ -63,9 +63,10 @@ def rows_digest(row_hashes: Iterable[str]) -> str:
     return hashlib.sha256(joined.encode("ascii")).hexdigest()
 
 
-def rows_digest_sql(column: str = "row_hash") -> str:
-    """ClickHouse mirror of :func:`rows_digest`."""
-    return f"lower(hex(SHA256(arrayStringConcat(arraySort(groupArray(toString({column})))))))"
+def rows_digest_sql(column: str = "row_hash", aggregate: str = "groupArray") -> str:
+    """ClickHouse mirror of :func:`rows_digest`; `groupUniqArray` digests each distinct
+    value once, as a read over every replica needs."""
+    return f"lower(hex(SHA256(arrayStringConcat(arraySort({aggregate}(toString({column})))))))"
 
 
 def checkpoint_hash(

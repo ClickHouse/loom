@@ -64,7 +64,13 @@ PG_SITES: dict[tuple[str, str], str] = {
         "a deleted org's rows of the pre-copy, which serves no write: covered by the recount"
     ),
     ("cli/cell_control.py", "clear_state"): "the cell's own tables, no head table",
-    ("cli/cell_move.py", "abort"): "a move's dirty and claimed rows, no head table",
+    ("cli/cell_move.py", "end_before_flip"): "a move's dirty and claimed rows, no head table",
+    ("cli/cell_move_remove.py", "_move_records"): (
+        "a move's records at the cell removal empties, no head table"
+    ),
+    ("cli/cell_restore_moves.py", "leftovers"): (
+        "the records of moves a restored cell took part in, no head table"
+    ),
     ("cli/cell_move_apply.py", "lift"): "a move's dirty and claimed rows, no head table",
     ("memory/app/reembed.py", "delete_off_model"): "ClickHouse tables, not Postgres heads",
     ("memory/app/reembed.py", "in_database_sql"): "ClickHouse tables, not Postgres heads",

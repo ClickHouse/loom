@@ -366,7 +366,7 @@ def _steps_to_the_flip(
     monkeypatch.setattr(cell_move, "own_rows", _step(done, "own_rows"))
     monkeypatch.setattr(cell_move, "blockers", _step(done, "blockers", answers.get("blockers", [])))
     monkeypatch.setattr(cell_move, "check_versions", _step(done, "check_versions", {}))
-    monkeypatch.setattr(apply, "_prepare", _step(done, "prepare", run))
+    monkeypatch.setattr(apply, "prepare", _step(done, "prepare", run))
     monkeypatch.setattr(apply, "_row", _step(done, "row", {"state": "held"}))
     monkeypatch.setattr(apply, "_readers_refusal", _step(done, "readers", ""))
     earlier = answers.get("earlier_builds", "")
@@ -527,9 +527,9 @@ async def test_c1s_row_after_the_flip_is_moved_or_the_run_stops() -> None:
         run.cells = _cells_of(source_pg=_Rows(row, []))
         if stops:
             with pytest.raises(cell_move.Blocked, match="C1 may serve"):
-                await apply._moved(run, "x.eu-2.test")
+                await apply.moved(run.cells, run.ident, "x.eu-2.test")
         else:
-            await apply._moved(run, "x.eu-2.test")
+            await apply.moved(run.cells, run.ident, "x.eu-2.test")
 
 
 @pytest.mark.asyncio
@@ -561,7 +561,7 @@ async def test_the_write_pause_stops_at_c2s_switch(monkeypatch: pytest.MonkeyPat
             return {"state": "flipped"}
 
     run.directory = _Directory()  # type: ignore[assignment]
-    for name in ("require_sealed", "write_registry", "_raise_task_seq", "_move_in", "_moved"):
+    for name in ("require_sealed", "write_registry", "raise_task_seq", "move_in", "moved"):
         monkeypatch.setattr(apply, name, _at(name))
     monkeypatch.setattr(apply, "switch", _at("switch", True))
     assert await apply.flip(run, {"org_row": {}, "peer_host": "h"}) == {
@@ -571,11 +571,11 @@ async def test_the_write_pause_stops_at_c2s_switch(monkeypatch: pytest.MonkeyPat
     assert seen == [
         ("require_sealed", False),
         ("write_registry", False),
-        ("_raise_task_seq", False),
+        ("raise_task_seq", False),
         ("switch", False),
-        ("_move_in", True),
+        ("move_in", True),
         ("flipped", True),
-        ("_moved", True),
+        ("moved", True),
     ]
 
 

@@ -206,6 +206,12 @@ class Restore:
         self.inserted = 0
         self.claimed: dict[str, Any] | None = None
         self.claim_sent = False
+        # The move a restore of this cell stopped, and the orgs whose loss since their move
+        # here `--accept-loss` accepted (server/cli/cell_restore_moves.py).
+        self.stopped: dict[str, Any] | None = None
+        self.accepted: list[str] = []
+        self.settle: Any = None
+        self.ch: Any = None
 
     async def page(self, after: str | None, previous: dict[str, Any] | None) -> dict[str, Any]:
         return await self.budget.call(
@@ -312,6 +318,7 @@ class Restore:
             await self.budget.call(_migrate(self.conn, self.budget.left()))
             await self.budget.call(cell_control.check_lock(self.conn))
             await self.budget.call(stores.nonces(ch, self.conn))
+            self.ch = ch
             return await self.finish(first)
         except NotRestored as error:
             if self.claimed is None:
@@ -331,15 +338,49 @@ class Restore:
                 if not failed:
                     raise
 
+    def points(self) -> dict[str, str | None]:
+        return {
+            name: None if value is None else value.isoformat()
+            for name, value in (
+                ("postgres_point", self.args.postgres_point),
+                ("clickhouse_point", self.args.clickhouse_point),
+            )
+        }
+
+    async def moves(self) -> None:
+        """Stop the move that names this cell, and refuse a point that may lack a finished
+        move's copy (server/cli/cell_restore_moves.py)."""
+        from server.cli import cell_move
+        from server.cli import cell_restore_moves as moves
+
+        router = cell_move.Directory(self.router)
+        try:
+            self.stopped = await self.budget.call(
+                moves.stop(self.conn, router, self.args.cell, self.points())
+            )
+            self.accepted = await self.budget.call(
+                moves.check_arrivals(
+                    router, self.args.cell, self.points(), set(self.args.accept_loss)
+                )
+            )
+        except cell_move.Refused as error:
+            raise NotRestored(str(error)) from None
+        stopped = self.stopped["org"] if self.stopped else None
+        self.settle = moves.Settle(self.conn, self.ch, router, stopped)
+
     async def finish(self, first: dict[str, Any]) -> dict[str, Any]:
         from server.cli import cell_restore_stores as stores
         from server.cli.cell_restore_triggers import repair
 
+        await self.moves()
         while True:
             try:
                 descriptor = first["descriptor"]
                 await self.copy(first)
                 extra = await self.compare(descriptor)
+                dropped = await self.budget.call(
+                    self.settle.leftovers(self.stopped["move_id"] if self.stopped else None)
+                )
                 rows = await self.budget.call(local.state(self.conn, descriptor, self.recorded))
                 await self.budget.call(repair(self.conn, descriptor))
                 verified = await self.budget.call(local.state(self.conn, descriptor, self.recorded))
@@ -361,6 +402,11 @@ class Restore:
                         rows["own"], self.recorded["deployment_id"]
                     ),
                     "resume_attach": local.resume_attach(descriptor),
+                    "stopped_move": self.stopped,
+                    "orgs_held_again": self.settle.held,
+                    "orgs_moved_away": self.settle.moved,
+                    "accepted_loss": self.accepted,
+                    "move_constraints_dropped": dropped,
                 }
             except protocol.SnapshotChanged:
                 first = await self.page(None, None)
@@ -400,8 +446,13 @@ class Restore:
             if answer["done"]:
                 if count != descriptor["placed"]:
                     raise ValueError("the validation traversal differs from the placement count")
-                return held.extra
+                break
             after = answer["next"]
+        if local.resume_attach(descriptor):
+            return len(held.extra)
+        # Rows of orgs placed elsewhere, and the rows moves left, follow their placement.
+        await self.budget.call(self.settle.rows(held.extra))
+        return 0
 
 
 _NOT_RESTORED = (
@@ -493,6 +544,13 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return _failed(error, _NOT_RESTORED)
     except Exception as error:  # noqa: BLE001 — an incomplete repair must name its idempotent retry
         return _failed(error, _UNKNOWN)
+    _report(result)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def _report(result: dict[str, Any]) -> None:
+    """What the operator does next, on stderr before the result."""
     if result["configuration_recovery_required"]:
         print(
             "loom cell restore: retained own does not accept this configuration; "
@@ -500,6 +558,10 @@ def cmd_restore(args: argparse.Namespace) -> int:
             "procedure before starting processes",
             file=sys.stderr,
         )
+    if result.get("stopped_move"):
+        from server.cli.cell_restore_moves import recover_hint
+
+        print(f"loom cell restore: {recover_hint(result['stopped_move']['org'])}", file=sys.stderr)
     if not result["org_rows_loaded"]:
         hint = "" if settings.cell_router_token else " (it needs LOOM_CELL_ROUTER_TOKEN)"
         print(
@@ -508,8 +570,6 @@ def cmd_restore(args: argparse.Namespace) -> int:
             "since the backup",
             file=sys.stderr,
         )
-    print(json.dumps(result, indent=2, sort_keys=True))
-    return 0
 
 
 def add_restore_parser(csub: Any) -> None:
@@ -521,4 +581,30 @@ def add_restore_parser(csub: Any) -> None:
     parser.add_argument(
         "--wait", type=float, default=300, help="Total repair deadline in seconds (default: 300)"
     )
+    parser.add_argument(
+        "--postgres-point",
+        type=_instant,
+        help="The time the restored Postgres backup holds every commit up to (ISO 8601 with "
+        "its offset); give it only when Postgres was restored. A move of an org here judges "
+        "the stores given a point as restored",
+    )
+    parser.add_argument(
+        "--clickhouse-point",
+        type=_instant,
+        help="When the restored ClickHouse backup started (ISO 8601 with its offset); give it "
+        "only when ClickHouse was restored",
+    )
+    parser.add_argument(
+        "--accept-loss",
+        action="append",
+        default=[],
+        metavar="ORG",
+        help="An org moved here whose writes since its move this restore may lose; repeat for each",
+    )
     parser.set_defaults(func=cmd_restore)
+
+
+def _instant(value: str) -> Any:
+    from server.cli.cell_move import instant
+
+    return instant(value)
