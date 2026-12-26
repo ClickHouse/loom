@@ -482,7 +482,7 @@ def _holding_rows() -> list[str]:
         groups = {p: {"absent": a, "copies": c} for p, (a, c) in partitions.items()}
         last = f"{at}T00:00:00+00:00"
         return json.dumps(
-            {"absent_held": held, "held_partitions": groups, "last_synced_at": last},
+            {"absent_held": held, "held_partitions": groups, "turn_ended_at": last},
             sort_keys=True,
         )
 

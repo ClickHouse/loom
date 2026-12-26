@@ -1860,7 +1860,8 @@ def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | N
 
 
 # The served sources assigned to a worker subject whose share guard holds the absences
-# of a partition, the latest turn first, each row with how many partitions they hold.
+# of a partition, the latest turn first (the stamp a worker's turn ends with), each row
+# with how many partitions they hold.
 def _held_partitions_sql(scope: str) -> str:
     return f"""
 SELECT
@@ -1874,7 +1875,7 @@ WHERE org = {{org:String}}
   AND JSONExtractUInt(detail, 'absent_held') > 0
   AND JSONLength(detail, 'held_partitions') > 0
   AND {not_reserved_sql()}{scope}{_SERVED_WORKER_STATES}
-ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
+ORDER BY JSONExtractString(detail, 'turn_ended_at') DESC, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
 
@@ -1890,9 +1891,9 @@ def _held_sample(
     """`sample` of the partitions the sources `rows` ((namespace, name, held groups))
     hold, in the rows' order and each source's by partition name."""
     found = [
-        {"namespace": namespace, "name": name, "partition": group, "absent": a, "copies": c}
+        {"namespace": namespace, "name": name, **record}
         for namespace, name, held in rows
-        for group, (a, c) in sorted(held.items())
+        for record in schedule.held_records(held)
     ]
     return found[:sample]
 
@@ -1909,17 +1910,20 @@ async def held_partition_sources(
     worker subject and shown to their namespace's readers, and `sample` of them
     ({namespace, name, partition, absent, copies}), the latest turn first. `scope` and
     `scope_params` as `failing_sources` takes them. In Postgres mode one statement joins
-    the registry to the namespace heads and the sync heads, and the held maps are read
-    here."""
+    the registry to the namespace heads and the sync heads, in namespace and name order,
+    and the held maps and the turns' end stamps are read here."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
         heads = await pg_sources.held_partition_sources(
             org, SYNC_STATE_CONSUMER, readable=_pg_readable(scope, scope_params)
         )
+        states = [(namespace, name, json_object(detail)) for namespace, name, detail in heads]
+        # A stable sort: the latest turn first, and the statement's order within a stamp.
+        states.sort(key=lambda state: str(state[2].get("turn_ended_at") or ""), reverse=True)
         rows = [
             (namespace, name, held)
-            for namespace, name, detail in heads
-            if (held := schedule.held_shown(json_object(detail)))
+            for namespace, name, detail in states
+            if (held := schedule.held_shown(detail))
         ]
         return sum(len(held) for _, _, held in rows), _held_sample(rows, sample)
     found = await (ch or _default_client()).query_all(

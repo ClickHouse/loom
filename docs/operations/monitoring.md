@@ -275,28 +275,27 @@ lists the source's channels: the running sync writes back the count and the olde
 channel it took from the confirmations it read when it started.
 `held` counts the partitions of the org's sources assigned to a worker subject whose
 absent copies are over
-[their share](../architecture/document-sources.md#a-worker-subjects-turn) and
-kept, and `held_sample` names at most 5 of them, the latest turn first (`{namespace,
-name, partition, absent, copies}`, `partition` '' for the copies pooled outside the
-named partitions). A source held whole, with no partition of 20 copies, is not counted
-there; its `sync.absent_held` says so. A person who may remove the source accepts the
-loss with `knowledge.source.sync_now` and `accept_absent`, and the partition leaves the
-count once a turn after it measures the source again.
-The counts take only the sources every reader of their namespace sees,
-never a mirrored or a person's connected one. They are read under the same rule as the
-request counts, and `sources.read` answers in the same words; it is also `unread` when
-the caller's collection grants could not be read within
-`LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
-grant for, since an org admin reaches a collection only through a grant (a platform
-admin reads every one). A failing document source, a waiting channel or a held partition is never an
-incident and never by itself makes `status` `degraded`: a revoked credential is its org's
-to rotate, a notice its org's to post, a partition's loss its org's to accept, and
-`status` stays Loom's own health. A source
-whose deletion clock is past its contract is: the
-`source_contract` incident above, read beside the failing sources and cached as long, under
-its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is
-named in `degraded` on every answer that serves it, and the failing sources still answer.
-When the caller's collection grants, or whether it reads the org whole, could not be read,
+[their share](../architecture/document-sources.md#a-worker-subjects-turn) and kept, and
+`held_sample` names at most 5 of them, the latest turn first
+(`{namespace, name, partition, absent, copies}`, `partition` '' for the copies pooled
+outside the named partitions). A source held whole, with no partition of 20 copies, is
+not counted there; its `sync.absent_held` says so. A person who may remove the source
+accepts the loss with `knowledge.source.sync_now` and `accept_absent`, and the partition
+leaves the count once a turn after it measures the source again. The counts take only
+the sources every reader of their namespace sees, never a mirrored or a person's
+connected one. They are read under the same rule as the request counts, and
+`sources.read` answers in the same words; it is also `unread` when the caller's
+collection grants could not be read within `LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves
+out the collections the caller holds no grant for, since an org admin reaches a
+collection only through a grant (a platform admin reads every one). A failing document
+source, a waiting channel or a held partition is never an incident and never by itself
+makes `status` `degraded`: a revoked credential is its org's to rotate, a notice its
+org's to post, a partition's loss its org's to accept, and `status` stays Loom's own
+health. A source whose deletion clock is past its contract is: the `source_contract`
+incident above, read beside the failing sources and cached as long, under its own
+`LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is named in
+`degraded` on every answer that serves it, and the failing sources still answer. When
+the caller's collection grants, or whether it reads the org whole, could not be read,
 neither read runs and both are named there. The
 `knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
 row, like any worker. A pass fails when it fails outright (its source list or registry

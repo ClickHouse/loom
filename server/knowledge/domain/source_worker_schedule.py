@@ -128,6 +128,15 @@ def held_shown(detail: dict[str, Any]) -> dict[str, tuple[int, int]]:
     return held_partitions(detail.get("held_partitions"))
 
 
+def held_records(held: dict[str, tuple[int, int]]) -> list[dict[str, Any]]:
+    """The held groups `held` ((absent, copies) by group) as the answers name them,
+    {partition, absent, copies} by partition name."""
+    return [
+        {"partition": group, "absent": absent, "copies": copies}
+        for group, (absent, copies) in sorted(held.items())
+    ]
+
+
 def parsed_time(value: object) -> datetime | None:
     """A time a sync state stores, as ISO 8601 text, in aware UTC; None for an empty or
     unreadable value, or one that is no text."""
@@ -195,11 +204,13 @@ class TurnState:
     # held, 0 when it was applied; and the copies that share was measured against.
     absent_held: int = 0
     copies: int = 0
-    # The copies of each partition group that turn measured, and the `absent`
-    # observations of each group its commits carried; {} for counts stored for another
-    # turn (`absent_turn`, `absent_groups_turn`).
+    # The copies of each partition group that turn measured, the `absent` observations
+    # of each group its commits carried, and those of a copy the partition read found
+    # none of, counted in no group; {} and 0 for counts stored for another turn
+    # (`absent_turn`, `absent_groups_turn`).
     absent_groups: dict[str, int] = field(default_factory=dict)
     absent_seen_by: dict[str, int] = field(default_factory=dict)
+    absent_unfound: int = 0
     # The partition groups whose absences the last turn that measured its share holds,
     # as (absent, copies); {} when none is.
     held_partitions: dict[str, tuple[int, int]] = field(default_factory=dict)
@@ -211,8 +222,9 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
     turn = _text(detail.get("turn"))
     turn_ended_at = _text(detail.get("turn_ended_at"))
     # Whether the share guard's counts are of the turn that wrote last, and its partition
-    # groups too: a commit of a build without partitions writes the counts alone, and
-    # leaves the groups an earlier turn measured.
+    # groups too: a commit of a build without partitions writes the counts alone and
+    # leaves the groups as it read them, another turn's when it answered the turn's first
+    # `absent` commit and this turn's when it answered a later one.
     this_turn = detail.get("absent_turn") == turn
     groups = this_turn and detail.get("absent_groups_turn") == turn
     return TurnState(
@@ -244,6 +256,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         copies=_number(detail.get("copies")),
         absent_groups=group_counts(detail.get("absent_groups")) if groups else {},
         absent_seen_by=group_counts(detail.get("absent_seen_by")) if groups else {},
+        absent_unfound=_number(detail.get("absent_unfound")) if groups else 0,
         held_partitions=held_partitions(detail.get("held_partitions")),
     )
 
@@ -609,12 +622,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "last_full_at": state.last_full_at,
         "absent_held": state.absent_held,
         "copies": state.copies if state.absent_held else 0,
-        "held_partitions": [
-            {"partition": group, "absent": absent, "copies": copies}
-            for group, (absent, copies) in sorted(state.held_partitions.items())
-        ]
-        if state.absent_held
-        else [],
+        "held_partitions": held_records(held_shown(detail)),
         "next_due_at": ""
         if waiting
         else due_at(state, version=version, interval=interval, now=now)
@@ -688,6 +696,7 @@ __all__ = [
     "gap_seconds",
     "group_counts",
     "held_partitions",
+    "held_records",
     "held_shown",
     "interval_seconds",
     "needs_person",

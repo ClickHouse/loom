@@ -537,6 +537,70 @@ async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_
     assert await waiting("2026-02-26T00:00:00+00:00") == (0, [])
 
 
+# Sources' sync heads: (namespace, name, credential mode) -> (the turn's end, its
+# `absent_held`, its held partitions).
+_HOLDING = {
+    (NS, "rows", "worker"): ("2026-03-05", 51, {"eu-west": (30, 40), "": (21, 60)}),
+    ("ops", "tickets", "worker"): ("2026-03-06", 25, {"us-east": (25, 30)}),
+    ("col-board", "board", "worker"): ("2026-03-04", 22, {"x": (22, 22)}),
+    ("col-hidden", "secret", "worker"): ("2026-03-07", 25, {"y": (25, 30)}),
+    (NS, "settled", "worker"): ("2026-03-08", 0, {"x": (25, 30)}),  # accepted since
+    (NS, "shared", "shared"): ("2026-03-08", 25, {"x": (25, 30)}),  # no worker's
+}
+
+
+async def test_the_held_read_names_each_held_partition_of_a_served_worker_source(
+    ch: Any,
+) -> None:
+    """A served worker source's head counts each partition it holds while it holds a
+    retirement, the latest turn first and each source's by partition name, as the
+    ClickHouse statement answers; a head whose `absent_held` is 0 with `held_partitions`
+    still set, a source no worker subject serves and a collection the caller's scope
+    cannot read are left out."""
+    org = unique_org("sources-pg")
+    for n, (namespace, name, mode) in enumerate(_HOLDING, start=1):
+        src = _source(org, namespace=namespace, name=name, source_id=_id(n))
+        if mode == "worker":
+            src = dataclasses.replace(src, credential_enc="")
+            row = sources._row(src, sources._raw_columns(src))
+            await pg_sources.upsert(row | {"credential_mode": "worker", "worker_subject": "w"})
+        else:
+            await sources.insert_source(src, ch=ch)
+    await _copied_sync_rows()
+    for n, ((namespace, name, _), (ended, absent, held)) in enumerate(_HOLDING.items(), start=1):
+        detail = {
+            "status": "ok",
+            "absent_held": absent,
+            "held_partitions": {p: {"absent": a, "copies": c} for p, (a, c) in held.items()},
+            "turn_ended_at": f"{ended}T00:00:00+00:00",
+        }
+        await sources.write_state(
+            org, namespace, name, source_id=_id(n), state_value="", detail=detail, ch=ch
+        )
+
+    def named(found: list[dict[str, Any]]) -> list[tuple[str, str, str, int, int]]:
+        return [
+            (r["namespace"], r["name"], r["partition"], r["absent"], r["copies"]) for r in found
+        ]
+
+    count, found = await sources.held_partition_sources(
+        org, sample=5, scope="", scope_params={}, ch=ch
+    )
+    assert count == 5
+    assert named(found) == [
+        ("col-hidden", "secret", "y", 25, 30),
+        ("ops", "tickets", "us-east", 25, 30),
+        (NS, "rows", "", 21, 60),
+        (NS, "rows", "eu-west", 30, 40),
+        ("col-board", "board", "x", 22, 22),
+    ]
+    count, found = await sources.held_partition_sources(
+        org, sample=2, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
+    )
+    assert count == 4
+    assert named(found) == [("ops", "tickets", "us-east", 25, 30), (NS, "rows", "", 21, 60)]
+
+
 async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
     ch: Any,
 ) -> None:

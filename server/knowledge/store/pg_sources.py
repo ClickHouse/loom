@@ -677,15 +677,15 @@ LIMIT $4
 
 
 # The served worker sources whose sync head may hold a partition's absences
-# (`sources._held_partitions_sql`), the latest turn first. Each head's `detail` is read
-# whole and judged in Python: it is JSON text that jsonb may refuse (an upstream string's
-# NUL or lone surrogate escape), and the writer's `json.dumps` spells a map that holds a
-# group as `"held_partitions": {"`.
+# (`sources._held_partitions_sql`), in namespace and name order. Each head's `detail` is
+# read whole and judged in Python, its turn's end stamp too: it is JSON text that jsonb
+# may refuse (an upstream string's NUL or lone surrogate escape), and the writer's
+# `json.dumps` spells a map that holds a group as `"held_partitions": {"`.
 def _held_partitions(scope: str) -> str:
     return f"""
 SELECT s.namespace, s.name, c.detail{_served(scope, worker=True)}
 WHERE strpos(c.detail, '"held_partitions": {{"') > 0
-ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
+ORDER BY s.namespace, s.name
 """
 
 
@@ -755,7 +755,7 @@ async def held_partition_sources(
 ) -> list[tuple[str, str, str]]:
     """One statement over the registry, the namespace heads and the sync heads: the
     (namespace, name, detail) of each served worker source whose head names a held
-    partition, `readable` as `failing_sources` takes it."""
+    partition, in namespace and name order, `readable` as `failing_sources` takes it."""
     if not _held(org):
         return []
     scope, extra = _readable(readable, after=2)

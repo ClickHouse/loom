@@ -649,17 +649,18 @@ def test_the_sync_state_reads_its_groups_bounded() -> None:
         "absent_groups_turn": "t1",
         "absent_groups": {"b": 50, POOLED: 30, "bad": True},
         "absent_seen_by": {"b": 12, "neg": -1},
+        "absent_unfound": 3,
         "absent_held": 50,
         "held_partitions": held,
     }
     state = schedule.turn_state(detail)
     assert state.absent_groups == {"b": 50, POOLED: 30}
-    assert state.absent_seen_by == {"b": 12}
+    assert (state.absent_seen_by, state.absent_unfound) == ({"b": 12}, 3)
     assert state.held_partitions == {"b": (50, 50)}
     assert schedule.held_shown(detail) == {"b": (50, 50)}
     assert schedule.held_shown({**detail, "absent_held": 0}) == {}
     other = schedule.turn_state({**detail, "turn": "t2"})
-    assert (other.absent_groups, other.absent_seen_by) == ({}, {})
+    assert (other.absent_groups, other.absent_seen_by, other.absent_unfound) == ({}, {}, 0)
     # A commit of this turn that a build without partitions answered stamps no groups.
     unstamped = schedule.turn_state({**detail, "turn": "t2", "absent_turn": "t2"})
     assert (unstamped.absent_seen, unstamped.absent_groups, unstamped.absent_seen_by) == (
@@ -797,6 +798,58 @@ def test_an_owed_copy_of_a_held_partition_is_held(
     assert (answer.retired, _held(answer)) == (0, [("b", 40, 50)])
     assert library.owed == [assigned_uri(src.source_id, owed)]
     assert len(library.copies(src.source_id)) == 250
+
+
+def test_a_retried_commit_counts_the_copies_it_retired_in_no_group(
+    world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit retried after its retirement landed and its state write
+    failed, whose observations name copies no longer there, counts them in the pooled
+    group of 30 copies, which is then held over a loss it never had, at the retry or at
+    the turn's next commit."""
+    src, ids = _partitioned(world, library, {"a": 1000, "": 30})
+    claim = ops._claim().claim
+    write_state = world.write_state
+
+    async def fails(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the state write failed")
+
+    monkeypatch.setattr(world, "write_state", fails)
+    with pytest.raises(RuntimeError):
+        _report(claim, ids["a"][:PAGE], declared=None)
+    assert len(library.copies(src.source_id)) == 990
+    monkeypatch.setattr(world, "write_state", write_state)
+
+    (retried,) = _report(claim, ids["a"][:PAGE], declared=None)
+    (later,) = _report(claim, ids["a"][PAGE : 2 * PAGE], declared=None, seq=2)
+
+    assert (retried.retired, retried.absent_held, _held(retried)) == (0, 0, [])
+    assert (later.retired, later.absent_held, _held(later)) == (PAGE, 0, [])
+    detail = world.detail()
+    assert (detail["absent_seen"], detail["absent_seen_by"], detail["absent_unfound"]) == (
+        2 * PAGE,
+        {"a": PAGE},
+        PAGE,
+    )
+
+
+def test_observations_a_build_without_partitions_counted_pool(
+    world: ops._World, library: ops._Library
+) -> None:
+    """Fails when the observations that a build without partitions counted in a commit
+    after this turn's groups were measured are not pooled at the next commit: that build
+    keeps the groups as it read them and counts in `absent_seen` alone."""
+    src, ids = _partitioned(world, library, {"a": 200, "": 30})
+    claim = ops._claim().claim
+    (first,) = _report(claim, ids["a"][:2], declared=None)
+    assert (first.retired, _held(first)) == (2, [])
+    detail = world.detail()
+    world.states["notes"]["detail"] = json.dumps(detail | {"absent_seen": 6, "turn_seq": 2})
+
+    (third,) = _report(claim, ids["a"][2:4], declared=None, seq=3)
+
+    assert (third.retired, _held(third)) == (2, [(POOLED, 4, 30)])
+    assert world.detail()["absent_seen_by"] == {"a": 4, POOLED: 4}
 
 
 def test_an_accepted_loss_retires_the_held_partition(

@@ -908,8 +908,8 @@ def _answer_held(answer: KnowledgeSourceWorkerCommitOutput, turn: Turn, absent: 
     holds, the count alone: a partition's name is the upstream's."""
     answer.absent_held = absent.held
     answer.held_partitions = [
-        KnowledgeSourceWorkerHeldPartition(partition=group, absent=a, copies=c)
-        for group, (a, c) in sorted(absent.partitions.items())
+        KnowledgeSourceWorkerHeldPartition(**held)
+        for held in schedule.held_records(absent.partitions)
     ]
     if absent.copies is not None and answer.held_partitions:
         log.info(
@@ -1060,6 +1060,8 @@ class _Absent(NamedTuple):
     groups: dict[str, int]
     # The `absent` observations of each group the turn's commits carried so far.
     seen_by: dict[str, int]
+    # Those of a copy the partition read found none of, counted in no group.
+    unfound: int
     # The held groups, as (absent total, copies).
     held_by: dict[str, tuple[int, int]]
     # The addresses of this commit's `absent` observations that are held.
@@ -1070,6 +1072,19 @@ class _Absent(NamedTuple):
         """The held groups the source shows as held partitions: none for a source whose
         copies all pool, judged whole, which `held` names."""
         return {} if self.groups.keys() <= {observations.POOLED} else self.held_by
+
+
+# A turn that has carried no `absent` observation: nothing measured, nothing held.
+_NOTHING_ABSENT = _Absent(
+    seen=0,
+    held=0,
+    copies=None,
+    groups={},
+    seen_by={},
+    unfound=0,
+    held_by={},
+    held_uris=frozenset(),
+)
 
 
 async def _absent_share(
@@ -1089,10 +1104,13 @@ async def _absent_share(
     (`counts.absent` and `counts.absent_by_partition`), or the `absent` observations of
     its copies the turn's commits carried so far when that is more: an engine that
     declares none is held from the commit that takes a group over its share. Each
-    observation's group is that of the copy it names, never one the commit declares. One
-    the partition read finds no copy of pools, and is held while any group is: under the
-    Postgres authority it can name a copy whose commit has not reached ClickHouse yet,
-    which the retirement finds. The groups are of the copies the source held before the
+    observation's group is that of the copy it names, never one the commit declares. On a
+    source of partition groups an observation of a copy the partition read finds none of
+    counts in no group and is held while any group is: a retry of a commit whose
+    retirement landed before its state write failed names copies already retired, and
+    under the Postgres authority an observation can name a copy whose commit has not
+    reached ClickHouse yet, which the retirement finds. A source judged whole counts every
+    observation in its one group. The groups are of the copies the source held before the
     turn's first `absent` observation, counted once a turn, so every commit of a turn is
     measured against the same source. A turn that started with an acceptance
     (`accepted`) is never held. Nothing is written here."""
@@ -1105,17 +1123,10 @@ async def _absent_share(
     before = state.absent_seen if same_turn else 0
     groups = state.absent_groups if same_turn else {}
     seen_by = dict(state.absent_seen_by) if same_turn else {}
+    unfound = state.absent_unfound if same_turn else 0
     if not carried:
         if not before:
-            return _Absent(
-                seen=0,
-                held=0,
-                copies=None,
-                groups={},
-                seen_by={},
-                held_by={},
-                held_uris=frozenset(),
-            )
+            return _NOTHING_ABSENT
         # A later commit of a turn that holds answers the held total again.
         return _Absent(
             seen=before,
@@ -1123,13 +1134,14 @@ async def _absent_share(
             copies=None,
             groups=groups,
             seen_by=seen_by,
+            unfound=unfound,
             held_by=state.held_partitions,
             held_uris=frozenset(),
         )
     copies = state.copies
     if not before or not groups:
         # A turn whose earlier commits a build without partitions recorded is measured
-        # again: it can only hold more.
+        # again.
         by_partition: dict[str, int] = {}
         copies = 0
         if turn.home:
@@ -1138,21 +1150,23 @@ async def _absent_share(
                     src.org, turn.home, src.source_id, limit=observations.PARTITIONS_MAX + 1
                 )
         groups = observations.partition_groups(by_partition, copies)
-    parts: dict[str, str] = {}
+    # The earlier commits' observations no group counted and no partition read missed: a
+    # build without partitions counted them, and they pool.
+    if (pooled := before - sum(seen_by.values()) - unfound) > 0:
+        seen_by[observations.POOLED] = seen_by.get(observations.POOLED, 0) + pooled
     if groups.keys() - {observations.POOLED}:
         with sequential_reads():  # a replica behind an upload would find no copy
             parts = await store.assigned_partitions(src.org, turn.home, src.source_id, carried)
-    group_at = {
-        uri: observations.group_of(parts.get(uri, observations.POOLED), groups) for uri in carried
-    }
-    for group in group_at.values():
-        seen_by[group] = seen_by.get(group, 0) + 1
-    seen = before + len(carried)
-    # What no group counted, as an earlier commit a build without partitions recorded,
-    # pools: a source of no partition counts every observation there.
-    pooled = seen - sum(seen_by.values())
-    if pooled > 0:
-        seen_by[observations.POOLED] = seen_by.get(observations.POOLED, 0) + pooled
+        group_at = {
+            uri: observations.group_of(parts[uri], groups) for uri in carried if uri in parts
+        }
+    else:
+        group_at = dict.fromkeys(carried, observations.POOLED)
+    for uri in carried:
+        if (group := group_at.get(uri)) is None:
+            unfound += 1
+        else:
+            seen_by[group] = seen_by.get(group, 0) + 1
     counts = input.counts
     held_by = observations.held_groups(
         groups,
@@ -1161,16 +1175,16 @@ async def _absent_share(
         share_max=float(settings.knowledge_source_absent_share_max),
         accepted=accepted,
     )
-    # A copy the partition read did not find is of no known group: held while any is.
     held_uris = frozenset(
-        uri for uri, group in group_at.items() if group in held_by or (held_by and uri not in parts)
+        uri for uri in carried if group_at.get(uri) in held_by or (held_by and uri not in group_at)
     )
     return _Absent(
-        seen=seen,
+        seen=before + len(carried),
         held=sum(a for a, _ in held_by.values()),
         copies=copies,
         groups=groups,
         seen_by=seen_by,
+        unfound=unfound,
         held_by=held_by,
         held_uris=held_uris,
     )
@@ -1194,6 +1208,7 @@ def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[st
             absent_groups_turn=turn_id,
             absent_groups=absent.groups,
             absent_seen_by=absent.seen_by,
+            absent_unfound=absent.unfound,
             held_partitions={
                 group: {"absent": a, "copies": c} for group, (a, c) in absent.partitions.items()
             },
@@ -1206,6 +1221,7 @@ def _absent_state(absent: _Absent, turn_id: str, *, listed_all: bool) -> dict[st
             absent_groups_turn=turn_id,
             absent_groups={},
             absent_seen_by={},
+            absent_unfound=0,
             held_partitions={},
         )
     return keys

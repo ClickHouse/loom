@@ -883,17 +883,22 @@ commit that carries an `absent` observation, by one statement that counts the so
 copies per partition, and kept in the state row for the turn's later commits
 (`absent_groups`). An observation's group is that of the copy it names, read from the
 copy and never from the commit, so a worker cannot spread one partition's losses over
-others; an observation of no copy of the source is pooled. A group's total is the
-larger of the count the engine declares for it (`counts.absent_by_partition`, with what
-`counts.absent` declares beyond the named partitions pooled) and the observations of its
-copies the turn's commits have carried (`absent_seen_by`). A group above the share of
-its own copies, of 20 or more, holds its observations, and the other groups' are
-retired in the same commit. The answer's `absent_held` is the sum of the held groups'
-totals and `held_partitions` names each held group with its absent count and its copies;
-an engine that reads a partition there sends no further observation of its copies and
-goes on with the others. The pooled group's name stops only the copies of no partition:
-the engine does not know which smaller partitions the server pools with them, so it goes
-on reporting their copies and the server holds each of them. For a source judged whole `held_partitions` is empty, and
+others. A source judged whole counts every observation in its one group, one of no copy
+of the source included. In a source with partition groups, an observation of a copy the
+read finds none of counts in no group (`absent_unfound`) and is held while any group is
+held: a commit retried after its retirement landed names copies already retired, and
+under the Postgres authority an observation can name a copy whose commit has not reached
+ClickHouse yet. A group's total is the larger of the count the engine declares for it
+(`counts.absent_by_partition`, with what `counts.absent` declares beyond the named
+partitions pooled) and the observations of its copies the turn's commits have carried
+(`absent_seen_by`). A group above the share of its own copies, of 20 or more, holds its
+observations, and the other groups' are retired in the same commit. The answer's
+`absent_held` is the sum of the held groups' totals and `held_partitions` names each
+held group with its absent count and its copies; an engine that reads a partition there
+sends no further observation of its copies and goes on with the others. The pooled
+group's name stops only the copies of no partition: the engine does not know which
+smaller partitions the server pools with them, so it goes on reporting their copies and
+the server holds each of them. For a source judged whole `held_partitions` is empty, and
 `absent_held` names the hold as before. The state row keeps the held groups in
 `held_partitions`, which `knowledge.source.list` shows as `sync.held_partitions` and the
 source's overview lists line by line. `ops.incidents` counts the held partitions of the
@@ -4276,13 +4281,18 @@ statements and census keys against these, and its tests pin each one:
   for the next turn.
 - **The share per partition** (rule 598 of [rolling upgrades](rolling-upgrades.md)). A
   build without it ignores a put's `partition` and a commit's
-  `counts.absent_by_partition` and judges the source whole; it lists no `partitions`,
-  so a worker sends neither to it. A commit of a turn whose earlier commits that build
-  answered finds no groups of the turn in the state row and measures them again, which
-  can only hold more. A copy that build wrote has no partition and is pooled, which is
-  the rule for a source of no partition. A `stored` page that build answers names no
-  partition, so the worker puts each partitioned copy on it again, within
-  `documents_per_turn`, and is answered `unchanged`.
+  `counts.absent_by_partition` and judges the source whole; it lists no `partitions`, so
+  a worker sends neither to it. That build counts a commit's observations in
+  `absent_seen` alone and keeps the groups as it read them. When it answered the turn's
+  first `absent` commit, the next commit a build with the rule answers finds no groups
+  of the turn in the state row and measures them again from the copies left; when it
+  answered a later one, the groups stamped with the turn stay. Either way the
+  observations that build counted are pooled, so a partition's own count can miss them:
+  the rule holds each partition to its own share only once every replica runs a build
+  with it. A copy that build wrote has no partition and is pooled, which is the rule for
+  a source of no partition. A `stored` page that build answers names no partition, so
+  the worker puts each partitioned copy on it again, within `documents_per_turn`, and is
+  answered `unchanged`.
 - **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
   migration: a build without the pass runs none and writes the key back as it read it,
   so the rotation pauses on that build's turns
