@@ -449,7 +449,10 @@ def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
             query.compact
             and query.phrases
             and not query.explicit
-            and not any(m.type_query or m.fn.name in query.names for m in ranked[:2])
+            and not any(
+                m.type_query or m.fn.name in query.names or _identified(m, query)
+                for m in ranked[:2]
+            )
         ):
             members = [m for m in ranked if _documented_member(m, query)]
             # Keep the usual helper selection when the leading hit calls it.

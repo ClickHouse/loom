@@ -1103,3 +1103,23 @@ def test_documented_member_keeps_its_high_ranking_caller() -> None:
     )
     assert "return self.reserve_slot(jobs)" in result.context
     assert "return self.slots.pop()" in result.context
+
+
+@pytest.mark.parametrize(("label", "value"), [("LIMIT", "LIMIT"), ("X-Id", 'headers["x-id"]')])
+def test_compact_documented_member_cannot_displace_named_values(label: str, value: str) -> None:
+    source = f'''def scan():
+    return {value}
+def probe():
+    return 2
+class WorkScheduler:
+    def reserve_slot(self):
+        """The scheduler reserves a slot."""
+        return self.slots
+'''
+    result = python_edit_excerpt(
+        f"A scheduler ignores {label} after skipping one slot and reusing another slot.",
+        [("service.py", 1), ("service.py", 3)],
+        {"service.py": source},
+        compact=True,
+    )
+    assert f"return {value}" in result.context
