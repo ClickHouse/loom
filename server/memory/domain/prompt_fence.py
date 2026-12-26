@@ -240,26 +240,28 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # under a citation's `decision`): its decision maker and owner, read off the decision's
 # row, whose class the citation keeps no trace of, its source's title and its quote's
 # speaker, which the quoted document's upstream wrote whatever the row's class, and the
-# line built from all four; the title the citation itself shows (`AssistantCitation.title`,
-# under `citations`): the title of the item its read served, for a decision that source's
-# title (`citation_fields.display_fields`), and the citation names no class of the item
-# (no other answer holds a `title` on a record under `citations`); and what a mined
+# line built from all four; what the citation itself copies of the item its read served
+# (`AssistantCitation` under `citations`, `citation_fields.display_fields`): its title, for
+# a decision its source's title, the start of its text, for a decision the statement its
+# row holds (`decision_statement.memory_value`), a discussion's topic, its tags and its
+# locator (`origin`), the citation naming no class of the item (no other answer holds those
+# fields, nor the decision fields above, on a record under `citations` or `decision`:
+# `ANY_CLASS_UNDER_HELD_BY` in `tests/unit/test_untrusted_fence.py`); and what a mined
 # decision's quotes show of the meeting, chat or document it was mined from (its words,
 # speaker and title, the turns around it, the item's title and topic: `QuoteOut`,
 # `QueueQuote`, `DecisionQuoteHit`, `QueueItem`), which that document's upstream wrote,
 # while the decision row names its own class (a mined row is `derived`), not the
-# document's; and an outline's hub entities and
-# community labels (`_OutlineHub.entity`, `_OutlineCommunity.label`), and
-# `namespace.taxonomy`'s community labels, community members and most frequent entities
-# (`_TaxonomyCommunity.label`, `.top_entities`, `_TaxonomyEntry.value` under `entities`),
-# and the entities `namespace.summary` ranks by graph degree (`_NamespaceTopEntity.entity`
-# under `top_entities`, a record there, where the taxonomy's are names): names the entity
-# graph and the rows hold as their memories wrote them, with no class, as `entity_via` is;
-# and the names and identity attributes of the entity record a fetch serves
-# (`EntityOut.names`, `.attributes` under `entity_record`, a key no other answer holds,
-# where an ontology entry's `entity` spec lists field names a register takes back), which
-# its catalogue or identity stream read from an upstream, whatever class the answer
-# names.
+# document's; and an outline's hub entities and community labels (`_OutlineHub.entity`,
+# `_OutlineCommunity.label`), and `namespace.taxonomy`'s community labels, community
+# members and most frequent entities (`_TaxonomyCommunity.label`, `.top_entities`,
+# `_TaxonomyEntry.value` under `entities`), and the entities `namespace.summary` ranks by
+# graph degree (`_NamespaceTopEntity.entity` under `top_entities`, a record there, where
+# the taxonomy's are names): names the entity graph and the rows hold as their memories
+# wrote them, with no class, as `entity_via` is; and the names and identity attributes of
+# the entity record a fetch serves (`EntityOut.names`, `.attributes` under `entity_record`,
+# a key no other answer holds, where an ontology entry's `entity` spec lists field names a
+# register takes back), which its catalogue or identity stream read from an upstream,
+# whatever class the answer names.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -279,7 +281,7 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
         }
     ),
     "rests_on": frozenset({"scenario", "successor_scenario"}),
-    "citations": frozenset({"title"}),
+    "citations": frozenset({"title", "snippet", "topic", "tags", "origin"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
