@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from loom.errors import LoomError
+from loom.file_selection import preview_request, shortlist
 
 CODE_TOOL_SPEC: dict[str, Any] = {
     "name": "loom_code_lookup",
@@ -59,7 +60,26 @@ CODE_TOOL_SPEC: dict[str, Any] = {
 _REFERENCE = re.compile(r"[\w$~][\w$~.:/<>,()\[\]*&+=!%|^-]*\Z", re.ASCII)
 
 
-def code_request(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+# Only a question about the file itself can trade full bodies for opening lines.
+_TOPIC_WORD = r"\w+(?:(?:[.-]|::)\w+)*"
+_FILE_QUESTION = re.compile(
+    r"(?:which|what) (?:source )?files? (?:define|implement)s? "
+    rf"(?P<quote>`?)(?P<topic>{_TOPIC_WORD}(?: {_TOPIC_WORD}){{0,7}})(?P=quote)\??",
+    re.IGNORECASE,
+)
+_OTHER_INTENT = re.compile(r"\b(and|or|why|how|in|with|tests?|docs?|examples?)\b", re.IGNORECASE)
+
+
+def _file_topic(target: str) -> str:
+    if len(target) > 256:
+        return ""
+    match = _FILE_QUESTION.fullmatch(target)
+    if not match or _OTHER_INTENT.search(match["topic"]):
+        return ""
+    return match["topic"]
+
+
+def code_request(args: dict[str, Any], *, namespace: str | None) -> tuple[str, dict[str, Any]]:
     unexpected = args.keys() - {"kind", "target", "depth"}
     if unexpected:
         raise LoomError(f"unexpected code tool arguments: {', '.join(sorted(unexpected))}")
@@ -80,6 +100,8 @@ def code_request(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         raise LoomError("target must be a symbol reference or path:line; use search for prose")
     body: dict[str, Any] = {"include_lessons": False}
     if kind == "search":
+        if namespace and namespace != "-" and (topic := _file_topic(target)):
+            return "code.search", preview_request(topic)
         body.update(query=target, top_k=3)
     else:
         body["name"] = target
@@ -113,7 +135,21 @@ _ROW_KEYS = (
 )
 
 
-def fit_code_result(result: dict[str, Any], limit: int) -> str:
+def _candidate_indexes(query: str, result: dict[str, Any]) -> list[int]:
+    data = result["data"]
+    if data.get("degraded") or data.get("note") not in (
+        None,
+        "",
+        'Preview omits results. Use bodies="auto" to page the ranking.',
+    ):
+        return []
+    paths = shortlist(query, result["scope"]["namespace"], data)
+    if not paths:
+        return []
+    return [i for i, row in enumerate(data["results"]) if row["path"] in paths]
+
+
+def fit_code_result(result: dict[str, Any], limit: int, *, preview_query: str = "") -> str:
     """Keep metadata and whole evidence; disclose every client omission separately."""
     out = result
 
@@ -126,6 +162,12 @@ def fit_code_result(result: dict[str, Any], limit: int) -> str:
 
     text = dump()
     if fits(text):
+        # A hint must never displace a row or point into a truncated reply.
+        if preview_query and (indexes := _candidate_indexes(preview_query, result)):
+            out = {**result, "candidate_result_indexes": indexes}
+            suggested = dump()
+            if fits(suggested):
+                return suggested
         return text
     cut: dict[str, Any] = {
         "reason": "max_result_chars",

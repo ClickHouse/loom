@@ -61,6 +61,31 @@ The application fixes the organization and code namespace. The model may send on
 and budgets, are rejected before a request. Authorization errors propagate without
 retrying a different scope. Memory tools still address the Agent's memory namespace.
 
+## Find files with the Python code tool
+
+When a `search` target asks which files define or implement a name or short
+topic, the Python tool requests one file preview. For example, with the
+`tools` above, use
+
+```python
+result = await tools.execute(
+    "loom_code_lookup",
+    {"kind": "search", "target": "Which files implement message dispatch?"},
+)
+```
+
+The tool searches for `message dispatch` with reranking and model legs off.
+It asks for eight ranked hits and returns up to three files with up to three
+verified opening lines each. A file without verified source keeps its location.
+Check the revision hint before reading a larger range.
+
+The optional `candidate_result_indexes` lists zero-based positions in
+`data.results` that the [shortlist](#select-implementation-files-in-a-python-host)
+suggests checking first. Other files may matter. The tool preserves the ranking,
+warnings and trace. It omits the suggestions when the full reply and indexes
+would exceed the character limit. For behavior or a mixed question, the tool
+uses ordinary search.
+
 ## Select implementation files in a Python host
 
 When the next step needs a file name, the host can check the index before it
