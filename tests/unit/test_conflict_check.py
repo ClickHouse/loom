@@ -447,6 +447,7 @@ def test_an_old_value_can_still_describe_the_same_fact(old: str, new: str) -> No
     "text",
     [
         "The temperature at latitude {}45 is 15 degrees.",
+        "The temperature at latitude {}45 is 12 degrees. The sensor is active.",
         "Latitude: {}45, Temperature: 15",
         "Latitude is {}45, temperature is 15.",
         "The temperature is 15 degrees where latitude is {}45.",
@@ -481,6 +482,7 @@ async def test_a_signed_location_can_distinguish_two_identical_readings(
     "text",
     [
         "The temperature at latitude 45 is {}15 degrees.",
+        "The temperature at latitude 45 is {}15 degrees. The sensor is active.",
         "The sensor is at latitude {}45.",
         "The latitude is {}45 degrees.",
         "The temperature is at most {}15 degrees.",
@@ -1405,6 +1407,26 @@ _UPDATES = [
 @pytest.mark.parametrize(
     "old, new",
     [
+        (
+            "The retry limit is 40 instead of 12 for the billing service.",
+            "The retry limit is 40 instead of 12 for the shipping service.",
+        ),
+        (
+            "The retry limit changed from 12 for the billing service to 40.",
+            "The retry limit changed from 12 for the shipping service to 40.",
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 40 attempts, up from 12 attempts for shipping.",
+        ),
+        (
+            "The release owner changed from Sam to Pat in London.",
+            "The release owner changed from Sam to Pat in Berlin.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 40. This applies to shipping.",
+        ),
         ("The retry limit is 12 for billing.", "The retry limit is 40 for shipping."),
         (
             "The retry limit changed from 12 for billing to 40.",

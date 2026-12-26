@@ -279,13 +279,16 @@ _MONTH = (
 _CALENDAR_DAY = (
     rf"(?:\d{{4}}-\d\d-\d\d|(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH})(?:,?\s+\d{{4}})?)"
 )
-_CHANGE_FROM = re.compile(
+_CHANGE_PREFIX = (
     r"\b(?:(?P<actor>we|i|they)\s+)?(?:(?:was|were|has been|have been|has|have)\s+)?"
     r"(?:changed|updated|switched|increased|decreased|raised|lowered|reduced|"
     r"(?P<motion>moved|went|rose|fell|dropped))"
     r"\s+(?P<subject>(?:the|our|my)\s+\w+(?:\s+\w+){0,2}\s+)?"
     rf"(?:on\s+{_CALENDAR_DAY}\s+)?"
-    rf"from\s+(?P<old>{_CALENDAR_DAY}|{_OLD_VALUE})\s+to\s+(?=\S)",
+    r"from\s+"
+)
+_CHANGE_FROM = re.compile(
+    _CHANGE_PREFIX + rf"(?P<old>{_CALENDAR_DAY}|{_OLD_VALUE})\s+to\s+(?=\S)",
     re.IGNORECASE,
 )
 _WAS_NOW = re.compile(
@@ -706,7 +709,7 @@ def _has_other_reading(text: str) -> bool:
 def _locations(text: str) -> dict[str, set[Decimal]]:
     """A coordinate can itself be the disputed value. Treat it as a site only
     alongside another reading in the same statement."""
-    if first_statement(text) != text or not _has_other_reading(text):
+    if not _has_other_reading(text):
         return {}
     sites: dict[str, set[Decimal]] = {}
     for match in _PLACE_NUMBER.finditer(text):
@@ -727,7 +730,12 @@ def separate_facts_reason(a: str, b: str) -> str:
     if different_measures(left, right):
         return "different_measures"
     if _PLACE_NUMBER.search(left) and _PLACE_NUMBER.search(right):
-        old, new = _locations(left), _locations(right)
+        # An identical note after the reading cannot turn its site into
+        # the disputed value. Different second sentences can add a dispute.
+        a, b = first_statement(left), first_statement(right)
+        if left[len(a) :] != right[len(b) :]:
+            return ""
+        old, new = _locations(a), _locations(b)
         if any(old[k].isdisjoint(new[k]) for k in old.keys() & new.keys()):
             return "different_locations"
     return ""
@@ -1087,26 +1095,59 @@ def _keys_name_their_values(old: str, new: str, old_key: str, new_key: str) -> b
 
 
 _QUALIFIED_MEASURE = re.compile(
-    rf"{_MEASURE_VERB}(?P<value>{_MEASURED_VALUE.pattern})(?P<context>{_QUALIFIER.pattern}.*)",
+    rf"{_MEASURE_VERB}(?P<value>{_MEASURED_VALUE.pattern})"
+    rf"(?:(?:,\s*(?:(?:up|down)\s+from|previously|formerly)|\s+instead\s+of)"
+    rf"\s+{_MEASURED_VALUE.pattern})?(?P<context>{_QUALIFIER.pattern}.*)",
     re.I,
 )
+_APPLIES = re.compile(r"\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
+_FROM = re.compile(_CHANGE_PREFIX, re.I)
+_TO = re.compile(r"\s+to\s+", re.I)
+_WAS = re.compile(r"\b(?:was|were|used to be)\s+", re.I)
+_NOW = re.compile(r"[,;]\s*(?:but\s+)?(?:(?:it\s+|they\s+)?(?:is|are)\s+)?now\s+", re.I)
+_NAMED_VALUE = re.compile(r"\b(?:is|are)\s+(?:(?:now|currently)\s+)?", re.I)
+
+
+def _scoped_statement(text: str) -> str:
+    """A second sentence may explicitly name the service the first one applies to."""
+    first = first_statement(text)
+    claim = first.rstrip(".!?")
+    if applies := _APPLIES.match(text, len(first)):
+        return claim + " for " + first_statement(applies["scope"]).rstrip(".!?")
+    return claim
 
 
 def _value_context(text: str) -> str:
     """In “12 for billing” the service identifies which limit changed."""
-    claim = first_statement(text).rstrip(".!?")
-    if change := _CHANGE_FROM.search(claim) or _WAS_NOW.search(claim):
-        old = change["old"]
-        if match := _QUALIFIER.search(old):
-            return " ".join(old[match.start() :].casefold().split())
+    claim = _scoped_statement(text)
     if measure := _QUALIFIED_MEASURE.search(claim):
         return " ".join(measure["context"].casefold().split())
+    # A qualifier can make the old value too long to remove safely.
+    # Read it up to the next value, without discarding any of the claim.
+    if change := _FROM.search(claim):
+        values = _TO.split(claim[change.end() :], maxsplit=1)
+    elif prior := _WAS.search(claim):
+        values = _NOW.split(claim[prior.end() :], maxsplit=1)
+    elif (current := _NAMED_VALUE.search(claim)) and _NAMED_ATTRIBUTE.search(
+        claim[: current.start()]
+    ):
+        return _qualifier(claim[current.end() :])
+    else:
+        return ""
+    if len(values) != 2:
+        return ""
+    return " ".join(_qualifier(value) for value in values).strip()
+
+
+def _qualifier(value: str) -> str:
+    if match := _QUALIFIER.search(value):
+        return " ".join(value[match.start() :].casefold().split())
     return ""
 
 
 def different_qualified_readings(a: str, b: str, *, old_key: str, new_key: str) -> bool:
     """A long service name after a limit can put the value outside the object matcher."""
-    a, b = first_statement(a).rstrip(".!?"), first_statement(b).rstrip(".!?")
+    a, b = _scoped_statement(a), _scoped_statement(b)
     left, right = _QUALIFIED_MEASURE.search(a), _QUALIFIED_MEASURE.search(b)
     if not left or not right or not _QUANTITY.search(a[: left.start()]):
         return False
