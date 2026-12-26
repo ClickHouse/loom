@@ -768,10 +768,9 @@ def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
         store.put("calls/week-5.pdf", b"the deck of week 6")
     store.stalled.add(("team-recordings", "calls/week-3.pdf"))
     held = _manifest(password, credential(tmp_path / "objects.json"))
-    # A second for the checks, and none for a row's request: the stalled read is cut then.
-    monkeypatch.setattr(table_check, "CHECK_SECONDS", 1)
-    monkeypatch.setattr(table_check, "ROW_SECONDS", 0)
 
+    # The stalled read moves the loop's clock past the checks' time and is cut there,
+    # however long the rows before it took.
     code, lines, _ = _check(
         monkeypatch, capsys, Table(rows), held, "--max-bytes", "1024", store=store
     )

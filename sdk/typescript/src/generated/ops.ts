@@ -16047,7 +16047,7 @@ export interface KnowledgeSourceWorkerCounts {
   object_missing?: number;
   /** Objects whose size or SHA-256 differs from what their row names. */
   object_mismatch?: number;
-  /** Objects their bucket refused to the worker's credential (HTTP 401 or 403). */
+  /** Objects their bucket refused to serve the worker: a 4xx answer other than 404, 408 and 429, such as AccessDenied. */
   object_refused?: number;
   /** Object rows naming a bucket or prefix outside the worker's profile, refused before any request. */
   object_outside?: number;

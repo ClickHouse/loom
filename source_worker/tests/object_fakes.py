@@ -21,6 +21,9 @@ ENDPOINT = "https://objects.example.com"
 PIN = ipaddress.IPv6Address("2600::30")
 KEY_ID = "AKIDEXAMPLEACME"
 SECRET = "acme-secret/acme+secret"
+# How far a stalled GET moves the running loop's clock before the store answers it: past
+# any deadline a test gives a read.
+STALL_S = 86_400
 
 
 def credential(path: Path, **keys: Any) -> Path:
@@ -57,6 +60,14 @@ def original(key: str, data: bytes, *, bucket: str = "team-recordings", **keys: 
     )
 
 
+def _ahead(loop: asyncio.AbstractEventLoop, seconds: float) -> None:
+    """Move `loop`'s clock `seconds` ahead, as if it had waited them: each timer due by
+    then fires at the loop's next turn. The loop keeps the moved clock until it closes, so
+    only a loop of the test's own, such as one `asyncio.run` makes, may be moved."""
+    clock = loop.time
+    loop.time = lambda: clock() + seconds  # type: ignore[method-assign]
+
+
 class _Body(httpx.AsyncByteStream):
     """A body sent `chunk` bytes at a time, counting what was read of it."""
 
@@ -81,8 +92,9 @@ class Bucket(httpx.AsyncBaseTransport):
         self.instead: dict[tuple[str, str], httpx.Response] = {}
         # A `Content-Length` sent in place of the body's own, by bucket and key.
         self.lengths: dict[tuple[str, str], str] = {}
-        # The objects whose GET is answered only after a minute, by bucket and key, and
-        # the seconds every GET waits before it is answered, a round trip to the store.
+        # The objects whose GET is answered only STALL_S later on the loop's clock, by
+        # bucket and key, and the seconds every GET waits before it is answered, a round
+        # trip to the store.
         self.stalled: set[tuple[str, str]] = set()
         self.round_trip_s = 0.0
         # The bytes one chunk of a body holds, and the bytes of bodies that were read.
@@ -115,6 +127,9 @@ class Bucket(httpx.AsyncBaseTransport):
         assert request.headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=")
         named = self._named(request)
         if named in self.stalled:
+            # The clock moves at once, so a deadline before then passes however fast the
+            # runner is; a GET no deadline cuts is answered a minute later.
+            _ahead(asyncio.get_running_loop(), STALL_S)
             await asyncio.sleep(60)
         if self.round_trip_s:
             await asyncio.sleep(self.round_trip_s)

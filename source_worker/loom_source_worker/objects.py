@@ -288,8 +288,8 @@ class ObjectReader:
     took a read the credential signed, serving it or refusing it by a code of the
     object's or of its policy's, the answer is the object's (`ObjectRefused`), and before
     that the turn decides for a key outside `_PLAIN_KEY` (`SignatureRefused`). A bucket
-    the store does not hold ends the turn `upstream_unavailable`. `now` is the time a
-    request is signed at."""
+    the store does not hold fails the read `upstream_unavailable`, as a store that does
+    not answer does. `now` is the time a request is signed at."""
 
     def __init__(
         self,
@@ -332,7 +332,8 @@ class ObjectReader:
             self._signed = self._signed or signed
             if status == 404:
                 if code == "NoSuchBucket":
-                    # No row that names the bucket can be read: the turn ends at this one.
+                    # No row that names the bucket can be read, which is no answer about
+                    # the object: the read fails as against a store that does not answer.
                     raise ReaderError("upstream_unavailable")
                 raise ObjectMissing
             if status == 429 or (status == 503 and "retry-after" in headers):

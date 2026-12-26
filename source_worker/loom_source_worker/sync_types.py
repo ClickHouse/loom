@@ -120,9 +120,9 @@ class Page:
     so a call that stops before the listing's end leaves it true on its last page.
     `gone` names ids the upstream reported removed. The checkpoint resumes the listing
     after this page. `total_estimate` is how many documents the upstream says the listing
-    names, when it says; None otherwise. `leg` names the leg of a listing in legs that
-    the page lists, as the table reader's walk and listing by change: a turn passes one
-    file it gives up in each leg."""
+    names, when it says; None otherwise. `leg` names the part of a listing the page
+    belongs to, such as the table reader's `walk` or `changes`; '' for a listing of one
+    part. A turn passes at most one file it gives up in each."""
 
     items: list[Listed]
     gone: list[str]

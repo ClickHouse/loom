@@ -182,12 +182,14 @@ and a second put names the upload. A file's puts go alone, never in a batch, as 
 answer decides what the turn does next. A streamed upload is never sent twice in a
 turn. A file that is missing, refused or not as its row states is counted and sent
 again at the next listing that names it; none of these is an observation, so no failure
-of the store retires a copy. Only a put that stored a copy, or that sent a file to its
-transcription, spends one of `documents_per_turn`: the next turn sends neither again. A
-server that cannot take a file for now, busy (`OVERLOADED`) or with no extractor
-answering a put of it (`extractor_unavailable`), ends the turn `internal` at its row, as
-a busy server ends a text put's: the cursor stays before the row, and the next turn,
-after the source's back-off, lists it again.
+of the store retires a copy. A read the store fails for now, an outage or a request past
+its own timeout (`TRANSIENT`), costs its row as such a fetch does, and
+CONSECUTIVE_TRANSIENT_MAX such reads in a row end the turn. Only a put that stored a
+copy, or that sent a file to its transcription, spends one of `documents_per_turn`: the
+next turn sends neither again. A server that cannot take a file for now, busy
+(`OVERLOADED`) or with no extractor answering a put of it (`extractor_unavailable`), ends
+the turn `internal` at its row, as a busy server ends a text put's: the cursor stays
+before the row, and the next turn, after the source's back-off, lists it again.
 
 In three cases a turn gives up a file it reached, and either ends at it or passes it
 (`_Turn._give_up`):
@@ -344,7 +346,7 @@ COMPLETE_ENUMERATION: Final[Word] = "complete_enumeration"
 # call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
 TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})
 # not a setting: fetches in a row that fail with a code of TRANSIENT read as an outage of
-# the upstream, which ends the turn.
+# the upstream, which ends the turn, and so do such reads of files from their store.
 CONSECUTIVE_TRANSIENT_MAX = 3
 # The reason a document is counted `failed` under when a follow-up call of its fetch
 # failed.
@@ -1050,9 +1052,10 @@ class _Turn(_Paced):
         self._links_refused: Counter[str] = Counter()
         # Why the turn's failed documents failed, by reason.
         self._failed_reasons: Counter[str] = Counter()
-        # The fetches in a row that failed with a code of TRANSIENT, and whether one of
-        # the page being read did.
-        self._transient_run = 0
+        # The fetches in a row that failed with a code of TRANSIENT, the reads of a file
+        # from its store in a row that did (`_original`), and whether one of the page
+        # being read did.
+        self._transient_run = self._failed_reads = 0
         self._page_transient = False
         # The turns that may still keep the cursor on a page with such a failure; an
         # older server names none, and the cursor moves on. Whether this turn kept it.
@@ -2350,7 +2353,9 @@ class _Turn(_Paced):
         listed after them. The read and the upload end ORIGINAL_RESERVE_S before the
         turn's deadline, which bounds the put that follows. A file this turn has no time
         left for at ORIGINAL_MIN_BYTES_PER_S is not read, and one read slower than that is
-        cut at that end: the turn gives either up as `too_large` (`_give_up`)."""
+        cut at that end: the turn gives either up as `too_large` (`_give_up`). A read the
+        store fails for now (`TRANSIENT`) costs the file's row, and
+        CONSECUTIVE_TRANSIENT_MAX of them in a row end the turn."""
         original = document.original
         assert original is not None  # the caller's test
         assert isinstance(reader, OriginalReader)  # a reader that names a file opens it
@@ -2384,6 +2389,8 @@ class _Turn(_Paced):
         cut = self._deadline - ORIGINAL_RESERVE_S
         until = asyncio.get_running_loop().time() + cut - self._now()
         binding = self._binding
+        # Any outcome of this read but a failure for now ends the run of such reads.
+        failed_reads, self._failed_reads = self._failed_reads, 0
         try:
             async with (
                 asyncio.timeout_at(until),
@@ -2414,11 +2421,20 @@ class _Turn(_Paced):
         except TimeoutError:
             raise _GivenUp("too_large", _Spent()) from None
         except ReaderError as e:
-            # The reader's own deadline is the cut: a timeout before it is the store's,
-            # which fails the turn as any reader's does.
-            if e.code != "timeout" or self._now() < cut:
+            # The reader's own deadline is the cut: a timeout before it is the store's.
+            if e.code == "timeout" and self._now() >= cut:
+                raise _GivenUp("too_large", _Spent()) from None
+            if e.code not in TRANSIENT:
                 raise
-            raise _GivenUp("too_large", _Spent()) from None
+            # The store failed the read for now, as a 5xx or a dropped connection may
+            # for one object at every read: the read costs its row as a fetch that
+            # fails so does (`_document`), and such reads in a row end the turn.
+            self._failed_reads = failed_reads + 1
+            self._fail(e.code)
+            if self._failed_reads >= CONSECUTIVE_TRANSIENT_MAX:
+                raise  # an outage of the store: the turn ends, the page uncommitted
+            self._page_transient = True
+            return
         except LoomError as e:
             if e.code == _UPLOAD_MISMATCH:
                 counts["object_mismatch"] += 1

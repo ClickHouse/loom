@@ -19,6 +19,7 @@ import pytest
 from loom_source_worker.loom_client import LoomError, ToolCallerLoom
 from loom_source_worker.sync import (
     COMMIT_RESERVE_S,
+    CONSECUTIVE_TRANSIENT_MAX,
     ORIGINALS,
     PUT_BATCH,
     SyncLimits,
@@ -747,14 +748,16 @@ async def test_a_file_after_a_row_that_took_the_turn_is_read_by_the_next_turn() 
     assert report.counts == {**_NO_COUNTS, "listed": 1, "uploaded": 1, "objects_document": 1}
 
 
-@pytest.mark.parametrize("refusal", [ReaderError("timeout"), ReaderError("reconnect_required")])
+@pytest.mark.parametrize(
+    "refusal", [ReaderError("rate_limited"), ReaderError("reconnect_required")]
+)
 async def test_a_store_every_read_would_fail_at_fails_the_turn_before_the_row(
     refusal: ReaderError,
 ) -> None:
-    """Fails when a reader's timeout that came before the turn's cut, a store that did not
-    answer, or the store's refusal of the credential, which every read of the turn would
-    get, is counted against the file instead of failing the turn with the cursor before
-    its row, so its source backs off or waits for its credential."""
+    """Fails when the store's rate limit or its refusal of the credential, which every
+    read of the turn would get, is counted against the file instead of failing the turn
+    with the cursor before its row, so its source backs off or waits for its
+    credential."""
     server, files = _FileServer(), _Files({"a": b"a", "b": b"b"})
     files.open_fails["a"] = refusal
 
@@ -763,6 +766,57 @@ async def test_a_store_every_read_would_fail_at_fails_the_turn_before_the_row(
     assert (report.outcome, report.error) == ("done", refusal.code)
     assert files.opened == ["a"] and report.counts["too_large"] == 0
     assert server.checkpoint == ""
+
+
+@pytest.mark.parametrize("code", ["upstream_unavailable", "timeout"])
+async def test_a_read_the_store_fails_for_now_costs_its_row_until_reads_in_a_row_fail(
+    code: Literal["upstream_unavailable", "timeout"],
+) -> None:
+    """Fails when a read the store failed for now, such as a 5xx it answers for one object
+    at every read or a request past its own timeout before the turn's cut, ends the turn
+    at its row: the source would stall there. The read costs its row `failed` under its
+    code, as a fetch that fails so does, the page keeps its cursor and the turn goes on.
+    CONSECUTIVE_TRANSIENT_MAX such reads in a row end the turn with the page uncommitted,
+    rows whose copy is current, which read nothing, between them; a read the store
+    answered between them starts the count again."""
+    rows = {key: key.encode() for key in "abcdefg"}
+    server, files = _FileServer(), _Files(rows)
+    server.hold_left, files.page_size = HOLD_PASSES, len(rows)
+    files.open_fails["b"] = ReaderError(code)
+
+    report = await _file_turn(server, files)
+
+    assert (report.error, report.listing, report.held) == ("", "partial", True)
+    assert report.failed_reasons == {code: 1} and server.checkpoint == ""
+    assert sorted(server.copies) == list("acdefg")
+
+    server, files = _FileServer(), _Files(rows)
+    files.page_size = len(rows)
+    files.open_fails = {key: ReaderError(code) for key in "bdf"}
+    for key in "ce":
+        server.hold(key, files.revision(key), key)
+
+    report = await _file_turn(server, files)
+
+    assert (report.error, report.failed_reasons) == (code, {code: CONSECUTIVE_TRANSIENT_MAX})
+    assert files.opened == list("abdf") and server.checkpoint == ""
+
+    server, files = _FileServer(), _Files(rows)
+    files.page_size = len(rows)
+    files.open_fails = {key: ReaderError(code) for key in "bde"}
+    files.open_fails["c"] = ObjectMissing()
+
+    report = await _file_turn(server, files)
+
+    assert (report.error, report.listing) == ("", "complete")
+    assert report.counts == {
+        **_NO_COUNTS,
+        "listed": 7,
+        "uploaded": 3,
+        "failed": 3,
+        "object_missing": 1,
+        "objects_document": 7,
+    }
 
 
 async def test_a_file_no_turn_can_carry_is_too_large_and_never_read() -> None:
