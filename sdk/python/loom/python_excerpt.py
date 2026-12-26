@@ -291,31 +291,43 @@ def _select(ranked: list[_Method]) -> list[_Method]:
     return selected
 
 
-def _widths(selected: list[_Method], sites: dict[_Method, int]) -> dict[_Method, int]:
-    # Save room for each signature and a few body lines, then spend by rank.
-    used = Counter({m.file.path: int(bool(m.file.import_line)) for m in selected})
-    remaining = _TOTAL - sum(used.values())
+def _allocate(
+    selected: list[_Method], sites: dict[_Method, int]
+) -> tuple[dict[_Method, int], dict[str, int]]:
+    # An optional import must never displace a signature and its first body line.
+    used: Counter[str] = Counter()
+    remaining = _TOTAL
     widths: dict[_Method, int] = {}
+    for method in selected:
+        path = method.file.path
+        # A fragment can show only the early return of a short method.
+        whole = method.short_protocol and method not in sites
+        minimum = len(method.signature) + (len(method.body) if whole else 1)
+        if minimum <= min(remaining, _PER_FILE - used[path]):
+            widths[method] = minimum
+            used[path] += minimum
+            remaining -= minimum
+
+    imports: dict[str, int] = {}
+    for method in widths:
+        path, line = method.file.path, method.file.import_line
+        if line is not None and path not in imports and remaining and used[path] < _PER_FILE:
+            imports[path] = line
+            used[path] += 1
+            remaining -= 1
+
+    # Give each body a few lines before spending the rest by rank.
     for cap in (5, _PER_FILE):
-        for method in selected:
+        for method, current in widths.items():
+            if method in sites or current >= cap:
+                continue
             path = method.file.path
-            available = min(remaining, _PER_FILE - used[path])
-            header = len(method.signature)
-            current = widths.get(method, 0)
-            size = 1 if method in sites else len(method.body)
-            target = header + size
-            if method.short_protocol:
-                # A fragment can show only the early return of a short method.
-                if target - current > available:
-                    continue
-            else:
-                target = min(target, max(header + 1, cap))
-            added = min(available, target - current)
-            if current + added > header:
-                widths[method] = current + added
-                used[path] += added
-                remaining -= added
-    return widths
+            target = min(cap, len(method.signature) + len(method.body))
+            added = min(remaining, _PER_FILE - used[path], target - current)
+            widths[method] += added
+            used[path] += added
+            remaining -= added
+    return widths, imports
 
 
 def _call_site(caller: _Method, shown: dict[_Method, int]) -> int | None:
@@ -359,13 +371,13 @@ def _editable(text: str) -> bool:
 
 def _render(selected: list[_Method], query: _Question, compress: bool) -> PythonExcerpt:
     sites: dict[_Method, int] = {}
-    widths = _widths(selected, sites)
+    widths, imports = _allocate(selected, sites)
     if compress:
         sites = {m: n for m in widths if (n := _call_site(m, widths)) is not None}
         if sites:
             # Share the saved space among methods that fit together. The
             # helper must still be shown after we shorten its caller.
-            widths = _widths(list(widths), sites)
+            widths, imports = _allocate(list(widths), sites)
     lines: list[ExcerptLine] = []
     context: list[str] = []
     files = {method.file.path: method.file for method in widths}
@@ -373,7 +385,7 @@ def _render(selected: list[_Method], query: _Question, compress: bool) -> Python
         if context:
             context.append("")
         context.append(f"# {path}")
-        if n := file.import_line:
+        if n := imports.get(path):
             lines.append(ExcerptLine(path, n, file.lines[n], None, False))
             context.append(file.lines[n])
         members = sorted((m for m in widths if m.file is file), key=lambda m: m.fn.lineno)

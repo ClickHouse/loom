@@ -172,6 +172,58 @@ def test_three_files_share_a_limit_including_imports_and_a_called_helper() -> No
         assert line.text == sources[line.path].split("\n")[line.number - 1]
 
 
+def _wide(name: str, count: int, body: str = "    return arg0\n") -> str:
+    args = "".join(f"    arg{i},\n" for i in range(count))
+    return f"import os\ndef {name}(\n{args}):\n{body}"
+
+
+def test_import_yields_to_a_signature_and_body_that_fill_the_file_limit() -> None:
+    result = python_edit_excerpt("read()", [("a.py", 2)], {"a.py": _wide("read", 29)})
+    assert [line.number for line in result.lines] == list(range(2, 34))
+    assert result.lines[-1] == ExcerptLine("a.py", 33, "    return arg0", "read", True)
+    assert "import os" not in result.context
+
+
+@pytest.mark.parametrize(("args", "keep_import"), [(1, True), (28, True), (29, False)])
+def test_long_body_keeps_the_import_when_there_is_room(args: int, keep_import: bool) -> None:
+    source = _wide("read", args, "    step()\n" * 50 + "    return decode(arg0)\n")
+    result = python_edit_excerpt("read() decode", [("a.py", 2)], {"a.py": source})
+    assert len(result.lines) == 32
+    assert (result.lines[0].text == "import os") is keep_import
+    assert result.lines[-1].text == "    return decode(arg0)"
+    assert "# ..." in result.context
+
+
+@pytest.mark.parametrize(
+    ("args", "helper", "imports"), [(18, False, []), (17, False, ["a.py"]), (16, True, [])]
+)
+def test_methods_share_the_total_limit_before_imports(
+    args: int, helper: bool, imports: list[str]
+) -> None:
+    sources = {
+        "a.py": _wide("dispatch", 18, "    return payload(arg0)\n"),
+        "b.py": _wide("parse", args),
+    }
+    if helper:
+        sources["c.py"] = "import os\ndef payload(value):\n    return value\n"
+    hits = [(path, 2) for path in sources]
+    result = python_edit_excerpt("dispatch() and parse()", hits, sources)
+    assert len(result.lines) == 42
+    assert [line.path for line in result.lines if line.method is None] == imports
+    for path, source in sources.items():
+        numbers = [line.number for line in result.lines if line.path == path and line.method]
+        assert numbers == list(range(2, len(source.splitlines()) + 1))
+
+
+def test_signature_that_leaves_no_room_for_a_body_does_not_consume_the_import() -> None:
+    source = _wide("read", 30)
+    hits = [("a.py", 2)]
+    assert python_edit_excerpt("read()", hits, {"a.py": source}) == PythonExcerpt((), "")
+    source += "def fallback():\n    return 1\n"
+    result = python_edit_excerpt("read()", hits, {"a.py": source})
+    assert [line.method for line in result.lines] == [None, "fallback", "fallback"]
+
+
 def test_window_follows_query_terms_then_the_nearest_hit() -> None:
     source = "def dispatch():\n" + "    step()\n" * 80 + "    return check_boxes()\n"
     hits = [("form.py", 40)]
