@@ -504,7 +504,7 @@ def test_a_live_call_s_own_next_is_sent_with_every_argument_it_carries(
             _PAGE if "handle" in args else _cut(next_, reason=reason or "reply_budget")
         )
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", HOME, "t", "r")
     first = _sent(tool, _calls(1))
     arguments = first.result["calls"][0]["cut"]["next"]["arguments"]
@@ -661,7 +661,7 @@ def test_the_live_option_decides_whether_a_search_reads_live_sources(
         sent.append((name, args))
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     tool = tools.Tools("acme", HOME, "t", "r", live=live)
     # The model is not offered `live`: a set option overwrites whatever it sends, and
     # unset leaves the search's own default, which reads no live source.
@@ -1197,7 +1197,7 @@ def test_the_chat_route_s_row_counts_the_live_calls_and_holds_no_row(
 
     asked = {"calls": [{"op": STATUS, "params": {"ticket": t}} for t in (canary, "T-2")]}
     played = ScriptedModel([Turn(calls=[(LIVE, asked)]), "One ticket is open."])
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     monkeypatch.setattr(models, "model_for", lambda *_: played)
     rows: list[dict[str, str]] = []
     monkeypatch.setattr(

@@ -1904,7 +1904,7 @@ def _trailed(
         async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
             return found
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     bag = request_work.RequestWork()
     with request_work.bind(bag):
         answer, received = _whole_answer(monkeypatch, text, mirrored=mirrored)

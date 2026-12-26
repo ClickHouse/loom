@@ -890,6 +890,7 @@ async def _stream(
                 answer.searched = searched(state.receipts)
                 answer.coverage = coverage_union(
                     state.receipts,
+                    state.extra_legs,
                     audience_withheld=sum(r.withheld for r in state.receipts),
                     narrowed=_narrowed(ticket.answer_reach),
                 )
