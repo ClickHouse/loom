@@ -1798,10 +1798,8 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
     A worker source shows none of its private details, and whether the caller owns a
     source worker's registration is `_worker_registration`'s answer."""
-    if domain.is_worker_source(src):
-        return False, False
-    if src.credential_mode == "shared":
-        return False, True
+    if domain.is_worker_source(src) or src.credential_mode == "shared":
+        return False, _details_for_any_reader(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 

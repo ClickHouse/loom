@@ -1990,10 +1990,10 @@ for a text that is not UTF-8, or Loom's refusal of the upload (`checks_required`
 report reasons and for a mirrored source, whose counts are shown to none. A document
 whose fetch, or a follow-up call of it, failed with `upstream_unavailable` or `timeout`
 may read at the next pass, so the worker lists its page again at the next turn, a minute
-later, three turns in a row at most, and the source shows `importing` meanwhile. A full
-listing kept on any page but its first that way spans turns, so that pass retires no
-copy its listing left unnamed. Three such failures in a row end the turn `failed` with
-that code, a follow-up's counted under `follow_up_failed`
+later, three turns at most until its checkpoint moves, and the source shows `importing`
+meanwhile. A full listing kept on any page but its first that way spans turns, so that
+pass retires no copy its listing left unnamed. Three such failures in a row end the turn
+`failed` with that code, a follow-up's counted under `follow_up_failed`
 ([what is counted](../architecture/source-mapping.md#the-engines-turn)).
 
 #### Identity turns
@@ -2023,9 +2023,10 @@ whole, waits longer.
 - On a mirrored source each group's members are stored with the turn's start as the
   time they were read. An access list that names the group admits them while that time
   is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
-  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
-  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
-  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+  is turned off. A group sent with `complete: false` admits nobody, and the worker
+  sends a group of more than 20,000 members that way: a page with a larger group, or
+  with a member longer than 320 characters, is refused (`VALIDATION_FAILED`). A group
+  past the bound of 50,000 on one source's groups is not stored.
 - The last page of a turn counts the readers in more of the source's groups than
   `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
   longer admits them, only an entry that names them. Until a source's first count, no
@@ -5172,40 +5173,40 @@ Its cursor reads back only for the same org, `rows` and filters: another org's, 
 table's or one read under other filters answers `VALIDATION_ERROR`. The scope is applied
 again on every page.
 
-Two filters narrow the synced rows: `states`, the states to list, and `kinds`, the kinds as
-rows name them (`mcp` for a worker's registration), at most 16; `rows: "live"` takes
+Two filters narrow the synced rows: `states`, the states to list, and `kinds`, the kinds
+as rows name them (`mcp` for a worker's registration), at most 16; `rows: "live"` takes
 neither. A state is judged after the read, so a filtered call reads a bounded number of
 pages of sources: its page may hold fewer rows than `page_size`, or none, and still carry
 `next`, which a caller follows to read on until `next` is null. The first page of synced
 rows (no `cursor`) also answers `totals`: `sources`, the active sources of the caller's
-scope, and `failing`, those of them shown to every reader of their namespace whose last turn
-failed. The totals count every page and ignore the filters, but never a namespace the
+scope, and `failing`, those of them shown to every reader of their namespace whose last
+turn failed. The totals count every page and ignore the filters, but never a namespace the
 caller's reach leaves out, so a restricted namespace enters them only with a grant on it.
 Later pages answer `totals` null, and so does a first page whose totals cannot be read,
 with `degraded` naming `totals_unread`. When the budgets cannot be read, every `rate` is
 null, and `degraded` names `rate_unread` when a row of the page would have shown one; when
 the pass records cannot be read, each row's `progress` keeps what its sync state holds,
 without `rate_per_hour`, its `last_good_pass` is `[]` and `degraded` names
-`passes_unread`; when
-the live rows cannot be read, the page holds none and `degraded` names `live_unread`. A
-failed read of the sync states fails the call.
+`passes_unread`; when the live rows cannot be read, the page holds none and `degraded`
+names `live_unread`. A failed read of the sync states fails the call.
 
-In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a
-page at a time, and reads the page shown again every 30 seconds. Each row shows its last
-error under its state, the first 120 characters with the rest behind **Show all**, its
-success age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last
-probe with why it failed and when, **First complete**, when its first complete listing
-ended ("—" until its first complete listing, and for a source whose sync you are not
-shown), and **Progress**, its current listing in the words the Library's Progress column
-gives a listing; an open breaker shows the failing outcome it most likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
-table while paging. The **State** filter lists the sources of one state from the first
-page; a page that matched none says so, and while `next` is set **Next** reads on. A
-namespace admin's tab reads the namespaces they administer five at a time with
-`knowledge.source.list` and `live.source.list`, refreshes the first five, and totals the
-rows it loaded. Those lists carry each source's kind, last sync, last error, rate, failed
-items, probe, first complete listing and progress, its state, success age and bound when it
-is shown to every reader of the namespace, and each live source's engine, breaker and
-outcomes, up to 1,000 a namespace.
+In the dashboard, Health → Sources (`/admin/health?tab=sources`) shows both tables, a page
+at a time, and reads the page shown again every 30 seconds. Each row shows its last error
+under its state, the first 120 characters with the rest behind **Show all**, its success
+age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last probe with
+why it failed and when, **First complete**, when its first complete listing ended ("—"
+until its first complete listing, and for a source whose sync you are not shown), and
+**Progress**, its current listing in the words the Library's Progress column gives a
+listing; an open breaker shows the failing outcome it most likely opened on. The first
+page's totals ("7 sources · 2 failing") stay above the synced table while paging. The
+**State** filter lists the sources of one state from the first page; a page that matched
+none says so, and while `next` is set **Next** reads on. A namespace admin's tab reads the
+namespaces they administer five at a time with `knowledge.source.list` and
+`live.source.list`, refreshes the first five, and totals the rows it loaded. Those lists
+carry each source's kind, last sync, last error, rate, failed items, probe, first complete
+listing and progress, its state, success age and bound when it is shown to every reader of
+the namespace, and each live source's engine, breaker and outcomes, up to 1,000 a
+namespace.
 
 ### A recording source
 

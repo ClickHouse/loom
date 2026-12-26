@@ -490,10 +490,12 @@ class AssistantNotChecked(BaseModel):
     )
 
 
-# not settings: the wire bounds of a chart's declared title, of a column it names and of
-# the receipt digest it names
+# not a setting: the wire bound of a chart's declared title, which the `loom_chart`
+# schema states, and that schema is one constant so the provider's cached prefix never moves
 CHART_TITLE_MAX: Final = 120
+# not a setting: the wire bound of a column a chart names, which that schema states
 CHART_COLUMN_MAX: Final = 64
+# not a setting: the wire bound of the receipt digest a chart names, which that schema states
 CHART_RECEIPT_MAX: Final = 100
 # What a chart's title ends with when its counts are lower bounds.
 LOWER_BOUND_NOTE: Final = " (lower bound)"
@@ -681,7 +683,7 @@ class AssistantFeedbackSubmitOutput(BaseModel):
     recorded_at: datetime
 
 
-class AssistantFeedbackListInput(AudienceInput):
+class AssistantFeedbackListInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     since: datetime | None = Field(

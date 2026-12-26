@@ -15,6 +15,7 @@ from server.clients import _http
 from server.core.errors import AssistantUpstreamError
 from server.observability import cost_accumulator
 from server.settings import settings
+from tests.unit._assistant_script import unlabelled
 
 
 @pytest.fixture
@@ -45,7 +46,7 @@ def boundary(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
         cost_accumulator.report_embed("text-embedding-3-small", 1000)
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return sent
 
 
@@ -120,7 +121,7 @@ def test_allowed_work_accounts_once_and_missing_usage_holds_reservation(
                 raise ValueError("tool failed after charge")
             return {"results": []}
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+        monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
         try:
             await _search(state, "model_tool")
         except (ValueError, asyncio.CancelledError):
@@ -197,7 +198,7 @@ def test_fail_open_tool_cannot_swallow_a_refused_provider_send(
             pass
         return {"results": []}
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
     async def check() -> None:
         with pytest.raises(AssistantUpstreamError, match="cost budget"):

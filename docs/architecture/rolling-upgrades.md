@@ -16416,7 +16416,10 @@ in ClickHouse as before.
        protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
        protected memory. A build that enforces the rule and does not skip refuses a whole
-       bulk call because of one protected row.
+       bulk call because of one protected row. One that enforces it and gives a derived
+       shadow rules of its own judges no labelled write by the target's rules: until every
+       replica runs N, such a replica stores one that N refuses. N's commits then hold the
+       memory under both names, and take the fence of a shadow's key that N-1 takes.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
@@ -21717,6 +21720,20 @@ in ClickHouse as before.
      rollback needs no step. `tests/unit/test_keep_out_remove_address.py` and
      `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
      gate checks the refusal (`one_document_remove_on_the_base`).
+
+892. **`audit.reads` filters by run** (no migration, nothing stored): N's `audit.reads`
+     takes `run` and lists only the receipts of that run. The field is not `run_id`, the
+     identity key every SDK call carries, which N would read as a filter and N-1 would
+     drop without naming it. N-1 names `run` in `ignored_args` and lists the receipts of
+     every run, so a page an N-1 replica answers is not filtered; a client that filters
+     during a rollout reads `ignored_args` on each answer. A continuation's filters digest
+     holds `run` only when the request sets it, so the `next` cursor of a request without
+     it pages across both builds. The cursor N issues for a request with it is refused as
+     not issued by N-1, which digests the request without the field; the `next` call N-1
+     issues for such a request carries no `run`, since N-1 dropped it. The Audit log's
+     Reads tab sends `run` only while its Run filter is set. A rollback needs no step.
+     `tests/unit/test_audit_reads.py` checks N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

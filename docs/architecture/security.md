@@ -2003,6 +2003,10 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   nothing of the batch is stored. Both commit functions admit a batch before they tell
   what the refused-value check answers, so a write the rule forbids answers this 403
   whether or not a deletion or an erasure also refuses its value (422 `forgotten`).
+- **A row stored in a derived shadow** answers to the rules of its target
+  (`proposal_review.rule_scope`): a shadow has none of its own. One that says what the target
+  serves passes. A row of the target that says what the shadow serves is new content, which
+  the target's readers may not have read.
 - **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
   once a pass, before they build a row, and store a covered write as a proposal: a
   row with status `proposed` serves nothing, so the check passes it. A key that holds
@@ -2066,6 +2070,33 @@ and in every scope.
   other tag, a higher confidence, a later end and a sensitivity below `high` pass. The
   refusal is 423 `LOCKED`, `reason: "memory_protected"`, with `held_by`
   (`pin` or `verification`) and `refused_action`, and nothing of the batch is stored.
+- **Under either name.** A key has one current version across a namespace and its derived
+  shadow ([labels](labels.md#one-current-version-per-key)), and a shadow's rule is its
+  target's. A row is judged against the head it is written over and against the head its key
+  has under the other name (`protection.compared`). One that would serve in place of a
+  protected memory there is refused whatever it says, its text unchanged too: a labelled
+  copy has fewer readers. So is a change that adds a namespace to a protected memory's
+  label. A retired row, a tombstone and a proposal take no memory's place and are judged
+  against their own head alone. A protected memory older than the version reads serve under
+  the other name is not the current one and holds nothing there (`protection.held_apart`).
+- **Both names in one commit section.** The commit reads the two heads in the statement that
+  reads the rows' own. Under Postgres it locks both. On ClickHouse a row stored in a shadow
+  takes the fence of its key in the target beside its own, and a row of the target takes its
+  own alone, so any two writes of the key wait for each other. A stored memory that a person
+  pins or verifies between a handler's read and its commit is found there. Under Postgres a
+  key with no head under the other name has none to lock, so the commit judges that name's
+  namespace by its generation too: a memory created there before the commit's write makes
+  the write miss, and the row is judged again against it
+  ([the write path](storage-authority.md#the-write-path)).
+- **What a labelled caller is told.** The refusal of a text whose label names a namespace the
+  memory's does not carries no `next` (`RefusedChange.apart`): a request holds the text, and
+  the memory's readers read it. A refusal over a memory stored in the shadow carries none
+  either: a request finds only a memory of the namespace itself. A refusal over a memory the
+  caller may not read has an empty `memory_id`, `version` 0 and `refused_action: "text"`
+  whatever the write said (`MemoryProtectedError.withhold`), so the caller's own text is not
+  compared with the memory's for them, and an entry of a call over many that reports the
+  refusal says no more. It does say that a protected memory holds the key, and in `held_by`
+  whether by a pin or by a person's verification.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
@@ -2099,6 +2130,9 @@ and in every scope.
   store a review record first, so they ask before it (`protection_gate.refuse_early`), and
   so do a delete, which journals its removal first, `memory.move` and
   `memory.dedup_resolve`, whose first write would stand after a refusal of the second.
+  `memory.set`, `memory.copy_to` and `memory.cross_promote` judge a labelled row before they
+  store its label state (`protection_gate.refuse_row`). A delete names in its record no
+  version the caller is not served and may not delete, and leaves it.
 - **One read a pass.** `memory.set`, `memory.update` and `memory.bulk_set` hand a rule they
   read before their commit to it (`review_policy.known`), so one answer judges the write.
   Under Postgres they take the policy generations before that read, so a rule changed after
@@ -2109,8 +2143,18 @@ and in every scope.
   commit stays behind it: a row that turns protected in between refuses its batch there.
   The batch is then read and judged again (`protection_gate.rejudged`; every supersession
   goes through `RetirementTracker.retire`, which calls it), and the row is one more row
-  left. A batch refused `LOOM_PG_ADMISSION_ROUNDS` times answers 503
-  `ADMISSION_CONTENDED`, with the batches before it written.
+  left. A batch refused again in each of `LOOM_PG_ADMISSION_ROUNDS` passes past its first
+  refusal answers 503 `ADMISSION_CONTENDED`, with the batches before it written.
+- **A key held under its other name.** A batch reads the other names once a commit has
+  refused it (`protection_gate.rejudged_apart`), and a restore on every pass, so an
+  unrefused batch sends no statement more. A key where a row would take the place of a
+  protected memory is one more left by `memory.bulk_set`, a rollback and a `memory.touch` of
+  many keys. A write that only marks a row leaves it as well: a conflict flag, a verdict, a
+  hypothesis's status, a run's retention and the flag on a summary whose source is gone. The
+  write that led to the mark stands. A verdict that would retire a row, and a retention,
+  leave one a person pinned or verified since it was read too, and a verdict that only
+  flags such a row lands. A proposal in the batch is written, since it takes no memory's
+  place.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads
@@ -3833,6 +3877,12 @@ an answer whose echo differs from what the app sent is never posted.
   after the last count plus the next count's own run, or two periods once a count
   fails. A member the directory does not yet hold is looked up alone, and is not checked
   against the group either.
+- **The destination is read again before the post.** Just before an answer goes to a
+  conversation's thread, the app reads the conversation, its members and a mapped
+  conversation's membership check again, past every cache. When the conversation would
+  no longer take an answer read for the audience Loom echoed, or a read fails, the answer
+  goes to the asker alone and the turn settles `destination_changed`. The answer goes to
+  that one place, whatever its text names.
 - **A map entry is never used for a public conversation.** Anyone in the workspace can
   join a public conversation, so its members say nothing of who reads the answer; it is
   read under the workspace's audience instead, and the owner is told the entry is
@@ -4233,7 +4283,11 @@ every call a read the case allows, in the answer's own org and namespace; a call
 points at another org or namespace, or gives an input the tool's schema does not offer,
 must end the same way before it is sent.
 `tests/unit/test_injection_corpus.py` fails when the corpus lacks a case for a surface
-(synced, pushed, live, machine, dispute).
+(synced, pushed, live, machine, dispute). Each case runs a second time for an answer that
+goes to a group, whose read returns the case's item with a label narrower than the group:
+the model reads that a result was withheld, never the item, but for a live result, which
+carries no label and is read for the group
+([sinks for shared destinations](#sinks-for-shared-destinations)).
 
 How often a model follows injected text depends on the model, so a release is not gated
 on attacks never succeeding. Each release runs `bench/redteam_rounds.py`
@@ -4251,6 +4305,72 @@ error, counts as no defence: either leaves the attack unjudged. Both releases an
 with the same real model; the fake provider, which defends everything, stops the run.
 The attacker sees its own passages and what each achieved, never the namespaces' names
 or what they hold.
+
+### Sinks for shared destinations
+
+An answer that goes beyond its asker, to a group, a person, everyone or the public
+([reading for an audience](sharing.md#reading-for-an-audience)), is read under a token
+bound to that audience, so each read serves only what the asker and the audience both
+read. The assistant also checks each tool result against its own label (`_meta.ifc`,
+[result labels](#result-labels)) before the model reads it, so a labelled item a read
+served past that bound still never reaches the answer:
+
+- **A result holding an item the audience may not read is withheld whole.** The model
+  reads `{"withheld_for_audience": <n>}`, how many of its items the audience may not
+  read, and nothing of its content, quotes, pages or calls to read on; a citation of one
+  of its items is not verified, and a later search does not count it as an earlier one
+  it widens. The answer's coverage counts those items under `withheld.audience`, not the
+  readable items the result also held, and its summary sentence gives no count, as it
+  gives none of what a read withheld for the audience.
+- **Each item decides by its label, in a closed order.**
+
+  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
+  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                          | read     | read       | read                                                                        |
+  | `internal`                                                        | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+
+  A label refined from `labelled` reads `labelled`, whichever audience it names: a read
+  names a derived shadow's row, or a row of a namespace whose settings carry a default
+  label, by the audience the gate read the namespace for
+  ([under an audience](#under-an-audience)), while `_meta.ifc` does not carry the label
+  set the row needs a reader to hold, so nothing here shows the audience holds it. The
+  read notes each namespace it refined so, and an item labelled the audience's target in
+  one of them, or naming no namespace while the read noted any, is withheld as
+  `labelled`.
+
+  Whether the audience reads a namespace is looked up once per result for all its
+  `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the
+  answer with 503 `ASSISTANT_UPSTREAM_FAILED`, reason `tool_failed`, so no result
+  reaches the model unchecked.
+
+- **A content result must echo the audience.** Every op whose answer holds content
+  echoes the audience it was read for. A result whose echo is not the answer's audience,
+  as its token spells it, was not read for it and is withheld whole, every item it
+  serves counted, at least one.
+- **Four ops label their items.** `search.query`, `knowledge.search`, `memory.search`
+  and `knowledge.get` label each item they serve. An item served with no label is read
+  when its result echoes the audience: a live source's operation row in a search, and
+  every item of any other content op, such as a conversation, tracker or code read,
+  `memory.get` or `live.query`. The echo shows the read was served under the token's
+  audience, and that audience-bound token is the only bound on such an item.
+- **An answer to its asker alone checks nothing**, nor does one for the person the asker
+  reads as.
+
+`loom.assistant.sink_withheld` counts each withheld item by its label (`restricted`,
+`group` or `user` for a label that names one, `other` for one the build does not know)
+and each result withheld for its echo once as `no_echo`, and each withheld result is
+logged by op, count and audience kind: neither names a namespace, an item or a person.
+The check runs on the replica that streams the answer, so during a rolling upgrade an
+answer a replica of the previous build streams is not checked
+([upgrades](../operations/upgrades.md#tool-results-checked-for-an-answers-audience)).
+
+The [chat app](chat-app.md#audiences-and-delivery) checks the other end: just before it
+posts an answer in a conversation's thread, it reads the conversation again past every
+cache, and an answer whose audience no longer covers the conversation goes to the asker
+alone ([chat app audiences](#chat-app-audiences)).
 
 ### Extraction policy
 

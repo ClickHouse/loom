@@ -5,7 +5,8 @@ literal text. A link stays a link only when it is http(s), names no user, and it
 one a citation names (`cited`): its query and fragment stay only when a cited URL of the
 same page carries the same ones. Any other link, a bare URL in the text included, shows as
 its label followed by its URL as code, which the platform never makes a link; an image
-shows as such a link too, never as an image.
+shows as such a link too, never as an image. Markdown the operator wrote, the welcome
+text, parses the same way with every web link it writes kept (`parse_operator`).
 """
 
 from __future__ import annotations
@@ -72,6 +73,15 @@ class Vetter:
         query = u.query if any(c.query == u.query for c in same_page) else ""
         fragment = u.fragment if any(c.fragment == u.fragment for c in same_page) else ""
         return (ir.Link(label or url, urlunsplit((u.scheme, u.netloc, u.path, query, fragment))),)
+
+
+class _Kept(Vetter):
+    """Keeps every web link: the operator wrote them."""
+
+    def vet(self, label: str, url: str) -> tuple[ir.Inline, ...]:
+        if _split(url) is None:
+            return as_text(label, url)
+        return (ir.Link(label or url, url),)
 
 
 def escape(text: str) -> str:
@@ -254,3 +264,10 @@ def parse(text: str, cited: Sequence[str]) -> list[ir.Block]:
     host one of `cited` names."""
     tokens = _MD.parse(text)
     return _Parser(Vetter.of(cited)).blocks(tokens, 0, len(tokens))
+
+
+def parse_operator(text: str) -> list[ir.Block]:
+    """`text`, Markdown the operator wrote such as the welcome text, as blocks: parsed as
+    an answer is, with every web link it writes kept."""
+    tokens = _MD.parse(text)
+    return _Parser(_Kept()).blocks(tokens, 0, len(tokens))

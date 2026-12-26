@@ -23,7 +23,6 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, Final, NoReturn
-from urllib.parse import quote
 
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
@@ -61,7 +60,7 @@ from server.core.errors import (
     LoomServerError,
     ValidationError,
 )
-from server.core.listed_names import names_fit
+from server.core.listed_names import header_names, names_fit
 from server.core.naming import sent_name_refusal
 from server.core.ratelimit import admit_route
 from server.core.request_ids import bind_request, request_id_from
@@ -429,7 +428,7 @@ def _ignored_header(ignored: list[str]) -> dict[str, str]:
     percent-encoded and joined with commas as an op's are; none when it read them all."""
     if not ignored:
         return {}
-    return {"X-Loom-Ignored-Args": ",".join(quote(name, safe="") for name in ignored)}
+    return {"X-Loom-Ignored-Args": header_names(ignored)}
 
 
 async def _reach(auth: AuthInfo, org: str, audience: str, header: str) -> reach.Reach:

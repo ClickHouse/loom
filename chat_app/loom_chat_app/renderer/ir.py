@@ -16,8 +16,8 @@ from dataclasses import KW_ONLY, InitVar, dataclass
 from typing import Any, Final, Literal
 
 # Who sees a post: the conversation, the asker alone, the asker's direct conversation
-# with the app, or the app's owner.
-Place = Literal["thread", "private", "dm", "owner"]
+# with the app, or the app's owner; or a person's Home of the app, a view and no post.
+Place = Literal["thread", "private", "dm", "owner", "home"]
 
 
 @dataclass(frozen=True)

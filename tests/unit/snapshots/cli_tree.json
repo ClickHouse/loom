@@ -74,7 +74,7 @@
     "compliance": {
      "prog": "loom compliance",
      "usage": null,
-     "description": "`loom compliance export | verify`: an org's evidence pack, exported and checked offline.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or\na file that could not be written, 2 when the stream was cut short (the partial file is\ndeleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
+     "description": "`loom compliance export | verify | declassify`: an org's evidence pack, exported and\nchecked offline, and a person's governance decisions over labelled rows.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n  loom compliance declassify --namespace eng --run run-1 --drop legal --dry-run\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). Exit 0 when written, 1 on a refusal, a server out of reach or\na file that could not be written, 2 when the stream was cut short (the partial file is\ndeleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\n`declassify` (`loom.cli_declassify`) removes namespaces from the labels of a target's\nlabelled rows, or marks a run's Declared complete writes reviewed, after a dry run (`loom\ncompliance declassify --help`).\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -404,6 +404,265 @@
           }
          ]
         },
+        "declassify": {
+         "prog": "loom compliance declassify",
+         "usage": null,
+         "description": "`loom compliance declassify`: a person's governance decisions over labelled rows.\n\n  loom compliance declassify --namespace C (--item KIND:ID ... | --run RUN | --filter KEY=VALUE ...) [--drop NS ...] [--reviewed] [--reason TEXT] (--dry-run | --confirm HASH) [--json]\n\ndeclassify (governance.declassify) removes namespaces (--drop) from the labels of selected\nrows of the target C: rows named by --item with the id a dry run or\n`governance.labelled_list` shows (memory:<memory_id>, working_memory:<block id> or\ndocument:<address>; neither of the last two names the row's content), the rows one run\nwrote (--run), or the rows a filter matches (--filter tags=a,b, source_class=...,\nwriter=..., run=..., since=..., until=..., lapsed=true, lapsed_rule=...). A lapsed filter\nwith no --drop drops the lapsed namespaces whose declassify role you hold. --run RUN\n--reviewed marks that run's Declared complete writes into C reviewed as they are, which\nrewrites nothing.\n\n--dry-run prints the rows selected, the title of each row you read, the others counted by\nhow many of their label namespaces you cannot read, the namespaces dropped, the preview's\nhash and the command that applies it; --confirm HASH applies it. A selection that changed\nsince the dry run is refused: run --dry-run again. Each namespace dropped needs its\ndeclassify role.\n\n--json prints the operation's answer. Exit 0 on an answer, 1 when the server refuses, 2 on\na usage error.\n",
+         "epilog": null,
+         "formatter_class": "argparse:RawDescriptionHelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "item",
+            "run",
+            "filter",
+            "drop",
+            "reviewed",
+            "reason",
+            "dry_run",
+            "confirm",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": true,
+           "dests": [
+            "dry_run",
+            "confirm"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the target the rows belong to",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--item"
+           ],
+           "dest": "item",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a row, by the id a dry run or governance.labelled_list shows: memory:<memory_id>, working_memory:<block id> or document:<address> (repeatable)",
+           "metavar": "KIND:ID"
+          },
+          {
+           "option_strings": [
+            "--run"
+           ],
+           "dest": "run",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the rows this run wrote",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--filter"
+           ],
+           "dest": "filter",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the rows that match; keys: tags, source_class, writer, run, since, until, lapsed, lapsed_rule (repeatable)",
+           "metavar": "KEY=VALUE"
+          },
+          {
+           "option_strings": [
+            "--drop"
+           ],
+           "dest": "drop",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "a namespace to drop",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--reviewed"
+           ],
+           "dest": "reviewed",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "with --run: mark the run's Declared complete writes reviewed",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--reason"
+           ],
+           "dest": "reason",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "why, for the audit row",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show what would change",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--confirm"
+           ],
+           "dest": "confirm",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "apply the dry run with this hash",
+           "metavar": "HASH"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the operation's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
+        },
         "verify-chain": {
          "prog": "loom compliance verify-chain",
          "usage": null,
@@ -534,6 +793,7 @@
        "aliases_of": {
         "export": "loom compliance export",
         "verify": "loom compliance verify",
+        "declassify": "loom compliance declassify",
         "verify-chain": "loom compliance verify-chain"
        },
        "choices_help": [
@@ -546,6 +806,11 @@
          "dest": "verify",
          "help": "check a pack offline: its signature, manifest and every file",
          "metavar": "verify"
+        },
+        {
+         "dest": "declassify",
+         "help": "remove namespaces from the labels of a target's selected rows",
+         "metavar": "declassify"
         }
        ]
       }
@@ -34611,7 +34876,7 @@
     "lookup": {
      "prog": "loom lookup",
      "usage": null,
-     "description": "`loom lookup`: where a name is defined, what calls it and what a file declares, read\nfrom the code index and printed one `path:line` a line.\n\n  loom lookup def parse_args\n  loom lookup callers Parser.parse_args\n  loom lookup outline src/cli/parser.py --namespace code-api\n\n`def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their\nsource, and prints each as `path:line  name(parameters)`. `callers NAME` asks\n`code.callers` for the calls one hop away and prints each call site as\n`path:line  caller`, followed by `-> definition` where the call binds to another\ndefinition than the one named (the base declaration an override stands for, a member of\na class) and where the walk started from more than one definition. NAME is a bare or\nqualified name, or the `path:line` of a line inside the definition. `outline PATH` asks\n`code.outline` for the declarations of a file that the operation lists by default\n(functions, methods, classes and structs among them), and prints each as\n`path:line  kind  name(parameters)`.\n\nIn a checkout the repository is the one its origin names, and PATH is read from the\ncurrent directory, as is the path of a `path:line` that is a file there. `--namespace`\nnames the repository by its code namespace instead, and a path is then the file's path in\nit. Outside a checkout, and in one without an origin, the server reads its default\nrepository, and refuses the request when it has none. In a checkout whose repository the\nserver does not index, or could not look up, the default answers too, a path is then the\nfile's path in it, and standard error says so.\n\nEvery line is of the commit the server indexed, the line of a `path:line` too. In a\ncheckout that holds that commit, standard error names the printed files, and the file of\na `path:line`, that have another version there and, for `callers`, the other changed\nsource files, since a call in them may be missing. Git compares them on this machine,\nafter the answer is printed, and nothing of a file is sent.\n\n`--json` prints the server's answer in place of the lines; what is said of the checkout\nis on standard error with it too. Without it, what the server did not apply or could not\nread is printed on standard error, after the lines.\n\nExit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and\nexits 3 when they hold more than one qualified name; overloads of one name exit 0.\n`callers` exits 3 when definitions of more than one qualified name hold the name: it\nprints the call sites of all of them, each followed by the definition it calls, or, for\na name too many hold to walk, only the qualified names to choose from on standard error.\nFor both, a class and its own constructor (`DB::Widget::Widget`) count as one name, and\nso do the methods of the one class a registered name is bound to. A constructor joined\nto its class with a dot (`mod::Widget.Widget`) is a second name: a table under a\ndatabase of its own name is spelled the same way. A `path:line` is never ambiguous: for\na line inside a nested function the walk starts from that function and the one around\nit, and each line names the one it calls. Exit 4 when the\nindex holds nothing to print, whatever the name: no definition of it, no recorded\ncaller, or none of those declarations in the file. A function with no recorded caller that\na table, an event or a list registers exits 4 too: it can be called indirectly, and\nstandard error lists where it is registered. For a name no definition holds,\n`callers` prints the server's refusal on standard error, with `--json` too, and `def`\nnames the namespaces the repository depends on that define it. Recorded callers are a\nfloor: a call bound at run time is in no index, and `callers` says on standard error\nwhen call sites that name the definition were left unbound, when files changed since\ntheir calls were read, and when calls of a constructor through a factory may be missing.\nExit 1 when the server refuses the request, an unknown branch included, and 2 for a\nusage error, a PATH outside the checkout included, and for no stored session and no\n`--org`.\n",
+     "description": "`loom lookup`: find files, definitions, callers and declarations in the code index.\n\n  loom lookup def parse_args\n  loom lookup callers Parser.parse_args\n  loom lookup outline src/cli/parser.py --namespace code-api\n  loom lookup paths \"where are command options parsed?\"\n\n`paths QUESTION` asks `code.search` for the first five distinct files among its\nfirst eight hits. It prints one repository-relative path per line in rank order.\nRun it in a checkout with an indexed origin or name a repository with `--namespace`.\nIt refuses the default namespace (`-`). No hits or an abstention means no paths\nand exit 4. Check standard error for incomplete results, uncertain matches or\na failing or stale index. Use `--json` for the search answer and its trace.\n\n`def NAME` asks `code.symbol` for the definitions of NAME, at most 10 and without their\nsource, and prints each as `path:line  name(parameters)`. `callers NAME` asks\n`code.callers` for the calls one hop away and prints each call site as\n`path:line  caller`, followed by `-> definition` where the call binds to another\ndefinition than the one named (the base declaration an override stands for, a member of\na class) and where the walk started from more than one definition. NAME is a bare or\nqualified name, or the `path:line` of a line inside the definition. `outline PATH` asks\n`code.outline` for the declarations of a file that the operation lists by default\n(functions, methods, classes and structs among them), and prints each as\n`path:line  kind  name(parameters)`.\n\nIn a checkout the repository is the one its origin names, and PATH is read from the\ncurrent directory, as is the path of a `path:line` that is a file there. `--namespace`\nnames the repository by its code namespace instead, and a path is then the file's path in\nit. Only `def`, `callers` and `outline` can use the server's default repository.\nThey use it outside a checkout or in one without an origin. If the server cannot\nfind the checkout's repository in its index, these three commands use the default\ntoo and say so on standard error. Without a default the server refuses those calls.\n\nEvery line is of the commit the server indexed, the line of a `path:line` too. In a\ncheckout that holds that commit, standard error names the printed files, and the file of\na `path:line`, that have another version there and, for `callers`, the other changed\nsource files, since a call in them may be missing. Git compares them on this machine,\nafter the answer is printed, and nothing of a file is sent.\n\n`--json` prints the server's answer in place of the lines; what is said of the checkout\nis on standard error with it too. Without it, what the server did not apply or could not\nread is printed on standard error, after the lines.\n\nExit 0 for an answer. Exit 3 for an ambiguous name. `def` prints each definition and\nexits 3 when they hold more than one qualified name; overloads of one name exit 0.\n`callers` exits 3 when definitions of more than one qualified name hold the name: it\nprints the call sites of all of them, each followed by the definition it calls, or, for\na name too many hold to walk, only the qualified names to choose from on standard error.\nFor both, a class and its own constructor (`DB::Widget::Widget`) count as one name, and\nso do the methods of the one class a registered name is bound to. A constructor joined\nto its class with a dot (`mod::Widget.Widget`) is a second name: a table under a\ndatabase of its own name is spelled the same way. A `path:line` is never ambiguous: for\na line inside a nested function the walk starts from that function and the one around\nit, and each line names the one it calls. Exit 4 when the\nindex holds nothing to print, whatever the name: no definition of it, no recorded\ncaller, or none of those declarations in the file. A function with no recorded caller that\na table, an event or a list registers exits 4 too: it can be called indirectly, and\nstandard error lists where it is registered. For a name no definition holds,\n`callers` prints the server's refusal on standard error, with `--json` too, and `def`\nnames the namespaces the repository depends on that define it. Recorded callers are a\nfloor: a call bound at run time is in no index, and `callers` says on standard error\nwhen call sites that name the definition were left unbound, when files changed since\ntheir calls were read, and when calls of a constructor through a factory may be missing.\nExit 1 when the server refuses the request, an unknown branch included, and 2 for a\nusage error, a PATH outside the checkout included, and for no stored session and no\n`--org`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -35077,12 +35342,151 @@
            "metavar": null
           }
          ]
+        },
+        "paths": {
+         "prog": "loom lookup paths",
+         "usage": null,
+         "description": "print up to five ranked file paths",
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "target"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "namespace",
+            "json",
+            "org",
+            "server",
+            "profile"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "target",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "a question about the code",
+           "metavar": "QUESTION"
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the repository's code namespace (default: this checkout's repository)",
+           "metavar": "NS"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "print the server's answer",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "its org (default: the token's)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--server"
+           ],
+           "dest": "server",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "credentials profile (default: LOOM_PROFILE or 'default')",
+           "metavar": null
+          }
+         ]
         }
        },
        "aliases_of": {
         "def": "loom lookup def",
         "callers": "loom lookup callers",
-        "outline": "loom lookup outline"
+        "outline": "loom lookup outline",
+        "paths": "loom lookup paths"
        },
        "choices_help": [
         {
@@ -35099,6 +35503,11 @@
          "dest": "outline",
          "help": "print the file's declarations",
          "metavar": "outline"
+        },
+        {
+         "dest": "paths",
+         "help": "print up to five ranked file paths",
+         "metavar": "paths"
         }
        ]
       }
@@ -83908,7 +84317,7 @@
    "choices_help": [
     {
      "dest": "compliance",
-     "help": "Export an org's evidence pack and verify a pack offline (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
+     "help": "Export an org's evidence pack and verify a pack offline; remove namespaces from the labels of a target's labelled rows, or mark a run's Declared complete writes reviewed, after a dry run (loom compliance --help); the operator's loom compliance verify-chain checks the audit chain with database access.",
      "metavar": "compliance"
     },
     {

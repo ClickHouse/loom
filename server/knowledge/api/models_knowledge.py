@@ -169,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
@@ -2089,6 +2090,9 @@ class DocumentAnswer(FetchEvidence):
     # How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when
     # unknown.
     evidence_class: str | None = None
+    # The row's label, to a reader of the row: the namespaces it is hidden from readers
+    # without, and the removals that lapsed. Absent for an unlabelled document.
+    label: LabelView | None = Field(default=None, exclude_if=lambda value: value is None)
     # For a file Loom extracted (knowledge.ingest): the format it was extracted as.
     format: str | None = None
     # For an extracted file: the extractor's parser and version that read it.

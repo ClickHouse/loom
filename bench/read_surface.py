@@ -64,7 +64,13 @@ from typing import Any, Final, Literal
 
 import httpx
 
-from bench._gate import GATE_REPEATS, judged_set_size
+from bench._gate import (
+    GATE_REPEATS,
+    GoldProvenance,
+    GoldProvenanceError,
+    judged_set_size,
+    require_people_gold,
+)
 from bench.ablation_proofs import prove_lever
 from bench.agent_arms import (
     ABLATIONS,
@@ -101,6 +107,7 @@ from bench.agent_loop import (
 )
 from bench.goal_records import (
     JUDGE_FAILURE,
+    PLAN_VERSION,
     RUN_FILES,
     CallTrace,
     CohortPlan,
@@ -118,6 +125,7 @@ from bench.goal_records import (
     write_jsonl,
     write_proofs,
 )
+from bench.judge_configs import fingerprint_of
 from bench.judges import is_claude
 from bench.raw_sessions import (
     canonical_bytes,
@@ -141,6 +149,7 @@ from bench.trace_decompose import (
 from server.core.ch_names import SCHEMA, physical, qualify
 from server.core.naming import DECLARED_ID
 from server.observability.cost_accumulator import is_priced, turn_cost_usd
+from server.observability.judge_trust import TrustThresholds, parse_thresholds, thresholds_from
 
 STRATA: Final = (
     "single_fact",
@@ -169,7 +178,8 @@ A5_MAIN_TOOLS_MAX: Final = 5
 DEFAULT_HOLD_OUT: Final = 0.3
 AA_SHARE: Final = 0.2  # the A/A sample: B again on this share of the items
 ITEM_ID_MAX: Final = 64  # so `<run>:<item>:<arm>:<trial>` stays a declared id
-PLAN_VERSION: Final = 4
+# The stratum no label judge grades: its answers are scored by the identifiers they hit.
+UNJUDGED_STRATUM: Final = "identifier"
 # Planning bounds per request, not measurements: an agent request's prompt, a judge call's
 # prompt, and the calibration probes the label step judges (known-correct and as many
 # known-wrong).
@@ -201,7 +211,8 @@ class Item:
     hops: int = 1  # links the question walks
     # The gold record: {answer?, nuggets?, evidence[], no_answer, provenance?, by?}, with
     # evidence[] = {namespace, source_uri, revision?, excerpt?, system?}, where `system`
-    # names the system whose per-system tools reach it. None: the item is not judged.
+    # names the system whose per-system tools reach it, and `provenance` says whether a
+    # person wrote it or verified it. None: the item is not judged.
     gold: Mapping[str, Any] | None = None
 
 
@@ -275,7 +286,8 @@ class LiveListing:
 
 def load_items(path: Path) -> list[Item]:
     """The items file: one JSON object a line, `{id, cohort, stratum, question, cluster?,
-    hops?, gold?}`. The gold record's shape is checked, not its provenance."""
+    hops?, gold?}`. The gold record's shape is checked, and a judged item's provenance
+    (`judged_gold`)."""
     lines = _read_text(path, "items").splitlines()
     items: list[Item] = []
     seen: set[str] = set()
@@ -291,7 +303,22 @@ def load_items(path: Path) -> list[Item]:
             raise PlanInputError(f"items: {item.id}: listed twice")
         seen.add(item.id)
         items.append(item)
+    judged_gold(items)
     return items
+
+
+def judged_gold(items: Sequence[Item]) -> GoldProvenance | None:
+    """The provenance of the judged items' gold (`require_people_gold`): every item with
+    gold outside the stratum no label judge grades; None when no such item has gold.
+    Raises PlanInputError for an item whose gold no person wrote or verified."""
+    try:
+        return require_people_gold(
+            {"id": it.id, "gold": it.gold}
+            for it in items
+            if it.gold is not None and it.stratum != UNJUDGED_STRATUM
+        )
+    except GoldProvenanceError as e:
+        raise PlanInputError(f"items: {str(e).removeprefix('item ')}") from e
 
 
 def _item(raw: Any, n: int) -> Item:
@@ -741,12 +768,34 @@ def _compose(
             "judged_set_min": _judged_set(args.judge_j, args.margin_pp)[0],
             "repeats": args.trials,
             "time_sd_log_ratio": args.time_sd,
+            "trust_thresholds": _thresholds_record(args.trust_thresholds),
         },
-        "judge": {"harness": JUDGE_HARNESS, "model": args.judge_model},
+        "judge": {
+            "harness": JUDGE_HARNESS,
+            "model": args.judge_model,
+            "fingerprint": fingerprint_of(JUDGE_HARNESS, models=(args.judge_model,))
+            if args.judge_model
+            else "",
+            "gold": judged_gold(planned),
+        },
         "budget_usd": args.budget,
         "estimate_usd": [round(low, 2), round(high, 2)],
         **checkout_values(planned, cohorts),
     }
+
+
+def _thresholds_record(t: TrustThresholds | None) -> dict[str, Any] | None:
+    """The thresholds as the plan's JSON holds them; None for a plan entry that is not
+    one, which then differs from any plan."""
+    return None if t is None else {**asdict(t), "cohorts": list(t.cohorts)}
+
+
+def _planned_thresholds(plan: Mapping[str, Any]) -> TrustThresholds | None:
+    entry = (plan.get("gate") or {}).get("trust_thresholds")
+    try:
+        return thresholds_from(entry) if isinstance(entry, dict) else None
+    except ValueError:
+        return None
 
 
 def _judged_set(judge_j: float | None, margin_pp: float | None) -> tuple[int | None, str]:
@@ -901,6 +950,7 @@ _PLAN_ONLY_FLAGS: Final[dict[str, Callable[[Mapping[str, Any]], Any]]] = {
     "--judge-j": lambda p: (p.get("gate") or {}).get("judge_j"),
     "--time-sd": lambda p: (p.get("gate") or {}).get("time_sd_log_ratio"),
     "--goal-cohorts": lambda p: p.get("goal_cohorts"),
+    "--trust-thresholds": _planned_thresholds,
 }
 # Per-tool maps a cohort entry carries beside the hash they detail: compared through
 # that hash, and read for the moved tools a refusal names.
@@ -2527,6 +2577,13 @@ def _number(low: float, high: float, *, low_open: bool, high_open: bool) -> Call
 _positive = _number(0, math.inf, low_open=True, high_open=True)
 
 
+def _thresholds_file(text: str) -> TrustThresholds:
+    try:
+        return parse_thresholds(Path(text).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise argparse.ArgumentTypeError(f"{text}: {e}") from e
+
+
 def _positive_int(text: str) -> int:
     if not text.isdigit() or int(text) < 1:
         raise argparse.ArgumentTypeError(f"{text} is not a whole number of at least 1")
@@ -2586,6 +2643,13 @@ def parser() -> argparse.ArgumentParser:
         type=_cohort_names,
         default=[],
         help="cohorts the report gives cost and time verdicts whatever their share of spend",
+    )
+    plan.add_argument(
+        "--trust-thresholds",
+        type=_thresholds_file,
+        default=TrustThresholds(),
+        help="a JSON file of the figures the judge's trust snapshot must reach for an "
+        "answer-quality verdict to stand (default: the defaults of every gate)",
     )
     plan.add_argument("--out", type=Path, required=True)
     plan.set_defaults(run=run_plan)

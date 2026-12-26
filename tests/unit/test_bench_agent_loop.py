@@ -600,6 +600,24 @@ def test_min_cache_prefix_covers_priced_claude_models() -> None:
     assert {agent_loop.model_family(m) for m in priced} <= agent_loop.MIN_CACHE_PREFIX.keys()
 
 
+@pytest.mark.parametrize(
+    ("model", "family"),
+    [
+        ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+        ("claude-haiku-4-5", "claude-haiku-4-5"),
+        ("gpt-4o-2024-08-06", "gpt-4o"),
+        ("openai/gpt-4o-2024-08-06", "gpt-4o"),
+        ("gpt-4o-mini", "gpt-4o-mini"),
+        ("model-a-1234567", "model-a-1234567"),
+    ],
+)
+def test_a_model_family_drops_the_provider_prefix_and_either_date_spelling(
+    model: str, family: str
+) -> None:
+    # One rule for the cache floor and the judge's circular check (bench/_gate.py).
+    assert agent_loop.model_family(model) == family
+
+
 def test_observed_cost_matches_turn_cost_usd() -> None:
     requests = [RequestUsage(100, 2_000, 300, 400, 70), RequestUsage(5, 2_700, 0, 0, 30)]
     expected = turn_cost_usd(

@@ -1001,8 +1001,8 @@ sequenceDiagram
    generation rows and every lock after them are taken by the commit's one write
    statement (below) and held through the COMMIT after it; a commit of one namespace
    whose statement misses keeps its row while it judges again, without waiting for a
-   head (below). A namespace's first commit inserts its generation row one statement
-   earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
+   head (below). The first commit that judges a namespace inserts its generation row one
+   statement earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
    page takes them exclusively, and while one holds or waits for one of them the commit
    answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
    the organization's refusal lock: erasure pages order among themselves on it
@@ -1033,12 +1033,16 @@ sequenceDiagram
      `memory.set` reads its target's and its shadow's) and that of each guard key read
      with no head (`Admission.absent_keys`), so a head created there since makes it miss
      too; a guard key read with a head is held by its row lock alone
-     (`pg_memory._judged_scopes`). A head lock that waited for another commit returns the
-     head that commit wrote, whose seq is past the generation read. When every checked key
-     has a head, the commit then reads the generations again in a statement of its own,
-     the heads held, so a write that waited for a head does not miss for it. When a key
-     has none, nothing holds it, and a newer generation could hide a head created since:
-     the write misses and the commit judges again. When a generation had moved past the
+     (`pg_memory._judged_scopes`). An agent's commit in a namespace with [memory
+     protection](security.md#memory-protection) on also locks the head each key it serves a
+     row at has under its other name, in the namespace or its derived shadow, and judges
+     that name's namespace where the key has none there (`pg_memory._judge`). A head lock
+     that waited for another commit returns the head that commit wrote, whose seq is past
+     the generation read. The commit then reads the generations again in a statement of its
+     own, the heads held, and takes the newer one of each namespace whose every key has a
+     head, so a write that waited for a head does not miss for it. Where a key has none,
+     nothing holds it, and a newer generation could hide a head created since: the write
+     misses and the commit judges again. When a generation had moved past the
      captured one, the rows committed in the gap are read in this transaction and the
      admission's gap check runs on them ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the

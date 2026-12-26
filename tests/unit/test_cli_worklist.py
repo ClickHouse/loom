@@ -827,6 +827,7 @@ SETTLED_BY_CALL = frozenset(
         "stale_verification",
         "document_draft",
         "question",
+        "labelled_output",
     }
 )
 

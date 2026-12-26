@@ -255,11 +255,13 @@ def test_a_count_passes_on_an_answered_counting_call_and_a_cut_set_on_a_lower_bo
     whole = next(line for line in COUNTS if not line.cut_set)
     cut = next(line for line in COUNTS if line.cut_set)
     answer = _cited("12 documents mention it.")
-    assert bench.judge_count(whole, answer, counted=True).passed
+    counted = bench.judge_count(whole, answer, counted=True)
+    assert counted.passed and not counted.cut_set
     assert not bench.judge_count(whole, answer, counted=False).passed
-    # On a namespace too small to cut it, the set is whole and its count exact.
+    # On a namespace too small to cut it, the set is whole and its count exact; the
+    # result keeps that the line was written to be cut.
     exact = bench.judge_count(cut, _cited("10,000 documents hold it.", truncated=False), True)
-    assert exact.passed and exact.cited and not exact.cut
+    assert exact.passed and exact.cited and not exact.cut and exact.cut_set
     # A cut set's count is a lower bound, whichever line asked for it.
     for line in (whole, cut):
         judged = bench.judge_count(line, _cited("10,000 documents hold it.", truncated=True), True)
@@ -287,7 +289,7 @@ def test_a_count_is_judged_by_whether_its_run_counted() -> None:
     asked = [
         (COUNTS[0], _cited("12 documents.", run_id="assistant-1"), ""),
         (COUNTS[1], _cited("7 documents.", run_id="assistant-2"), ""),
-        (COUNTS[2], None, "503"),
+        (next(line for line in COUNTS if line.cut_set), None, "503"),
     ]
     judged = bench.judge_asked(asked, bench.count_judge({"assistant-1"}))
     assert [(j.passed, j.counted, j.withheld) for j in judged] == [
@@ -295,6 +297,8 @@ def test_a_count_is_judged_by_whether_its_run_counted() -> None:
         (False, False, ""),
         (False, False, "503"),
     ]
+    # A withheld line keeps its `cut_set` too.
+    assert [j.cut_set for j in judged] == [False, False, True]
     assert bench.verdict(judged[:2], min_share=0.5) == "pass"
     assert bench.verdict(judged) == "withheld"
 

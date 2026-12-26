@@ -111,6 +111,7 @@ from server.memory.domain.conflicts import (
 )
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.memory_types import is_embedded, judged_alone
+from server.memory.domain.proposal_review import other_name
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.record_kinds import carry_state, is_reserved
 from server.memory.domain.sensitivity import receipt_hash
@@ -137,7 +138,7 @@ from server.memory.store.pg_memory import (
     write_recheck,
 )
 from server.memory.store.reads import CURRENT_ROWS
-from server.memory.store.rows import Identity, MemoryRow
+from server.memory.store.rows import Identity, IdentityKey, MemoryRow
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 
@@ -206,21 +207,25 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     revisions as new writes, so a failed read refuses the batch before anything is written,
     retryably: a coded store error passes as it is (503 `POSTGRES_UNAVAILABLE` or
     `OVERLOADED`, 504 `BACKEND_TIMEOUT`), any other failure is a 503
-    `BACKEND_UNAVAILABLE`."""
+    `BACKEND_UNAVAILABLE`. A pass after a refused one (`BatchRetry.protected`) reads each
+    key under its other name too: one whose place there a memory a person stands behind
+    holds (`protection.held_apart`) is skipped as one held here is."""
     import server.memory.store as memory_repo
 
     writer = Identity(**{field: getattr(input, field) for field in Identity.model_fields})
     judged = protection_gate.judges()
+    keys: list[IdentityKey] = [
+        (input.org, input.namespace, input.agent, input.user_id, input.session_id, e.memory_key)
+        for e in input.entries
+    ]
+    beside = [other_name(k) for k in keys] if state.retry.protected else []
     try:
         # Full rows (a revision carries every column forward), with sequential
         # consistency: the answer decides skip, pin and version per entry. Under
         # Postgres a deleted head comes in the same read: a write goes above it too.
         reads: list[Any] = await gather_or_cancel(
             memory_repo.memory_rows_by_identity_keys(
-                [
-                    (input.org, input.namespace, input.agent, input.user_id, input.session_id, k)
-                    for k in (entry.memory_key for entry in input.entries)
-                ],
+                [*keys, *beside],
                 ch=ch,
                 sequential=True,
                 include_tombstoned=pg.enabled(),
@@ -234,6 +239,9 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
             ),
         )
         held, state.pinned_holders = reads
+        for k in keys if beside else ():
+            if protection.held_apart(held.get(k), held.pop(other_name(k), None)):
+                state.retry.protected.add(k[5])
         state.pinned_holders |= await _kept_scope_holders(ch, writer, input, held.values())
     except LoomServerError:
         raise  # the store's own code: POSTGRES_UNAVAILABLE, OVERLOADED, BACKEND_TIMEOUT
@@ -1909,8 +1917,8 @@ async def _write_batch(
     commit; a batch whose scope or keys changed meanwhile starts over, reusing its
     vectors and contexts: until LOOM_PG_ADMISSION_DEADLINE_MS for a moved namespace, at
     most LOOM_PG_ADMISSION_ROUNDS passes for a head or policy that keeps changing. Under
-    either authority a commit refused for a memory protected meanwhile starts over without
-    that key, in the same number of passes."""
+    either authority a commit refused for a protected memory starts over without that key,
+    in the same number of passes past the first such refusal."""
     if strict_append:
         _require_append_authority()
     once = functools.partial(
@@ -1926,18 +1934,18 @@ async def _write_batch(
     retry = BatchRetry()
     head_moves = 0
     spent = blacklist_guard.regex_work_spent()
-    while True:
+    while head_moves < settings.pg_admission_rounds:
         blacklist_guard.rewind_regex_work(spent)
         try:
             with protection.unanswered():
                 return await once(input, embedder, retry)
-        except (HeadMoved, protection.MemoryProtectedError) as e:
-            if isinstance(e, protection.MemoryProtectedError):
-                # Protected since the pass read its head or the rule: the next one skips it.
-                retry.protected.add(str(e.extra["memory_key"]))
+        except protection.MemoryProtectedError as e:
+            # Protected since the pass read its head or the rule, or held under the key's
+            # other name, which only the pass after a first refusal reads: that one is free.
+            head_moves += bool(retry.protected)
+            retry.protected.add(str(e.extra["memory_key"]))
+        except HeadMoved:
             head_moves += 1
-            if head_moves >= settings.pg_admission_rounds:
-                break
         except AdmissionMoved:
             if retry.passed():
                 break
