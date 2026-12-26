@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -19,6 +19,7 @@ from server.assistant.domain.citations import (
     query_statement,
     section_path,
 )
+from server.assistant.domain.feedback import MAX_CITED_ITEMS, CitedItem
 from server.knowledge.api.models_docset import DocSetSpec
 from server.llm.agent import CitationSpan
 from server.observability.event_args import project_result
@@ -83,6 +84,11 @@ def _nodes(value: Any) -> Iterator[dict[str, Any]]:
             yield from _nodes(item)
 
 
+def _cited_version(citation: Citation) -> str:
+    """The version a memory citation names, as written after its `@v`."""
+    return citation.text.rsplit("@v", 1)[-1][:-1]
+
+
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
 
@@ -92,7 +98,7 @@ def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -
     node names none) and its version."""
     key = node.get("memory_key", node.get("key")) or key
     version = node.get("version_text") or node.get("version")
-    return key == citation.key and str(version) == citation.text.rsplit("@v", 1)[-1][:-1]
+    return key == citation.key and str(version) == _cited_version(citation)
 
 
 def _doc_node(citation: Citation, node: dict[str, Any], result: dict[str, Any]) -> bool:
@@ -147,8 +153,7 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
                 if isinstance(row, dict)
                 and "value" in row
                 and row.get("redacted_at") is None
-                and str(row.get("version_text") or row.get("version"))
-                == citation.text.rsplit("@v", 1)[-1][:-1]
+                and str(row.get("version_text") or row.get("version")) == _cited_version(citation)
             ),
             None,
         )
@@ -272,6 +277,48 @@ def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | N
     if len({statement for _, statement in sent}) > 1:
         return None, _SQL_AMBIGUOUS
     return sent[0][0], ""
+
+
+def _int_or(value: Any, default: int) -> int:
+    """`value` as an integer; `default` when it is none or not an integer."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def cited_items(
+    text: str, receipts: list[Receipt], *, home: str, verified: Collection[str]
+) -> tuple[CitedItem, ...]:
+    """The memory and document citations of `text` that `verify` verified, whose texts
+    are `verified`, so one whose provider span failed its quote check is left out: one
+    item per (kind, namespace, key, version), at most MAX_CITED_ITEMS, in citation order,
+    each read from the receipt that holds it. A document's revision comes from the
+    citation, else from the node that verified it, and its `doc_id` only from a
+    `knowledge.get` read; a memory's version from the citation, digits by its pattern. A
+    revision that is no integer reads as 0, unknown."""
+    items: dict[tuple[str, str, str, int], CitedItem] = {}
+    for citation in parse(text):
+        if citation.kind not in ("memory", "doc") or citation.text not in verified:
+            continue
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is None:
+                continue
+            ns = str(node.get("namespace") or receipt.arguments.get("namespace") or home)
+            if citation.kind == "memory":
+                version = int(_cited_version(citation))
+                item = CitedItem("memory", ns, citation.key, version, -1, True)
+            else:
+                revision = _int_or(citation.revision or node.get("revision"), 0)
+                doc_id = str(node.get("doc_id") or "") if receipt.op == "knowledge.get" else ""
+                chunk = _int_or(node.get("chunk_idx", -1), -1)
+                item = CitedItem("document", ns, citation.source_uri, revision, chunk, True, doc_id)
+            items.setdefault((item.kind, item.namespace, item.item_key, item.version), item)
+            break
+        if len(items) == MAX_CITED_ITEMS:
+            break
+    return tuple(items.values())
 
 
 def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None:

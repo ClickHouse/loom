@@ -2,7 +2,14 @@
 // the display fields of the item it matched, what the answer's searches covered, and what
 // its reads covered, as the server sent it or none.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type AnswerScope, type Citation, coverageOf, streamAssistantChat } from "./assistantChat";
+import {
+  type AnswerScope,
+  type Citation,
+  completionOf,
+  coverageOf,
+  streamAssistantChat,
+  submitAnswerFeedback,
+} from "./assistantChat";
 import type { ReadCoverage } from "./knowledge";
 
 /** A chat answer's stream: one server-sent event per item, then `[DONE]`. */
@@ -165,5 +172,40 @@ describe("an answer's coverage", () => {
     expect(coverageOf({ complete: "no", summary: BEHIND })).toBeNull();
     expect(coverageOf({ complete: false })).toBeNull();
     expect(coverageOf([])).toBeNull();
+  });
+});
+
+describe("an answer's label", () => {
+  // Fails when a server that predates answer feedback reads as one whose answers take no
+  // label, or a label is offered on a run whose record was not kept.
+  it("is offered only as the completion says, absent when the server says nothing", () => {
+    expect(completionOf({ duration_ms: 5 })).not.toHaveProperty("feedbackRecorded");
+    expect(completionOf({ duration_ms: 5, feedback_recorded: "yes" })).not.toHaveProperty("feedbackRecorded");
+    expect(completionOf({ duration_ms: 5, feedback_recorded: false, feedback_note_chars: 0 })).toMatchObject({
+      feedbackRecorded: false,
+      feedbackNoteChars: 0,
+    });
+    expect(completionOf({ duration_ms: 5, feedback_recorded: true, feedback_note_chars: 2000 })).toMatchObject({
+      feedbackRecorded: true,
+      feedbackNoteChars: 2000,
+    });
+  });
+
+  // Fails when the label goes to another op, or its body is not the one asked for: the
+  // server serves a field it does not know.
+  it("posts the run's label, its note and the org", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ label: "wrong" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const runId = `assistant-${"a".repeat(32)}`;
+    await submitAnswerFeedback({ org: "acme", run_id: runId, label: "wrong", note: "Off by a week." });
+    await submitAnswerFeedback({ org: "acme", run_id: runId, label: "retracted" });
+    const sent = fetchMock.mock.calls.map(([url, init]) => {
+      const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+      return [url.split("/v1/")[1], body];
+    });
+    expect(sent).toEqual([
+      ["assistant.feedback.submit", { org: "acme", run_id: runId, label: "wrong", note: "Off by a week." }],
+      ["assistant.feedback.submit", { org: "acme", run_id: runId, label: "retracted" }],
+    ]);
   });
 });

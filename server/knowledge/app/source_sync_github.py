@@ -439,8 +439,9 @@ def _follow(repo: _Repository, *, pulls_readable: bool) -> None:
     _follow_ids(repo)
 
 
-def _cursors(state: Mapping[str, Any]) -> list[str]:
-    return [str(state.get(k) or "") for k in _CURSORS]
+def _cursors(state: Mapping[str, Any]) -> dict[str, str]:
+    """The repository's listing cursors and ignore digest (`_CURSORS`), by name."""
+    return {k: str(state.get(k) or "") for k in _CURSORS}
 
 
 def _follow_earlier(repo: _Repository) -> None:
@@ -452,15 +453,15 @@ def _follow_earlier(repo: _Repository) -> None:
     composed under the old lists, or moved a full listing, which passed over its pull
     requests and the issues a backfill fetches again."""
     state = repo.state
-    left = state.get(CURSORS_LEFT)
-    if not isinstance(left, list) or len(left) != len(_CURSORS):
+    recorded = state.get(CURSORS_LEFT)
+    if not isinstance(recorded, dict):
         return  # no turn of this build recorded them yet: the backfills start on their own
-    stamp, *full, digest = _cursors(state)
-    if stamp != left[0]:
-        state["stamp"] = left[0]
-    moved = full != left[1:-1]
+    now, left = _cursors(state), _cursors(recorded)
+    if now["stamp"] != left["stamp"]:
+        state["stamp"] = left["stamp"]
+    moved = any(now[k] != left[k] for k in ("full_since", "full_listed_at"))
     backfilling = any(state.get(k) in BACKFILL_STATUSES for k in _BACKFILL_KEYS)
-    if digest != left[-1] or (moved and (repo.pulls or backfilling)):
+    if now["ignore_digest"] != left["ignore_digest"] or (moved and (repo.pulls or backfilling)):
         _list_whole_again(state)
 
 

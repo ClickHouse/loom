@@ -196,6 +196,11 @@
           "on_behalf_of",
           "extra_headers"
         ],
+        "feedback": [
+          "run_id",
+          "label",
+          "note"
+        ],
         "stream": [
           "question",
           "history",
@@ -354,6 +359,10 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_submit": [
               "body",
               "options"
             ]
@@ -4968,7 +4977,8 @@
           "link_suggestions",
           "coverage_sweep",
           "document_review",
-          "facet_person_grouping"
+          "facet_person_grouping",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",

@@ -217,6 +217,7 @@ knowledge_bulk_add = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     stores_content=True,
+    contract=1,
     audit=False,
     criticality="batch",
 )

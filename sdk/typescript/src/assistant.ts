@@ -12,6 +12,9 @@
  *       if (event.type === "text") process.stdout.write(event.text);
  *       else console.log(event.answer.citations.filter((c) => c.verified));
  *     }
+ *
+ * `feedback` labels an answer's run (`answer.runId`) once its completion says it takes one
+ * (`answer.completion.feedbackRecorded`).
  */
 
 import {
@@ -27,6 +30,7 @@ import { HEADER_TEXT } from "./runtime.js";
 import { type SessionCapture, SessionProtectionUnavailable } from "./session-protection.js";
 import { ASSISTANT_ROUTE, type Transport } from "./transport.js";
 
+const FEEDBACK_OP = "assistant.feedback.submit";
 /** How long one read of an answer waits by default: the answer is silent while one tool
  * call runs, and Node's fetch cuts a body read that waits longer than this anyway. */
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;
@@ -175,6 +179,12 @@ export interface AssistantCompletion {
   /** Whether the request's turn key was checked: false when the server could not check it
    *  and answered anyway; absent when the request sent no key or the server reads none. */
   turnKeyChecked?: boolean;
+  /** Whether the run takes a label (`feedback`); absent from a server that does not say,
+   *  which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then, 0 when the run takes none; absent with
+   *  `feedbackRecorded`. */
+  feedbackNoteChars?: number;
 }
 
 /** A call the answer asked for after it wrapped up, which was not sent: its op and the label
@@ -233,14 +243,27 @@ export interface AssistantAnswer {
    *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
    *  context bound. */
   historyUsed: AssistantHistoryUsed | null;
-  /** The namespaces it read: its own first, then each named one its caller (and its
-   *  audience) may read; [] from an older server. */
+  /** The namespaces it read: its own first, then each one of its set (those named, or
+   *  its namespace's default answer set) its caller (and its audience) may read; [] from
+   *  an older server. */
   namespacesRead: string[];
-  /** How many named namespaces it left out, never which. */
+  /** How many namespaces of its set it left out, never which. */
   namespacesUnreadCount: number;
   /** The audience it was written for, as the server reads it (stripped and lower-cased);
    *  '' for none. */
   audience: string;
+}
+
+/** A label on an answer's run; `retracted` withdraws the caller's label. */
+export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
+
+/** What `feedback` answers: the label stored, whether a person or automation gave it, and
+ *  when. */
+export interface AnswerFeedback {
+  run_id: string;
+  label: AnswerLabel;
+  labeler_kind: string;
+  recorded_at: string;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -274,8 +297,9 @@ export interface AskInput {
    *  deployment's effort, and a request may ask more or less. */
   effort?: "low" | "medium" | "high";
   /** More namespaces to read beside `namespace`; one the caller cannot read is left out
-   *  and counted. A server that did not read them throws `NotAppliedError` once the
-   *  answer ends, in place of the answer. */
+   *  and counted. Absent reads the namespace's default answer set, and [] the namespace
+   *  alone. A server that did not read them throws `NotAppliedError` once the answer
+   *  ends, in place of the answer. */
   namespaces?: string[];
   /** The reader the answer is written for (`group:<id>`, `everyone`, `public` or
    *  `user:<person>`): it reads only what that reader may read too. Sent in the
@@ -294,6 +318,10 @@ export interface AskInput {
 export interface AssistantChat {
   /** Each piece of the answer's text as it is written, then the answer. A refusal, or a failure after the answer began, throws its typed error. */
   stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined>;
+  /** Label one answer by its run id. The label is stored under the person the token stands
+   *  for (or acts for), replaces the caller's earlier label on the run, and a run the caller
+   *  cannot read answers 404. `org` defaults to the token's. */
+  feedback(runId: string, label: AnswerLabel, opts?: { note?: string; org?: string }): Promise<AnswerFeedback>;
 }
 
 export function assistantChat(transport: Transport): AssistantChat {
@@ -428,7 +456,21 @@ export function assistantChat(transport: Transport): AssistantChat {
     }
   }
 
-  return { stream };
+  async function feedback(
+    runId: string,
+    label: AnswerLabel,
+    opts: { note?: string; org?: string } = {},
+  ): Promise<AnswerFeedback> {
+    const body: Record<string, unknown> = {
+      org: opts.org ?? transport.tokenClaims()?.org ?? "",
+      run_id: runId,
+      label,
+    };
+    if (opts.note) body.note = opts.note;
+    return transport.post<AnswerFeedback>(FEEDBACK_OP, body);
+  }
+
+  return { stream, feedback };
 }
 
 /** Each server-sent event's `data`, as the body arrives. */
@@ -623,6 +665,9 @@ function completionOf(raw: unknown): AssistantCompletion | null {
     effortApplied: raw.effort_applied === true,
     outcome: String(raw.outcome ?? ""),
     ...(typeof raw.turn_key_checked === "boolean" ? { turnKeyChecked: raw.turn_key_checked } : {}),
+    ...(typeof raw.feedback_recorded === "boolean"
+      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: count(raw.feedback_note_chars) }
+      : {}),
   };
 }
 

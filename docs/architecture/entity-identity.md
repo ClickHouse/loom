@@ -511,10 +511,10 @@ Each link then resolves in this order:
 A resolution names at most 10 records, by strength, namespace and address; a tie past that is cut
 there and the answer carries `entity_targets_capped`. Every link counts once in
 `loom.entity.resolution` by its outcome. An entity node of a links read is `live` when its link
-resolves strongly and `unresolved` otherwise, and the link read's `resolve` answers the same state
-for the same link (`entity_read.node_state`). A links read carries the resolution on each entity
-edge (`entity`), and the live call of a node one record answers strongly
-([fetching an entity](#fetching-an-entity)).
+resolves strongly and `unresolved` otherwise: every links read sets it once the answer's links are
+served (`item_links_read._with_entities`, `entity_read.node_state`), so two reads never show two
+states for one link. A links read carries the resolution on each entity edge (`entity`), and the
+live call of a node one record answers strongly ([fetching an entity](#fetching-an-entity)).
 
 `describe_served` describes the record a read serves with the records joined to it: the others
 of its namespace and kind that hold one of its match keys or that a `same` decision in force
@@ -715,10 +715,11 @@ entity addresses for a namespace admin to decide on. It writes nothing until eve
 runs migration 379. Each pass walks the namespaces that hold an entity kind, from where the last
 stopped, leaving out the orgs the registry refuses; past the last namespace it starts again. A
 pass starts no namespace with less than a minute left of its 240-second deadline, so a long walk
-ends behind, its outcome recorded, and the next pass goes on from there. A pass that ends behind,
-or leaves a namespace a full window, is followed by the next after
-`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval,
-so a large catalogue write is planned a window at a time without waiting an interval per window.
+ends behind, its outcome recorded, and the next pass goes on from there. A namespace left a full
+window is passed again, a window at a time, while the pass has time, so a large catalogue write is
+planned without walking every other namespace again for each window. A pass that ends behind, or
+still leaves a namespace a full window, is followed by the next after
+`LOOM_KNOWLEDGE_ENTITY_RESOLUTION_BEHIND_INTERVAL_SECONDS` (default 15) rather than the interval.
 
 A namespace's pass reads from its watermark, a `code_index_state` row
 (`entity_resolution:cursor`) holding where it stopped: the `(version, address)` of the last
@@ -874,8 +875,9 @@ document itself, and its text, stay.
 
 A user erasure reaches every namespace of the org: a document anywhere may mention the person. A
 speaker erasure reaches every namespace under an org-wide confirmation, a namespace that holds
-only the person's records included, and the namespaces of its stored scope under a namespace
-admin's; there, a mention link in a namespace outside the scope, and a record outside it, stay
+only the person's records included, and the namespaces of its stored scope and the mirrors it
+includes under a namespace admin's; there, a mention link in a namespace outside that reach, and a
+record outside it, stay
 until an org-wide confirmation, and the receipt neither counts nor names them. The user census
 counts the records (`user_id` or a person key) and the pair rows (a person key, or the user as a
 principal). The census and the step read the two record columns apart, through `idx_user` and

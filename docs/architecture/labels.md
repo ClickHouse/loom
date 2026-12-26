@@ -1013,12 +1013,15 @@ on a stable op (`memory.set`), and on every op until every live replica records 
 reads (`run_reads.gate`): until then no read is recorded, so an empty record proves
 nothing. A refusal that names a `setting` is never stored this way. Such a write answers
 `label_checked: false` with `label_unchecked_reason: "derivation_required"`, and once
-stored is counted (`loom.write.derivation_missing`). `labels: []` after a recorded read
-stays refused on every op. A record, label state, grant or item that cannot be read
-refuses the write 503 `BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable
-after 5 seconds. A person's run that lost reads refuses it with the same reason, but only
-a new run passes it: it sends no `Retry-After` and is classed `configuration`, so no SDK
-resends it.
+stored is counted (`loom.write.derivation_missing`). Every stable op that labels what it
+stores is pinned at contract 1, and the deprecation table announces that contract 2 refuses
+such a write on those ops once every live replica records runs' reads, and drops
+`label_unchecked_reason` ([stable contracts](../reference/operations.md#stable-contracts)).
+`labels: []` after a recorded read stays refused on every op. A record, label state, grant
+or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
+`derivation_pending`, retryable after 5 seconds. A person's run that lost reads refuses it
+with the same reason, but only a new run passes it: it sends no `Retry-After` and is
+classed `configuration`, so no SDK resends it.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
 token run, without the run's begin row or incomplete markers. A person's write into a

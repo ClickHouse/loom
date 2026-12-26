@@ -1,0 +1,73 @@
+"""The pure parts of answer feedback: who an answer's audience admits, the answer's hash,
+a cited item's stored tuple and the run id an answer carries."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from server.assistant.app.agent import State
+from server.assistant.domain.feedback import (
+    RUN_ID_PATTERN,
+    CitedItem,
+    answer_digest,
+    audience_admits,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+[MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
+DDL = MIGRATION.read_text()
+
+
+@pytest.mark.parametrize(
+    ("audience", "held", "admits"),
+    [
+        ("", frozenset({"user:ada", "group:support"}), False),
+        ("everyone", frozenset(), True),
+        ("public", frozenset(), True),
+        ("group:support", frozenset({"user:ada", "group:support"}), True),
+        ("group:support", frozenset({"user:ada", "group:sales"}), False),
+        ("user:ada", frozenset({"user:ada"}), True),
+        ("user:ada", frozenset({"user:bo"}), False),
+    ],
+)
+def test_an_audience_admits_only_a_caller_holding_it(
+    audience: str, held: frozenset[str], admits: bool
+) -> None:
+    assert audience_admits(audience, held) is admits
+
+
+def test_the_answer_digest_is_the_sha256_of_its_utf8_text() -> None:
+    assert answer_digest("abc") == (
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    )
+    assert answer_digest("é") != answer_digest("e")
+
+
+def test_a_cited_items_tuple_follows_the_columns_field_order() -> None:
+    block = re.search(r"`citations` Array\(Tuple\((.*?)\)\) DEFAULT", DDL, re.S)
+    assert block, "the citations column is not an array of tuples"
+    fields = [line.strip().split()[0] for line in block[1].split(",") if line.strip()]
+    item = CitedItem("document", "support", "kb://acme/refunds.md", 4, 2, True, "d-1")
+    assert fields == [
+        "kind",
+        "namespace",
+        "item_key",
+        "version",
+        "chunk_idx",
+        "verified",
+        "doc_id",
+    ]
+    assert item.as_tuple() == ("document", "support", "kb://acme/refunds.md", 4, 2, 1, "d-1")
+    assert CitedItem("memory", "support", "refunds/window", 3, -1, False).as_tuple()[-2:] == (
+        0,
+        "",
+    )
+
+
+def test_the_run_id_pattern_takes_an_answers_run_id_only() -> None:
+    assert re.fullmatch(RUN_ID_PATTERN.strip("^$"), State().run_id)
+    for other in ("assistant-x", "run:r1", "assistant-" + "0" * 31, "Assistant-" + "0" * 32):
+        assert not re.fullmatch(RUN_ID_PATTERN.strip("^$"), other), other
