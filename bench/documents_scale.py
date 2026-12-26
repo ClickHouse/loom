@@ -788,28 +788,33 @@ def bench_tokens(base_url: str) -> Tokens:
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 
-def serves_loaded_store(base_url: str, headers: dict[str, str] | None = None) -> None:
+def serves_loaded_store(
+    base_url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    namespace: str = NS_A,
+    query: str = "",
+) -> None:
     """Refuse a server that does not read the ClickHouse this run loaded: a semantic
-    search in `a` returns a hit there. The run sets rate limits and, in `backfill`, writes
-    documents through the server, into whatever store it is on."""
+    search of `query` (a word of the vocabulary by default) in `namespace`, loaded there,
+    returns a hit. The run sets rate limits and, in `backfill`, writes documents through
+    the server, into whatever store it is on."""
     body = {
         "org": ORG,
-        "namespace": NS_A,
-        "query": word(0),
+        "namespace": namespace,
+        "query": query or word(0),
         "top_k": 1,
         "search_mode": "semantic",
         "namespace_scope": "this",
         "rerank": "none",
     }
     r = httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120, headers=headers or {})
+    where = f"a search in {ORG}/{namespace} through {base_url}"
     if r.status_code != 200:
-        raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code}: {r.text[:200]}"
-        )
+        raise SystemExit(f"{where} answered {r.status_code}: {r.text[:200]}")
     if not r.json().get("results"):
         raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} returned no hit: the server does "
-            "not read the store this run loaded"
+            f"{where} returned no hit: the server does not read the store this run loaded"
         )
 
 

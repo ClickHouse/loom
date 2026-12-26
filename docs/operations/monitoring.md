@@ -230,9 +230,9 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 An org admin cannot set it, and `1b` or larger is refused with 422. Loom never sets it
 itself: the class run prints the value to set, and the declaration is the operator's. A
 published target the class run has no leg for reads unmeasured. The run's `graph` leg
-withholds the graph row of every vector class other than documents, and at `100m` its
-`ivf-vs-scan` leg withholds a row. So no report reads admissible until legs measure
-every target and both legs pass
+withholds the graph row of every vector class other than documents, and its `ivf`,
+`concurrency` and, at `100m`, `ivf-vs-scan` legs are withheld as not built. So no report
+reads admissible until legs measure every target and those legs pass
 ([documents class run](../benchmarks/running.md#documents-class-run)).
 
 Loom compares the deployment's size with the class's bounds: the rows of each table that

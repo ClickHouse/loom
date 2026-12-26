@@ -226,18 +226,25 @@ def queries(ch: Any, spec: CorpusSpec, n: int) -> list[Query]:
 # --- scopes of every vector class -----------------------------------------------------------
 
 
+class ScopeRefused(Exception):
+    """A scope the store or the corpus cannot hold as asked: a namespace holding another
+    count of the loader's rows, or a corpus with too few rows."""
+
+
 @dataclass(frozen=True)
 class ScopeLoader:
     """How a scope of one vector class is written from a staged corpus: the class's base
     table and vector column, the SQL of each column the load sets beside `org`,
     `namespace`, `embedding_model` and `embedding_dim` (over the corpus row's number `r`
     and `text`, and the scope's `{agent:String}`), and the SQL of a row's key as text,
-    which a read returns to compare its hits by."""
+    which a read returns to compare its hits by. `own`, where set, is the condition that
+    keeps the loader's rows apart from rows the server writes into the scope."""
 
     table: str
     column: str
     columns: dict[str, str]
     key: str
+    own: str = ""
 
 
 # Each class's base table, the table of its base column (`classes.columns_of`). A scope
@@ -263,6 +270,8 @@ SCOPE_LOADERS: Final[dict[str, ScopeLoader]] = {
             "content_excerpt": "substring(text, 1, 200)",
         },
         "memory_key",
+        # The class run's scoped leg writes memories into the scope through memory.set.
+        "startsWith(memory_key, 'scope-')",
     ),
     "code": ScopeLoader(
         "code_chunks",
@@ -319,12 +328,14 @@ SCOPE_LOADERS: Final[dict[str, ScopeLoader]] = {
 
 
 def scope_rows(ch: Any, cls: str, org: str, namespace: str, model: str) -> int:
-    """The rows of class `cls` that the scope `namespace` of `org` holds for `model`."""
+    """The loader's rows of class `cls` that the scope `namespace` of `org` holds for
+    `model`."""
     loader = SCOPE_LOADERS[cls]
+    own = f" AND {loader.own}" if loader.own else ""
     return int(
         ch.query(
             f"SELECT count() FROM loom.{loader.table} WHERE org = {{org:String}} "
-            "AND namespace = {ns:String} AND embedding_model = {em:String}",
+            f"AND namespace = {{ns:String}} AND embedding_model = {{em:String}}{own}",
             parameters={"org": org, "ns": namespace, "em": model},
         ).result_rows[0][0]
     )
@@ -337,26 +348,32 @@ def load_scope(
     `namespace` of `org` as rows of class `cls`, unless it holds them already; the rows
     it holds. Documents go in as documents of five chunks, through the documents
     harness's loader; every other class straight into its base table in one
-    `INSERT … SELECT` from `spec.numbered`. A scope holding another count stops the run:
-    the bench never deletes rows to make room."""
+    `INSERT … SELECT` from `spec.numbered`. A scope holding another count of the
+    loader's rows, or a corpus too small for it, is refused (`ScopeRefused`): the bench
+    never deletes rows to make room."""
     held = scope_rows(ch, cls, org, namespace, spec.model)
     if held == rows:
         return held
     if held:
-        raise SystemExit(
+        raise ScopeRefused(
             f"the {cls} scope {org}/{namespace} holds {held:,} rows, the run asks for "
             f"{rows:,}: load another namespace"
         )
-    require_rows(ch, spec, rows, f"a {rows:,}-row {cls} scope")
+    corpus_rows = _count(ch, spec.numbered)
+    if corpus_rows < rows:
+        raise ScopeRefused(
+            f"corpus {spec.name} holds {corpus_rows:,} rows outside the hold-out; a "
+            f"{rows:,}-row {cls} scope needs {rows:,}"
+        )
     if cls == "documents":
         # Imported here: the documents harness imports this module.
         from bench import documents_scale as ds
 
         if org != ds.ORG:
-            raise SystemExit(f"documents scopes load into {ds.ORG} alone, not {org}")
+            raise ScopeRefused(f"documents scopes load into {ds.ORG} alone, not {org}")
         docs, rest = divmod(rows, ds.CHUNKS_PER_DOC)
         if rest:
-            raise SystemExit(
+            raise ScopeRefused(
                 f"a documents scope holds whole documents of {ds.CHUNKS_PER_DOC} chunks"
             )
         # A tenth of the documents under `src00/`: a source filter that keeps 10%.

@@ -58,7 +58,7 @@ import uuid
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -1131,71 +1131,6 @@ def bar_verdict(samples: Sequence[float], q: float, bar: float) -> tuple[str, st
     if low > bar:
         return "fail", said
     return "unresolved", said
-
-
-@dataclass(frozen=True)
-class RateStep:
-    """One rate of a saturation climb: its answered calls' p95, and the sends it skipped
-    at the in-flight cap or that failed."""
-
-    rate: float
-    p95_ms: float
-    answered: int
-    skipped: int
-    failed: int
-
-
-def saturation(steps: Sequence[RateStep], times: float = 2.0) -> float:
-    """The highest rate of `steps` (ascending) before the first one whose p95 passes
-    `times` the first step's, or that skipped or failed a send; 0 when the first one
-    did."""
-    best = 0.0
-    for step in steps:
-        if step.skipped or step.failed or not step.answered:
-            break
-        if best and step.p95_ms > times * steps[0].p95_ms:
-            break
-        best = step.rate
-    return best
-
-
-async def _rate_step(
-    send: Callable[[], Awaitable[None]], rate: float, seconds: float, max_in_flight: int
-) -> RateStep:
-    """`send` open loop at `rate` for `seconds`: its p95, answers, skips and failures."""
-    lat: list[float] = []
-    failed = 0
-
-    async def one(_i: int) -> None:
-        nonlocal failed
-        t = time.perf_counter()
-        try:
-            await send()
-        except Exception:  # noqa: BLE001 — a failed send is counted, never stops the climb
-            failed += 1
-            return
-        lat.append((time.perf_counter() - t) * 1000)
-
-    r = await open_loop_at(schedule([(seconds, rate)]), max_in_flight, one, span_s=seconds)
-    return RateStep(rate, round(_pct(lat, 0.95), 1), len(lat), r.skipped, failed)
-
-
-async def saturated_qps(
-    send: Callable[[], Awaitable[None]],
-    rates: Sequence[float],
-    seconds: float,
-    *,
-    max_in_flight: int = 512,
-) -> dict[str, Any]:
-    """The highest of `rates` (ascending) that `send` carries: each runs open loop for
-    `seconds`, and the climb stops at the first whose p95 passes twice the first rate's,
-    or that skips or fails a send (`saturation`). A send that raises counts as failed."""
-    steps: list[RateStep] = []
-    for rate in rates:
-        steps.append(await _rate_step(send, rate, seconds, max_in_flight))
-        if saturation(steps) != rate:
-            break
-    return {"qps": saturation(steps), "steps": [asdict(s) for s in steps]}
 
 
 def _new_org(ch: Any, org: str, env: dict[str, str]) -> None:

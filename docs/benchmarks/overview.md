@@ -70,9 +70,9 @@ target, and the verdict of each leg that runs at the class (`ivf-vs-scan` runs a
 only). A target no leg measured reads `measured: null` and is not met. Some targets have
 no leg in this harness yet ([the list](./running.md#documents-class-run)). The `graph`
 leg withholds the graph row of every vector class other than documents, because no op
-sets the method of a scope of those classes, and `ivf-vs-scan` withholds a row at
-`100m`. So no class run reads admissible until legs measure those targets and both legs
-pass. The block is `admissible` only when every leg that runs at the class passed and
+sets the method of a scope of those classes, and `ivf`, `concurrency` and, at `100m`,
+`ivf-vs-scan` are withheld as not built. So no class run reads admissible until legs
+measure those targets and those legs pass. The block is `admissible` only when every leg that runs at the class passed and
 every target was measured and met; the run then prints the `capacity_class` value a
 platform admin sets ([capacity class](../operations/monitoring.md#capacity-class)), and
 otherwise exits with status 3. The bench never sets it.

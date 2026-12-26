@@ -99,6 +99,13 @@ LINK_SEEDS: Final = 200  # the documents of `a` a link walk starts from
 LIVE_SOURCE: Final = "bench-live"
 FACET_TEAMS: Final = 50  # values of the facet a count filters on
 BACKFILL_BATCH: Final = 50
+# The mix's design rates and in-flight cap: searches a second sustained and in a burst,
+# on the peak namespace, back-filled documents an hour, and requests in flight a stream.
+SEARCH_RATE: Final = 3.0
+BURST_RATE: Final = 10.0
+PEAK_RATE: Final = 3.0
+BACKFILL_DOCS_PER_HOUR: Final = 100_000
+MAX_IN_FLIGHT: Final = 512
 ERROR_SHARE: Final = 0.01  # a row whose non-429 errors pass this share of its calls fails
 SPEND_POLL_S: Final = 30.0
 REQUEST_TIMEOUT_S: Final = 130.0
@@ -1406,8 +1413,12 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         help="the provider spend at which no further request starts",
     )
-    p.add_argument("--search-rate", type=float, default=3.0, help="searches a second, sustained")
-    p.add_argument("--burst-rate", type=float, default=10.0, help="searches a second in a burst")
+    p.add_argument(
+        "--search-rate", type=float, default=SEARCH_RATE, help="searches a second, sustained"
+    )
+    p.add_argument(
+        "--burst-rate", type=float, default=BURST_RATE, help="searches a second in a burst"
+    )
     p.add_argument(
         "--sustain-s",
         type=float,
@@ -1420,10 +1431,16 @@ def parser() -> argparse.ArgumentParser:
         "--bursts", type=_offsets, default=[600.0, 1200.0], help="each burst's start offset (s)"
     )
     p.add_argument(
-        "--peak-rate", type=float, default=3.0, help="searches a second on the peak namespace"
+        "--peak-rate",
+        type=float,
+        default=PEAK_RATE,
+        help="searches a second on the peak namespace",
     )
     p.add_argument(
-        "--backfill-docs-per-hour", type=float, default=100_000, help="the back-fill's rate"
+        "--backfill-docs-per-hour",
+        type=float,
+        default=BACKFILL_DOCS_PER_HOUR,
+        help="the back-fill's rate",
     )
     p.add_argument("--questions", type=Path, help="JSONL of {question, history?} to replay")
     p.add_argument(
@@ -1435,7 +1452,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-in-flight",
         type=int,
-        default=512,
+        default=MAX_IN_FLIGHT,
         help="requests in flight in each stream: the main schedule, the peak searches and "
         "the back-fill; a send due while that many run is skipped and counted",
     )

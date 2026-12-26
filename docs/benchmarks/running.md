@@ -1065,26 +1065,28 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
     --spend-cap-usd <cap> --admission
 ```
 
-Point it at a ClickHouse the run may load, and at a server from source with auth on,
-background workers off and the corpus's embedding model. `--tokens` is the load mix's
-tokens file ([documents load mix](#documents-load-mix)); its `admin` token is a platform
-admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; a leg
-that does not run at the class, `ivf-vs-scan` at `10m`, is refused. The legs
-`thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load mix, so
-the corpus that `--shape` names (`full` by default) is loaded first. A scope's namespace
-stays for the next run, so a second run of the same class loads nothing. The report is
-written as each row is judged, to `bench/out/documents_scale/class-<class>.json` unless
-`--out` names another file.
+Point it at a ClickHouse the run may load, and at a server from source that reads that
+ClickHouse, with auth on, the corpus's embedding model and background workers on
+(`LOOM_BACKGROUND_WORKERS=on`), or with a worker process beside it: the graph legs wait
+for a build, and the scoped leg reads the threshold report. The run first searches a
+documents scope it loaded through the server, and refuses a server that returns no hit
+(exit 2). A graph leg is withheld at once when the worker that builds graphs is off or
+stalled. `--tokens` is the load mix's tokens file
+([documents load mix](#documents-load-mix)); its `admin` token is a platform admin's,
+which the settings ops need. `--leg` runs one leg, and may be repeated; a leg that does
+not run at the class, `ivf-vs-scan` at `10m`, is refused. The legs `thresholds`,
+`metadata-filter`, `scoped` and `stored-bytes` run beside the load mix, so the corpus
+that `--shape` names (`full` by default) is loaded first. A scope's namespace stays for
+the next run, so a second run of the same class loads nothing. The report is written as
+each row is judged, to `bench/out/documents_scale/class-<class>.json` unless `--out`
+names another file.
 
 The run prints its plan, each setting with the value in force and the measured one, and
-changes nothing. To store the plan, run again with `--apply-settings`, and with
-`--settings-file settings.yaml` when the plan holds a restart setting: the run writes the
-live settings through `/v1/admin/settings.set` and merges the restart ones into that
-file, keeping the settings it holds; the server reads it at its next start when
-`LOOM_SETTINGS_FILE` names it. A file the server would refuse is left as it is, and the
-rows it would hold fail. `settings.history` shows every write. A setting an administrator changed during the run is kept, and its row
-says so. A value held in a table's definition, such as a column's codec, needs a rebuild
-of that table; the plan reports it and nothing writes it.
+changes nothing. To store the plan, run again with `--apply-settings`: the run writes
+each setting through `/v1/admin/settings.set`, and `settings.history` shows every write.
+A setting an administrator changed during the run is kept, and its row says so. A
+column's codec is held in its table's definition, so the run reports it and sets
+nothing for it.
 
 A run that admits a deployment to its class takes `--admission` and every leg on the
 reference shape: the class's scopes loaded from a listed corpus at the sizes the class
@@ -1094,17 +1096,18 @@ any leg, with exit status 3. The report's header and its `admission` block recor
 load mix's corpus as `shape`. The block lists each target the class publishes with its
 measured value, and the verdict of each leg that runs at the class
 ([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so a `10m` run leaves it
-out of its legs, its verdict and its block. Two legs do not pass yet. The `graph` leg
+out of its legs, its verdict and its block. Some legs do not pass yet. The `graph` leg
 writes the graph row of every vector class other than documents as withheld, because no
-op sets the method of a scope of those classes. At `100m`, `ivf-vs-scan` withholds its
-row without the tenant prefix. A target no leg measured reads `measured: null` and is
-not met, and sixteen targets have no leg in this harness (`SOURCES` in
-`bench/documents_scale_class.py` reads them as unmeasured): `knowledge_p95_ms`,
+op sets the method of a scope of those classes. `ivf` and `concurrency` are withheld as
+not built, and so is `ivf-vs-scan` at `100m`. A target no leg measured reads
+`measured: null` and is not met, and sixteen targets have no leg in this harness
+(`SOURCES` in `bench/documents_scale_class.py` reads them as unmeasured):
+`knowledge_p95_ms`,
 `knowledge_p99_ms`, `unfiltered_p95_ms`, `permission_filtered_p95_ms`, `link_depth1_ms`,
 `link_3hop_ms`, `sync_docs_per_hour`, `backfill_days`, `vector_cold_p95_ms`,
 `lexical_p95_ms`, `lexical_cpu_s`, `literal_p95_ms`, `memory_search_p95_ms`,
 `code_search_p95_ms`, `conversations_p95_ms` and `other_p95_ms`. So no class run reads
-admissible until legs measure them and those two legs pass. Only when a report reads
+admissible until legs measure them and those legs pass. Only when a report reads
 `admissible: true` does the run print
 `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`
