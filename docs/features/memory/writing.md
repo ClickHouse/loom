@@ -389,8 +389,9 @@ row can be created again. Expiry does not bypass the row's lock, pin or retentio
 An omitted or empty precondition keeps unconditional set behavior. The absence value
 also reaches `memory.pin` and `profile.set` through their `memory.set` write path;
 `memory.update`, `memory.update_by_id` and `memory.move` require a content hash.
-`memory.update`, `memory.update_by_id` and `memory.amend` also accept the hash of the text as
-stored, which a committed replay of an update without a `value` answers.
+`memory.update`, `memory.update_by_id`, `memory.amend` and `memory.apply_everywhere` also
+accept the hash of the text as stored, which a committed replay of an update without a `value`
+answers.
 The hash of a text that a redaction removed answers 409, on the redacted row and on a copy
 of it.
 

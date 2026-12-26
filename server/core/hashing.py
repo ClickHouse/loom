@@ -75,11 +75,11 @@ def sha256_value_json(value_json: str) -> str:
     Re-parses + re-serializes with sort_keys so a row written without
     sort_keys still produces the same hash as the client-side computation.
     Falls back to hashing the raw bytes when the string isn't valid JSON
-    (shouldn't happen in practice; defensive).
+    (shouldn't happen in practice; defensive) or nests past the parser's depth.
     """
     try:
         return sha256_value(json.loads(value_json))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return hashlib.sha256(value_json.encode("utf-8")).hexdigest()
 
 
