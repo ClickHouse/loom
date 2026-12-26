@@ -65,6 +65,7 @@ from server.code.domain.index.remote import (
     CredentialInUrl,
     parse_remote,
     public_provider,
+    remote_repo,
     repo_key,
 )
 from server.code.domain.inheritance import Blocked
@@ -234,10 +235,8 @@ class RepoConfig:
 
     @property
     def remote_repo(self) -> str:
-        """The repository GitHub is asked about: the one the entry's remote names, which its
-        name need not be. The entry's name for any other PR source."""
-        from server.code.domain.index.remote import remote_repo
-
+        """The repository the entry's GitHub reads, links and citations name
+        (`remote.remote_repo`); the entry's name for any other PR source."""
         return remote_repo(self.repo, self.git_remote) if self.pr_source == "github" else self.repo
 
     @property

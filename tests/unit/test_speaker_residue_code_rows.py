@@ -26,11 +26,10 @@ async def test_one_count_per_code_table_by_the_logins() -> None:
         assert "lowerUTF8(author) IN {logins:Array(String)}" in sql
         assert "FINAL" not in sql  # tombstoned rows are left too
         assert params == {"org": "acme", "ns": ["code"], "logins": ["p-login"]}
-    # A decision read names no author: the change it read, by number and merge time, does.
+    # A decision read names no author: the change it read does.
     reads = CODE_ROWS["loom.code_pr_decision_reads"]
     assert (
-        "(namespace, pr_number, merged_at) IN "
-        "(SELECT namespace, pr_number, merged_at FROM loom.code_pr_history" in reads
+        "(namespace, pr_number) IN (SELECT namespace, pr_number FROM loom.code_pr_history" in reads
     )
 
 

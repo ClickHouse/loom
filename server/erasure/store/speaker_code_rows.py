@@ -6,7 +6,6 @@ reads of those changes. Each row keeps its key, files and merge commit and loses
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from datetime import datetime
 
 from server.code.domain.author_text import TEXT_COLUMNS
 from server.core.ch import decision_settings, sequential_reads
@@ -24,15 +23,15 @@ CHANGES_PAGE = 1_000  # not a setting: change numbers one read lists and one sta
 AUTHOR_TABLES = ("loom.code_gh_items", "loom.code_pr_history", "loom.code_pr_reviews")
 # Each code table that names a change's author (`census.CODE_AUTHOR_TABLES` takes its
 # names from here) and its rows of the person: by `author`, or for a decision read by the
-# change it read, by number and merge time, whose history row names the author. Every
-# version, tombstoned ones included. A change's `assignees` name logins but hold none of
-# their words, which is what a person erasure removes, so a row that only assigns the
-# person is not counted.
+# change it read, whose history row names the author, as a person preview lists them
+# (`pr_history.rows_by_author`). Every version, tombstoned ones included. A change's
+# `assignees` name logins but hold none of their words, which is what a person erasure
+# removes, so a row that only assigns the person is not counted.
 CODE_ROWS: dict[str, str] = {
     "loom.code_gh_items": _AUTHORED,
     "loom.code_pr_decision_reads": (
-        f"{_SCOPE} AND (namespace, pr_number, merged_at) IN "
-        f"(SELECT namespace, pr_number, merged_at FROM loom.code_pr_history WHERE {_AUTHORED})"
+        f"{_SCOPE} AND (namespace, pr_number) IN "
+        f"(SELECT namespace, pr_number FROM loom.code_pr_history WHERE {_AUTHORED})"
     ),
     "loom.code_pr_history": _AUTHORED,
     "loom.code_pr_reviews": _AUTHORED,
@@ -91,8 +90,7 @@ async def strip_text_rows(
     """Each of the person's rows in `ns` that holds text written again under a newer
     version with its text columns empty and every other column kept, then every version
     that still holds text deleted, so no older version keeps the text until a merge. A
-    decision read is selected by the number and merge time of the changes `logins` authored,
-    since two repositories' changes can share a number, read first
+    decision read is selected by the numbers of the changes `logins` authored, read first
     CHANGES_PAGE at a time: no delete reads another table, and no statement binds more
     numbers than one page. Run again, it finds nothing left. The rows written."""
     if not logins:
@@ -106,12 +104,11 @@ async def strip_text_rows(
     while prs := await authored_changes(
         org, ns, logins, after=after, limit=CHANGES_PAGE, ch=client
     ):
-        chosen = f"{_ONE} AND (pr_number, merged_at) IN {{prs:Array(Tuple(UInt32, DateTime))}}"
-        merges = [(n, at) for n, merged in prs.items() for at in merged]
-        written += await _strip(client, _READS, chosen, {**params, "prs": merges})
+        chosen = f"{_ONE} AND pr_number IN {{prs:Array(UInt32)}}"
+        written += await _strip(client, _READS, chosen, {**params, "prs": prs})
         if len(prs) < CHANGES_PAGE:
             break
-        after = max(prs)
+        after = prs[-1]
     return written
 
 
@@ -160,20 +157,20 @@ async def authored_changes(
     after: int,
     limit: int,
     ch: _CHClient | None = None,
-) -> dict[int, list[datetime]]:
-    """The changes `logins` authored in `ns`'s history, above `after`, at most `limit`, by
-    number, each with when the rows naming them say it merged: the changes whose read-back
-    decisions an erasure purges and whose decision reads it strips. A decision statement."""
+) -> list[int]:
+    """The numbers of the changes `logins` authored in `ns`'s history, above `after`, at
+    most `limit`: the changes whose read-back decisions an erasure purges and whose
+    decision reads it strips. A decision statement."""
     if not logins:
-        return {}
+        return []
     rows = await (ch or _default_client()).query_all(
-        "SELECT pr_number, groupUniqArray(merged_at) AS merged FROM loom.code_pr_history"
-        f" WHERE {_MINE} AND pr_number > {{after:UInt32}} GROUP BY pr_number"
+        f"SELECT DISTINCT pr_number FROM loom.code_pr_history WHERE {_MINE}"
+        " AND pr_number > {after:UInt32}"
         " ORDER BY pr_number LIMIT {lim:UInt32}",
         {"org": org, "one": ns, "logins": sorted(logins), "after": after, "lim": limit},
         settings=decision_settings(),
     )
-    return {int(r["pr_number"]): list(r["merged"]) for r in rows}
+    return [int(r["pr_number"]) for r in rows]
 
 
 __all__ = [

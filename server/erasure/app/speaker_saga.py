@@ -1654,19 +1654,19 @@ async def _read_back(run: SpeakerRun, ns: str) -> list[MemoryKey]:
     authored in `ns`'s history, DECISION_BATCH changes a read: `speaker.code_rows` strips
     those descriptions, and a decision mined from one quotes the person."""
     logins = await run.logins()
-    repos = person_rows.citation_repositories(run.org).get(ns) if logins else None
-    if repos is None:
+    repo = person_rows.citation_repositories(run.org).get(ns) if logins else None
+    if repo is None:
         return []
     keys: set[MemoryKey] = set()
     after = 0
     while prs := await speaker_code_rows.authored_changes(
         run.org, ns, logins, after=after, limit=DECISION_BATCH
     ):
-        cited = {pr_citation(repo, n): merged for n, merged in prs.items() for repo in repos}
+        cited = [pr_citation(repo, n) for n in prs]
         keys.update(await speaker_decisions.read_back(run.org, ns, cited))
         if len(prs) < DECISION_BATCH:
             break
-        after = max(prs)
+        after = prs[-1]
     return sorted(keys)
 
 

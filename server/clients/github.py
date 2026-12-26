@@ -345,8 +345,8 @@ def pr_head_ref(pr: dict[str, Any]) -> str:
     return str(head.get("ref") or "")[:200] if same else ""
 
 
-async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str, datetime | None]:
-    """One PR's `head.sha`, `base.sha` and when it was opened (`GET /pulls/{number}`; the
+async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str]:
+    """One PR's `head.sha` and `base.sha` (`GET /pulls/{number}`; the
     fallback for an open PR whose head the mirror has not fetched).
     GitHub's `base.sha` is the base branch's tip at the PR's last update, not
     the merge-base — the mirror path replaces it once the head is fetched."""
@@ -356,7 +356,6 @@ async def pr_head_and_base(repo: str, token: str, number: int) -> tuple[str, str
     return (
         str(head.get("sha") or "")[:40] if isinstance(head, dict) else "",
         str(base.get("sha") or "")[:40] if isinstance(base, dict) else "",
-        _parse_dt(pr.get("created_at")),
     )
 
 
@@ -571,12 +570,12 @@ async def merged_pr_assignees(
     pages: int = 20,
     per_page: int = 100,
     base: str = "",
-) -> dict[int, tuple[str, list[str]]]:
-    """pr_number -> (merge commit, assignees) for the newest `pages` × `per_page` closed PRs
+) -> dict[int, list[str]]:
+    """pr_number -> assignees for the newest `pages` × `per_page` closed PRs
     (merged only). One request per page, no per-PR hydration: the list
     endpoint already carries assignees and requested_reviewers. Feeds
     `loom code backfill-assignees`."""
-    out: dict[int, tuple[str, list[str]]] = {}
+    out: dict[int, list[str]] = {}
     for page in range(1, pages + 1):
         prs = await _get_list(
             f"{_API}/repos/{repo}/pulls",
@@ -594,7 +593,7 @@ async def merged_pr_assignees(
             break
         for pr in prs:
             if pr.get("merged_at"):
-                out[int(pr["number"])] = (str(pr.get("merge_commit_sha") or ""), pr_assignees(pr))
+                out[int(pr["number"])] = pr_assignees(pr)
         if len(prs) < per_page:
             break
     return out

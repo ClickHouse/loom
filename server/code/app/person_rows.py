@@ -32,14 +32,11 @@ def login_repositories(org: str) -> dict[str, str]:
     return {cfg.namespace: cfg.remote_repo for cfg in _by_login(org)}
 
 
-def citation_repositories(org: str) -> dict[str, tuple[str, ...]]:
+def citation_repositories(org: str) -> dict[str, str]:
     """code namespace -> its repository as a read-back decision's citation names it
-    (`display_repo`), then as one of an older version does, by the entry's name, when that is
-    another; for each entry of `org` whose history names its authors by login (`_by_login`)."""
-    return {
-        cfg.namespace: tuple(dict.fromkeys((display_repo(cfg), f"github.com/{cfg.repo}")))
-        for cfg in _by_login(org)
-    }
+    (`display_repo`), for each entry of `org` whose history names its authors by login
+    (`_by_login`)."""
+    return {cfg.namespace: display_repo(cfg) for cfg in _by_login(org)}
 
 
 def histories_elsewhere(org: str) -> dict[str, tuple[str, str]]:

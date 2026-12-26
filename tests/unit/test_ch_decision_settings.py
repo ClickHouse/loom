@@ -725,11 +725,11 @@ async def _speaker_recorded_decisions(client: _SettingsRecorder) -> None:
     answers = {
         # The saga's record of the document; the preview record holds nothing.
         "FROM loom.speaker_erasure_items": lambda p: document if p["kind"] == "document" else [],
-        "FROM loom.code_pr_history": [{"pr_number": 7, "merged": []}],
+        "FROM loom.code_pr_history": [{"pr_number": 7}],
     }
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", _answering(client, answers, read))
-        patch.setattr(person_rows, "citation_repositories", lambda org: {sw.NS: ("acme/app",)})
+        patch.setattr(person_rows, "citation_repositories", lambda org: {sw.NS: "acme/app"})
         await speaker_saga._record_decisions(_speaker_run(uri), sw.NS)
     # The selection first, then the listed page's two loads, the edges citing the document
     # with no head, the late edges, the changes the person authored and the edges reading

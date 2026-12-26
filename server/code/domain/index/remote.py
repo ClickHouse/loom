@@ -391,7 +391,7 @@ def public_provider(remote: str) -> str:
 def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> str:
     """The web page of pull request `number`, by where the entry's PR history is read
     (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
-    `git_remote`, the API's own; GitHub's `/pull/N` for a GitHub entry, at its `remote_repo`.
+    `git_remote`, the API's own; GitHub's `/pull/N` for a GitHub entry (`remote_repo`).
     '' for any other source, whose server's link form is not known, and without a
     repository or number."""
     page = "pulls" if pr_source == "forgejo" else "pull"
@@ -405,15 +405,18 @@ def issue_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) ->
 
 
 def remote_repo(repo: str, git_remote: str) -> str:
-    """The repository `git_remote` names (`parse_remote`), and `repo` where it names none (no
-    remote, a path on the machine) or the same one in another case, whose spelling stored
-    citations hold. An entry's name may be another repository's: the entries of one
-    repository share a name (`repo_members`)."""
+    """The repository GitHub is asked about for an entry named `repo`: the one its
+    `git_remote` names where the name carries a host (`git.example.com/team/loom`), which
+    GitHub answers 404 to, else `repo`. A GitHub repository is `owner/name` and a login
+    holds no dot and no colon, so a first part with either is a host, and so is the first
+    of three parts. `repo` too where the remote names none."""
+    first, _, rest = repo.partition("/")
+    if not rest or not ("." in first or ":" in first or "/" in rest.strip("/")):
+        return repo
     try:
-        remote = parse_remote(git_remote).repo if git_remote else repo
+        return parse_remote(git_remote).repo
     except ValueError:
         return repo
-    return repo if remote.lower() == repo.lower() else remote
 
 
 def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: str) -> str:

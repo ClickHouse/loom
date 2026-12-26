@@ -167,7 +167,7 @@ class GhItemsMixin(CodeRepoBase):
     async def pr_heads_by_number(
         self, org: str, ns: str, numbers: list[int]
     ) -> dict[int, dict[str, Any]]:
-        """number → {head_sha, base_sha, files, opened_at} for the rows the items sync is
+        """number → {head_sha, base_sha, files} for the rows the items sync is
         about to rewrite: a ReplacingMergeTree upsert replaces
         the whole row, so the sync carries the fill forward instead of
         blanking it on every GitHub update."""
@@ -176,7 +176,7 @@ class GhItemsMixin(CodeRepoBase):
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT number, head_sha, base_sha, files, opened_at FROM loom.code_gh_items FINAL
+            SELECT number, head_sha, base_sha, files FROM loom.code_gh_items FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND tombstoned_at IS NULL AND number IN {nums:Array(UInt32)}
               AND head_sha != ''

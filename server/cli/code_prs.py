@@ -319,14 +319,13 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     except GitHubError as e:
         print(f"backfill-assignees: {e}", file=sys.stderr)
         return 1
-    with_assignees = {n: a for n, (_sha, a) in fetched.items() if a}
+    with_assignees = {n: a for n, a in fetched.items() if a}
     if not with_assignees:
         print("backfill-assignees: nothing to write")
         return 0
     # Re-emit the stored row with assignees set (ReplacingMergeTree: every
     # column travels, a fresh version wins); rows already carrying the same
-    # assignees are left alone so the command is idempotent, and so is a row whose merge
-    # commit is another: it is another repository's PR of that number.
+    # assignees are left alone so the command is idempotent.
     rows = await repo._ch.query_all(
         """
         SELECT * FROM loom.code_pr_history FINAL
@@ -345,9 +344,6 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
             if k not in CODE_PR_COLS or k == "version":
                 continue
             clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
-        merged = fetched[int(r["pr_number"])][0]
-        if merged and clean.get("merge_commit_sha") and clean["merge_commit_sha"] != merged:
-            continue
         clean["assignees"] = want
         out.append(build_row("code_pr_history", **clean))
     for i in range(0, len(out), 500):
